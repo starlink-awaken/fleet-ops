@@ -84,6 +84,13 @@ class Rendering(unittest.TestCase):
         first_section = text.index("[")
         self.assertIn("ansible_host=", text[:first_section])
 
+    def test_ansible_inventory_uses_ssh_aliases_not_raw_ips(self):
+        # 回归:裸 IP 会绕过 ssh 配置里的 IdentityFile/ProxyJump(曾导致 publickey 被拒)
+        text = inventory_gen.ansible_inventory(load_inventory())
+        self.assertNotRegex(text, r"ansible_host=\d+\.\d+\.\d+\.\d+")
+        self.assertNotIn("ProxyJump", text)
+        self.assertIn("bot-02 ansible_host=bot-02 ansible_user=root", text)
+
     def test_render_is_deterministic(self):
         hs = load_inventory()
         self.assertEqual(inventory_gen.render(hs), inventory_gen.render(copy.deepcopy(hs)))

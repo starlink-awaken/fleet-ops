@@ -5,7 +5,7 @@
 ## 前置
 
 1. 不需要永久安装 Ansible,临时环境即可(role 只用内置模块,无需额外 collection):`uvx --from ansible-core ansible-playbook …`。
-2. 清单已生成:`generated/ansible_inventory.ini`。lab 机器经 `ProxyJump bot-01`(上线网关前,bot-01 本身走 LAN,需要从实验网内的机器发起)。
+2. 清单已生成:`generated/ansible_inventory.ini`。`ansible_host` 是 **ssh 别名**,怎么连(密钥、ProxyJump)完全由运行 Ansible 的那台机器的 ssh 配置决定。目前只有 MBP 能到实验网,所以现在从 MBP 运行;hub 接管后需要把 hub 的公钥分发到 lab 机器,并 Include `generated/ssh_config.fleet`。
 3. 连接用户:实验网机器(bot-01..05、um870)已验证是 **root + 密钥登录、没有 sudo**(`PermitRootLogin prohibit-password`)。清单里 `ssh_user = "root"` → 生成的 Ansible 清单带 `ansible_user=root`,playbook 对 root 不提权。vm-code-01 / vm-browser-01 的登录方式尚未验证,先 `ansible -m ping` 再说。
 
 ## 演练 → 应用

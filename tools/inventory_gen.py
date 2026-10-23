@@ -62,11 +62,11 @@ def ansible_inventory(hosts: list[dict]) -> str:
     lines: list[str] = [HEADER]
     # 主机行必须在任何 [段] 之前(ungrouped),否则会被当成上一个段的内容
     for h in managed:
-        args = [f"ansible_host={h['lan_ip']}"]
+        # 路由/密钥/跳板归 ssh 配置管(同样由本清单生成),Ansible 只引用 ssh 别名,不重复抄一份。
+        # 直接写裸 IP 会绕过 ssh 配置里的 IdentityFile/ProxyJump,导致 publickey 被拒。
+        args = [f"ansible_host={h.get('ssh_alias') or h['id']}"]
         if h.get("ssh_user"):
             args.append(f"ansible_user={h['ssh_user']}")
-        if h["reach"] == "via":
-            args.append(f"ansible_ssh_common_args='-o ProxyJump={h['via']}'")
         lines.append(f"{h['id']} " + " ".join(args))
     lines.append("")
     groups: dict[str, list[str]] = {}

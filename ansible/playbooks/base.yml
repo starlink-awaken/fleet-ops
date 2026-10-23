@@ -1,9 +1,10 @@
 ---
 # 先演练:  ansible-playbook playbooks/base.yml --check --diff -l bot-02
 # 确认无误再去掉 --check。每次只推一台或一个小组,不要一次全推。
-# 前置:  ansible linux -m ping   能通;目标机上有 sudo,或以 root 登录(见 docs/RUNBOOK-linux-baseline.md)
+# 前置:  ansible linux -m ping   能通(见 docs/RUNBOOK-linux-baseline.md)
 - name: Linux 基线
   hosts: linux
-  become: true
+  # 实验网机器是 root 密钥登录且没有 sudo:只有非 root 用户才提权
+  become: "{{ (ansible_user | default('root')) != 'root' }}"
   roles:
     - base

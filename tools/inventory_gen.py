@@ -63,6 +63,8 @@ def ansible_inventory(hosts: list[dict]) -> str:
     # 主机行必须在任何 [段] 之前(ungrouped),否则会被当成上一个段的内容
     for h in managed:
         args = [f"ansible_host={h['lan_ip']}"]
+        if h.get("ssh_user"):
+            args.append(f"ansible_user={h['ssh_user']}")
         if h["reach"] == "via":
             args.append(f"ansible_ssh_common_args='-o ProxyJump={h['via']}'")
         lines.append(f"{h['id']} " + " ".join(args))

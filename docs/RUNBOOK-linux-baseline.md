@@ -4,14 +4,9 @@
 
 ## 前置
 
-1. 在 hub(mini)装 Ansible:`brew install ansible`(以及 `ansible-galaxy collection install community.general`)。
+1. 不需要永久安装 Ansible,临时环境即可(role 只用内置模块,无需额外 collection):`uvx --from ansible-core ansible-playbook …`。
 2. 清单已生成:`generated/ansible_inventory.ini`。lab 机器经 `ProxyJump bot-01`(上线网关前,bot-01 本身走 LAN,需要从实验网内的机器发起)。
-3. 确认连接用户:调研时在 bot/um870 上**未找到 `sudo`**,可能是 root 登录。先试:
-   ```sh
-   cd ansible && ansible linux -m ping -l bot-02
-   ansible linux -m command -a 'id' -l bot-02
-   ```
-   若是 root,在 `ansible.cfg`/清单里设 `ansible_user=root` 并去掉 playbook 的 `become`;若是普通用户,需要装 sudo 并配置免密。
+3. 连接用户:实验网机器(bot-01..05、um870)已验证是 **root + 密钥登录、没有 sudo**(`PermitRootLogin prohibit-password`)。清单里 `ssh_user = "root"` → 生成的 Ansible 清单带 `ansible_user=root`,playbook 对 root 不提权。vm-code-01 / vm-browser-01 的登录方式尚未验证,先 `ansible -m ping` 再说。
 
 ## 演练 → 应用
 

@@ -37,12 +37,14 @@ Host embp2014 embp2014-ts macbook-pro-2
 
 Host bot-01
     HostName 192.168.77.21
+    User root
     StrictHostKeyChecking yes
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
 Host bot-02
     HostName 192.168.77.22
+    User root
     ProxyJump bot-01
     StrictHostKeyChecking yes
     ServerAliveInterval 30
@@ -50,6 +52,7 @@ Host bot-02
 
 Host bot-03
     HostName 192.168.77.23
+    User root
     ProxyJump bot-01
     StrictHostKeyChecking yes
     ServerAliveInterval 30
@@ -57,6 +60,7 @@ Host bot-03
 
 Host bot-04
     HostName 192.168.77.24
+    User root
     ProxyJump bot-01
     StrictHostKeyChecking yes
     ServerAliveInterval 30
@@ -64,6 +68,7 @@ Host bot-04
 
 Host bot-05
     HostName 192.168.77.25
+    User root
     ProxyJump bot-01
     StrictHostKeyChecking yes
     ServerAliveInterval 30
@@ -71,6 +76,7 @@ Host bot-05
 
 Host exec-host-01 um870
     HostName 192.168.77.10
+    User root
     ProxyJump bot-01
     StrictHostKeyChecking yes
     ServerAliveInterval 30

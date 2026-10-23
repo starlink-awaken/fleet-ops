@@ -6,9 +6,18 @@
     update_cache: true
     cache_valid_time: 3600
 
-- name: 时区
-  community.general.timezone:
-    name: "{{ base_timezone }}"
+- name: 时区(内置模块实现,避免依赖额外 collection)
+  ansible.builtin.file:
+    src: "/usr/share/zoneinfo/{{ base_timezone }}"
+    dest: /etc/localtime
+    state: link
+    force: true
+
+- name: /etc/timezone
+  ansible.builtin.copy:
+    dest: /etc/timezone
+    mode: "0644"
+    content: "{{ base_timezone }}\n"
 
 - name: 开启自动安全更新
   ansible.builtin.copy:

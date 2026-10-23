@@ -3,6 +3,9 @@
   ansible.builtin.apt:
     name: "{{ base_packages }}"
     state: present
+    # 不装"推荐包":node_exporter 的推荐链会带上 ipmitool/nvme-cli/smartmontools 等 30 个包(实测),
+    # 对最小基线是臃肿,也扩大攻击面。
+    install_recommends: false
     update_cache: true
     cache_valid_time: 3600
 

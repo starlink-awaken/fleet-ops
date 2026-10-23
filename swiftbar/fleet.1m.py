@@ -80,7 +80,9 @@ def fmt_age(sec: float) -> str:
 
 def main() -> None:
     state = load(STATE / "state.json")
-    alerts = {k: v for k, v in load(STATE / "alerts.json").items() if v.get("status") == "firing"}
+    # info 级只进日报,不进菜单栏
+    alerts = {k: v for k, v in load(STATE / "alerts.json").items()
+              if v.get("status") == "firing" and v.get("severity") in ("warn", "crit")}
     now = time.time()
     silenced = {k for k, v in alerts.items() if v.get("silenced_until", 0) > now}
     live = {k: v for k, v in alerts.items() if k not in silenced}

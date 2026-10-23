@@ -23,9 +23,14 @@ from collect import ssh_name_resolves
 # 在探测点上运行:第一个参数是地址,其余是端口。只做 TCP 连接,不发数据。
 SCRIPT = r"""
 addr=$1; shift
+tmp=$(mktemp -d)
+# 并行探测:被防火墙 DROP 的端口每个要等满 4 秒,串行会很慢
 for p in "$@"; do
-  if timeout 4 bash -c "echo > /dev/tcp/$addr/$p" 2>/dev/null; then echo "$p=open"; else echo "$p=closed"; fi
+  ( if timeout 4 bash -c "echo > /dev/tcp/$addr/$p" 2>/dev/null; then echo open > "$tmp/$p"; else echo closed > "$tmp/$p"; fi ) &
 done
+wait
+for p in "$@"; do echo "$p=$(cat "$tmp/$p")"; done
+rm -rf "$tmp"
 """
 ADDR_RE = re.compile(r"^[0-9a-fA-F:]+$")  # 只允许 v6 字面量,防止注入
 

@@ -9,6 +9,8 @@
     name: prometheus-node-exporter
     state: restarted
     enabled: true
+  # check 模式下包只是"模拟安装",服务并不存在;真实运行时仍然严格失败
+  ignore_errors: "{{ ansible_check_mode }}"
 
 - name: reload sshd
   ansible.builtin.systemd:

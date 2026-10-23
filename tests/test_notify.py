@@ -85,6 +85,42 @@ class NotifyTests(unittest.TestCase):
             os.environ.pop("FLEET_OPS_CONFIG")
         self.assertIn("push-unconfigured", r["delivered"])
 
+    def _channel(self, script: str, ok_match: str | None = None) -> None:
+        cfg = Path(self.tmp.name) / "cfg"
+        cfg.mkdir(exist_ok=True)
+        lines = [f'[push]', f'argv = ["/bin/sh", "-c", {script!r}, "x", "{{title}}", "{{body}}"]']
+        if ok_match:
+            lines.append(f'ok_match = "{ok_match}"')
+        (cfg / "channels.toml").write_text("\n".join(lines))
+        os.environ["FLEET_OPS_CONFIG"] = str(cfg)
+
+    def test_ok_match_detects_scripts_that_always_exit_zero(self):
+        try:
+            self._channel("echo 失败; exit 0", ok_match="✅")
+            self.assertEqual(notify.run_external("push", "t", "b"), "push-failed")
+            self._channel("echo ✅ 已推送; exit 0", ok_match="✅")
+            self.assertEqual(notify.run_external("push", "t", "b"), "push-ok")
+        finally:
+            os.environ.pop("FLEET_OPS_CONFIG", None)
+
+    def test_nonzero_exit_is_reported(self):
+        try:
+            self._channel("exit 3")
+            self.assertEqual(notify.run_external("push", "t", "b"), "push-rc3")
+        finally:
+            os.environ.pop("FLEET_OPS_CONFIG", None)
+
+    def test_args_are_not_shell_interpreted(self):
+        # 标题里的 shell 元字符必须原样作为参数,不能被执行
+        out = Path(self.tmp.name) / "out"
+        try:
+            self._channel(f'printf %s "$1" > {out}')
+            notify.run_external("push", "$(touch /tmp/pwned-fleet-ops); `id`", "b")
+        finally:
+            os.environ.pop("FLEET_OPS_CONFIG", None)
+        self.assertEqual(out.read_text(), "$(touch /tmp/pwned-fleet-ops); `id`")
+        self.assertFalse(Path("/tmp/pwned-fleet-ops").exists())
+
     def test_digest_window(self):
         self.send("hub", "warn", 1000)
         self.assertEqual(len(notify.digest(1, now=1000 + 3000)), 1)

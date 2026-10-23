@@ -1,12 +1,23 @@
 #!/bin/sh
-# hub 上的一个调度周期:采集+告警 → 心跳核对 → (每小时)IPv6 暴露检查。由 launchd 每 5 分钟调用。
+# 一个调度周期,由 launchd 每 5 分钟调用。按本机身份分流:
+#   hub     : 采集+告警 → 心跳核对 → (每小时)IPv6 暴露检查
+#   非 hub  : 只核对本机负责的心跳,告警经 ssh 交给 hub 发(本机没有告警状态)
 # 每一步独立:前一步失败不影响后一步,但会在日志里留下记录。
 set -u
 cd "$(dirname "$0")/.." || exit 2
 
+CONF="${FLEET_OPS_CONFIG:-$HOME/.config/fleet-ops}"
 STATE="${FLEET_OPS_STATE:-$HOME/.local/state/fleet-ops}"
+ME=$(cat "$CONF/host" 2>/dev/null || true)
+HUB=$(cat "$CONF/hub" 2>/dev/null || true)
 mkdir -p "$STATE"
 stamp() { date -u +%FT%TZ; }
+
+if [ -n "$HUB" ] && [ "$ME" != "$HUB" ]; then
+  echo "$(stamp) == heartbeat (via hub $HUB)"
+  uv run --script tools/heartbeat.py check --notify --hub "$HUB" || echo "$(stamp) heartbeat rc=$?"
+  exit 0
+fi
 
 echo "$(stamp) == collect"
 uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"

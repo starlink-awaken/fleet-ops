@@ -128,6 +128,18 @@ def pick_ssh_name(h: dict, resolves=ssh_name_resolves) -> str | None:
     return None
 
 
+def reach_severity(h: dict, state: str, thr: dict) -> str:
+    """不可达的严重度:无法采集 < 常离线(optional)< 笔记本(mobile)< 常驻机器。"""
+    r = thr["reach"]
+    if state == "noaccess":
+        return r["noaccess"]
+    if h["status"] == "optional":
+        return r["optional"]
+    if h["zone"] == "mobile":
+        return r["mobile"]
+    return r["active"]
+
+
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
@@ -165,20 +177,28 @@ def main() -> int:
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(lambda h: probe_host(h, me, h["zone"] in ("home", "mobile")), probed))
 
+    try:
+        prev_hosts = json.loads((state_dir() / "state.json").read_text()).get("hosts", {})
+    except (OSError, ValueError):
+        prev_hosts = {}
+
     state = {"ts": time.time(), "collector": me, "hosts": {}}
     for h, res in zip(probed, results):
         res["tier"], res["zone"], res["role"] = h["tier"], h["zone"], h["role"]
+        # 连续失败计数:偶发超时不该立刻报警
+        failing = res["state"] in ("down", "noaccess")
+        res["fails"] = prev_hosts.get(h["id"], {}).get("fails", 0) + 1 if failing else 0
         if res["state"] == "up":
             res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr).items()}
         state["hosts"][h["id"]] = res
 
         if not a.notify:
             continue
-        if res["state"] == "down":
-            sev = thr["reach"]["active" if h["status"] == "active" else "optional"]
-            notify.send(h["id"], "reach", sev, f"不可达: {res['reason']}")
-        elif res["state"] == "noaccess":
-            notify.send(h["id"], "reach", thr["reach"]["noaccess"], f"无法采集(对端有响应): {res['reason']}")
+        if res["state"] in ("down", "noaccess"):
+            if res["fails"] >= thr["reach"]["confirm"]:
+                sev = reach_severity(h, res["state"], thr)
+                what = "不可达" if res["state"] == "down" else "无法采集(对端有响应)"
+                notify.send(h["id"], "reach", sev, f"{what}(连续 {res['fails']} 次): {res['reason']}")
         elif res["state"] == "up":
             notify.resolve(h["id"], "reach")
             for check, br in breaches(res, thr).items():

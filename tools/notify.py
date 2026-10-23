@@ -63,18 +63,28 @@ def tier_of(host: str, hosts: list[dict] | None = None) -> str | None:
 
 
 def run_external(name: str, title: str, body: str) -> str:
-    """执行本机配置的外部通道。命令以 argv 方式执行(不经 shell),占位符 {title}/{body}。"""
+    """执行本机配置的外部通道。命令以 argv 方式执行(不经 shell),占位符 {title}/{body}。
+
+    有些脚本无论成败都返回 0、只在输出里打标记(例如 clash-notify.sh 打 ✅/❌),
+    这种通道配置 ok_match:stdout 里必须包含该子串才算成功,否则记为 failed。
+    """
     cfg_path = local_config_dir() / "channels.toml"
     try:
-        argv = load_toml(cfg_path)[name]["argv"]
+        ch = load_toml(cfg_path)[name]
+        argv = ch["argv"]
     except (OSError, KeyError):
         return f"{name}-unconfigured"
     argv = [a.replace("{title}", title).replace("{body}", body) for a in argv]
     try:
-        rc = subprocess.run(argv, timeout=20, check=False, capture_output=True).returncode
+        r = subprocess.run(argv, timeout=20, check=False, capture_output=True, text=True)
     except (OSError, subprocess.SubprocessError):
         return f"{name}-error"
-    return f"{name}-ok" if rc == 0 else f"{name}-rc{rc}"
+    if r.returncode != 0:
+        return f"{name}-rc{r.returncode}"
+    marker = ch.get("ok_match")
+    if marker and marker not in r.stdout:
+        return f"{name}-failed"
+    return f"{name}-ok"
 
 
 def send(host: str, check: str, severity: str, msg: str, *, now: float | None = None,

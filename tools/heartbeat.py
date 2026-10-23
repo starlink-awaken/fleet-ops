@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -41,6 +42,22 @@ def push(rec: dict, ssh_alias: str) -> bool:
     try:
         return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_alias, cmd],
                               input=json.dumps(rec).encode(), timeout=20, check=False,
+                              capture_output=True).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def remote_notify_cmd(*args: str) -> str:
+    """在 hub 上执行 notify.py 的命令行(每个参数都做 shell 转义)。"""
+    return ("cd ~/Project/fleet-ops && PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH "
+            + " ".join(shlex.quote(a) for a in ("uv", "run", "--script", "tools/notify.py", *args)))
+
+
+def notify_via_hub(hub: str, *args: str) -> bool:
+    """非 hub 机器没有自己的告警状态:告警统一交给 hub 的 notify 去重/路由/推送。"""
+    try:
+        return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", hub,
+                               remote_notify_cmd(*args)], timeout=60, check=False,
                               capture_output=True).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -87,6 +104,7 @@ def main() -> int:
     b.add_argument("--push", metavar="SSH_ALIAS")
     c = sub.add_parser("check")
     c.add_argument("--notify", action="store_true")
+    c.add_argument("--hub", metavar="SSH_ALIAS", help="告警交给该 hub 去发(本机不是 hub 时用)")
     a = ap.parse_args()
 
     if a.cmd == "beat":
@@ -106,10 +124,17 @@ def main() -> int:
     for r in results:
         print(f"{'OK  ' if r['ok'] else 'FAIL'} {r['name']:18} {r['reason'] or ('age=%ss' % r['age'])}")
         if a.notify:
-            if r["ok"]:
-                notify.resolve(r["host"], f"heartbeat:{r['name']}")
+            check = f"heartbeat:{r['name']}"
+            if a.hub:
+                if r["ok"]:
+                    notify_via_hub(a.hub, "resolve", "--host", r["host"], "--check", check)
+                else:
+                    notify_via_hub(a.hub, "send", "--host", r["host"], "--check", check,
+                                   "--severity", "crit", "--msg", f"心跳失败: {r['reason']}")
+            elif r["ok"]:
+                notify.resolve(r["host"], check)
             else:
-                notify.send(r["host"], f"heartbeat:{r['name']}", "crit", f"心跳失败: {r['reason']}")
+                notify.send(r["host"], check, "crit", f"心跳失败: {r['reason']}")
     return 1 if bad else 0
 
 

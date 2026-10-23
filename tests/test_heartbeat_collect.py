@@ -64,6 +64,13 @@ class HeartbeatTests(unittest.TestCase):
         self.assertTrue(heartbeat.evaluate(e, 1.5, "me")[0]["ok"])
 
 
+class RemoteNotifyTests(unittest.TestCase):
+    def test_remote_command_quotes_every_argument(self):
+        cmd = heartbeat.remote_notify_cmd("send", "--msg", "a b; rm -rf /", "--host", "studio-01")
+        self.assertIn("tools/notify.py send --msg 'a b; rm -rf /' --host studio-01", cmd)
+        self.assertTrue(cmd.startswith("cd ~/Project/fleet-ops"))
+
+
 class CollectTests(unittest.TestCase):
     def test_parse_linux(self):
         m = collect.parse_probe(LINUX)
@@ -101,6 +108,14 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(collect.pick_ssh_name(h, resolves=lambda n: n == "mbp"), "mbp")
         self.assertEqual(collect.pick_ssh_name(h, resolves=lambda n: n == "mbp-ts"), "mbp-ts")
         self.assertIsNone(collect.pick_ssh_name(h, resolves=lambda n: False))
+
+    def test_reach_severity_levels(self):
+        r = {"reach": {"active": "crit", "optional": "info", "mobile": "warn", "noaccess": "warn", "confirm": 2}}
+        sev = collect.reach_severity
+        self.assertEqual(sev({"status": "active", "zone": "home"}, "down", r), "crit")
+        self.assertEqual(sev({"status": "active", "zone": "mobile"}, "down", r), "warn")
+        self.assertEqual(sev({"status": "optional", "zone": "home"}, "down", r), "info")
+        self.assertEqual(sev({"status": "active", "zone": "home"}, "noaccess", r), "warn")
 
     def test_missing_metrics_not_evaluated(self):
         self.assertEqual(collect.breaches({"os": "Linux"}, THR), {})

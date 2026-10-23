@@ -111,6 +111,14 @@ def ssh_name_resolves(name: str) -> bool:
     return False
 
 
+def classify_failure(stderr_line: str) -> str:
+    """ssh 失败分两类:拒绝/认证失败说明对端有响应,只是不能采集(noaccess);其余按宕机(down)。"""
+    low = stderr_line.lower()
+    if "connection refused" in low or "permission denied" in low or "host key verification failed" in low:
+        return "noaccess"
+    return "down"
+
+
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
@@ -130,7 +138,8 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     except subprocess.TimeoutExpired:
         return {"state": "down", "reason": f"{label}: 超时"}
     if r.returncode != 0 and "os=" not in r.stdout:
-        return {"state": "down", "reason": f"{label}: {r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else 'rc=%d' % r.returncode}"}
+        err = r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else f"rc={r.returncode}"
+        return {"state": classify_failure(err), "reason": f"{label}: {err}"}
     return {"state": "up", "probe_ms": round((time.time() - t0) * 1000), **parse_probe(r.stdout)}
 
 
@@ -159,6 +168,8 @@ def main() -> int:
         if res["state"] == "down":
             sev = thr["reach"]["active" if h["status"] == "active" else "optional"]
             notify.send(h["id"], "reach", sev, f"不可达: {res['reason']}")
+        elif res["state"] == "noaccess":
+            notify.send(h["id"], "reach", thr["reach"]["noaccess"], f"无法采集(对端有响应): {res['reason']}")
         elif res["state"] == "up":
             notify.resolve(h["id"], "reach")
             for check, br in breaches(res, thr).items():

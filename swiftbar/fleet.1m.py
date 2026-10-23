@@ -139,6 +139,9 @@ def main() -> None:
                     bits.append(f"载{h['load_per_core']}")
                 color = {"crit": "red", "warn": "orange"}.get(worst, "")
                 print(f"{dot} {hid:<14} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
+            elif st == "noaccess":
+                print(f"🟠 {hid:<14} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
+                print(f"--{h.get('reason', '')[:100]} | size=11")
             elif st == "down":
                 print(f"🔴 {hid:<14} {h['tier']}  不可达 | font=Menlo size=12 color=red")
                 print(f"--{h.get('reason', '')[:100]} | size=11")

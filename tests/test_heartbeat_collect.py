@@ -89,6 +89,13 @@ class CollectTests(unittest.TestCase):
         b = collect.breaches({"disk_used_pct": 95.0}, THR)
         self.assertEqual(b["disk"][0], "crit")
 
+    def test_ssh_failure_classification(self):
+        c = collect.classify_failure
+        self.assertEqual(c("ssh: connect to host x port 22: Connection refused"), "noaccess")
+        self.assertEqual(c("user@x: Permission denied (publickey)."), "noaccess")
+        self.assertEqual(c("ssh: connect to host x port 22: Operation timed out"), "down")
+        self.assertEqual(c("ssh: connect to host x port 22: No route to host"), "down")
+
     def test_missing_metrics_not_evaluated(self):
         self.assertEqual(collect.breaches({"os": "Linux"}, THR), {})
 

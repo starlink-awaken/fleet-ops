@@ -96,6 +96,12 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(c("ssh: connect to host x port 22: Operation timed out"), "down")
         self.assertEqual(c("ssh: connect to host x port 22: No route to host"), "down")
 
+    def test_pick_ssh_name_tries_all_names(self):
+        h = {"id": "infer-01", "ssh_alias": "mbp-ts", "aliases": ["mbp", "macbook-pro-brew"]}
+        self.assertEqual(collect.pick_ssh_name(h, resolves=lambda n: n == "mbp"), "mbp")
+        self.assertEqual(collect.pick_ssh_name(h, resolves=lambda n: n == "mbp-ts"), "mbp-ts")
+        self.assertIsNone(collect.pick_ssh_name(h, resolves=lambda n: False))
+
     def test_missing_metrics_not_evaluated(self):
         self.assertEqual(collect.breaches({"os": "Linux"}, THR), {})
 

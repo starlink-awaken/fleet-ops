@@ -11,7 +11,6 @@
 - ⬜ Studio 两处明文 magpie key 迁钥匙串(`~/.zshrc`、`studio-keepwarm.py`)
 - ⬜ MBP 的 `test-all` 加回 crontab 并处理 5 个新红
 - ⬜ mini 的 dotfiles 有他人未提交的在途改动(已暂存的删除),**不替别人提交**,需要确认归属
-- 👤 Studio 开 Remote Login(`sudo systemsetup -setremotelogin on`),否则 hub 无法采集它
 - 👤 Studio `gh auth login`(之后才能直接推这个仓库)
 
 ## 阶段 1 — 单一事实源 + 告警骨架
@@ -48,7 +47,7 @@
 
 - ✅ 评估与入站暴露实测(`docs/IPV6.md`)
 - ✅ `v6_exposure.py` 已写,并用手工探测验证了同样的方法
-- ⬜ 在 mini/MBP 上定时运行(需要 VPS 别名);Studio 开 Remote Login 后其 v6 地址才会进 state.json
+- ⬜ 在 mini 上定时运行(已纳入 cycle.sh,每小时);mini 能 ssh 到 Studio,其 v6 地址会进 state.json
 
 ## 开放问题
 

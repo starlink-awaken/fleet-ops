@@ -119,6 +119,15 @@ def classify_failure(stderr_line: str) -> str:
     return "down"
 
 
+def pick_ssh_name(h: dict, resolves=ssh_name_resolves) -> str | None:
+    """同一台机器在不同主机上叫法不同(mbp / mbp-ts / infer-01):依次试 ssh_alias、id、aliases。"""
+    candidates = [h.get("ssh_alias"), h["id"], *h.get("aliases", [])]
+    for name in dict.fromkeys(c for c in candidates if c):
+        if resolves(name):
+            return name
+    return None
+
+
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
@@ -127,8 +136,8 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     if h["id"] == me:
         cmd, label = ["sh", "-s", "--", *args], "local"
     else:
-        name = h.get("ssh_alias") or h["id"]
-        if not ssh_name_resolves(name):
+        name = pick_ssh_name(h)
+        if name is None:
             return {"state": "skipped", "reason": "本机 ssh 配置无此主机(无路由,非宕机)"}
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=yes",
                name, "sh", "-s", "--", *args]

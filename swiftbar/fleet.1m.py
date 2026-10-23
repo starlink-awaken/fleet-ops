@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import time
 from pathlib import Path
@@ -19,6 +20,19 @@ from pathlib import Path
 REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
 STATE = Path(os.environ.get("FLEET_OPS_STATE", Path.home() / ".local/state/fleet-ops"))
 STALE_AFTER = 15 * 60  # 采集结果超过 15 分钟视为过期
+
+CONF = Path(os.environ.get("FLEET_OPS_CONFIG", Path.home() / ".config/fleet-ops"))
+
+
+def _read(name: str) -> str:
+    try:
+        return (CONF / name).read_text().strip()
+    except OSError:
+        return ""
+
+
+ME = os.environ.get("FLEET_OPS_HOST") or _read("host")
+HUB = _read("hub")  # hub 的 ssh 别名;本机不是 hub 时,动作都转到 hub 上执行
 
 ZONE_ORDER = ("home", "mobile", "lab", "cloud")
 ZONE_TITLE = {"home": "家庭", "mobile": "移动", "lab": "实验网", "cloud": "公网 VPS"}
@@ -37,9 +51,22 @@ def uv() -> str:
 
 
 def action(label: str, tool: str, *args: str, indent: str = "") -> str:
-    """一个可点击的菜单项:后台跑 uv run --script tools/<tool> args,完成后刷新菜单。"""
-    params = " ".join(f"param{i}={a}" for i, a in enumerate(("run", "--script", str(REPO / "tools" / tool), *args), 1))
-    return f'{indent}{label} | bash={uv()} {params} terminal=false refresh=true'
+    """一个可点击的菜单项,后台跑 tools/<tool> args,完成后刷新菜单。
+
+    本机就是 hub(或没配 hub)时直接本地执行;否则经 ssh 在 hub 上执行——
+    状态是从 hub 同步来的,在本机改会被下一次同步覆盖。
+    """
+    if HUB and ME != HUB:
+        remote = "cd ~/Project/fleet-ops && PATH=$HOME/.local/bin:/opt/homebrew/bin:$PATH " + " ".join(
+            shlex.quote(x) for x in ("uv", "run", "--script", f"tools/{tool}", *args))
+        argv = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", HUB, remote]
+        exe = "/usr/bin/ssh"
+    else:
+        argv = ["run", "--script", str(REPO / "tools" / tool), *args]
+        exe = uv()
+    params = " ".join(f"param{i}={shlex.quote(a)}" if " " in a else f"param{i}={a}"
+                      for i, a in enumerate(argv, 1))
+    return f"{indent}{label} | bash={exe} {params} terminal=false refresh=true"
 
 
 def fmt_age(sec: float) -> str:

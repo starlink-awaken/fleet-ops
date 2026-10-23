@@ -33,7 +33,7 @@
 
 - ✅ 实验网登录事实:bot-01..05 与 um870 是 root 密钥登录、无 sudo(已写入清单)
 - ✅ Ansible `base` 对 bot-02 的 ping 与 `--check --diff` 演练通过(并据此去掉了 recommends:32 包 → 2 包)
-- ⛔ **实验网当前没有外网出口**(2026-10-23 实测):bot-02 能 ping 通本网网关 192.168.77.2,但 223.5.5.5 全丢包、DNS 解析失败、阿里云镜像不通。上游随身 WiFi 疑似掉线/无流量。bot-02 金丝雀因此**未应用**(apt 会挂住;已终止并确认 dpkg 干净、机器无任何改动)
+- ⛔ **实验网当前没有外网出口**(2026-10-23 起)。**根因已查明(2026-10-24 更正)**:实验网的默认网关 192.168.77.2 **就是 MBP 自己**(USB 网卡 en8),出口靠 MBP 上的 pf NAT 规则 `/etc/pf.anchors/mbp-nat`(`nat on en10 from 192.168.77.0/24 …`,10-19 手工建立)。MBP 在 10-23 10:49 重启后:① `net.inet.ip.forwarding` 回到 0;② pf 规则是手工加载的、没写进 `pf.conf`,重启即丢;③ 单位侧 USB 网卡从 en10 变成了 en11,规则里的接口名已不存在。三个原因任一个都足以断网。此前"上游随身 WiFi 掉线"的判断是错的——当时 ping 通的"网关"是 MBP 自己。修复需要 MBP 上的 root(sudo 要密码,我无法代办)。
 - ✅ 由此加的防线:role 装包前连通性预检(`--check` 下也真执行,~22 秒明确失败);采集探针新增 `egress`,仅对 lab-gw 告警(实验网共享同一上游)
 - ⬜ 上游恢复后:bot-02 应用 → 幂等复查零变更 → bot-03/04
 - ✅ 2026-10-24 用户同意对 bot-05(PBS)与 um870(PVE)应用基线。已按 T0 最小集合准备 `ansible/playbooks/group_vars/role_{hypervisor,backup}.yml`:不装 unattended-upgrades、PVE 不 update_cache(企业源无订阅 401)、只补 node_exporter(仅 127.0.0.1)等缺失包;两台时区本就是 Asia/Shanghai,不会移动备份/定时任务时刻。仍需外网恢复,且**先 `--check --diff` 给你看再正式应用**

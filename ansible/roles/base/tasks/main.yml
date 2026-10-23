@@ -6,6 +6,8 @@
     timeout: 10
   register: base_mirror_check
   ignore_errors: true
+  # 只读探测,--check 演练时也必须真的执行,否则演练里预检形同虚设
+  check_mode: false
 
 - name: 预检失败 - 说明原因并终止本机(不让 apt 挂住)
   ansible.builtin.fail:

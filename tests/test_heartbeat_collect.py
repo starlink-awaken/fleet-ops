@@ -117,6 +117,14 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(sev({"status": "optional", "zone": "home"}, "down", r), "info")
         self.assertEqual(sev({"status": "active", "zone": "home"}, "noaccess", r), "warn")
 
+    def test_egress_parsed_and_only_gateway_role_alerts(self):
+        m = collect.parse_probe(LINUX + "egress=0\n")
+        self.assertIs(m["egress"], False)
+        thr = dict(THR, egress={"alert_roles": ["lab-gw"]})
+        self.assertEqual(collect.breaches(m, thr, role="lab-gw")["egress"][0], "crit")
+        self.assertNotIn("egress", collect.breaches(m, thr, role="worker"))  # 其余角色只展示
+        self.assertIsNone(collect.breaches(dict(m, egress=True), thr, role="lab-gw")["egress"])
+
     def test_missing_metrics_not_evaluated(self):
         self.assertEqual(collect.breaches({"os": "Linux"}, THR), {})
 

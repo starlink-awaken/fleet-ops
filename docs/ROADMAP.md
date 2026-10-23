@@ -7,11 +7,13 @@
 - ✅ 重新加载 Studio 的 `studio-health`(根因:手改进去的 `LimitLoadToSessionType=Background`,图形会话登录后永不加载;见 `docs/runbooks/rb-001`)
 - ✅ 发现并记录:macOS 必须看数据卷磁盘(`df /` 会误导;见 rb-002)。mini 数据卷 **86%**、MBP **82%** 已越过 80% 警戒线
 - ⬜ mini 瘦身:`.cache/uv` 15G(可重建)、`.bun` 10G、`mac-local-ai-mini-2026-10-13` 6.9G 等,**逐项确认后**再清
-- ⬜ Studio 日志轮转(`mlx.error.log`、`keepwarm.log`)
-- ⬜ Studio 两处明文 magpie key 迁钥匙串(`~/.zshrc`、`studio-keepwarm.py`)
-- ⬜ MBP 的 `test-all` 加回 crontab 并处理 5 个新红
+- ✅ Studio 日志轮转:`tools/rotate_logs.py` + launchd 每天 03:40;已实测 launchd 日志为 O_APPEND、copytruncate 安全;日志目前都 <1MB,是提前布好的护栏
+- ✅ 网关密钥迁入钥匙串:`~/.zshrc`、`studio-keepwarm.py`、`~/.local/bin/studio` 三处已改为运行时取值,keepwarm 与 `studio` 在图形会话里端到端验证通过(见 rb-003)
+- 👤 **建议轮换该网关密钥**:迁移前它以明文出现在会话中;Claude Code 自己的会话记录和 shell 快照里仍有旧值,我不改写这类产物(见 rb-003)
+- ✅ MBP 的 `test-all` 已加回 crontab(07:23,crontab 已备份到 ~/Backups)
+- ⬜ MBP 上 `test-all` 仍有 5 个新红,全是 magpie refresh/scene-state 测试;MBP 的 local-ops 与 mini 不在同一提交且有未提交改动。属 magpie 域,未动
 - ⬜ mini 的 dotfiles 有他人未提交的在途改动(已暂存的删除),**不替别人提交**,需要确认归属
-- 👤 Studio `gh auth login`(之后才能直接推这个仓库)
+- 👤 Studio `gh auth login`(现在靠 MBP 中转推送,登录后可直接推)
 
 ## 阶段 1 — 单一事实源 + 告警骨架
 
@@ -21,17 +23,17 @@
 - ✅ `collect`:Linux/macOS 统一探针;真实机器验证通过
 - ✅ SwiftBar 插件:Python 3.12 与 macOS 自带 3.9 均验证
 - ✅ 测试 36+ 项;含"仓库无密钥"守卫
-- 🟡 `watchdog.sh`(VPS 外部看门狗):已在 macOS 与 Linux 验证编码与流程,**未部署**
-- ⬜ 在 hub(mini)上用 launchd 调度 `collect.py --notify`(5 分钟)与 `heartbeat.py check --notify`
-- 👤 配置推送通道:`~/.config/fleet-ops/channels.toml`(复用现有 Bark/WeCom 脚本,不入仓)
+- 🟡 `watchdog.sh`(VPS 外部看门狗):已在 macOS 与 Linux 验证;hub 侧推送已接好(`~/.config/fleet-ops/watchdog` 写 VPS 别名即启用),**VPS 上未部署**——需要你提供该 VPS 专用的推送地址(我不会把 mini 上的 webhook 复制过去)
+- ✅ 在 hub(mini)上用 launchd 调度(`com.fleetops.cycle`,5 分钟):采集+告警+心跳+每小时 IPv6 暴露检查;Studio 跑轻量周期(心跳经 hub 告警);Studio/MBP 的 SwiftBar 经 `sync` 任务读 hub 状态
+- ✅ 推送通道:mini 上 `channels.toml` 指向现有 `clash-notify.sh`(企业微信),用 `ok_match` 判成败(该脚本总返回 0)。**未发测试消息**(那是个群,可能有别人)
 - ⬜ 选定看门狗 VPS(候选 hk-vm / tencent-sv,两者 v6 出站已实测)并部署
 - ⬜ `sync-drift.py` 接入:清单一致性、心跳新鲜度
 
 ## 阶段 2 — 实验网收敛 + Linux 基线
 
-- 🟡 Ansible `base` role + playbook 已写,**未对任何机器运行**
-- ⬜ 实验网机器可达性:确认 ssh 用户(root 还是 sudo)——bot/um870 上未找到 `sudo`
-- ⬜ 对 bot-02 `--check --diff` → 单台应用 → 逐台推开
+- ✅ 实验网登录事实:bot-01..05 与 um870 是 root 密钥登录、无 sudo(已写入清单)
+- ✅ Ansible `base` 对 bot-02 的 ping 与 `--check --diff` 演练通过(并据此去掉了 recommends:32 包 → 2 包)
+- 🟡 bot-02 金丝雀应用与幂等复查(进行中/见下);bot-03/04 同构 worker 可随后推;**bot-05(PBS)与 um870(PVE)是 T0 关键设备,等你确认再动**
 - 👤 lab-gw(bot-01)上线 Tailscale + ACL(见 `docs/NETWORK.md`)
 - ⬜ 撤销 MBP 桥接;监控 lab-gw 外联
 

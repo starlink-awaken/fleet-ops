@@ -23,3 +23,7 @@ optional = "info"
 mobile = "warn"
 noaccess = "warn"
 confirm = 2
+
+# 外网出口(TCP 223.5.5.5:53)。只对这些角色告警,其余仅展示——实验网共享同一个上游。
+[egress]
+alert_roles = ["lab-gw"]

@@ -1,4 +1,19 @@
 ---
+- name: 预检 - 目标机能否连到 apt 镜像
+  ansible.builtin.wait_for:
+    host: "{{ base_apt_mirror_host }}"
+    port: "{{ base_apt_mirror_port }}"
+    timeout: 10
+  register: base_mirror_check
+  ignore_errors: true
+
+- name: 预检失败 - 说明原因并终止本机(不让 apt 挂住)
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} 连不上 apt 镜像 {{ base_apt_mirror_host }}:{{ base_apt_mirror_port }}。
+      实验网很可能当前没有外网出口(上游随身 WiFi 掉线?)。先在目标机上 ping 网关与 223.5.5.5 确认,恢复后重跑。
+  when: base_mirror_check is failed
+
 - name: 基础包
   ansible.builtin.apt:
     name: "{{ base_packages }}"

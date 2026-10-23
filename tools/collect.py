@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import heartbeat
 import notify
-from fleetlib import CONFIG, active, load_inventory, load_toml, local_host_id, state_dir
+from fleetlib import CONFIG, active, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
 
 # 只读探针。Linux 与 macOS 输出同一组 key=value。参数 v6 时额外测 IPv6 出站。
 PROBE = r"""
@@ -42,9 +42,14 @@ else
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
 fi
-if [ "$1" = v6 ]; then
-  if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi
-fi
+for a in "$@"; do
+  case "$a" in
+    v6)
+      if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi ;;
+    egress)  # 实验网出口:TCP 连国内公共 DNS 的 53 端口(不依赖 DNS 解析,也不依赖 ICMP)
+      if timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi ;;
+  esac
+done
 """
 
 
@@ -78,12 +83,20 @@ def parse_probe(text: str) -> dict:
         m["v6_addr"] = raw["v6_addr"]  # 只留在本机 state.json,不入仓
     if "v6_egress" in raw:
         m["v6_egress"] = raw["v6_egress"] == "1"
+    if "egress" in raw:
+        m["egress"] = raw["egress"] == "1"
     return m
 
 
-def breaches(metrics: dict, thr: dict) -> dict[str, tuple[str, str] | None]:
-    """check -> (severity, 说明) 或 None(正常)。只评估探针里拿得到的指标。"""
+def breaches(metrics: dict, thr: dict, role: str | None = None) -> dict[str, tuple[str, str] | None]:
+    """check -> (severity, 说明) 或 None(正常)。只评估探针里拿得到的指标。
+
+    egress 只对 thresholds.toml 里 egress.alert_roles 列出的角色判定:实验网共用同一个上游,
+    让每台都报警只会在断网时同时炸出一排;其余机器只在菜单里展示。
+    """
     out: dict[str, tuple[str, str] | None] = {}
+    if "egress" in metrics and role in thr.get("egress", {}).get("alert_roles", []):
+        out["egress"] = None if metrics["egress"] else ("crit", "外网出口不通(上游随身 WiFi 掉线?)")
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
                              ("load", "load_per_core", "x")):
         if key not in metrics:
@@ -109,6 +122,14 @@ def ssh_name_resolves(name: str) -> bool:
         if line.startswith("hostname "):
             return line.split(None, 1)[1].strip() != name
     return False
+
+
+def watchdog_alias() -> str | None:
+    """外部看门狗的 ssh 别名(本机私有配置 ~/.config/fleet-ops/watchdog);没配就不推。"""
+    try:
+        return (local_config_dir() / "watchdog").read_text().strip() or None
+    except OSError:
+        return None
 
 
 def classify_failure(stderr_line: str) -> str:
@@ -143,6 +164,8 @@ def reach_severity(h: dict, state: str, thr: dict) -> str:
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
+    if h["zone"] == "lab":
+        args.append("egress")
     if h["os"] == "windows" or h["status"] == "unregistered":
         return {"state": "skipped", "reason": f"{h['os']}/{h['status']}"}
     if h["id"] == me:
@@ -189,7 +212,7 @@ def main() -> int:
         failing = res["state"] in ("down", "noaccess")
         res["fails"] = prev_hosts.get(h["id"], {}).get("fails", 0) + 1 if failing else 0
         if res["state"] == "up":
-            res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr).items()}
+            res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr, h['role']).items()}
         state["hosts"][h["id"]] = res
 
         if not a.notify:
@@ -201,7 +224,7 @@ def main() -> int:
                 notify.send(h["id"], "reach", sev, f"{what}(连续 {res['fails']} 次): {res['reason']}")
         elif res["state"] == "up":
             notify.resolve(h["id"], "reach")
-            for check, br in breaches(res, thr).items():
+            for check, br in breaches(res, thr, h['role']).items():
                 if br:
                     notify.send(h["id"], check, br[0], br[1])
                 else:
@@ -213,7 +236,10 @@ def main() -> int:
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     tmp.replace(d / "state.json")
     if a.notify:
-        heartbeat.beat("fleet-collect")
+        rec = heartbeat.beat("fleet-collect")
+        wd = watchdog_alias()
+        if wd and not heartbeat.push(rec, wd):
+            print(f"警告: 心跳推送到外部看门狗 {wd} 失败", file=sys.stderr)
 
     up = sum(r["state"] == "up" for r in results)
     down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]

@@ -11,6 +11,11 @@ base_ssh_harden: false
 base_journal_max_use: 500M
 base_journal_retention: 1month
 
+# 装包前先确认目标机连得上 apt 镜像;不通就立刻失败并说明原因(否则 apt 会无声地挂很久)。
+# 实验网的 apt 源是阿里云镜像。
+base_apt_mirror_host: mirrors.aliyun.com
+base_apt_mirror_port: 80
+
 base_packages:
   - ca-certificates
   - curl

@@ -139,6 +139,8 @@ def main() -> None:
                     bits.append(f"存{h['mem_used_pct']:.0f}%")
                 if "load_per_core" in h:
                     bits.append(f"载{h['load_per_core']}")
+                if h.get("egress") is False:
+                    bits.append("⛔无外网")
                 color = {"crit": "red", "warn": "orange"}.get(worst, "")
                 print(f"{dot} {hid:<14} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
             elif st == "noaccess":

@@ -64,20 +64,30 @@
       "id": "muse",
       "os": "unknown",
       "reach": "tailnet",
-      "role": "unknown",
-      "status": "unregistered",
+      "role": "bot",
+      "status": "optional",
       "tailnet_ip": "100.90.203.0",
       "tier": "T2",
-      "zone": "home"
+      "zone": "cloud"
     },
     {
       "id": "bot-01",
       "lan_ip": "192.168.77.21",
       "os": "linux",
       "reach": "lan",
-      "role": "lab-gw",
+      "role": "worker",
       "ssh_alias": "bot-01",
       "status": "active",
+      "tier": "T2",
+      "zone": "lab"
+    },
+    {
+      "id": "lab-gw-01",
+      "lan_ip": "192.168.77.30",
+      "os": "linux",
+      "reach": "lan",
+      "role": "lab-gw",
+      "status": "proposed",
       "tier": "T0",
       "zone": "lab"
     },

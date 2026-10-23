@@ -8,6 +8,11 @@ base_node_exporter_listen: "127.0.0.1:9100"
 # sshd 加固(禁密码登录)。默认关闭:确认所有机器都已配好密钥登录后再逐台打开,否则会把自己锁在门外。
 base_ssh_harden: false
 
+# T0 关键设备(PVE/PBS)的升级节奏由人掌控,不交给 unattended-upgrades;apt 源也可能含
+# 订阅源(企业源无订阅会 401),这类机器在 group_vars 里关掉下面两项并裁剪 base_packages。
+base_manage_auto_upgrades: true
+base_update_apt_cache: true
+
 base_journal_max_use: 500M
 base_journal_retention: 1month
 

@@ -26,7 +26,7 @@
 - 🟡 `watchdog.sh`(VPS 外部看门狗):已在 macOS 与 Linux 验证;hub 侧推送已接好(`~/.config/fleet-ops/watchdog` 写 VPS 别名即启用),**VPS 上未部署**——需要你提供该 VPS 专用的推送地址(我不会把 mini 上的 webhook 复制过去)
 - ✅ 在 hub(mini)上用 launchd 调度(`com.fleetops.cycle`,5 分钟):采集+告警+心跳+每小时 IPv6 暴露检查;Studio 跑轻量周期(心跳经 hub 告警);Studio/MBP 的 SwiftBar 经 `sync` 任务读 hub 状态
 - ✅ 推送通道:mini 上 `channels.toml` 指向现有 `clash-notify.sh`(企业微信),用 `ok_match` 判成败(该脚本总返回 0)。**未发测试消息**(那是个群,可能有别人)
-- ⬜ 选定看门狗 VPS(候选 hk-vm / tencent-sv,两者 v6 出站已实测)并部署
+- ⬜ 看门狗 VPS:**建议 tencent-sv**(30 天未重启、4GB 内存/52GB 空闲、负载 0.02、能访问企业微信 API;hk-vm 仅 1GB、6 天)。待用户确认并提供**专用**推送地址后部署 `tools/watchdog.sh`
 - ⬜ `sync-drift.py` 接入:清单一致性、心跳新鲜度
 
 ## 阶段 2 — 实验网收敛 + Linux 基线
@@ -35,8 +35,9 @@
 - ✅ Ansible `base` 对 bot-02 的 ping 与 `--check --diff` 演练通过(并据此去掉了 recommends:32 包 → 2 包)
 - ⛔ **实验网当前没有外网出口**(2026-10-23 实测):bot-02 能 ping 通本网网关 192.168.77.2,但 223.5.5.5 全丢包、DNS 解析失败、阿里云镜像不通。上游随身 WiFi 疑似掉线/无流量。bot-02 金丝雀因此**未应用**(apt 会挂住;已终止并确认 dpkg 干净、机器无任何改动)
 - ✅ 由此加的防线:role 装包前连通性预检(`--check` 下也真执行,~22 秒明确失败);采集探针新增 `egress`,仅对 lab-gw 告警(实验网共享同一上游)
-- ⬜ 上游恢复后:bot-02 应用 → 幂等复查零变更 → bot-03/04;**bot-05(PBS)与 um870(PVE)是 T0 关键设备,等你确认再动**
-- 👤 lab-gw(bot-01)上线 Tailscale + ACL(见 `docs/NETWORK.md`)
+- ⬜ 上游恢复后:bot-02 应用 → 幂等复查零变更 → bot-03/04
+- ✅ 2026-10-24 用户同意对 bot-05(PBS)与 um870(PVE)应用基线。已按 T0 最小集合准备 `ansible/playbooks/group_vars/role_{hypervisor,backup}.yml`:不装 unattended-upgrades、PVE 不 update_cache(企业源无订阅 401)、只补 node_exporter(仅 127.0.0.1)等缺失包;两台时区本就是 Asia/Shanghai,不会移动备份/定时任务时刻。仍需外网恢复,且**先 `--check --diff` 给你看再正式应用**
+- 👤 lab-gw 改为 um870 上专用 LXC `lab-gw-01`(ADR-0005);上线需外网恢复 + 你在 Tailscale 管理台建 ACL / auth key(见 `docs/NETWORK.md`)
 - ⬜ 撤销 MBP 桥接;监控 lab-gw 外联(`egress` 探针已就绪,lab-gw 上线后生效)
 
 ## 阶段 3 — 指标 / 日志 / 备份
@@ -55,7 +56,22 @@
 
 ## 开放问题
 
-1. lab-gw 用 bot-01 是否合适?
-2. 外部看门狗用哪台 VPS?
-3. muse 是什么设备?
-4. magpie 等服务是否可以改为只绑 127.0.0.1 / tailnet?哪些依赖局域网访问?
+已决(2026-10-24):lab-gw 不用 bot;baseline 可应用到 bot-05/um870;mini 清理已做;muse 已登记。
+
+1. 外部看门狗:是否采用 tencent-sv?需要一个**专用**推送地址(不复用 mini 的 webhook)。
+2. lab-gw-01 的 LXC 形态是否认可?(上线前提:实验网恢复外网)
+3. muse:无法登录,需在该机上开 ssh 才能纳管。
+4. magpie 绑定:用户已同意改,但改 plist 被权限分类器拦下(见下)。
+
+## 用户待办(按时间)
+
+- 🔑 **轮换 magpie 网关密钥**(迁移前以明文出现过;Claude Code 会话记录与 shell 快照里仍有旧值)。轮换后需同步:Studio 钥匙串 `fleet-ops/magpie-gateway`、mini/MBP 的 magpie providers 配置。属 magpie 域,由用户执行或明确授权。
+- 实验网上游(随身 WiFi)恢复。
+- Tailscale 管理台:`tag:lab-gw` + ACL + auth key(密钥不要发给我)。
+- Studio 启动 SwiftBar 应用(可选)。
+
+## magpie 绑定的结论(待授权)
+
+- `:3430` Web 界面:`com.yetone.magpie.serve.plist` 里 `--web=0.0.0.0:3430` → 改 `--web=127.0.0.1:3430`。mini/MBP 的 providers 只引用 `100.74.244.58:3425`,没人用 3430,可安全收紧。
+- `:3425` 网关:**必须保持对 tailnet 可达**(mini、MBP 都经 `http://100.74.244.58:3425` 使用)。magpie 没有网关绑定参数,不能改成只绑 tailnet;靠 Bearer 密钥 + 路由器不开放入站 + 每小时 IPv6 暴露检查兜底。
+- 改动前备份 plist 到 `~/.config/studio-setup-backup-20261023/`,重载有数秒网关中断。

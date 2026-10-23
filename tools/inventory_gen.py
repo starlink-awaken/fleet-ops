@@ -23,7 +23,7 @@ def ssh_config(hosts: list[dict]) -> str:
     """生成可被 `Include` 的 ssh 配置片段。不覆盖已有别名:ssh 取第一个匹配,已有配置在前则优先。"""
     out = [HEADER, "# 使用:在 ~/.ssh/config 末尾加  Include ~/Project/fleet-ops/generated/ssh_config.fleet\n\n"]
     for h in hosts:
-        if h["status"] == "unregistered" or h["os"] == "windows":
+        if h["status"] in ("unregistered", "proposed") or h["os"] == "windows":
             continue
         if h["reach"] == "alias":
             continue  # 沿用本机已有别名,不重复定义

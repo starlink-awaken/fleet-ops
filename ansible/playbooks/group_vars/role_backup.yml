@@ -1,0 +1,8 @@
+---
+# bot-05(Proxmox Backup Server 宿主)。同上按 T0 最小集合:自动升级交给人,已装的 chrony/unattended-upgrades 不碰。
+base_manage_auto_upgrades: false
+base_packages:
+  - ca-certificates
+  - curl
+  - rsync
+  - prometheus-node-exporter

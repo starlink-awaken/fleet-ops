@@ -1,0 +1,10 @@
+---
+# um870(Proxmox VE)。2026-10-24 用户同意应用基线,但按 T0 关键设备的最小集合:
+# - 不装 unattended-upgrades(PVE 升级要人看着做);时区已是 Asia/Shanghai,chrony/curl/rsync 已装
+# - apt 源含 enterprise.proxmox.com(无订阅 401),所以不 update_cache,只装缺的包
+# - 预检改探测该机实际使用的 Debian 源
+base_apt_mirror_host: deb.debian.org
+base_manage_auto_upgrades: false
+base_update_apt_cache: false
+base_packages:
+  - prometheus-node-exporter

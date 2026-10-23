@@ -94,15 +94,15 @@ notes = "只读算力节点(Windows),不做配置同步。"
 [[host]]
 id = "muse"
 aliases = []
-role = "unknown"
+role = "bot"
 tier = "T2"
-zone = "home"
+zone = "cloud"
 os = "unknown"
-status = "unregistered"
+status = "optional"
 reach = "tailnet"
 tailnet_name = "muse"
 tailnet_ip = "100.90.203.0"
-notes = "tailnet 里存在但此前任何清单都没登记;待用户确认是什么设备。"
+notes = "用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。"
 
 # ───────────────────────── 实验网(单位) 192.168.77.0/24 ─────────────────────────
 # 目标:只有 lab-gw 一个节点入 tailnet,其余经它跳转(见 docs/NETWORK.md)。
@@ -110,18 +110,30 @@ notes = "tailnet 里存在但此前任何清单都没登记;待用户确认是�
 [[host]]
 id = "bot-01"
 aliases = []
-role = "lab-gw"
-tier = "T0"
+role = "worker"
+tier = "T2"
 zone = "lab"
 os = "linux"
 status = "active"
-role_deployed = false
 reach = "lan"
 lan_ip = "192.168.77.21"
 ssh_alias = "bot-01"
 ssh_user = "root"
+notes = "Debian 13, 16GB。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。"
+
+[[host]]
+id = "lab-gw-01"
+aliases = []
+role = "lab-gw"
+tier = "T0"
+zone = "lab"
+os = "linux"
+status = "proposed"
+role_deployed = false
+reach = "lan"
+lan_ip = "192.168.77.30"
 planned_reach = "tailnet"
-notes = "拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器),角色尚未部署(role_deployed=false,待用户批准)。上线后把 reach 改成 tailnet 并填 tailnet_ip,role_deployed 改 true。Debian 13, 16GB。"
+notes = "拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器)。建议形态:um870 上一个专用 LXC(Debian 13,1 vCPU/512MB,只跑 tailscale 与采集器)。lan_ip 为占位,创建时按实际分配改;proposed 状态不进 ssh/ansible/采集,上线后改 active 并填 tailnet_ip、role_deployed=true。"
 
 [[host]]
 id = "bot-02"

@@ -23,7 +23,7 @@
     # 不装"推荐包":node_exporter 的推荐链会带上 ipmitool/nvme-cli/smartmontools 等 30 个包(实测),
     # 对最小基线是臃肿,也扩大攻击面。
     install_recommends: false
-    update_cache: true
+    update_cache: "{{ base_update_apt_cache }}"
     cache_valid_time: 3600
 
 - name: 时区(内置模块实现,避免依赖额外 collection)
@@ -40,6 +40,7 @@
     content: "{{ base_timezone }}\n"
 
 - name: 开启自动安全更新
+  when: base_manage_auto_upgrades | bool
   ansible.builtin.copy:
     dest: /etc/apt/apt.conf.d/20auto-upgrades
     mode: "0644"

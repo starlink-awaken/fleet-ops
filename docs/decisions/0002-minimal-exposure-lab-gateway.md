@@ -6,7 +6,7 @@
 实验网靠 MBP 做桥(会休眠、会移动),且 MBP 同时在单位网与 tailnet 上。用户明确要求"尽可能对外收敛,避免太多暴露"。
 
 ## 决定
-只有 lab-gw(拟 bot-01)入 tailnet;不开放式通告子网路由;ACL 默认拒绝,只放行 hub → lab-gw 的 22/9100;其余机器经 ProxyJump 访问。MBP 撤销桥接。
+只有 lab-gw(见 ADR-0005,不放在 bot 上)入 tailnet;不开放式通告子网路由;ACL 默认拒绝,只放行 hub → lab-gw 的 22/9100;其余机器经 ProxyJump 访问。MBP 撤销桥接。
 
 ## 后果
 - 暴露面从"整个网段"收缩到"一台机器的两个端口"。

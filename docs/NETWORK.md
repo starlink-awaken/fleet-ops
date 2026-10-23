@@ -26,7 +26,7 @@
 ## 目标
 
 ```
- mini(hub) ──tailnet ACL: 仅 22/9100──▶ lab-gw (bot-01, tag:lab-gw)
+ mini(hub) ──tailnet ACL: 仅 22/9100──▶ lab-gw-01 (um870 上的专用 LXC, tag:lab-gw)
                                           │  唯一出口:tailscale 节点 + 堡垒 + 本地采集器
                           实验网 192.168.77.0/24(其余机器都不装 tailscale)
 ```
@@ -48,8 +48,9 @@
 
 ## 上线顺序(可回退)
 
-1. `ansible` 先对 bot-01 `--check --diff`,再正式应用基线。
-2. 在 bot-01 装 tailscale,用 auth key 加入,打 tag;ACL 先放行再切换。
-3. 在 hub 验证 `ssh bot-02`(经 bot-01 跳转)与采集正常。
-4. 把 `inventory/hosts.toml` 的 bot-01 `reach` 改 `tailnet`、填 `tailnet_ip`、`role_deployed = true`,`make gen`。
+0. 在 um870 上建专用 LXC `lab-gw-01`(Debian 13,1 vCPU/512MB;**不放在 bot 上**,见 ADR-0005)。创建前需要实验网恢复外网,并等你点头(动的是 PVE)。
+1. 对 lab-gw-01 应用基线(`--check --diff` 先行)。
+2. 装 tailscale,用 auth key 加入,打 tag;ACL 先放行再切换。
+3. 在 hub 验证 `ssh bot-02`(经 lab-gw-01 跳转)与采集正常。
+4. 把 `inventory/hosts.toml` 的 lab-gw-01 改 `status = "active"`、`reach = "tailnet"`、填 `tailnet_ip`、`role_deployed = true`,`make gen`。
 5. 观察 24 小时后,撤销 MBP 的桥接。

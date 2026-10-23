@@ -1,0 +1,16 @@
+# 日志轮转声明。rotate_logs.py 只处理 host 等于本机身份的条目。
+# 策略:超过 max_mb 就 copytruncate 并 gzip,保留 keep 份(.1.gz 最新)。
+# 为什么 copytruncate:这些日志由 launchd 的 StandardOutPath 持有,进程不会重新打开文件。
+
+[defaults]
+max_mb = 5
+keep = 3
+
+[[log]]
+host = "studio-01"
+paths = ["~/Library/Logs/WorkAgent/*.log"]
+note = "oMLX(mlx.error.log 每次预热都写 INFO)、keepwarm、health、snapshot、proxy"
+
+[[log]]
+host = "studio-01"
+paths = ["~/Library/Logs/magpie/*.log", "~/Library/Logs/fleet-ops/*.log"]

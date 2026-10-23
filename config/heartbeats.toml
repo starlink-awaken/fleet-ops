@@ -25,3 +25,9 @@ name = "fleet-collect"
 host = "control-01"
 ttl = 600
 note = "hub 上的采集器,每次运行结束写心跳。上线后由 VPS 看门狗盯它。"
+
+[[heartbeat]]
+name = "logrotate"
+host = "studio-01"
+ttl = 90000
+note = "Studio 每天的日志轮转;rotate_logs.py 结束时写心跳"

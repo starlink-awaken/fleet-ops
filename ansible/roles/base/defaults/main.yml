@@ -1,0 +1,20 @@
+---
+# 基线 role 的可调项。默认值偏保守:不改变登录方式,不开放新端口。
+base_timezone: Asia/Shanghai
+
+# node_exporter 默认只监听本机;需要被 lab-gw 抓取时再改成该机 LAN 地址(绝不要 0.0.0.0)
+base_node_exporter_listen: "127.0.0.1:9100"
+
+# sshd 加固(禁密码登录)。默认关闭:确认所有机器都已配好密钥登录后再逐台打开,否则会把自己锁在门外。
+base_ssh_harden: false
+
+base_journal_max_use: 500M
+base_journal_retention: 1month
+
+base_packages:
+  - ca-certificates
+  - curl
+  - rsync
+  - chrony
+  - unattended-upgrades
+  - prometheus-node-exporter

@@ -1,0 +1,186 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""采集器:对清单里每台机器跑同一段只读探针,写 state.json(SwiftBar 读它),可选触发告警。
+
+  collect.py                 采集并写 state.json
+  collect.py --notify        同时按阈值发送/恢复告警,并写 fleet-collect 心跳
+  collect.py --only bot-02   只采集指定 id
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import heartbeat
+import notify
+from fleetlib import CONFIG, active, load_inventory, load_toml, local_host_id, state_dir
+
+# 只读探针。Linux 与 macOS 输出同一组 key=value。参数 v6 时额外测 IPv6 出站。
+PROBE = r"""
+os=$(uname -s)
+echo "os=$os"
+if [ "$os" = Linux ]; then
+  echo "load1=$(cut -d' ' -f1 /proc/loadavg)"
+  echo "cores=$(nproc)"
+  echo "mem_total_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)"
+  echo "mem_avail_kb=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)"
+  echo "uptime_s=$(cut -d. -f1 /proc/uptime)"
+  echo "disk_pct=$(df -P / | awk 'NR==2{gsub("%","",$5);print $5}')"
+  echo "v6_addr=$(ip -6 addr show scope global -temporary -deprecated 2>/dev/null | awk '/inet6/{print $2; exit}' | cut -d/ -f1)"
+else
+  echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
+  echo "cores=$(sysctl -n hw.ncpu)"
+  echo "mem_free_pct=$(memory_pressure 2>/dev/null | awk '/free percentage/{gsub("%","",$5);print $5}')"
+  boot=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')
+  echo "uptime_s=$(( $(date +%s) - boot ))"
+  echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
+  echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
+fi
+if [ "$1" = v6 ]; then
+  if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi
+fi
+"""
+
+
+def parse_probe(text: str) -> dict:
+    raw = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            raw[k.strip()] = v.strip()
+
+    def num(key):
+        try:
+            return float(raw[key])
+        except (KeyError, ValueError):
+            return None
+
+    m: dict = {"os": raw.get("os", "?")}
+    cores, load1 = num("cores"), num("load1")
+    if cores and load1 is not None:
+        m["load_per_core"] = round(load1 / cores, 2)
+        m["load1"], m["cores"] = load1, int(cores)
+    if num("mem_total_kb") and num("mem_avail_kb") is not None:
+        m["mem_used_pct"] = round(100 * (1 - num("mem_avail_kb") / num("mem_total_kb")), 1)
+    elif num("mem_free_pct") is not None:
+        m["mem_used_pct"] = round(100 - num("mem_free_pct"), 1)
+    if num("disk_pct") is not None:
+        m["disk_used_pct"] = num("disk_pct")
+    if num("uptime_s") is not None:
+        m["uptime_s"] = int(num("uptime_s"))
+    if raw.get("v6_addr"):
+        m["v6_addr"] = raw["v6_addr"]  # 只留在本机 state.json,不入仓
+    if "v6_egress" in raw:
+        m["v6_egress"] = raw["v6_egress"] == "1"
+    return m
+
+
+def breaches(metrics: dict, thr: dict) -> dict[str, tuple[str, str] | None]:
+    """check -> (severity, 说明) 或 None(正常)。只评估探针里拿得到的指标。"""
+    out: dict[str, tuple[str, str] | None] = {}
+    for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
+                             ("load", "load_per_core", "x")):
+        if key not in metrics:
+            continue
+        t = thr[key if key != "load_per_core" else "load_per_core"]
+        v = metrics[key]
+        if v >= t["crit"]:
+            out[check] = ("crit", f"{key}={v}{unit} (>= {t['crit']})")
+        elif v >= t["warn"]:
+            out[check] = ("warn", f"{key}={v}{unit} (>= {t['warn']})")
+        else:
+            out[check] = None
+    return out
+
+
+def ssh_name_resolves(name: str) -> bool:
+    """本机 ssh 配置能否解析这个名字(解析不出来说明本机到它没有路由,不是它宕机)。"""
+    try:
+        out = subprocess.run(["ssh", "-G", name], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in out.splitlines():
+        if line.startswith("hostname "):
+            return line.split(None, 1)[1].strip() != name
+    return False
+
+
+def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
+    t0 = time.time()
+    args = ["v6"] if want_v6 else []
+    if h["os"] == "windows" or h["status"] == "unregistered":
+        return {"state": "skipped", "reason": f"{h['os']}/{h['status']}"}
+    if h["id"] == me:
+        cmd, label = ["sh", "-s", "--", *args], "local"
+    else:
+        name = h.get("ssh_alias") or h["id"]
+        if not ssh_name_resolves(name):
+            return {"state": "skipped", "reason": "本机 ssh 配置无此主机(无路由,非宕机)"}
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=yes",
+               name, "sh", "-s", "--", *args]
+        label = name
+    try:
+        r = subprocess.run(cmd, input=PROBE, capture_output=True, text=True, timeout=40)
+    except subprocess.TimeoutExpired:
+        return {"state": "down", "reason": f"{label}: 超时"}
+    if r.returncode != 0 and "os=" not in r.stdout:
+        return {"state": "down", "reason": f"{label}: {r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else 'rc=%d' % r.returncode}"}
+    return {"state": "up", "probe_ms": round((time.time() - t0) * 1000), **parse_probe(r.stdout)}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--notify", action="store_true")
+    ap.add_argument("--only", action="append", default=[])
+    a = ap.parse_args()
+
+    hosts = [h for h in load_inventory() if (not a.only or h["id"] in a.only)]
+    thr = load_toml(CONFIG / "thresholds.toml")
+    me = local_host_id()
+    probed = [h for h in hosts if h["status"] in ("active", "optional")]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda h: probe_host(h, me, h["zone"] in ("home", "mobile")), probed))
+
+    state = {"ts": time.time(), "collector": me, "hosts": {}}
+    for h, res in zip(probed, results):
+        res["tier"], res["zone"], res["role"] = h["tier"], h["zone"], h["role"]
+        if res["state"] == "up":
+            res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr).items()}
+        state["hosts"][h["id"]] = res
+
+        if not a.notify:
+            continue
+        if res["state"] == "down":
+            sev = thr["reach"]["active" if h["status"] == "active" else "optional"]
+            notify.send(h["id"], "reach", sev, f"不可达: {res['reason']}")
+        elif res["state"] == "up":
+            notify.resolve(h["id"], "reach")
+            for check, br in breaches(res, thr).items():
+                if br:
+                    notify.send(h["id"], check, br[0], br[1])
+                else:
+                    notify.resolve(h["id"], check)
+
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / "state.tmp"
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    tmp.replace(d / "state.json")
+    if a.notify:
+        heartbeat.beat("fleet-collect")
+
+    up = sum(r["state"] == "up" for r in results)
+    down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]
+    skipped = sum(r["state"] == "skipped" for r in results)
+    print(f"采集完成: up={up} down={down or 0} skipped={skipped}  -> {d / 'state.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

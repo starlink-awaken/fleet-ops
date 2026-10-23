@@ -1,0 +1,92 @@
+# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。
+# 使用:在 ~/.ssh/config 末尾加  Include ~/Project/fleet-ops/generated/ssh_config.fleet
+
+Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini
+    HostName 100.64.110.118
+    User xiamingxing
+    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host studio-01 studio studio-ts mac-studio ai-infer-01
+    HostName 100.74.244.58
+    User xiamingxing
+    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host infer-01 mbp mbp-ts macbook-pro-brew
+    HostName 100.68.80.44
+    User xiamingxing
+    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentitiesOnly yes
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host embp2014 embp2014-ts macbook-pro-2
+    HostName 100.65.44.118
+    User xiamingxing
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host bot-01
+    HostName 192.168.77.21
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host bot-02
+    HostName 192.168.77.22
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host bot-03
+    HostName 192.168.77.23
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host bot-04
+    HostName 192.168.77.24
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host bot-05
+    HostName 192.168.77.25
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host exec-host-01 um870
+    HostName 192.168.77.10
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host vm-code-01
+    HostName 192.168.77.11
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host vm-browser-01
+    HostName 192.168.77.12
+    ProxyJump bot-01
+    StrictHostKeyChecking yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+

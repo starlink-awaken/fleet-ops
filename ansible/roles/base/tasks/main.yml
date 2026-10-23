@@ -1,0 +1,70 @@
+---
+- name: 基础包
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: 时区
+  community.general.timezone:
+    name: "{{ base_timezone }}"
+
+- name: 开启自动安全更新
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: journald 持久化并限制容量
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/fleet-ops.conf
+    mode: "0644"
+    content: |
+      [Journal]
+      Storage=persistent
+      SystemMaxUse={{ base_journal_max_use }}
+      MaxRetentionSec={{ base_journal_retention }}
+  notify: restart journald
+
+- name: node_exporter 只监听指定地址
+  ansible.builtin.copy:
+    dest: /etc/default/prometheus-node-exporter
+    mode: "0644"
+    content: |
+      ARGS="--web.listen-address={{ base_node_exporter_listen }}"
+  notify: restart node_exporter
+
+- name: motd 标注角色与托管方式
+  ansible.builtin.copy:
+    dest: /etc/motd
+    mode: "0644"
+    content: |
+      {{ inventory_hostname }}  ·  由 fleet-ops 托管(ansible role: base)
+      手工改动会在下次 ansible 运行时被覆盖,请改仓库。
+
+- name: sshd 加固(base_ssh_harden=true 时)
+  when: base_ssh_harden | bool
+  block:
+    - name: 写入 sshd drop-in
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/10-fleet-ops.conf
+        mode: "0644"
+        content: |
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin prohibit-password
+    - name: 校验 sshd 配置
+      ansible.builtin.command: sshd -t
+      changed_when: false
+      notify: reload sshd
+  rescue:
+    - name: 校验失败,回滚 drop-in(避免把自己锁在门外)
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/10-fleet-ops.conf
+        state: absent
+    - name: 终止本机后续任务
+      ansible.builtin.fail:
+        msg: "sshd 配置校验失败,已回滚"

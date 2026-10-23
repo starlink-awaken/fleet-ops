@@ -1,0 +1,16 @@
+---
+- name: restart journald
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted
+
+- name: restart node_exporter
+  ansible.builtin.systemd:
+    name: prometheus-node-exporter
+    state: restarted
+    enabled: true
+
+- name: reload sshd
+  ansible.builtin.systemd:
+    name: ssh
+    state: reloaded

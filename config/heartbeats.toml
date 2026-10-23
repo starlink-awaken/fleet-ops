@@ -1,0 +1,27 @@
+# 声明"应该在跑"的周期任务。heartbeat.py check 会核对:
+#   - 声明了却从没出现过 = 失败(这正是 studio-health 掉线两天没人发现的缺口)
+#   - 距上次心跳超过 ttl * grace = 失败
+# source 缺省表示任务自己调用 `heartbeat.py beat NAME`;
+# source = "file:<路径>" 表示用某个已有产物文件的 mtime 当心跳(不用改被托管的代码)。
+
+grace = 1.5
+
+[[heartbeat]]
+name = "studio-health"
+host = "studio-01"
+ttl = 900
+source = "file:~/Library/Application Support/WorkAgent/health-latest.json"
+note = "WorkAgent 的 studio-health 每 15 分钟写一次回执"
+
+[[heartbeat]]
+name = "studio-snapshot"
+host = "studio-01"
+ttl = 90000
+source = "file:~/Library/Application Support/WorkAgent/config-snapshots"
+note = "每天 03:15 的配置快照(目录 mtime 随新文件变化)"
+
+[[heartbeat]]
+name = "fleet-collect"
+host = "control-01"
+ttl = 600
+note = "hub 上的采集器,每次运行结束写心跳。上线后由 VPS 看门狗盯它。"

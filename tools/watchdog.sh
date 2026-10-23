@@ -1,0 +1,63 @@
+#!/bin/sh
+# 外部看门狗:部署在一台公网 VPS 上,盯"心跳是否还在到达"。回答"整个家/实验网都断了怎么办"。
+#
+# 工作方式:
+#   hub 上的 `heartbeat.py beat NAME --push <本 VPS 的 ssh 别名>` 会把心跳文件写到本机 ~/.fleet-ops/hb/NAME.json。
+#   本脚本由 cron 每 5 分钟跑一次,按文件 mtime 判断是否超时,超时则推送一条消息。
+#
+# 配置(都在 VPS 本机、不入仓):
+#   ~/.fleet-ops/watchdog.conf   每行 `名字=TTL秒`,例如  fleet-collect=600 ;未列出的名字用 DEFAULT_TTL
+#   ~/.fleet-ops/push-url        推送 URL,其中 {msg} 会被替换为 URL 编码后的消息
+#
+# 部署示例(crontab -e):  */5 * * * * $HOME/.fleet-ops/watchdog.sh >>$HOME/.fleet-ops/watchdog.log 2>&1
+set -eu
+
+BASE="${HOME}/.fleet-ops"
+HB="${BASE}/hb"
+CONF="${BASE}/watchdog.conf"
+URLFILE="${BASE}/push-url"
+DEFAULT_TTL=900
+GRACE_NUM=3   # 超时倍数 = GRACE_NUM/2 = 1.5,与 config/heartbeats.toml 的 grace 一致
+REPEAT_AFTER=3600
+
+[ -d "$HB" ] || { echo "$(date -u +%FT%TZ) 无心跳目录 $HB,尚未收到任何心跳"; exit 0; }
+[ -r "$URLFILE" ] || { echo "$(date -u +%FT%TZ) 缺少 $URLFILE,无法推送" >&2; exit 3; }
+
+now=$(date +%s)
+
+ttl_for() {
+  t=""
+  [ -r "$CONF" ] && t=$(awk -F= -v n="$1" '$1==n {print $2; exit}' "$CONF")
+  echo "${t:-$DEFAULT_TTL}"
+}
+
+mtime_of() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
+push() {
+  url=$(cat "$URLFILE")
+  # 逐字节百分号编码。tr -s 压缩空白:BSD 与 GNU 的 od 每行前导空格数不同,不压缩会多出 %。
+  enc=$(printf '%s' "$1" | od -An -v -tx1 | tr -d '\n' | tr -s ' ' | sed 's/ *$//; s/ /%/g')
+  curl -fsS --max-time 15 "$(printf '%s' "$url" | sed "s|{msg}|${enc}|")" >/dev/null
+}
+
+for f in "$HB"/*.json; do
+  [ -e "$f" ] || continue
+  name=$(basename "$f" .json)
+  ttl=$(ttl_for "$name")
+  age=$(( now - $(mtime_of "$f") ))
+  limit=$(( ttl * GRACE_NUM / 2 ))
+  marker="${BASE}/.alerted-${name}"
+  if [ "$age" -gt "$limit" ]; then
+    last=0
+    [ -e "$marker" ] && last=$(mtime_of "$marker")
+    if [ $(( now - last )) -ge "$REPEAT_AFTER" ]; then
+      push "[CRIT] 心跳失联: ${name} 已 ${age}s 未到达(上限 ${limit}s)" && touch "$marker"
+      echo "$(date -u +%FT%TZ) ALERT ${name} age=${age}"
+    fi
+  elif [ -e "$marker" ]; then
+    push "[恢复] 心跳恢复: ${name}" && rm -f "$marker"
+    echo "$(date -u +%FT%TZ) RECOVER ${name}"
+  fi
+done

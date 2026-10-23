@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# <xbar.title>Fleet Ops</xbar.title>
+# <xbar.desc>多机运维抓手:告警、机器状态、IPv6 暴露、一键操作。只读 fleet-ops 写出的状态文件。</xbar.desc>
+# <swiftbar.hideAbout>true</swiftbar.hideAbout>
+# <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
+# <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
+"""SwiftBar 插件。只用标准库(兼容 macOS 自带 Python 3.9),只读状态文件,绝不在这里做采集。
+
+安装:  ln -s ~/Project/fleet-ops/swiftbar/fleet.1m.py ~/.config/swiftbar-plugins/fleet.1m.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
+STATE = Path(os.environ.get("FLEET_OPS_STATE", Path.home() / ".local/state/fleet-ops"))
+STALE_AFTER = 15 * 60  # 采集结果超过 15 分钟视为过期
+
+ZONE_ORDER = ("home", "mobile", "lab", "cloud")
+ZONE_TITLE = {"home": "家庭", "mobile": "移动", "lab": "实验网", "cloud": "公网 VPS"}
+
+
+def load(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def uv() -> str:
+    return shutil.which("uv") or next((p for p in ("/opt/homebrew/bin/uv", str(Path.home() / ".local/bin/uv"))
+                                       if os.path.exists(p)), "uv")
+
+
+def action(label: str, tool: str, *args: str, indent: str = "") -> str:
+    """一个可点击的菜单项:后台跑 uv run --script tools/<tool> args,完成后刷新菜单。"""
+    params = " ".join(f"param{i}={a}" for i, a in enumerate(("run", "--script", str(REPO / "tools" / tool), *args), 1))
+    return f'{indent}{label} | bash={uv()} {params} terminal=false refresh=true'
+
+
+def fmt_age(sec: float) -> str:
+    sec = int(sec)
+    if sec < 90:
+        return f"{sec}s"
+    if sec < 5400:
+        return f"{sec // 60}m"
+    return f"{sec // 3600}h"
+
+
+def main() -> None:
+    state = load(STATE / "state.json")
+    alerts = {k: v for k, v in load(STATE / "alerts.json").items() if v.get("status") == "firing"}
+    now = time.time()
+    silenced = {k for k, v in alerts.items() if v.get("silenced_until", 0) > now}
+    live = {k: v for k, v in alerts.items() if k not in silenced}
+    crit = sum(v["severity"] == "crit" for v in live.values())
+    warn = sum(v["severity"] == "warn" for v in live.values())
+    age = now - state["ts"] if state.get("ts") else None
+    stale = age is None or age > STALE_AFTER
+
+    if crit:
+        head = f"🔴 {crit}"
+    elif warn:
+        head = f"🟡 {warn}"
+    elif stale:
+        head = "⚪ 无数据"
+    else:
+        head = "🟢"
+    print(f"{head} | font=Menlo size=12")
+    print("---")
+
+    if stale:
+        print(f"⚠️ 采集数据{'缺失' if age is None else '已过期 ' + fmt_age(age)}(采集器是否在跑?) | color=orange")
+        print("---")
+
+    if live or silenced:
+        print(f"告警 ({len(live)}) | size=11 color=gray")
+        for key, v in sorted(live.items(), key=lambda kv: (kv[1]["severity"] != "crit", kv[0])):
+            color = "red" if v["severity"] == "crit" else "orange"
+            print(f"{'🔴' if v['severity'] == 'crit' else '🟡'} {key}  ×{v['count']} | color={color} font=Menlo size=12")
+            print(f"--{v['msg'][:120]} | size=11")
+            print(action("静音 1 小时", "notify.py", "silence", key, "--for", "1h", indent="--"))
+            print(action("标记已恢复", "notify.py", "resolve", "--host", v["host"], "--check", v["check"], indent="--"))
+        if silenced:
+            print(f"已静音 ({len(silenced)}) | size=11 color=gray")
+            for key in sorted(silenced):
+                print(f"--{key} | size=11 color=gray")
+        print("---")
+
+    hosts = state.get("hosts", {})
+    for zone in ZONE_ORDER:
+        rows = [(hid, h) for hid, h in hosts.items() if h.get("zone") == zone]
+        if not rows:
+            continue
+        print(f"{ZONE_TITLE[zone]} | size=11 color=gray")
+        for hid, h in sorted(rows):
+            st = h.get("state")
+            if st == "up":
+                worst = "crit" if "crit" in (h.get("breaches") or {}).values() else \
+                        "warn" if "warn" in (h.get("breaches") or {}).values() else None
+                dot = {"crit": "🔴", "warn": "🟡"}.get(worst, "🟢")
+                bits = []
+                if "disk_used_pct" in h:
+                    bits.append(f"盘{h['disk_used_pct']:.0f}%")
+                if "mem_used_pct" in h:
+                    bits.append(f"存{h['mem_used_pct']:.0f}%")
+                if "load_per_core" in h:
+                    bits.append(f"载{h['load_per_core']}")
+                color = {"crit": "red", "warn": "orange"}.get(worst, "")
+                print(f"{dot} {hid:<14} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
+            elif st == "down":
+                print(f"🔴 {hid:<14} {h['tier']}  不可达 | font=Menlo size=12 color=red")
+                print(f"--{h.get('reason', '')[:100]} | size=11")
+            else:
+                print(f"⚪ {hid:<14} {h['tier']}  未采集 | font=Menlo size=12 color=gray")
+        print("---")
+
+    # IPv6:出站是否可用 + 外部探测的暴露结果
+    v6_rows = [(hid, h) for hid, h in hosts.items() if "v6_egress" in h]
+    exp = load(STATE / "v6_exposure.json")
+    if v6_rows or exp:
+        print("IPv6 | size=11 color=gray")
+        for hid, h in sorted(v6_rows):
+            print(f"--{'✅' if h['v6_egress'] else '➖'} {hid} 出站 {'可用' if h['v6_egress'] else '不可用'} | size=11")
+        if exp:
+            opened = {hid: [p for p, s in r.items() if s == "open"] for hid, r in exp.get("results", {}).items()}
+            bad = {k: v for k, v in opened.items() if v}
+            when = fmt_age(now - exp["ts"]) if exp.get("ts") else "?"
+            if bad:
+                print(f"--🔴 入站暴露: {bad} ({when}前) | color=red size=11")
+            else:
+                print(f"--🛡 外部探测入站全部关闭 ({when}前) | size=11")
+        print("---")
+
+    print(action("立即采集并告警", "collect.py", "--notify"))
+    print(action("重新检查心跳", "heartbeat.py", "check", "--notify"))
+    print(f"打开仓库目录 | bash=/usr/bin/open param1={REPO} terminal=false")
+    print(f"打开事件日志 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
+    if state.get("ts"):
+        print(f"采集于 {fmt_age(now - state['ts'])} 前 · 采集机 {state.get('collector') or '?'} | size=11 color=gray")
+
+
+if __name__ == "__main__":
+    main()

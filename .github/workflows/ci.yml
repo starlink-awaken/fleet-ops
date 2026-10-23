@@ -1,0 +1,21 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: 清单同步检查
+        run: uv run --script tools/inventory_gen.py --check
+      - name: 单元测试
+        run: uv run --python 3.12 python -m unittest discover -s tests -v
+      - name: shellcheck
+        run: shellcheck tools/watchdog.sh

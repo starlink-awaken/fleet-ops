@@ -1,0 +1,314 @@
+# 机器清单:唯一事实源(SSOT)。ssh config / ansible inventory / 采集节点 / SwiftBar 视图全部由它生成。
+# 规则:
+#   - 这里只记事实与角色;不放密钥、口令、token、webhook。ssh_key 只是 ~/.ssh 下的文件名。
+#   - 不在此处写 IPv6 地址(运营商前缀会轮换);家庭机器用 tailnet 名/IP 访问。
+#   - 改完运行:  tools/inventory_gen.py --write   并提交 generated/ 的变化。
+#   - id 命名沿用 work-agent 的 machine-anchors(role-NN);旧叫法放 aliases。
+#
+# tier: T0 = 中枢/网关/备份(告警推送);T1 = 主力/推理(告警推送);T2 = 尽力而为(只进日报)
+# zone: home | lab | cloud | mobile
+# reach: tailnet(经 tailnet 直连)| lan(同网段直连)| via(经 via 指定的跳板)| alias(沿用现有 ssh 别名)
+# status: active | proposed(已设计未部署)| optional(可离线)| unregistered(发现但未纳管)
+
+schema = 1
+
+# ───────────────────────── 家庭域 ─────────────────────────
+
+[[host]]
+id = "control-01"
+aliases = ["mini", "mini-ts", "mac-mini-brew", "Mac-mini", "macmini"]
+role = "hub"
+tier = "T0"
+zone = "home"
+os = "macos"
+status = "active"
+reach = "tailnet"
+tailnet_name = "mac-mini-brew"
+tailnet_ip = "100.64.110.118"
+ssh_alias = "mini-ts"
+ssh_user = "xiamingxing"
+ssh_key = "id_ed25519_fleet"
+writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
+notes = "事实上的运维中枢;控制面所在。负载偏高、磁盘紧张,需瘦身。"
+
+[[host]]
+id = "studio-01"
+aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01"]
+role = "infer"
+tier = "T1"
+zone = "home"
+os = "macos"
+status = "active"
+reach = "tailnet"
+tailnet_name = "mac-studio"
+tailnet_ip = "100.74.244.58"
+ssh_alias = "studio-ts"
+ssh_user = "xiamingxing"
+ssh_key = "id_ed25519_fleet"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。"
+
+[[host]]
+id = "infer-01"
+aliases = ["mbp", "mbp-ts", "macbook-pro-brew"]
+role = "workstation"
+tier = "T1"
+zone = "mobile"
+os = "macos"
+status = "active"
+reach = "tailnet"
+tailnet_name = "macbook-pro-brew"
+tailnet_ip = "100.68.80.44"
+ssh_alias = "mbp-ts"
+ssh_user = "xiamingxing"
+ssh_key = "id_ed25519_fleet"
+notes = "主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。"
+
+[[host]]
+id = "embp2014"
+aliases = ["embp2014-ts", "macbook-pro-2"]
+role = "workstation"
+tier = "T2"
+zone = "home"
+os = "macos"
+status = "optional"
+reach = "tailnet"
+tailnet_name = "macbook-pro-2"
+tailnet_ip = "100.65.44.118"
+ssh_alias = "embp2014-ts"
+ssh_user = "xiamingxing"
+notes = "2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。"
+
+[[host]]
+id = "y7000p"
+aliases = ["xia-y7000p"]
+role = "compute"
+tier = "T2"
+zone = "home"
+os = "windows"
+status = "optional"
+reach = "tailnet"
+tailnet_name = "xia-y7000p"
+tailnet_ip = "100.64.43.36"
+notes = "只读算力节点(Windows),不做配置同步。"
+
+[[host]]
+id = "muse"
+aliases = []
+role = "unknown"
+tier = "T2"
+zone = "home"
+os = "unknown"
+status = "unregistered"
+reach = "tailnet"
+tailnet_name = "muse"
+tailnet_ip = "100.90.203.0"
+notes = "tailnet 里存在但此前任何清单都没登记;待用户确认是什么设备。"
+
+# ───────────────────────── 实验网(单位) 192.168.77.0/24 ─────────────────────────
+# 目标:只有 lab-gw 一个节点入 tailnet,其余经它跳转(见 docs/NETWORK.md)。
+
+[[host]]
+id = "bot-01"
+aliases = []
+role = "lab-gw"
+tier = "T0"
+zone = "lab"
+os = "linux"
+status = "active"
+role_deployed = false
+reach = "lan"
+lan_ip = "192.168.77.21"
+ssh_alias = "bot-01"
+planned_reach = "tailnet"
+notes = "拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器),角色尚未部署(role_deployed=false,待用户批准)。上线后把 reach 改成 tailnet 并填 tailnet_ip,role_deployed 改 true。Debian 13, 16GB。"
+
+[[host]]
+id = "bot-02"
+aliases = []
+role = "worker"
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.22"
+ssh_alias = "bot-02"
+notes = "Debian 13, 16GB。"
+
+[[host]]
+id = "bot-03"
+aliases = []
+role = "worker"
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.23"
+ssh_alias = "bot-03"
+notes = "Debian 13, 16GB。"
+
+[[host]]
+id = "bot-04"
+aliases = []
+role = "worker"
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.24"
+ssh_alias = "bot-04"
+notes = "Debian 13, 16GB。"
+
+[[host]]
+id = "bot-05"
+aliases = []
+role = "backup"
+tier = "T0"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.25"
+ssh_alias = "bot-05"
+notes = "Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。"
+
+[[host]]
+id = "exec-host-01"
+aliases = ["um870"]
+role = "hypervisor"
+tier = "T0"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.10"
+ssh_alias = "um870"
+notes = "Proxmox VE 9.x, 30GB。VM: vm-code-01、vm-browser-01。"
+
+[[host]]
+id = "vm-code-01"
+aliases = []
+role = "worker"
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.11"
+notes = "um870 上的 Debian 13 VM。尚无 ssh 别名。"
+
+[[host]]
+id = "vm-browser-01"
+aliases = []
+role = "worker"
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.12"
+notes = "um870 上的 Debian 13 VM。尚无 ssh 别名。"
+
+# ───────────────────────── 公网 VPS ─────────────────────────
+# 当前只记名字与角色;详细(线路/用途/到期)仍在 dotfiles 的 ClashConfig/fleet.yaml,后续迁移合并。
+
+[[host]]
+id = "tencent-sv"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "tencent-sv"
+notes = "IPv6 出站实测可用。外部看门狗候选。"
+
+[[host]]
+id = "hk-vm"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "hk-vm"
+notes = "Debian 12;IPv6 出站实测可用。外部看门狗候选。"
+
+[[host]]
+id = "tencent-sh"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "tencent-sh"
+notes = "有 v6 路由(出站未测)。"
+
+[[host]]
+id = "bj-aly"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "bj-aly"
+notes = "无 v6 路由。"
+
+[[host]]
+id = "aly"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "aly"
+
+[[host]]
+id = "bd-bj"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "bd-bj"
+
+[[host]]
+id = "bwg2"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "bwg2"
+
+[[host]]
+id = "bwg3"
+aliases = []
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "bwg3"

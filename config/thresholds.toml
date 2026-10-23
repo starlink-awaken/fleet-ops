@@ -1,0 +1,19 @@
+# 告警阈值集中地(替代散落在各脚本里的硬编码)。数值是"百分比"或"倍数",越大越糟。
+# 严重度最终还会被 routes.toml 的 tier 策略再裁剪一次(T2 的 crit 会降为 warn)。
+
+[disk_used_pct]      # 数据卷已用百分比(macOS 取 /System/Volumes/Data)
+warn = 80
+crit = 90
+
+[mem_used_pct]
+warn = 90
+crit = 97
+
+[load_per_core]      # load1 / 核数
+warn = 2.0
+crit = 4.0
+
+# 不可达:active 的机器 crit;optional(常离线)的机器只记 info
+[reach]
+active = "crit"
+optional = "info"

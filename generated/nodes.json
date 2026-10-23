@@ -1,0 +1,247 @@
+{
+  "generated_from": "inventory/hosts.toml",
+  "nodes": [
+    {
+      "id": "control-01",
+      "os": "macos",
+      "reach": "tailnet",
+      "role": "hub",
+      "ssh_alias": "mini-ts",
+      "status": "active",
+      "tailnet_ip": "100.64.110.118",
+      "tier": "T0",
+      "writer_of": [
+        "magpie-library",
+        "magpie-providers",
+        "fleet-ops-state"
+      ],
+      "zone": "home"
+    },
+    {
+      "id": "studio-01",
+      "os": "macos",
+      "reach": "tailnet",
+      "role": "infer",
+      "ssh_alias": "studio-ts",
+      "status": "active",
+      "tailnet_ip": "100.74.244.58",
+      "tier": "T1",
+      "zone": "home"
+    },
+    {
+      "id": "infer-01",
+      "os": "macos",
+      "reach": "tailnet",
+      "role": "workstation",
+      "ssh_alias": "mbp-ts",
+      "status": "active",
+      "tailnet_ip": "100.68.80.44",
+      "tier": "T1",
+      "zone": "mobile"
+    },
+    {
+      "id": "embp2014",
+      "os": "macos",
+      "reach": "tailnet",
+      "role": "workstation",
+      "ssh_alias": "embp2014-ts",
+      "status": "optional",
+      "tailnet_ip": "100.65.44.118",
+      "tier": "T2",
+      "zone": "home"
+    },
+    {
+      "id": "y7000p",
+      "os": "windows",
+      "reach": "tailnet",
+      "role": "compute",
+      "status": "optional",
+      "tailnet_ip": "100.64.43.36",
+      "tier": "T2",
+      "zone": "home"
+    },
+    {
+      "id": "muse",
+      "os": "unknown",
+      "reach": "tailnet",
+      "role": "unknown",
+      "status": "unregistered",
+      "tailnet_ip": "100.90.203.0",
+      "tier": "T2",
+      "zone": "home"
+    },
+    {
+      "id": "bot-01",
+      "lan_ip": "192.168.77.21",
+      "os": "linux",
+      "reach": "lan",
+      "role": "lab-gw",
+      "ssh_alias": "bot-01",
+      "status": "active",
+      "tier": "T0",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-02",
+      "lan_ip": "192.168.77.22",
+      "os": "linux",
+      "reach": "via",
+      "role": "worker",
+      "ssh_alias": "bot-02",
+      "status": "active",
+      "tier": "T2",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-03",
+      "lan_ip": "192.168.77.23",
+      "os": "linux",
+      "reach": "via",
+      "role": "worker",
+      "ssh_alias": "bot-03",
+      "status": "active",
+      "tier": "T2",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-04",
+      "lan_ip": "192.168.77.24",
+      "os": "linux",
+      "reach": "via",
+      "role": "worker",
+      "ssh_alias": "bot-04",
+      "status": "active",
+      "tier": "T2",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-05",
+      "lan_ip": "192.168.77.25",
+      "os": "linux",
+      "reach": "via",
+      "role": "backup",
+      "ssh_alias": "bot-05",
+      "status": "active",
+      "tier": "T0",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "exec-host-01",
+      "lan_ip": "192.168.77.10",
+      "os": "linux",
+      "reach": "via",
+      "role": "hypervisor",
+      "ssh_alias": "um870",
+      "status": "active",
+      "tier": "T0",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "vm-code-01",
+      "lan_ip": "192.168.77.11",
+      "os": "linux",
+      "reach": "via",
+      "role": "worker",
+      "status": "active",
+      "tier": "T2",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "vm-browser-01",
+      "lan_ip": "192.168.77.12",
+      "os": "linux",
+      "reach": "via",
+      "role": "worker",
+      "status": "active",
+      "tier": "T2",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "tencent-sv",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "tencent-sv",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "hk-vm",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "hk-vm",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "tencent-sh",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "tencent-sh",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "bj-aly",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "bj-aly",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "aly",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "aly",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "bd-bj",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "bd-bj",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "bwg2",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "bwg2",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
+      "id": "bwg3",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "bwg3",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    }
+  ]
+}

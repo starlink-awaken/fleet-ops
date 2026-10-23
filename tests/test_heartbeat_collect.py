@@ -1,0 +1,97 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+import collect  # noqa: E402
+import heartbeat  # noqa: E402
+
+THR = {"disk_used_pct": {"warn": 80, "crit": 90}, "mem_used_pct": {"warn": 90, "crit": 97},
+       "load_per_core": {"warn": 2.0, "crit": 4.0}}
+
+LINUX = """os=Linux
+load1=0.50
+cores=4
+mem_total_kb=16000000
+mem_avail_kb=8000000
+uptime_s=3600
+disk_pct=42
+v6_addr=
+"""
+MAC = """os=Darwin
+load1=18.60
+cores=10
+mem_free_pct=37
+uptime_s=482000
+disk_pct=86
+v6_addr=2001:db8::1
+v6_egress=1
+"""
+
+
+class HeartbeatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["FLEET_OPS_STATE"] = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        os.environ.pop("FLEET_OPS_STATE", None)
+
+    def test_declared_but_never_seen_is_failure(self):
+        r = heartbeat.evaluate([{"name": "job", "host": "me", "ttl": 60}], 1.5, "me", now=1000)
+        self.assertFalse(r[0]["ok"])
+        self.assertEqual(r[0]["reason"], "从未出现")
+
+    def test_fresh_and_stale(self):
+        heartbeat.beat("job", host="me", now=1000)
+        e = [{"name": "job", "host": "me", "ttl": 60}]
+        self.assertTrue(heartbeat.evaluate(e, 1.5, "me", now=1080)[0]["ok"])      # 80s <= 90s
+        self.assertFalse(heartbeat.evaluate(e, 1.5, "me", now=1100)[0]["ok"])     # 100s > 90s
+
+    def test_only_own_host_entries_are_evaluated(self):
+        e = [{"name": "job", "host": "other", "ttl": 60}]
+        self.assertEqual(heartbeat.evaluate(e, 1.5, "me", now=1000), [])
+
+    def test_file_source_uses_mtime(self):
+        f = Path(self.tmp.name) / "receipt.json"
+        e = [{"name": "j", "host": "me", "ttl": 60, "source": f"file:{f}"}]
+        self.assertFalse(heartbeat.evaluate(e, 1.5, "me")[0]["ok"])  # 文件不存在 = 从未出现
+        f.write_text("{}")
+        self.assertTrue(heartbeat.evaluate(e, 1.5, "me")[0]["ok"])
+
+
+class CollectTests(unittest.TestCase):
+    def test_parse_linux(self):
+        m = collect.parse_probe(LINUX)
+        self.assertEqual(m["mem_used_pct"], 50.0)
+        self.assertEqual(m["load_per_core"], 0.12)
+        self.assertEqual(m["disk_used_pct"], 42.0)
+        self.assertNotIn("v6_addr", m)
+
+    def test_parse_macos(self):
+        m = collect.parse_probe(MAC)
+        self.assertEqual(m["mem_used_pct"], 63.0)
+        self.assertEqual(m["disk_used_pct"], 86.0)
+        self.assertEqual(m["v6_addr"], "2001:db8::1")
+        self.assertIs(m["v6_egress"], True)
+
+    def test_breaches_use_thresholds(self):
+        b = collect.breaches(collect.parse_probe(MAC), THR)
+        self.assertEqual(b["disk"][0], "warn")   # 86 >= 80, < 90
+        self.assertIsNone(b["mem"])
+        self.assertIsNone(b["load"])             # 1.86 < 2.0
+
+    def test_crit_threshold(self):
+        b = collect.breaches({"disk_used_pct": 95.0}, THR)
+        self.assertEqual(b["disk"][0], "crit")
+
+    def test_missing_metrics_not_evaluated(self):
+        self.assertEqual(collect.breaches({"os": "Linux"}, THR), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

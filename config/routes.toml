@@ -1,0 +1,26 @@
+# 告警路由表(可入仓,不含任何密钥)。通道的实际命令在本机 ~/.config/fleet-ops/channels.toml。
+#
+# 内置通道:
+#   log      追加到 events.jsonl(日报/复盘的数据源)
+#   swiftbar 写入 alerts.json(SwiftBar 菜单读取)
+# 外部通道(名字自定,命令在本机 channels.toml 里配置):
+#   push     手机推送(Bark/企业微信等)。未配置时事件里会标记 push-unconfigured,不会静默丢失。
+
+[severity.info]
+channels = ["log"]
+
+[severity.warn]
+channels = ["log", "swiftbar"]
+
+[severity.crit]
+channels = ["log", "swiftbar", "push"]
+
+# 同一个 host/check 在冷却期内不重复发送(升级严重度除外)
+[cooldown_seconds]
+info = 0
+warn = 3600
+crit = 600
+
+# 只有这些 tier 的机器才会触发 crit 推送;其余自动降级为 warn(只进菜单栏和日报)
+[policy]
+push_tiers = ["T0", "T1"]

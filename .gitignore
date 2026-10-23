@@ -1,0 +1,16 @@
+# 运行时状态与本机私有配置——永不入仓
+state.json
+alerts.json
+events.jsonl
+heartbeats/
+v6_exposure.json
+channels.toml
+push-url
+*.local
+.env
+.env.*
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/

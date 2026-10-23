@@ -1,0 +1,55 @@
+# 网络拓扑与暴露面
+
+## 现状
+
+```
+ [公网 VPS ×8]                       家里 LAN 192.168.31.0/24(小米路由器,UPnP 开启)
+                                      ├─ mini   (control-01, 100.64.110.118)
+        tailnet(Tailscale)           ├─ Studio (studio-01,  100.74.244.58)
+ ───────────────────────────────────┤  └─ y7000p / 2014 MBP(常离线)
+                                      │
+                                    MBP (infer-01, 100.68.80.44)   ← 同时接单位有线/Wi-Fi 和 tailnet
+                                      │  (实际充当桥)
+                                      ▼
+            单位实验网 192.168.77.0/24(随身 WiFi + 交换机)
+              um870(PVE .10) ─ vm-code-01 .11 / vm-browser-01 .12
+              bot-01..05 (.21–.25,bot-05 是 PBS)
+```
+
+问题:
+
+1. **桥是笔记本**:MBP 休眠/移动,实验网立刻失联,且没有告警。
+2. **MBP 双归属**:同时在单位网和 tailnet 上,等于单位网与家庭 tailnet 之间存在隐含通路。
+3. **出口是随身 WiFi**:链路质量与带宽是实验网的单点,目前无监控。
+4. 实验网机器**没有全局 IPv6**(随身 WiFi 这一跳没下发)。
+
+## 目标
+
+```
+ mini(hub) ──tailnet ACL: 仅 22/9100──▶ lab-gw (bot-01, tag:lab-gw)
+                                          │  唯一出口:tailscale 节点 + 堡垒 + 本地采集器
+                          实验网 192.168.77.0/24(其余机器都不装 tailscale)
+```
+
+规则:
+
+- 实验网只有 **lab-gw** 一个节点入 tailnet;**不开放式通告子网路由**(通告了就等于把整个网段暴露给 tailnet)。
+- Tailscale ACL **默认拒绝**;只允许 hub → lab-gw 的 22 与 9100。
+- 其余实验网机器一律经 `ProxyJump lab-gw`(`generated/ssh_config.fleet` 已按清单里的 `via` 生成)。
+- **MBP 不再当桥**:撤销桥接;若仍需同时接单位网与 tailnet,关闭 IP 转发、不接受子网路由。
+- 用 tag(`tag:home` / `tag:lab-gw` / `tag:cloud`)写 ACL,不按 IP。
+- 监控 lab-gw 的外联延迟与掉线,并按 T0 处理(随身 WiFi 是链路单点)。
+
+## 需要你在 Tailscale 管理台做的事(我无法代办)
+
+1. 给 lab-gw 打 tag,创建 ACL(默认拒绝 + 上述放行)。
+2. 为 lab-gw 生成一次性 auth key(**不要发给我或写进仓库**,在 lab-gw 上本地使用)。
+3. 确认路由器 UPnP 是否需要保留(见 `docs/IPV6.md`)。
+
+## 上线顺序(可回退)
+
+1. `ansible` 先对 bot-01 `--check --diff`,再正式应用基线。
+2. 在 bot-01 装 tailscale,用 auth key 加入,打 tag;ACL 先放行再切换。
+3. 在 hub 验证 `ssh bot-02`(经 bot-01 跳转)与采集正常。
+4. 把 `inventory/hosts.toml` 的 bot-01 `reach` 改 `tailnet`、填 `tailnet_ip`、`role_deployed = true`,`make gen`。
+5. 观察 24 小时后,撤销 MBP 的桥接。

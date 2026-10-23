@@ -1,0 +1,93 @@
+import copy
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+import inventory_gen  # noqa: E402
+from fleetlib import load_inventory, validate  # noqa: E402
+
+
+def host(**kw):
+    base = dict(id="a-01", aliases=[], role="worker", tier="T2", zone="lab", os="linux",
+                status="active", reach="lan", lan_ip="192.168.77.9")
+    base.update(kw)
+    return base
+
+
+class RealInventory(unittest.TestCase):
+    def test_real_inventory_is_valid(self):
+        self.assertEqual(validate(load_inventory()), [])
+
+    def test_generated_files_are_in_sync(self):
+        r = subprocess.run([sys.executable, str(Path(inventory_gen.__file__)), "--check"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_exactly_one_lab_gateway(self):
+        gws = [h for h in load_inventory() if h["role"] == "lab-gw"]
+        self.assertEqual(len(gws), 1)
+
+    def test_no_ipv6_literals_in_inventory(self):
+        text = (Path(inventory_gen.__file__).parent.parent / "inventory/hosts.toml").read_text()
+        for line in text.splitlines():
+            if line.lstrip().startswith("#") or line.startswith("notes"):
+                continue
+            self.assertNotRegex(line, r"\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}\b", line)
+
+
+class ValidationRules(unittest.TestCase):
+    def test_duplicate_id(self):
+        self.assertTrue(any("重复 id" in e for e in validate([host(), host()])))
+
+    def test_alias_collision_between_hosts(self):
+        errs = validate([host(id="a-01", aliases=["x"]), host(id="a-02", aliases=["x"])])
+        self.assertTrue(any("名称冲突" in e for e in errs))
+
+    def test_via_must_exist(self):
+        errs = validate([host(reach="via", via="nope")])
+        self.assertTrue(any("不存在" in e for e in errs))
+
+    def test_no_multi_hop(self):
+        gw = host(id="gw")
+        mid = host(id="mid", reach="via", via="gw")
+        leaf = host(id="leaf", reach="via", via="mid")
+        self.assertTrue(any("多级" in e for e in validate([gw, mid, leaf])))
+
+    def test_two_gateways_rejected(self):
+        errs = validate([host(id="g1", role="lab-gw"), host(id="g2", role="lab-gw")])
+        self.assertTrue(any("lab-gw" in e for e in errs))
+
+    def test_tailnet_needs_address(self):
+        errs = validate([host(reach="tailnet", zone="home")])
+        self.assertTrue(any("tailnet" in e for e in errs))
+
+    def test_ipv6_literal_rejected(self):
+        errs = validate([host(note_ip="2001:db8::1")])
+        self.assertTrue(any("IPv6" in e for e in errs))
+
+    def test_bad_enum(self):
+        self.assertTrue(validate([host(tier="T9")]))
+
+
+class Rendering(unittest.TestCase):
+    def test_proxyjump_only_for_via_hosts(self):
+        gw = host(id="gw", role="lab-gw")
+        leaf = host(id="leaf", reach="via", via="gw", lan_ip="192.168.77.5")
+        cfg = inventory_gen.ssh_config([gw, leaf])
+        self.assertEqual(cfg.count("ProxyJump gw"), 1)
+
+    def test_ansible_hosts_precede_sections(self):
+        text = inventory_gen.ansible_inventory(load_inventory())
+        first_section = text.index("[")
+        self.assertIn("ansible_host=", text[:first_section])
+
+    def test_render_is_deterministic(self):
+        hs = load_inventory()
+        self.assertEqual(inventory_gen.render(hs), inventory_gen.render(copy.deepcopy(hs)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -85,5 +85,21 @@
 - ✅ 体检基线:磁盘 12%、内存空闲 91%、无失败的 LaunchAgent、FileVault/防火墙(隐身)/SIP 均开
 - 👤 **AirPlay 接收器仍在监听 `*:5000/7000`**:`defaults` 的旧键在 macOS 27 上无效(已写入验证后还原,无残留)。需在 系统设置 → 通用 → 隔空投送与接力 → AirPlay 接收器 手动关闭
 - 👤 **`lmlink-connector`(`*:34378`)** 属于 LM Studio(`~/.lmstudio/extensions/frameworks/lmlink-connector-*`),已运行 10 小时、无连接。不用 LM Link 就在 LM Studio 设置里关;我没有退出或卸载 LM Studio
-- 👤 FileVault 与无人值守的取舍见 `docs/runbooks/rb-004-studio-reboot-filevault.md`
+- 👤 FileVault:用户选择**关闭**(见 `docs/runbooks/rb-004-studio-reboot-filevault.md`)。需用户在 Studio 上执行 `! sudo fdesetup disable`,解密完成后再开自动登录并重启验证
 - 👤 Tailscale ACL 收紧 Studio:草案见 `docs/NETWORK.md`「Studio 访问收紧」
+
+## tencent-sv 加固(2026-10-24,用户授权)
+
+- ✅ SSH:`/etc/ssh/sshd_config.d/10-fleet-ops.conf` → 禁用密码与键盘交互登录,`MaxAuthTries 3`,`LoginGraceTime 30`。依据:近 30 天所有成功登录均为公钥,密码失败记录为 0;`authorized_keys` 仅 2 把(腾讯云控制台密钥对 + mini)。验证:新公钥连接正常、仅密码登录被拒。回滚:删该文件并 `systemctl reload sshd`
+- ✅ 主机防火墙:`firewalld` 启用并开机自启,放行 `ssh` + `8443/tcp`(xray),移除未用的 `cockpit`。验证:SSH 正常、从 hk-vm 与 mini 访问 8443 通
+- ⚠️ **坑**:该机 `PATH` 里 `/usr/local/sbin/sshd` 排在系统 `/usr/sbin/sshd` 之前,是另一个二进制,读不了 crypto-policies;用它做 `sshd -t/-T` 会得到**错误的"生效值"**。校验必须用 `/usr/sbin/sshd -t` / `-T`(本次先踩了这个坑,已用正确二进制复核)
+- 未做(有意):fail2ban——关闭密码登录且无失败记录后收益很低;自动安全更新——待评估 dnf-automatic
+
+## 用户待办(新增)
+
+- 🔔 **看门狗专用推送地址**(todo,2026-10-24 用户要求记录):`ssh tencent-sv 'umask 077; echo "<URL,含 {msg}>" > ~/.fleet-ops/push-url'`,写好告诉我,我装 cron 并做真实失联演练(发测试消息前会先问)
+- 🔑 轮换 magpie 网关密钥
+- 💻 Studio:`! sudo fdesetup disable` → 自动登录 → 重启验证
+- 💻 Studio:关闭 AirPlay 接收器;LM Studio 里关 LM Link
+- 🌐 Tailscale 管理台:`tag:lab-gw` / ACL / Studio 访问收紧
+- 🔌 单位:检查随身 WiFi(灯、网口、7 口)

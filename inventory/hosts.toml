@@ -249,7 +249,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "tencent-sv"
-notes = "IPv6 出站实测可用。外部看门狗候选。"
+notes = "IPv6 出站实测可用。外部看门狗(2026-10-24 选定,待推送地址后上膛)。已加固:仅公钥登录、firewalld(放行 ssh+8443)。Rocky 9.4;校验 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一个二进制)。"
 
 [[host]]
 id = "hk-vm"

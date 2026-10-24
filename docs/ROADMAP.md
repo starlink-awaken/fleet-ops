@@ -26,7 +26,9 @@
 - 🟡 `watchdog.sh`(VPS 外部看门狗):已在 macOS 与 Linux 验证;hub 侧推送已接好(`~/.config/fleet-ops/watchdog` 写 VPS 别名即启用),**VPS 上未部署**——需要你提供该 VPS 专用的推送地址(我不会把 mini 上的 webhook 复制过去)
 - ✅ 在 hub(mini)上用 launchd 调度(`com.fleetops.cycle`,5 分钟):采集+告警+心跳+每小时 IPv6 暴露检查;Studio 跑轻量周期(心跳经 hub 告警);Studio/MBP 的 SwiftBar 经 `sync` 任务读 hub 状态
 - ✅ 推送通道:mini 上 `channels.toml` 指向现有 `clash-notify.sh`(企业微信),用 `ok_match` 判成败(该脚本总返回 0)。**未发测试消息**(那是个群,可能有别人)
-- ⬜ 看门狗 VPS:**建议 tencent-sv**(30 天未重启、4GB 内存/52GB 空闲、负载 0.02、能访问企业微信 API;hk-vm 仅 1GB、6 天)。待用户确认并提供**专用**推送地址后部署 `tools/watchdog.sh`
+- 🟡 看门狗 **tencent-sv 已部署但尚未"上膛"**(用户 2026-10-24 确认采用):脚本与 `watchdog.conf`(`fleet-collect=600`)已就位于 `~/.fleet-ops/`;mini 的 `~/.config/fleet-ops/watchdog=tencent-sv`,每个采集周期把 `fleet-collect` 心跳推过去(实测落盘 `hb/fleet-collect.json`);失联检测在 VPS 上用演练数据验证过(新鲜不报、过期报、缺推送地址 rc=3)。**未装 cron**——缺专用推送地址时装上只会每 5 分钟报错,等于静默失败。
+  - 👤 用户在 VPS 上自己写推送地址(密钥不进聊天):`ssh tencent-sv 'umask 077; echo "<推送URL,用 {msg} 占位消息>" > ~/.fleet-ops/push-url'`(Bark 例:`https://api.day.app/<key>/{msg}`;企业微信机器人、Telegram 也可,需 `{msg}` 形式的 GET)
+  - 之后我装 cron:`*/5 * * * * $HOME/.fleet-ops/watchdog.sh >>$HOME/.fleet-ops/watchdog.log 2>&1`(保留原有腾讯云 stargate 那一行;原 crontab 已备份到 `~/.fleet-ops/crontab.backup`)并做一次真实失联演练(须先征得用户同意发一条测试消息)
 - ⬜ `sync-drift.py` 接入:清单一致性、心跳新鲜度
 
 ## 阶段 2 — 实验网收敛 + Linux 基线

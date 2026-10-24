@@ -155,8 +155,10 @@ def main() -> int:
     cfg = load_toml(CONFIG / "events.toml")
     me = local_host_id()
     hosts = [h for h in cfg.get("pull", []) if h != me]
-    from fleetlib import load_inventory  # 延迟导入:仅 pull 需要
-    aliases = {h["id"]: h.get("ssh_alias", h["id"]) for h in load_inventory()}
+    from collect import pick_ssh_name  # 延迟导入:仅 pull 需要
+    from fleetlib import load_inventory
+    # 同一台机器在不同主机上叫法不同(mbp / mbp-ts):沿用 collect 的解析,取本机 ssh 配置里能解析的那个
+    aliases = {h["id"]: pick_ssh_name(h) or h["id"] for h in load_inventory()}
     res = pull(hosts, aliases)
     print("拉取:", ", ".join(f"{h}={'失败' if n < 0 else n}" for h, n in res.items()) or "无")
     return 0

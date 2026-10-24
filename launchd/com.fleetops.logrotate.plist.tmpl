@@ -6,7 +6,8 @@
 	<string>com.fleetops.logrotate</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>{{HOME}}/.local/bin/uv</string>
+		<string>/usr/bin/env</string>
+		<string>uv</string>
 		<string>run</string>
 		<string>--script</string>
 		<string>{{REPO}}/tools/rotate_logs.py</string>

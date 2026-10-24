@@ -13,22 +13,38 @@ HUB=$(cat "$CONF/hub" 2>/dev/null || true)
 mkdir -p "$STATE"
 stamp() { date -u +%FT%TZ; }
 
+# step JOB 命令…:执行并记一行结构化事件(ok/fail、耗时、退出码);返回原命令的退出码。
+# 事件写入失败不影响任务本身。
+step() {
+  _job=$1; shift
+  _t0=$(date +%s)
+  "$@"; _rc=$?
+  _dt=$(( $(date +%s) - _t0 ))
+  if [ "$_rc" -eq 0 ]; then _st=ok; else _st=fail; fi
+  uv run --script tools/events.py emit "$_job" "$_st" --duration "$_dt" --rc "$_rc" >/dev/null 2>&1 || true
+  return "$_rc"
+}
+
 if [ -n "$HUB" ] && [ "$ME" != "$HUB" ]; then
   echo "$(stamp) == heartbeat (via hub $HUB)"
-  uv run --script tools/heartbeat.py check --notify --hub "$HUB" || echo "$(stamp) heartbeat rc=$?"
+  step heartbeat uv run --script tools/heartbeat.py check --notify --hub "$HUB" || echo "$(stamp) heartbeat rc=$?"
   exit 0
 fi
 
 echo "$(stamp) == collect"
-uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
+step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
 
 echo "$(stamp) == heartbeat"
-uv run --script tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
+step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
 
 # 暴露检查较慢(逐端口、逐探测点),每小时一次即可
 marker="$STATE/.v6_exposure.last"
 if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   echo "$(stamp) == v6_exposure"
-  uv run --script tools/v6_exposure.py --notify || echo "$(stamp) v6_exposure rc=$?"
+  step v6_exposure uv run --script tools/v6_exposure.py --notify || echo "$(stamp) v6_exposure rc=$?"
+  echo "$(stamp) == drift_check"
+  step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
+  echo "$(stamp) == events_pull"
+  step events_pull uv run --script tools/events.py pull || echo "$(stamp) events_pull rc=$?"
   touch "$marker"
 fi

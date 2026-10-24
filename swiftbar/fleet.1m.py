@@ -170,10 +170,42 @@ def main() -> None:
                 print(f"--🛡 外部探测入站全部关闭 ({when}前) | size=11")
         print("---")
 
+    # 任务事件:每个 (机器, 任务) 最近一次若是失败(24 小时内)就列出来
+    jobs = []
+    for name in ("jobs.jsonl", "jobs-all.jsonl", "jobs-hub.jsonl"):
+        try:
+            lines = (STATE / name).read_text().splitlines()[-400:]
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                jobs.append(json.loads(line))
+            except ValueError:
+                continue
+    last = {}
+    for r in sorted(jobs, key=lambda r: r.get("ts", 0)):
+        last[(r.get("host", "?"), r.get("job", "?"))] = r
+    bad_jobs = [r for r in last.values() if r.get("status") == "fail" and now - r.get("ts", 0) < 86400]
+    if bad_jobs:
+        print(f"任务失败 ({len(bad_jobs)}) | size=11 color=gray")
+        for r in sorted(bad_jobs, key=lambda r: -r["ts"]):
+            print(f"--🟠 {r.get('host')}/{r.get('job')} rc={r.get('rc', '?')} ({fmt_age(now - r['ts'])}前) | size=11")
+        print("---")
+
+    # 清单漂移(drift_check.py 每小时在 hub 上写 drift.json)
+    drift = load(STATE / "drift.json").get("findings", [])
+    drift = [f for f in drift if f.get("kind") != "tailscale-unavailable"]
+    if drift:
+        print(f"清单漂移 ({len(drift)}) | size=11 color=gray")
+        for f in drift:
+            print(f"--{'🟡' if f.get('severity') == 'warn' else '⚪️'} {f.get('msg')} | size=11")
+        print("---")
+
     print(action("立即采集并告警", "collect.py", "--notify"))
     print(action("重新检查心跳", "heartbeat.py", "check", "--notify"))
     print(f"打开仓库目录 | bash=/usr/bin/open param1={REPO} terminal=false")
-    print(f"打开事件日志 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
+    print(f"打开告警历史 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
+    print(f"打开任务事件 | bash=/usr/bin/open param1={STATE / 'jobs.jsonl'} terminal=false")
     if state.get("ts"):
         print(f"采集于 {fmt_age(now - state['ts'])} 前 · 采集机 {state.get('collector') or '?'} | size=11 color=gray")
 

@@ -5,7 +5,12 @@
 """按 config/logs.toml 轮转本机日志(copytruncate + gzip)。每天由 launchd 调用一次。
 
   rotate_logs.py            执行
-  rotate_logs.py --dry-run  只列出会轮转哪些文件
+  rotate_logs.py --dry-run  只列出会轮转/清理哪些文件
+
+两种条目(config/logs.toml):
+  paths            超过 max_mb 就 copytruncate + gzip,保留 keep 份(自己持有文件的 launchd 日志)
+  prune_after_days 删除超过 N 天未修改的文件(应用自己按会话/按天新建日志的目录,如 DoubaoWork、Codex)
+                   只删普通文件,不跟随符号链接,只处理 $HOME 之下,支持 ** 递归
 """
 from __future__ import annotations
 
@@ -15,8 +20,10 @@ import gzip
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
+import events
 import heartbeat
 from fleetlib import CONFIG, load_toml, local_host_id
 
@@ -43,10 +50,36 @@ def rotate(path: Path, max_bytes: int, keep: int) -> bool:
     return True
 
 
+def prune_targets(entries: list[dict], me: str | None, *, now: float | None = None,
+                  home: Path | None = None) -> list[tuple[Path, int]]:
+    """返回 (文件, 大小) 列表:本机条目里 prune_after_days 到期的普通文件。"""
+    now = time.time() if now is None else now
+    home = (home or Path.home()).resolve()
+    out: list[tuple[Path, int]] = []
+    for e in entries:
+        if e.get("host") != me or "prune_after_days" not in e:
+            continue
+        limit = float(e["prune_after_days"]) * 86400
+        for pattern in e["paths"]:
+            for f in glob.glob(os.path.expanduser(pattern), recursive=True):
+                path = Path(f)
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    if home not in path.resolve().parents:  # 只动 $HOME 之下
+                        continue
+                    st = path.stat()
+                except OSError:
+                    continue
+                if now - st.st_mtime > limit:
+                    out.append((path, st.st_size))
+    return out
+
+
 def targets(entries: list[dict], me: str | None) -> list[Path]:
     out: list[Path] = []
     for e in entries:
-        if e.get("host") != me:
+        if e.get("host") != me or "prune_after_days" in e:
             continue
         for pattern in e["paths"]:
             for f in sorted(glob.glob(os.path.expanduser(pattern))):
@@ -67,7 +100,8 @@ def main() -> int:
     if me is None:
         print("本机身份未知", file=sys.stderr)
         return 2
-    rotated = 0
+    t0 = time.time()
+    rotated = pruned = freed = 0
     for f in targets(cfg["log"], me):
         size = f.stat().st_size
         if size <= max_bytes:
@@ -75,9 +109,20 @@ def main() -> int:
         print(f"{'将轮转' if a.dry_run else '轮转'} {f} ({size / 1024 / 1024:.1f}MB)")
         if not a.dry_run and rotate(f, max_bytes, keep):
             rotated += 1
+    for f, size in prune_targets(cfg["log"], me):
+        print(f"{'将清理' if a.dry_run else '清理'} {f} ({size / 1024 / 1024:.1f}MB)")
+        freed += size
+        if not a.dry_run:
+            try:
+                f.unlink()
+                pruned += 1
+            except OSError as ex:
+                print(f"  清理失败: {ex}", file=sys.stderr)
+    summary = f"轮转 {rotated} 个、清理 {pruned} 个(释放 {freed / 1024 / 1024:.0f}MB)"
     if not a.dry_run:
         heartbeat.beat("logrotate")
-    print(f"完成: 轮转 {rotated} 个文件")
+        events.emit("logrotate", "ok", duration=time.time() - t0, detail=summary)
+    print(f"完成: {summary}" if not a.dry_run else f"演练: 将释放约 {freed / 1024 / 1024:.0f}MB")
     return 0
 
 

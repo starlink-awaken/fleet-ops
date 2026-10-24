@@ -11,7 +11,10 @@ HUB=$(cat "$CONF/hub" 2>/dev/null || true)
 
 mkdir -p "$DEST"
 # 文件可能还不存在(例如从未有过告警),rsync 返回 23 属于正常,不当作失败
-for f in state.json alerts.json v6_exposure.json; do
+for f in state.json alerts.json v6_exposure.json drift.json jobs-all.jsonl; do
   rsync -a --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=8" \
     "$HUB:.local/state/fleet-ops/$f" "$DEST/$f" 2>/dev/null || true
 done
+# hub 自己的任务事件,镜像到本机时改名,避免覆盖本机自己的 jobs.jsonl
+rsync -a --timeout=10 -e "ssh -o BatchMode=yes -o ConnectTimeout=8" \
+  "$HUB:.local/state/fleet-ops/jobs.jsonl" "$DEST/jobs-hub.jsonl" 2>/dev/null || true

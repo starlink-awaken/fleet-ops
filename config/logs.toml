@@ -14,3 +14,47 @@ note = "oMLX(mlx.error.log 每次预热都写 INFO)、keepwarm、health、snapsh
 [[log]]
 host = "studio-01"
 paths = ["~/Library/Logs/magpie/*.log", "~/Library/Logs/fleet-ops/*.log"]
+
+# ── fleet-ops 自己的事件日志与启动日志(所有机器)──────────────────
+[[log]]
+host = "studio-01"
+paths = ["~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl", "~/.local/state/fleet-ops/jobs-all.jsonl"]
+note = "events.jsonl=notify 的告警历史,jobs.jsonl=任务事件;都是单行追加,copytruncate 瞬间最多损失一行"
+
+[[log]]
+host = "control-01"
+paths = ["~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl", "~/.local/state/fleet-ops/jobs-all.jsonl",
+         "~/Library/Logs/fleet-ops/*.log", "~/Library/Logs/aetherforge-gateway.log"]
+
+[[log]]
+host = "infer-01"
+paths = ["~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl", "~/Library/Logs/fleet-ops/*.log",
+         "~/.local/share/kilo/log/opencode.log", "~/.local/share/opencode/log/opencode.log",
+         "~/Library/Application Support/oMLX/logs/server.log"]
+note = "kilo/opencode/oMLX 的单文件日志从不轮转(实测 188MB/26MB/123MB)"
+
+# ── 按天数清理:应用自己按会话/按天新建日志,无需 copytruncate ──────────
+[[log]]
+host = "control-01"
+paths = ["~/Library/Application Support/DoubaoWork/sdk_storage/log/*.log"]
+prune_after_days = 2
+note = "豆包 saman_*.log 每个 ~128MB;实测 mini 上残留 1.0GB(10 天前)"
+
+[[log]]
+host = "infer-01"
+paths = ["~/Library/Application Support/DoubaoWork/sdk_storage/log/*.log"]
+prune_after_days = 2
+note = "同上,MBP 上 1.0GB 且每天新增约 0.5GB"
+
+[[log]]
+host = "control-01"
+paths = ["~/Library/Logs/com.openai.codex/**/*"]
+prune_after_days = 14
+note = "Codex 按年/月/日目录落日志,实测 mini 305MB"
+
+[[log]]
+host = "infer-01"
+paths = ["~/Library/Logs/com.openai.codex/**/*", "~/.local/share/mimocode/log/*.log"]
+prune_after_days = 14
+note = "Codex(MBP 实测 602MB)与 mimocode 每会话一个日志(各 ~84MB)"
+

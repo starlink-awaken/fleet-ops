@@ -1,0 +1,158 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""清单漂移检查:清单(inventory/hosts.toml)与现实是否还一致。
+
+  drift_check.py [--notify] [--json]
+
+检查项:
+  unregistered   tailnet 里在线、但清单里找不到的机器(muse 就是这样被发现的)
+  stale-offline  tailnet 里离线超过 30 天、清单里却没有 —— 多半是遗留设备,提示清理
+  missing        清单里 active 且 reach=tailnet 的机器,tailnet 里没有对应节点
+  generated      generated/ 与清单不一致(忘了 make gen)
+
+结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
+问题消失后自动恢复。只读,不改任何机器。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import notify
+from fleetlib import REPO, load_inventory, state_dir
+
+STALE_DAYS = 30
+CLI_CANDIDATES = (Path.home() / ".local/bin/tailscale", Path("/opt/homebrew/bin/tailscale"),
+                  Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"))
+
+
+def tailscale_json() -> dict | None:
+    exe = shutil.which("tailscale") or next((str(p) for p in CLI_CANDIDATES if p.exists()), None)
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=20)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _names(h: dict) -> set[str]:
+    out = {h["id"], *h.get("aliases", [])}
+    for k in ("tailnet_name", "tailnet_ip", "ssh_alias"):
+        if h.get(k):
+            out.add(h[k])
+    return {x.lower() for x in out}
+
+
+def _peer_names(p: dict) -> set[str]:
+    names = {str(p.get("HostName", "")).lower(), *[str(i) for i in p.get("TailscaleIPs", [])]}
+    dns = str(p.get("DNSName", "")).lower().rstrip(".")
+    if dns:
+        names.add(dns.split(".")[0])
+    return {n for n in names if n}
+
+
+def _age_days(ts: str | None, now: float) -> float | None:
+    if not ts or ts.startswith("0001"):
+        return None
+    try:
+        return (now - datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()) / 86400
+    except ValueError:
+        return None
+
+
+def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -> list[dict]:
+    """纯函数:返回问题列表 [{kind, key, severity, msg}]。"""
+    now = time.time() if now is None else now
+    findings: list[dict] = []
+    known = {n for h in hosts for n in _names(h)}
+    for p in peers:
+        pn = _peer_names(p)
+        if pn & known:
+            continue
+        name = p.get("HostName") or sorted(pn)[0]
+        if p.get("Online"):
+            findings.append({"kind": "unregistered", "key": name, "severity": "warn",
+                             "msg": f"tailnet 在线节点 {name} 不在清单里(先登记或移除)"})
+        else:
+            age = _age_days(p.get("LastSeen"), now)
+            if age is not None and age > STALE_DAYS:
+                findings.append({"kind": "stale-offline", "key": name, "severity": "info",
+                                 "msg": f"tailnet 节点 {name} 离线 {age:.0f} 天且不在清单里,疑似遗留设备"})
+    seen = {n for p in peers for n in _peer_names(p)}
+    for h in hosts:
+        if h.get("status") == "active" and h.get("reach") == "tailnet" and not (_names(h) & seen):
+            findings.append({"kind": "missing", "key": h["id"], "severity": "info",
+                             "msg": f"清单里的 {h['id']} 在 tailnet 里找不到对应节点"})
+    return findings
+
+
+def generated_stale() -> bool:
+    r = subprocess.run([sys.executable, str(REPO / "tools" / "inventory_gen.py"), "--check"],
+                       capture_output=True, text=True)
+    return r.returncode != 0
+
+
+def run(*, notify_on: bool = False) -> dict:
+    hosts = load_inventory()
+    ts = tailscale_json()
+    findings: list[dict] = []
+    if ts is None:
+        findings.append({"kind": "tailscale-unavailable", "key": "cli", "severity": "info",
+                         "msg": "本机无法读取 tailscale status,跳过 tailnet 对账"})
+    else:
+        peers = list(ts.get("Peer", {}).values())
+        if ts.get("Self"):
+            peers.append(dict(ts["Self"], Online=True))  # 本机不在 Peer 里,但也是 tailnet 节点
+        findings += compare(peers, hosts)
+    if generated_stale():
+        findings.append({"kind": "generated", "key": "generated", "severity": "warn",
+                         "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
+    out = {"ts": time.time(), "findings": findings}
+
+    d = state_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    prev_path = d / "drift.json"
+    try:
+        prev = {(f["kind"], f["key"]) for f in json.loads(prev_path.read_text()).get("findings", [])}
+    except (OSError, ValueError):
+        prev = set()
+    now_set = {(f["kind"], f["key"]) for f in findings}
+    tmp = d / "drift.tmp"
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2))
+    tmp.replace(prev_path)
+    if notify_on:
+        for f in findings:
+            notify.send("fleet", f"drift-{f['kind']}-{f['key']}", f["severity"], f["msg"])
+        for kind, key in prev - now_set:  # 问题消失 → 恢复
+            notify.resolve("fleet", f"drift-{kind}-{key}")
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--notify", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    a = ap.parse_args()
+    out = run(notify_on=a.notify)
+    if a.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        if not out["findings"]:
+            print("清单与现实一致")
+        for f in out["findings"]:
+            print(f"[{f['severity']}] {f['kind']}: {f['msg']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

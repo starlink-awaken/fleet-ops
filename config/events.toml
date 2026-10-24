@@ -1,0 +1,3 @@
+# 事件日志汇总:hub 增量拉取这些机器的 ~/.local/state/fleet-ops/jobs.jsonl
+# (非 hub 机器各自只写本机事件;hub 的 `events.py pull` 把它们并入 jobs-all.jsonl)
+pull = ["studio-01", "infer-01"]

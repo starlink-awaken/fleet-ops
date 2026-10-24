@@ -29,7 +29,7 @@
 - 🟡 看门狗 **tencent-sv 已部署但尚未"上膛"**(用户 2026-10-24 确认采用):脚本与 `watchdog.conf`(`fleet-collect=600`)已就位于 `~/.fleet-ops/`;mini 的 `~/.config/fleet-ops/watchdog=tencent-sv`,每个采集周期把 `fleet-collect` 心跳推过去(实测落盘 `hb/fleet-collect.json`);失联检测在 VPS 上用演练数据验证过(新鲜不报、过期报、缺推送地址 rc=3)。**未装 cron**——缺专用推送地址时装上只会每 5 分钟报错,等于静默失败。
   - 👤 用户在 VPS 上自己写推送地址(密钥不进聊天):`ssh tencent-sv 'umask 077; echo "<推送URL,用 {msg} 占位消息>" > ~/.fleet-ops/push-url'`(Bark 例:`https://api.day.app/<key>/{msg}`;企业微信机器人、Telegram 也可,需 `{msg}` 形式的 GET)
   - 之后我装 cron:`*/5 * * * * $HOME/.fleet-ops/watchdog.sh >>$HOME/.fleet-ops/watchdog.log 2>&1`(保留原有腾讯云 stargate 那一行;原 crontab 已备份到 `~/.fleet-ops/crontab.backup`)并做一次真实失联演练(须先征得用户同意发一条测试消息)
-- ⬜ `sync-drift.py` 接入:清单一致性、心跳新鲜度
+- 🟡 `sync-drift.py` 接入:补丁已备好(`docs/patches/sync-drift-fleet.patch`,验证可应用),**未应用**——dotfiles 仓有分叉与别人未提交的改动,待负责人审阅
 
 ## 阶段 2 — 实验网收敛 + Linux 基线
 
@@ -44,8 +44,10 @@
 
 ## 阶段 3 — 指标 / 日志 / 备份
 
-- ⬜ 统一 macOS `newsyslog`,取代 4 套轮转脚本
-- ⬜ 每个任务输出结构化 `events.jsonl`
+- ✅ 日志治理(2026-10-24):`rotate_logs.py` 新增 `prune_after_days`(按天数清理应用自建日志,只删 $HOME 下的普通文件、不跟随符号链接,有演练模式);`config/logs.toml` 覆盖 mini/MBP/Studio;`com.fleetops.logrotate` 已装到三台机器。首轮实测释放:mini 901MB(豆包 10 天前的 `saman_*.log`)、MBP 154MB(过期 Codex 日志)+ 轮转 3 个从未轮转的大日志(kilo/opencode 188MB 等)
+- ⬜ 不做 `/etc/newsyslog.d`:需要 root,而用户态 `rotate_logs.py` 已覆盖;已有的各套轮转(Workspace 的 `bin/ssot/log-rotate.py` cron、MBP 的 `zvec-log-rotate.sh`、`/etc/newsyslog.d/ai-stack-newsyslog.conf`、Studio 的 `rotate-magpie-logs.py`)**没有被替换或停用**,避免双写;只补它们没覆盖的缺口。以后要合并再逐个迁
+- ✅ 任务事件日志 `tools/events.py`:每个 cycle 步骤与 logrotate 写一行 `jobs.jsonl`(ok/fail、耗时、退出码);hub 每小时增量拉取 studio-01/infer-01 并入 `jobs-all.jsonl`;SwiftBar 新增"任务失败"段。注意 `events.jsonl` 是 notify 的告警历史,别混用
+- ✅ 清单漂移检查 `tools/drift_check.py`(hub 每小时):tailnet 在线但清单没有 → warn;离线 >30 天的遗留节点 → info;清单 active 的 tailnet 机器找不到节点 → info;`generated/` 过期 → warn。首次实测"清单与现实一致"
 - ✅ 更正:Studio 配置备份**一直在跑**——mini 每天 03:30 拉取 allowlist 配置归档(13 个归档,最新 10-24 03:15,372KB)。Studio 侧 `second-host-backup.json` 只是 10-19 一次性回执,不代表停了。已加心跳 `studio-pull-backup`(盯 mini 上 `last-sync.json`),以后真停了会告警
 - ⬜ 备份仍缺:Time Machine 未配置目标;无异地副本;`retention_cleanup` 为 DISABLED(目前每天仅 25KB,不急)
 - ⬜ 季度恢复演练;VPS 异地加密副本(restic);Time Machine 目标修复或放弃
@@ -103,3 +105,8 @@
 - 💻 Studio:关闭 AirPlay 接收器;LM Studio 里关 LM Link
 - 🌐 Tailscale 管理台:`tag:lab-gw` / ACL / Studio 访问收紧
 - 🔌 单位:检查随身 WiFi(灯、网口、7 口)
+
+## 新发现(2026-10-24,日志盘点时)
+
+- 🔒 **MBP `~/.local/state/secret-sanitize-backup-20261021-210650/`**:含 Codex/Claude 会话记录的**脱敏前原件**(单文件最大 1.1GB,合计 2GB+)。脱敏要去掉的明文密钥,在这份备份里仍然存在,同时占着 MBP 磁盘(84%)。建议:确认脱敏后的会话可用后,安全删除该备份。属用户自己的工具产物,我没动,也没读内容。
+- 🧹 mini `~/.local/share/kilo.bak-20260819/`(146MB,235 天前的备份目录)、`gac-watchdog-*.log.1`(59MB):不是日志轮转范畴,留给你决定。

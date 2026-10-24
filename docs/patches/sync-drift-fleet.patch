@@ -1,0 +1,42 @@
+--- a/bin/sync-drift.py
++++ b/bin/sync-drift.py
+@@ -9,6 +9,7 @@
+   parity           跨机一致性: 对端 mbp 的 HEAD/symlinks/pinnedVersion (仅本机 hub 跑)
+   restore --force  重跑 apply.sh 修链接 (默认 dry-run)
+ 规则: ①symlink 完整性 ②仓有未提交改动 ③settings.json/user 文件明文 sk- 泄漏 ④parity 差异
++      ⑤fleet-ops 清单漂移(读 ~/.local/state/fleet-ops/drift.json,仅 hub 上有;只读,不改任何东西)
+ """
+ from __future__ import annotations
+ import hashlib, json, os, subprocess, sys, time
+@@ -115,6 +116,23 @@
+         out.append(f"parity: LifeOS 版本不一致 local={mine} peer={ver}")
+     return out
+ 
++FLEET_DRIFT = HOME / ".local/state/fleet-ops/drift.json"
++
++def fleet_issues(max_age_s: int = 3 * 3600) -> list[str]:
++    """fleet-ops 的 drift_check.py 每小时在 hub 上写 drift.json。没装 fleet-ops 的机器直接跳过。"""
++    if not FLEET_DRIFT.exists():
++        return []
++    try:
++        d = json.loads(FLEET_DRIFT.read_text())
++    except Exception:
++        return ["fleet: drift.json 不可读"]
++    out = []
++    if time.time() - d.get("ts", 0) > max_age_s:
++        out.append("fleet: drift.json 已过期(hub 上的 drift_check 可能停了)")
++    out += [f"fleet: {f.get('msg')}" for f in d.get("findings", [])
++            if f.get("severity") in ("warn", "crit")]  # info 级(遗留设备等)不进漂移报告
++    return out
++
+ def collect() -> dict:
+     issues = symlink_issues()
+     dirty = repo_dirty_count()
+@@ -150,6 +168,7 @@
+         data.setdefault("issues", [])
+         par = parity_issues()
+         data["issues"] += par
++        data["issues"] += fleet_issues()
+         REPORT_DIR.mkdir(parents=True, exist_ok=True)
+         atomic_write(REPORT, data)
+         print(f"check -> {REPORT}: {'OK' if not data['issues'] else str(len(data['issues'])) + ' issue(s)'}")

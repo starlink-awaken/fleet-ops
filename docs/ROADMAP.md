@@ -44,7 +44,8 @@
 
 - ⬜ 统一 macOS `newsyslog`,取代 4 套轮转脚本
 - ⬜ 每个任务输出结构化 `events.jsonl`
-- ⬜ 备份回执刷新:Studio 的 `second-host-backup.json` 停在 10-19,mini 每天拉取但不回写
+- ✅ 更正:Studio 配置备份**一直在跑**——mini 每天 03:30 拉取 allowlist 配置归档(13 个归档,最新 10-24 03:15,372KB)。Studio 侧 `second-host-backup.json` 只是 10-19 一次性回执,不代表停了。已加心跳 `studio-pull-backup`(盯 mini 上 `last-sync.json`),以后真停了会告警
+- ⬜ 备份仍缺:Time Machine 未配置目标;无异地副本;`retention_cleanup` 为 DISABLED(目前每天仅 25KB,不急)
 - ⬜ 季度恢复演练;VPS 异地加密副本(restic);Time Machine 目标修复或放弃
 - ⬜ 视痛点再决定是否上 VictoriaMetrics + Grafana
 
@@ -75,3 +76,12 @@
 - `:3430` Web 界面:`com.yetone.magpie.serve.plist` 里 `--web=0.0.0.0:3430` → 改 `--web=127.0.0.1:3430`。mini/MBP 的 providers 只引用 `100.74.244.58:3425`,没人用 3430,可安全收紧。
 - `:3425` 网关:**必须保持对 tailnet 可达**(mini、MBP 都经 `http://100.74.244.58:3425` 使用)。magpie 没有网关绑定参数,不能改成只绑 tailnet;靠 Bearer 密钥 + 路由器不开放入站 + 每小时 IPv6 暴露检查兜底。
 - 改动前备份 plist 到 `~/.config/studio-setup-backup-20261023/`,重载有数秒网关中断。
+
+## Studio 加固(2026-10-24)
+
+- ✅ SwiftBar 已启动,并装了 `com.fleetops.swiftbar` LaunchAgent(登录后自动拉起)
+- ✅ 体检基线:磁盘 12%、内存空闲 91%、无失败的 LaunchAgent、FileVault/防火墙(隐身)/SIP 均开
+- 👤 **AirPlay 接收器仍在监听 `*:5000/7000`**:`defaults` 的旧键在 macOS 27 上无效(已写入验证后还原,无残留)。需在 系统设置 → 通用 → 隔空投送与接力 → AirPlay 接收器 手动关闭
+- 👤 **`lmlink-connector`(`*:34378`)** 属于 LM Studio(`~/.lmstudio/extensions/frameworks/lmlink-connector-*`),已运行 10 小时、无连接。不用 LM Link 就在 LM Studio 设置里关;我没有退出或卸载 LM Studio
+- 👤 FileVault 与无人值守的取舍见 `docs/runbooks/rb-004-studio-reboot-filevault.md`
+- 👤 Tailscale ACL 收紧 Studio:草案见 `docs/NETWORK.md`「Studio 访问收紧」

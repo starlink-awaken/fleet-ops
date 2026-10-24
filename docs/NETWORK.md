@@ -68,3 +68,23 @@
 3. 在 hub 验证 `ssh bot-02`(经 lab-gw-01 跳转)与采集正常。
 4. 把 `inventory/hosts.toml` 的 lab-gw-01 改 `status = "active"`、`reach = "tailnet"`、填 `tailnet_ip`、`role_deployed = true`,`make gen`。
 5. 观察 24 小时后,撤销 MBP 的桥接。
+
+## Studio 访问收紧(Tailscale ACL 草案,待用户在管理台操作)
+
+目标:Studio 的 magpie 网关(3425)只有 mini 与 MBP 能连;SSH(22)只有 mini 与 MBP 能连。magpie 不能绑定到 tailnet,所以用 ACL 兜底。
+
+前置:三台机器目前是"用户名下的设备",没有 tag,按设备写规则很别扭。两个办法:
+1. **给设备打 tag**(`tag:hub`=mini、`tag:infer`=Studio、`tag:mobile`=MBP)。在管理台 Machines 里改 tag 即可,但打了 tag 的设备不再属于用户本人,SSH/Taildrop 等"按用户"的行为会变,先在一台非关键机器试。
+2. 不打 tag,用 `autogroup` 之外的**主机别名**(Hosts 段落写 IP)写规则:`"studio": "100.74.244.58"`、`"mini": "100.64.110.118"`、`"mbp": "100.68.80.44"`。简单,但 IP 变了要改。
+
+草案(方案 2,放进 ACL 的 `acls`/`hosts`;**先保留原有的"全放行"规则,确认新规则生效且 magpie 从 mini/MBP 仍可用后再删旧规则**):
+
+```jsonc
+"hosts": { "studio": "100.74.244.58", "mini": "100.64.110.118", "mbp": "100.68.80.44" },
+"acls": [
+  { "action": "accept", "src": ["mini", "mbp"], "dst": ["studio:22,3425"] }
+  // …其余既有规则保持不动
+]
+```
+
+验证:从 mini 与 MBP `curl -s -o /dev/null -w "%{http_code}" http://100.74.244.58:3425/v1/models` 仍返回 401;从任意其他 tailnet 设备应超时。改错可在管理台回滚到上一版 ACL。

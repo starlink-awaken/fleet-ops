@@ -1,0 +1,24 @@
+# Studio(studio-01,T1 推理节点)专属增量,叠加在 Brewfile.common 之上。
+# 保持精简:推理节点要把内存和磁盘留给模型。
+# 应用:brew bundle --file=macos/Brewfile.common && brew bundle --file=macos/Brewfile.studio
+
+tap "oven-sh/bun"
+brew "oven-sh/bun/bun"
+brew "starship"
+brew "zsh-autosuggestions"
+brew "zsh-syntax-highlighting"
+
+# 硬件/系统观测(Apple 芯片 CPU/GPU/功耗)
+brew "macmon"
+brew "btop"
+brew "htop"
+brew "smartmontools"
+brew "duf"
+brew "dust"
+brew "procs"
+
+# 容器(colima)
+brew "colima"
+brew "docker"
+brew "docker-compose"
+brew "lazydocker"

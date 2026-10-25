@@ -1,0 +1,39 @@
+# 三台 Mac 共有的命令行基线(fleet-ops 为准)。
+# 原则:只放"每台都该有"的通用工具;AI 代理/CLI 之类各机差异大的东西不进来。
+# 校验:make brew-check        应用:brew bundle --file=macos/Brewfile.common
+
+# 现代 CLI 替代品与导航
+brew "bat"
+brew "eza"
+brew "fd"
+brew "fzf"
+brew "ripgrep"
+brew "zoxide"
+brew "jq"
+brew "yq"
+brew "tmux"
+brew "direnv"
+
+# git 工作流
+brew "gh"
+brew "git-delta"
+brew "git-lfs"
+brew "git-filter-repo"
+brew "lazygit"
+brew "tig"
+
+# 脚本/构建/质量
+brew "just"
+brew "shellcheck"
+brew "shfmt"
+brew "ruff"
+brew "ast-grep"
+brew "hyperfine"
+brew "watchexec"
+
+# 运维
+brew "uv"
+brew "rclone"
+brew "dua-cli"
+brew "trufflehog"
+brew "go"

@@ -110,3 +110,10 @@
 
 - 🔒 **MBP `~/.local/state/secret-sanitize-backup-20261021-210650/`**:含 Codex/Claude 会话记录的**脱敏前原件**(单文件最大 1.1GB,合计 2GB+)。脱敏要去掉的明文密钥,在这份备份里仍然存在,同时占着 MBP 磁盘(84%)。建议:确认脱敏后的会话可用后,安全删除该备份。属用户自己的工具产物,我没动,也没读内容。
 - 🧹 mini `~/.local/share/kilo.bak-20260819/`(146MB,235 天前的备份目录)、`gac-watchdog-*.log.1`(59MB):不是日志轮转范畴,留给你决定。
+
+## macOS 软件基线(2026-10-25)
+
+- ✅ `macos/` 基线(Brewfile.common/studio、tmux.conf)与 `make brew-check`;三台通用 CLI 已对齐,详见 `docs/MACOS-BASELINE.md`
+- ✅ mini/MBP 补装缺失工具(含两台都缺的 git-lfs);Studio SSH 复用 + 引入 fleet 别名
+- 👤 `! sudo scutil --set HostName studio-01`(Studio 主机名仍显示 bogon)
+- ⬜ 可选:把 `brew-check` 接入 `drift_check`,按周报告各机基线漂移

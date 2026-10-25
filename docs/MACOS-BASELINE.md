@@ -41,4 +41,19 @@ brew bundle --file=macos/Brewfile.studio          # 仅 Studio
 
 - 👤 主机名:Studio 的 `scutil --get HostName` 未设置,终端/日志里显示 `bogon`(反向解析给的)。需 sudo:`! sudo scutil --set HostName studio-01`
 - 👤 Time Machine 无目标;Studio 只有 mini 每天拉取的配置归档,没有整机备份
-- `brew outdated` 里 docker/docker-compose/bun/python@3.15/openssl@4 等未升(colima 容器在用,升级需选窗口);GUI 应用(claude、cursor、chrome…)不在运行中升级
+- `brew outdated` 里还剩 bun、python@3.15、icu4c@78 等;GUI 应用(claude、cursor、chrome…)不在运行中升级。更正:colima 实际没在运行,docker/docker-compose 已于 10-25 升级(29.9.2 / 5.6.1)
+
+## skills / MCP(2026-10-25)
+
+**结构**:skills 内容源是 iCloud `SharedConf/Skills-Common`(三台共用,由 iCloud 同步内容);magpie Library 只负责登记并把它们链接进各 agent。mini/MBP 的 WebDAV 同步包含 library,Studio 的不含。magpie 的 library 同步只能整体开关、不能按 skill 挑,且 mini/MBP 之间会互相覆盖;真实使用的 skill 只有十来个。
+
+**Studio 的做法(用户 2026-10-25 确认,精选子集)**:不开 library 同步,不碰 magpie 配置。
+- `config/skills-core.txt` 列 14 个核心 skill;`make skills-sync`(`tools/sync_skills.sh`)把它们从 iCloud 源软链到 `~/.claude/skills`。幂等;只管理指向来源目录的软链,遇同名实体/别处软链跳过并报告;`--prune` 才会删已移出清单的链接;不碰 `~/.claude/skills/synced`(账号同步的官方 skills)。增删 skill 只改清单。
+- MCP:`claude mcp add --scope user --transport http` 加了 deepwiki、exa;context7 已由账号的 claude.ai 连接器提供,不重复加。
+- Studio magpie library 里 10-20 遗留的 121 个目录(31MB,未链到任何 agent)属 magpie 数据,未清理。
+
+**为什么不直接开 library 同步**:会把约 430 个 skills、约 60 个 MCP(其中 14 个写死 mini 本地路径,Studio 上不存在;38 个分配给 Claude)写进 Studio 的 Claude Code,拖慢启动、占用上下文。
+
+## Studio 语言服务器
+
+pyright、typescript-language-server、bash-language-server、yaml-language-server 已装(`Brewfile.studio`)。用 brew 而不是 `npm -g`,避免弄脏 work-agent 托管的 Node 目录;brew 会连带装 node/openssl@4,但 PATH 里仍是 work-agent 的 node 24(已验证)。

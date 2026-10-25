@@ -116,4 +116,5 @@
 - ✅ `macos/` 基线(Brewfile.common/studio、tmux.conf)与 `make brew-check`;三台通用 CLI 已对齐,详见 `docs/MACOS-BASELINE.md`
 - ✅ mini/MBP 补装缺失工具(含两台都缺的 git-lfs);Studio SSH 复用 + 引入 fleet 别名
 - 👤 `! sudo scutil --set HostName studio-01`(Studio 主机名仍显示 bogon)
+- ✅ Studio skills 精选子集(`make skills-sync`)+ MCP deepwiki/exa + 语言服务器;docker 已升级
 - ⬜ 可选:把 `brew-check` 接入 `drift_check`,按周报告各机基线漂移

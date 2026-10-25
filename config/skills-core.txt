@@ -1,0 +1,23 @@
+# Studio 的核心 skills(2026-10-25 用户确认)。每行一个名字,来源 iCloud SharedConf/Skills-Common。
+# 应用:make skills-sync   预演:tools/sync_skills.sh --dry-run
+# 增删只改这里;脚本只管理指向该来源目录的软链,不碰 ~/.claude/skills/synced(账号同步)与其他文件。
+
+# 工作流
+grill-me
+handoff
+writing-plans
+systematic-debugging
+diagnose
+test-driven-development
+verification-before-completion
+
+# Git
+git-commit
+git-worktree
+git-clean-branches
+git-guardrails-claude-code
+
+# 发现与检索
+find-skills
+codemap
+web-access

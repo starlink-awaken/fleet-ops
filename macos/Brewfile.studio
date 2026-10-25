@@ -22,3 +22,9 @@ brew "colima"
 brew "docker"
 brew "docker-compose"
 brew "lazydocker"
+
+# 语言服务器(Claude Code / 编辑器的 LSP);用 brew 而不是 npm -g,避免弄脏 work-agent 托管的 Node 目录
+brew "pyright"
+brew "typescript-language-server"
+brew "bash-language-server"
+brew "yaml-language-server"

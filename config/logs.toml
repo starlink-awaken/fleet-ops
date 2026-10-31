@@ -47,6 +47,19 @@ note = "decision-svc err.log 实为探活访问日志(INFO 级),持续增长"
 
 [[log]]
 host = "control-01"
+paths = ["~/.config/magpie/usage.jsonl"]
+max_mb = 20
+keep = 3
+note = "magpie 用量追加日志(12681 条无滚动),copytruncate"
+
+[[log]]
+host = "control-01"
+paths = ["~/.config/magpie/routing/*.jsonl.gz"]
+prune_after_days = 60
+note = "magpie 按日压缩路由日志,只删过期的,未压缩当日文件不受影响"
+
+[[log]]
+host = "control-01"
 paths = ["~/Library/Application Support/DoubaoWork/sdk_storage/log/*.log"]
 prune_after_days = 2
 note = "豆包 saman_*.log 每个 ~128MB;实测 mini 上残留 1.0GB(10 天前)"

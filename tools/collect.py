@@ -66,7 +66,7 @@ if [ "$os" = Linux ]; then
   echo "swap_pct=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{if(t+0>0) printf "%.1f", 100*(t-f)/t}' /proc/meminfo)"
   awk 'NR>2 && $1!="lo:"{rx+=$2; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}' /proc/net/dev
   # sensors -u 纯 ASCII 输出,未装 lm-sensors 则留空(插件容错)
-  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/_input:/{v=$NF+0; if(v>m && v<120) m=v} END{if(m+0>0) printf "%.0f", m}')"
+  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/^temp[0-9]+_input:/{v=$NF+0; if(v>m && v<120) m=v} END{if(m+0>0) printf "%.0f", m}')"  # 只认 temp* 类(bot 实测 in0_input=1795mV 电压值曾混入)
 else
   echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
   echo "cores=$(sysctl -n hw.ncpu)"

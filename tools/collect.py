@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -20,6 +21,29 @@ from concurrent.futures import ThreadPoolExecutor
 import heartbeat
 import notify
 from fleetlib import CONFIG, active, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
+
+# ---- 2026-11-04 配置化: 指标注册表 + 采集片段目录 ----
+METRICS_CFG = load_toml(CONFIG / "metrics.toml").get("metrics", {})
+
+
+def _load_extra_probes() -> str:
+    """probes.d/*.sh 片段(排除 _ 开头模板), 随 PROBE 一起经 stdin 推到远端 —— 远端零部署。
+    片段约定见 probes.d/_template.sh: 只输出 key=value, POSIX sh, 自行分平台。"""
+    import glob
+    parts = []
+    for path in sorted(glob.glob(str(CONFIG.parent / "probes.d" / "*.sh"))):
+        name = os.path.basename(path)
+        if name.startswith("_"):
+            continue
+        try:
+            body = open(path).read().strip()
+        except OSError:
+            continue
+        parts.append(f"# --- probes.d/{name} ---\n{body}")
+    return "\n".join(parts)
+
+
+EXTRA_PROBES = _load_extra_probes()
 
 # 只读探针。Linux 与 macOS 输出同一组 key=value。参数 v6 时额外测 IPv6 出站。
 # 2026-11-04 扩展: cpu_pct/swap_pct/net 字节/温度。全程 POSIX sh(远端可能是 dash);
@@ -111,6 +135,18 @@ def parse_probe(text: str) -> dict:
     rx, tx = num("net_rx_bytes"), num("net_tx_bytes")
     if rx is not None and tx is not None:  # 计数器成对才写,速率由 collect 端差分
         m["net_rx_bytes"], m["net_tx_bytes"] = int(rx), int(tx)
+    # 注册表驱动兜底: probes.d 片段产出的指标按 config/metrics.toml 的 type 转换
+    # (基础指标上方已显式解析,这里的键不会重叠 —— 显式优先)
+    for key, cfg in METRICS_CFG.items():
+        if key in m or key not in raw:
+            continue
+        t = cfg.get("type", "float")
+        v = num(key)
+        if v is None and t == "text":
+            if raw[key]:
+                m[key] = raw[key]
+        elif v is not None:
+            m[key] = int(v) if t == "int" else v
     return m
 
 
@@ -206,7 +242,8 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
                name, "sh", "-s", "--", *args]
         label = name
     try:
-        r = subprocess.run(cmd, input=PROBE, capture_output=True, text=True, timeout=40)
+        r = subprocess.run(cmd, input=PROBE + ("\n" + EXTRA_PROBES if EXTRA_PROBES else ""),
+                           capture_output=True, text=True, timeout=40)
     except subprocess.TimeoutExpired:
         return {"state": "down", "reason": f"{label}: 超时"}
     if r.returncode != 0 and "os=" not in r.stdout:
@@ -234,7 +271,10 @@ def main() -> int:
     except (OSError, ValueError):
         prev_hosts, prev_ts = {}, 0
 
-    state = {"ts": time.time(), "collector": me, "hosts": {}}
+    state = {"ts": time.time(), "collector": me, "hosts": {},
+             # 渲染投影: 插件(py3.9 无 tomllib)纯消费, 配置源单一(metrics.toml)
+             "_metrics": {k: {"render": c.get("render", ""), "order": c.get("order", 99)}
+                          for k, c in METRICS_CFG.items() if c.get("render")}}
     for h, res in zip(probed, results):
         res["tier"], res["zone"], res["role"] = h["tier"], h["zone"], h["role"]
         # 连续失败计数:偶发超时不该立刻报警
@@ -277,9 +317,11 @@ def main() -> int:
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     tmp.replace(d / "state.json")
     # 历史时序(SwiftBar sparkline 数据源): 每轮 append 精简一行,轮转由 rotate_logs 管
+    # 记录哪些字段由 config/metrics.toml 的 history=true 决定(加趋势指标不再改代码)
+    HIST_KEYS = tuple(k for k, c in sorted(METRICS_CFG.items()) if c.get("history"))
     row = {"ts": round(state["ts"]),
-           **{hid: {k: r[k] for k in ("cpu_used_pct", "mem_used_pct", "load_per_core", "net_rx_kbps")
-                    if k in r} for hid, r in state["hosts"].items() if r.get("state") == "up"}}
+           **{hid: {k: r[k] for k in HIST_KEYS if k in r}
+              for hid, r in state["hosts"].items() if r.get("state") == "up"}}
     with open(d / "history.jsonl", "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     if a.notify:

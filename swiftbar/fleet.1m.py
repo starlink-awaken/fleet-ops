@@ -37,6 +37,15 @@ HUB = _read("hub")  # hub 的 ssh 别名;本机不是 hub 时,动作都转到 hu
 ZONE_ORDER = ("home", "mobile", "lab", "cloud")
 ZONE_TITLE = {"home": "家庭", "mobile": "移动", "lab": "实验网", "cloud": "公网 VPS"}
 
+# 旧 state 无 _metrics 投影时的内置兜底(与 config/metrics.toml 保持一致)
+DEFAULT_METRICS = {
+    "cpu_used_pct": {"render": "C{v:.0f}%", "order": 10},
+    "temp_c": {"render": "{v}°", "order": 15},
+    "disk_used_pct": {"render": "盘{v:.0f}%", "order": 20},
+    "mem_used_pct": {"render": "存{v:.0f}%", "order": 30},
+    "load_per_core": {"render": "载{v}", "order": 40},
+}
+
 
 def load(path: Path) -> dict:
     try:
@@ -167,17 +176,19 @@ def main() -> None:
                 worst = "crit" if "crit" in (h.get("breaches") or {}).values() else \
                         "warn" if "warn" in (h.get("breaches") or {}).values() else None
                 dot = {"crit": "🔴", "warn": "🟡"}.get(worst, "🟢")
+                # 主行指标表驱动: 顺序/格式来自 state["_metrics"] 投影(collect 从
+                # config/metrics.toml 生成, py3.9 插件纯消费); 旧 state 用内置兜底
+                mcfg = state.get("_metrics") or DEFAULT_METRICS
                 bits = []
-                if "cpu_used_pct" in h:
-                    bits.append(f"C{h['cpu_used_pct']:.0f}%")
-                if "temp_c" in h and h["temp_c"] is not None:
-                    bits.append(f"{h['temp_c']}°")
-                if "disk_used_pct" in h:
-                    bits.append(f"盘{h['disk_used_pct']:.0f}%")
-                if "mem_used_pct" in h:
-                    bits.append(f"存{h['mem_used_pct']:.0f}%")
-                if "load_per_core" in h:
-                    bits.append(f"载{h['load_per_core']}")
+                for k, c in sorted(mcfg.items(), key=lambda kv: kv[1].get("order", 99)):
+                    fmt = c.get("render", "")
+                    v = h.get(k)
+                    if not fmt or v is None:
+                        continue
+                    try:
+                        bits.append(fmt.format(v=v))
+                    except (ValueError, TypeError):
+                        pass
                 if h.get("egress") is False:
                     bits.append("⛔无外网")
                 color = {"crit": "red", "warn": "orange"}.get(worst, "")

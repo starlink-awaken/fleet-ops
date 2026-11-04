@@ -1,0 +1,75 @@
+# 指标注册表 —— 面板指标的单一登记点(2026-11-04 配置化改造)
+#
+# 三个消费方都读本表:
+#   1. collect.py  —— history.jsonl 记录哪些字段(history = true)
+#   2. fleet.1m.py —— 主行渲染顺序与格式(render 非空才进主行; 子菜单固定项除外)
+#   3. thresholds.toml —— 告警阈值按同名段声明(独立文件, 数值运营可调)
+#
+# 字段说明:
+#   type    = parse_probe 的类型转换: float | int | text
+#   render  = 主行格式(None/空 = 不进主行, 只在子菜单/告警出现); {v} 是值
+#   history = 是否进 history.jsonl 趋势(sparkline 数据源)
+#   order   = 主行显示顺序(小的在前); 不进主行的忽略
+#
+# ── 采集面扩展(加新指标的三步) ─────────────────────────────
+#   1. 采集: probes.d/<name>.sh 丢一个片段(输出 key=value 行; 片段内自行
+#      case $(uname -s) 分平台; 参考 probes.d/_template.sh)
+#      —— 基础指标(load/mem/disk/cpu/swap/net/temp)在 collect.py 的 PROBE 内,
+#      新指标一律走片段, 不改存量(采集核心已双平台验证, 保持冻结)
+#   2. 注册: 本文件加一段 [metrics.<key>]
+#   3. 告警(可选): thresholds.toml 加同名段
+# ──────────────────────────────────────────────────────────
+
+# ---- 基础指标(collect.py PROBE 内置采集, 此处只声明消费面) ----
+
+[metrics.load_per_core]
+type = "float"
+render = "载{v}"
+history = true
+order = 40
+
+[metrics.mem_used_pct]
+type = "float"
+render = "存{v:.0f}%"
+history = true
+order = 30
+
+[metrics.disk_used_pct]
+type = "float"
+render = "盘{v:.0f}%"
+history = false
+order = 20
+
+[metrics.cpu_used_pct]
+type = "float"
+render = "C{v:.0f}%"
+history = true
+order = 10
+
+[metrics.temp_c]
+type = "int"
+render = "{v}°"          # None(mac/未装sensors)自动不渲染
+history = false
+order = 15
+
+# ---- 子菜单/差分类(不进主行) ----
+
+[metrics.swap_used_pct]
+type = "float"
+render = ""              # 子菜单固定显示
+history = false
+
+[metrics.net_rx_kbps]
+type = "int"
+render = ""              # 子菜单(↑↓速率)
+history = true
+
+[metrics.net_tx_kbps]
+type = "int"
+render = ""
+history = false
+
+[metrics.uptime_s]
+type = "int"
+render = ""
+history = false

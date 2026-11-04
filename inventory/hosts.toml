@@ -298,7 +298,7 @@ role = "vps"
 tier = "T2"
 zone = "cloud"
 os = "linux"
-status = "active"
+status = "optional"
 reach = "alias"
 ssh_alias = "aly"
 

@@ -220,7 +220,7 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "aly",
-      "status": "active",
+      "status": "optional",
       "tier": "T2",
       "zone": "cloud"
     },

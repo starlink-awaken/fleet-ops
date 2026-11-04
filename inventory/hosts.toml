@@ -361,7 +361,7 @@ reach = "tailnet"
 tailnet_name = "compute-i9-01"
 tailnet_ip = "100.99.19.109"
 lan_ip = "192.168.77.109"
-ssh_user = "xiamingxing"
+ssh_user = "root"
 zone = "lab"
 note = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)"
 

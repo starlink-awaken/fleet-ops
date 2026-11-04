@@ -27,7 +27,7 @@ tailnet_name = "mac-mini-brew"
 tailnet_ip = "100.64.110.118"
 ssh_alias = "mini-ts"
 ssh_user = "xiamingxing"
-ssh_key = "id_ed25519_fleet"
+ssh_key = "id_ed25519"
 writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
 notes = "事实上的运维中枢;控制面所在。负载偏高、磁盘紧张,需瘦身。"
 
@@ -44,7 +44,7 @@ tailnet_name = "mac-studio"
 tailnet_ip = "100.74.244.58"
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
-ssh_key = "id_ed25519_fleet"
+ssh_key = "id_ed25519"
 notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。"
 
 [[host]]
@@ -60,7 +60,7 @@ tailnet_name = "macbook-pro-brew"
 tailnet_ip = "100.68.80.44"
 ssh_alias = "mbp-ts"
 ssh_user = "xiamingxing"
-ssh_key = "id_ed25519_fleet"
+ssh_key = "id_ed25519"
 notes = "主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。"
 
 [[host]]
@@ -212,7 +212,7 @@ via = "bot-01"
 lan_ip = "192.168.77.10"
 ssh_alias = "um870"
 ssh_user = "root"
-notes = "Proxmox VE 9.x, 30GB。VM: vm-code-01、vm-browser-01。"
+notes = "Mac 硬件(MacPro 形态)跑 Proxmox VE 9.2.2, hostname exec-host-01, 30GB。VM: vm-code-01、vm-browser-01, bot-01~08(.21-.28)。温度注意: applesmc 的 TC0G 是 Tjmax 阈值非当前温度(sensors 98/103 是假高温, 真实 TC0C/TC0D 45-47°C)。"
 
 [[host]]
 id = "vm-code-01"
@@ -225,7 +225,8 @@ status = "active"
 reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.11"
-notes = "um870 上的 Debian 13 VM。尚无 ssh 别名。"
+ssh_user = "root"
+notes = "um870 上的 Debian 13 VM。root 免密待配(bot-01 无其公钥, 2026-11-04 noaccess)。"
 
 [[host]]
 id = "vm-browser-01"
@@ -238,7 +239,8 @@ status = "active"
 reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.12"
-notes = "um870 上的 Debian 13 VM。尚无 ssh 别名。"
+ssh_user = "root"
+notes = "um870 上的 Debian 13 VM。root 免密待配(bot-01 无其公钥, 2026-11-04 noaccess)。"
 
 # ───────────────────────── 公网 VPS ─────────────────────────
 # 当前只记名字与角色;详细(线路/用途/到期)仍在 dotfiles 的 ClashConfig/fleet.yaml,后续迁移合并。

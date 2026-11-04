@@ -4,7 +4,7 @@
 Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini
     HostName 100.64.110.118
     User xiamingxing
-    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -14,7 +14,7 @@ Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini
 Host studio-01 studio studio-ts mac-studio ai-infer-01
     HostName 100.74.244.58
     User xiamingxing
-    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -24,7 +24,7 @@ Host studio-01 studio studio-ts mac-studio ai-infer-01
 Host infer-01 mbp mbp-ts macbook-pro-brew
     HostName 100.68.80.44
     User xiamingxing
-    IdentityFile ~/.ssh/id_ed25519_fleet
+    IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -94,6 +94,7 @@ Host exec-host-01 um870
 
 Host vm-code-01
     HostName 192.168.77.11
+    User root
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -102,6 +103,7 @@ Host vm-code-01
 
 Host vm-browser-01
     HostName 192.168.77.12
+    User root
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new

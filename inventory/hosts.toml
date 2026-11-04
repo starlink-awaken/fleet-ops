@@ -123,7 +123,7 @@ tailnet_ip = "100.99.63.14"
 lan_ip = "192.168.77.21"
 ssh_alias = "bot-01"
 ssh_user = "root"
-notes = "Debian 13, 16GB。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。"
+notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。"
 
 [[host]]
 id = "lab-gw-01"
@@ -152,7 +152,7 @@ via = "bot-01"
 lan_ip = "192.168.77.22"
 ssh_alias = "bot-02"
 ssh_user = "root"
-notes = "Debian 13, 16GB。"
+notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
 id = "bot-03"
@@ -167,7 +167,7 @@ via = "bot-01"
 lan_ip = "192.168.77.23"
 ssh_alias = "bot-03"
 ssh_user = "root"
-notes = "Debian 13, 16GB。"
+notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
 id = "bot-04"
@@ -182,7 +182,7 @@ via = "bot-01"
 lan_ip = "192.168.77.24"
 ssh_alias = "bot-04"
 ssh_user = "root"
-notes = "Debian 13, 16GB。"
+notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
 id = "bot-05"
@@ -197,7 +197,7 @@ via = "bot-01"
 lan_ip = "192.168.77.25"
 ssh_alias = "bot-05"
 ssh_user = "root"
-notes = "Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。"
+notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。"
 
 [[host]]
 id = "exec-host-01"

@@ -36,7 +36,7 @@ Host embp2014 embp2014-ts macbook-pro-2
     ServerAliveCountMax 3
 
 Host bot-01
-    HostName 192.168.77.21
+    HostName 100.99.63.14
     User root
     StrictHostKeyChecking yes
     ServerAliveInterval 30

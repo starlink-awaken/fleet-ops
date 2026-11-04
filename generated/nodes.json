@@ -74,10 +74,11 @@
       "id": "bot-01",
       "lan_ip": "192.168.77.21",
       "os": "linux",
-      "reach": "lan",
+      "reach": "tailnet",
       "role": "worker",
       "ssh_alias": "bot-01",
       "status": "active",
+      "tailnet_ip": "100.99.63.14",
       "tier": "T2",
       "zone": "lab"
     },

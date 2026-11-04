@@ -115,7 +115,11 @@ tier = "T2"
 zone = "lab"
 os = "linux"
 status = "active"
-reach = "lan"
+# 2026-11-04 网关化: bot-01 入 tailnet 做 lab 网关(mini 经它跳全员;
+# um870/exec-host-01 是宿主但 sudo 需密码, bot-01 root 可全自动 —— 权衡后的落地载体)
+reach = "tailnet"
+tailnet_name = "bot-01"
+tailnet_ip = "100.99.63.14"
 lan_ip = "192.168.77.21"
 ssh_alias = "bot-01"
 ssh_user = "root"

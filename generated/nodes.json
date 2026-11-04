@@ -258,19 +258,21 @@
       "id": "unit-studio-01",
       "lan_ip": "192.168.77.110",
       "os": "macos",
-      "reach": "lan",
+      "reach": "via",
       "role": "inference",
-      "status": "unregistered",
+      "status": "active",
       "tier": "T1",
+      "via": "bot-01",
       "zone": "lab"
     },
     {
       "id": "compute-i9-01",
       "lan_ip": "192.168.77.109",
       "os": "linux",
-      "reach": "lan",
+      "reach": "tailnet",
       "role": "compute",
-      "status": "unregistered",
+      "status": "active",
+      "tailnet_ip": "100.99.19.109",
       "tier": "T2",
       "zone": "lab"
     },
@@ -281,7 +283,7 @@
       "reach": "via",
       "role": "backup",
       "ssh_alias": "bot-06",
-      "status": "unregistered",
+      "status": "active",
       "tier": "T0",
       "via": "bot-01",
       "zone": "lab"
@@ -293,7 +295,7 @@
       "reach": "via",
       "role": "backup",
       "ssh_alias": "bot-07",
-      "status": "unregistered",
+      "status": "active",
       "tier": "T0",
       "via": "bot-01",
       "zone": "lab"
@@ -305,7 +307,7 @@
       "reach": "via",
       "role": "backup",
       "ssh_alias": "bot-08",
-      "status": "unregistered",
+      "status": "active",
       "tier": "T0",
       "via": "bot-01",
       "zone": "lab"

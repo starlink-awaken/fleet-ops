@@ -42,7 +42,7 @@ def ssh_config(hosts: list[dict]) -> str:
             lines += [f"    IdentityFile ~/.ssh/{h['ssh_key']}", "    IdentitiesOnly yes"]
         if h["reach"] == "via":
             lines.append(f"    ProxyJump {h['via']}")
-        lines += ["    StrictHostKeyChecking yes", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]
+        lines += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)", "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]
         out.append("\n".join(lines) + "\n")
     return "".join(out)
 

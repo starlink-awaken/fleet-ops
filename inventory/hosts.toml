@@ -29,7 +29,7 @@ ssh_alias = "mini-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
 writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
-notes = "事实上的运维中枢;控制面所在。负载偏高、磁盘紧张,需瘦身。"
+notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。" 
 
 [[host]]
 id = "studio-01"
@@ -226,7 +226,7 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.11"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
+notes = "um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
 
 [[host]]
 id = "vm-browser-01"
@@ -240,7 +240,7 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.12"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
+notes = "um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
 
 # ───────────────────────── 公网 VPS ─────────────────────────
 # 当前只记名字与角色;详细(线路/用途/到期)仍在 dotfiles 的 ClashConfig/fleet.yaml,后续迁移合并。

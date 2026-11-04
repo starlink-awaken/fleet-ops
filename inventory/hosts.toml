@@ -226,7 +226,7 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.11"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。root 免密待配(bot-01 无其公钥, 2026-11-04 noaccess)。"
+notes = "um870 上的 Debian 13 VM。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
 
 [[host]]
 id = "vm-browser-01"
@@ -240,7 +240,7 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.12"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。root 免密待配(bot-01 无其公钥, 2026-11-04 noaccess)。"
+notes = "um870 上的 Debian 13 VM。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
 
 # ───────────────────────── 公网 VPS ─────────────────────────
 # 当前只记名字与角色;详细(线路/用途/到期)仍在 dotfiles 的 ClashConfig/fleet.yaml,后续迁移合并。

@@ -67,8 +67,9 @@ if [ "$os" = Linux ]; then
   awk 'NR>2 && $1!="lo:"{rx+=$2; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}' /proc/net/dev
   # sensors -u 纯 ASCII 输出,未装 lm-sensors 则留空(插件容错)
   # 温度取 temp*_input 的中位数: um870(Mac硬件跑PVE, applesmc)的 TC0G=99/103 是
-  # Tjmax 阈值类读数非当前温度, "取最大值"会被它主导; 中位数对单点极值鲁棒
-  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/^temp[0-9]+_input:/{v=$NF+0; if(v>0 && v<120) print v}' | sort -n | awk '{a[NR]=$1} END{if(NR>0) printf "%.0f", (NR%2)? a[int(NR/2)+1] : (a[NR/2]+a[NR/2+1])/2}')"
+  # Tjmax 阈值类读数非当前温度, "取最大值"会被它主导; 中位数对单点极值鲁棒。
+  # 注意: sensors -u 的键行带缩进, 不能用 ^ 锚定(实测踩过)
+  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/temp[0-9]+_input:/{v=$NF+0; if(v>0 && v<120) print v}' | sort -n | awk '{a[NR]=$1} END{if(NR>0) printf "%.0f", (NR%2)? a[int(NR/2)+1] : (a[NR/2]+a[NR/2+1])/2}')"
 else
   echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
   echo "cores=$(sysctl -n hw.ncpu)"

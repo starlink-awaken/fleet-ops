@@ -37,9 +37,14 @@ mtime_of() {
 
 push() {
   url=$(cat "$URLFILE")
-  # 逐字节百分号编码。tr -s 压缩空白:BSD 与 GNU 的 od 每行前导空格数不同,不压缩会多出 %。
-  enc=$(printf '%s' "$1" | od -An -v -tx1 | tr -d '\n' | tr -s ' ' | sed 's/ *$//; s/ /%/g')
-  curl -fsS --max-time 15 "$(printf '%s' "$url" | sed "s|{msg}|${enc}|")" >/dev/null
+  case "$url" in
+    *"{msg}"*)  # 旧 GET 模板格式: {msg} 逐字节百分号编码后替换。tr -s 压缩空白: BSD 与 GNU 的 od 前导空格数不同
+      enc=$(printf '%s' "$1" | od -An -v -tx1 | tr -d '\n' | tr -s ' ' | sed 's/ *$//; s/ /%/g')
+      curl -fsS --max-time 15 "$(printf '%s' "$url" | sed "s|{msg}|${enc}|")" >/dev/null ;;
+    *)  # POST 格式(2026-11-04): 文件内容是纯 topic URL。ntfy 对部分出口 IP 禁 GET 发布(tencent-sv 实测 404), POST 稳定
+      curl -fsS --max-time 15 -H "Title: fleet-watchdog" -H "Priority: high" \
+           -H "Tags: rotating_light" --data-binary "$1" "$url" >/dev/null ;;
+  esac
 }
 
 for f in "$HB"/*.json; do

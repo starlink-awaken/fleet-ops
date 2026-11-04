@@ -24,25 +24,25 @@
 
 [metrics.load_per_core]
 type = "float"
-render = "载{v}"
+render = "载{v:.1f}"
 history = true
 order = 40
 
 [metrics.mem_used_pct]
 type = "float"
-render = "存{v:.0f}%"
+render = "存{b}{v:.0f}%"
 history = true
 order = 30
 
 [metrics.disk_used_pct]
 type = "float"
-render = "盘{v:.0f}%"
+render = "盘{b}{v:.0f}%"
 history = false
 order = 20
 
 [metrics.cpu_used_pct]
 type = "float"
-render = "C{v:.0f}%"
+render = "C{b}{v:.0f}%"
 history = true
 order = 10
 
@@ -72,4 +72,16 @@ history = false
 [metrics.uptime_s]
 type = "int"
 render = ""
+history = false
+
+# ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
+
+[metrics.sshbrute_today]
+type = "int"
+render = "🧨{v}"      # 今日暴破尝试数, 0 时不出现(探针只输出 >0)
+history = true
+
+[metrics.f2b]
+type = "text"
+render = ""           # down 时经 thresholds 告警, 不进主行
 history = false

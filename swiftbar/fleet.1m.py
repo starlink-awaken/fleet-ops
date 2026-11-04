@@ -39,11 +39,12 @@ ZONE_TITLE = {"home": "家庭", "mobile": "移动", "lab": "实验网", "cloud":
 
 # 旧 state 无 _metrics 投影时的内置兜底(与 config/metrics.toml 保持一致)
 DEFAULT_METRICS = {
-    "cpu_used_pct": {"render": "C{v:.0f}%", "order": 10},
+    "cpu_used_pct": {"render": "C{b}{v:.0f}%", "order": 10},
     "temp_c": {"render": "{v}°", "order": 15},
-    "disk_used_pct": {"render": "盘{v:.0f}%", "order": 20},
-    "mem_used_pct": {"render": "存{v:.0f}%", "order": 30},
-    "load_per_core": {"render": "载{v}", "order": 40},
+    "disk_used_pct": {"render": "盘{b}{v:.0f}%", "order": 20},
+    "mem_used_pct": {"render": "存{b}{v:.0f}%", "order": 30},
+    "load_per_core": {"render": "载{v:.1f}", "order": 40},
+    "sshbrute_today": {"render": "🧨{v}", "order": 5},
 }
 
 
@@ -81,6 +82,30 @@ def action(label: str, tool: str, *args: str, indent: str = "") -> str:
 def fmt_rate(kbps: float) -> str:
     """kbps → 人话: <1000 用 Kbps, ≥1000 用 Mb/s。"""
     return f"{kbps:.0f}K" if kbps < 1000 else f"{kbps/1000:.1f}M"
+
+
+BAR = "▁▂▃▄▅▆▇█"  # 八档微型条(btop/Grafana bar-gauge 思路: 比例感优于纯数字)
+
+
+def bar8(v: float, vmax: float = 100.0) -> str:
+    """值 → 单字符八档条(越界截断)。"""
+    try:
+        return BAR[max(0, min(7, int(float(v) / vmax * 8)))]
+    except (ValueError, TypeError, ZeroDivisionError):
+        return "·"
+
+
+def zone_head(zone_rows: list) -> str:
+    """组头摘要: 组健康比 + up 机器的 CPU 均值(正常的安静, 异常的突出)。"""
+    up_rows = [h for _, h in zone_rows if h.get("state") == "up"]
+    bad = len(zone_rows) - len(up_rows)
+    cpus = [h["cpu_used_pct"] for h in up_rows if "cpu_used_pct" in h]
+    parts = [f"{len(up_rows)}/{len(zone_rows)}"]
+    if bad:
+        parts.append(f"⚠️{bad}")
+    if cpus:
+        parts.append(f"cpu均值{sum(cpus)/len(cpus):.0f}%")
+    return " · ".join(parts)
 
 
 def cpu_sparkline(hid: str, points: int = 20) -> str:
@@ -135,18 +160,27 @@ def main() -> None:
     age = now - state["ts"] if state.get("ts") else None
     stale = age is None or age > STALE_AFTER
 
-    if crit:
-        head = f"🔴 {crit}"
+    hosts = state.get("hosts", {})
+    n_up = sum(1 for h in hosts.values() if h.get("state") == "up")
+    n_bad = len(hosts) - n_up
+
+    # 菜单栏: 资产可见性 + 异常突出(健康时安静地显示舰队规模)
+    if stale:
+        head = "🖥 ⚪"
+    elif crit:
+        head = f"🔴{crit} 🖥{n_up}"
     elif warn:
-        head = f"🟡 {warn}"
-    elif stale:
-        head = "⚪ 无数据"
+        head = f"🟡{warn} 🖥{n_up}"
     else:
-        head = "🟢"
+        head = f"🖥 {n_up}✓"
     print(f"{head} | font=Menlo size=12")
     print("---")
 
-    if stale:
+    # 摘要头条(下拉第一屏): 总览 + 数据新鲜度
+    if not stale:
+        fresh = f"{fmt_age(age)}前" if age is not None else "?"
+        print(f"📊 {n_up} up · {n_bad} down/skip · 数据 {fresh} | size=11 color=gray")
+    else:
         print(f"⚠️ 采集数据{'缺失' if age is None else '已过期 ' + fmt_age(age)}(采集器是否在跑?) | color=orange")
         print("---")
 
@@ -154,7 +188,8 @@ def main() -> None:
         print(f"告警 ({len(live)}) | size=11 color=gray")
         for key, v in sorted(live.items(), key=lambda kv: (kv[1]["severity"] != "crit", kv[0])):
             color = "red" if v["severity"] == "crit" else "orange"
-            print(f"{'🔴' if v['severity'] == 'crit' else '🟡'} {key}  ×{v['count']} | color={color} font=Menlo size=12")
+            new_mark = " 🆕" if v.get("count", 0) <= 1 else ""  # 首次出现的告警突出
+            print(f"{'🔴' if v['severity'] == 'crit' else '🟡'} {key}  ×{v['count']}{new_mark} | color={color} font=Menlo size=12")
             print(f"--{v['msg'][:120]} | size=11")
             print(action("静音 1 小时", "notify.py", "silence", key, "--for", "1h", indent="--"))
             print(action("标记已恢复", "notify.py", "resolve", "--host", v["host"], "--check", v["check"], indent="--"))
@@ -169,7 +204,7 @@ def main() -> None:
         rows = [(hid, h) for hid, h in hosts.items() if h.get("zone") == zone]
         if not rows:
             continue
-        print(f"{ZONE_TITLE[zone]} | size=11 color=gray")
+        print(f"{ZONE_TITLE[zone]}  {zone_head(rows)} | size=11 color=gray")
         for hid, h in sorted(rows):
             st = h.get("state")
             if st == "up":
@@ -186,7 +221,7 @@ def main() -> None:
                     if not fmt or v is None:
                         continue
                     try:
-                        bits.append(fmt.format(v=v))
+                        bits.append(fmt.format(v=v, b=bar8(v)))
                     except (ValueError, TypeError):
                         pass
                 if h.get("egress") is False:

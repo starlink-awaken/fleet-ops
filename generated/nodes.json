@@ -258,11 +258,12 @@
       "id": "unit-studio-01",
       "lan_ip": "192.168.77.110",
       "os": "macos",
-      "reach": "via",
+      "reach": "tailnet",
       "role": "inference",
+      "ssh_alias": "unit-studio",
       "status": "active",
+      "tailnet_ip": "100.90.191.45",
       "tier": "T1",
-      "via": "bot-01",
       "zone": "lab"
     },
     {

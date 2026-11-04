@@ -98,7 +98,7 @@ role = "bot"
 tier = "T2"
 zone = "cloud"
 os = "unknown"
-status = "optional"
+status = "unregistered"
 reach = "tailnet"
 tailnet_name = "muse"
 tailnet_ip = "100.90.203.0"
@@ -330,3 +330,70 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "bwg3"
+
+# ---- 2026-11-04 清单对齐(运维面板规划落地): 新登记 5 台, 先 unregistered 待可达性升级后转 active ----
+[[host]]
+id = "unit-studio-01"
+aliases = ["unit-studio"]
+role = "inference"
+tier = "T1"
+os = "macos"
+status = "unregistered"
+reach = "lan"
+lan_ip = "192.168.77.110"
+zone = "lab"
+note = "单位 Studio M5 Max 64G; 经 MBP:18081 隧道/单位内网直达; mini(hub) 到该网段无路由, 暂 unregistered"
+
+[[host]]
+id = "compute-i9-01"
+aliases = []
+role = "compute"
+tier = "T2"
+os = "linux"
+status = "unregistered"
+reach = "lan"
+lan_ip = "192.168.77.109"
+zone = "lab"
+note = "i9-14900HX 编译池; 同 lab 网段路由问题, 暂 unregistered"
+
+[[host]]
+id = "bot-06"
+aliases = []
+role = "backup"
+tier = "T0"
+os = "linux"
+status = "unregistered"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.26"
+ssh_alias = "bot-06"
+ssh_user = "root"
+zone = "lab"
+
+[[host]]
+id = "bot-07"
+aliases = []
+role = "backup"
+tier = "T0"
+os = "linux"
+status = "unregistered"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.27"
+ssh_alias = "bot-07"
+ssh_user = "root"
+zone = "lab"
+
+[[host]]
+id = "bot-08"
+aliases = []
+role = "backup"
+tier = "T0"
+os = "linux"
+status = "unregistered"
+reach = "via"
+via = "bot-01"
+lan_ip = "192.168.77.28"
+ssh_alias = "bot-08"
+ssh_user = "root"
+zone = "lab"

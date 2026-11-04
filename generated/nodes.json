@@ -65,7 +65,7 @@
       "os": "unknown",
       "reach": "tailnet",
       "role": "bot",
-      "status": "optional",
+      "status": "unregistered",
       "tailnet_ip": "100.90.203.0",
       "tier": "T2",
       "zone": "cloud"
@@ -252,6 +252,62 @@
       "status": "active",
       "tier": "T2",
       "zone": "cloud"
+    },
+    {
+      "id": "unit-studio-01",
+      "lan_ip": "192.168.77.110",
+      "os": "macos",
+      "reach": "lan",
+      "role": "inference",
+      "status": "unregistered",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "id": "compute-i9-01",
+      "lan_ip": "192.168.77.109",
+      "os": "linux",
+      "reach": "lan",
+      "role": "compute",
+      "status": "unregistered",
+      "tier": "T2",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-06",
+      "lan_ip": "192.168.77.26",
+      "os": "linux",
+      "reach": "via",
+      "role": "backup",
+      "ssh_alias": "bot-06",
+      "status": "unregistered",
+      "tier": "T0",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-07",
+      "lan_ip": "192.168.77.27",
+      "os": "linux",
+      "reach": "via",
+      "role": "backup",
+      "ssh_alias": "bot-07",
+      "status": "unregistered",
+      "tier": "T0",
+      "via": "bot-01",
+      "zone": "lab"
+    },
+    {
+      "id": "bot-08",
+      "lan_ip": "192.168.77.28",
+      "os": "linux",
+      "reach": "via",
+      "role": "backup",
+      "ssh_alias": "bot-08",
+      "status": "unregistered",
+      "tier": "T0",
+      "via": "bot-01",
+      "zone": "lab"
     }
   ]
 }

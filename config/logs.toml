@@ -58,3 +58,9 @@ paths = ["~/Library/Logs/com.openai.codex/**/*", "~/.local/share/mimocode/log/*.
 prune_after_days = 14
 note = "Codex(MBP 实测 602MB)与 mimocode 每会话一个日志(各 ~84MB)"
 
+
+# 2026-11-04: SwiftBar CPU 趋势数据(collect 每轮 append 后关 fd, copytruncate 安全)
+[[log]]
+host = "control-01"
+paths = ["~/.local/state/fleet-ops/history.jsonl"]
+note = "300KB/天, max_mb=5/keep=3 约 45 天"

@@ -22,6 +22,8 @@ import notify
 from fleetlib import CONFIG, active, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
 
 # 只读探针。Linux 与 macOS 输出同一组 key=value。参数 v6 时额外测 IPv6 出站。
+# 2026-11-04 扩展: cpu_pct/swap_pct/net 字节/温度。全程 POSIX sh(远端可能是 dash);
+# macOS 分支用绝对路径 —— 本机 PATH 里 ~/.local/bin 的 procs 会遮蔽 top(launchd PATH 同序)。
 PROBE = r"""
 os=$(uname -s)
 echo "os=$os"
@@ -33,6 +35,14 @@ if [ "$os" = Linux ]; then
   echo "uptime_s=$(cut -d. -f1 /proc/uptime)"
   echo "disk_pct=$(df -P / | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ip -6 addr show scope global -temporary -deprecated 2>/dev/null | awk '/inet6/{print $2; exit}' | cut -d/ -f1)"
+  # CPU%: 单次 /proc/stat 是开机以来均值,必须探针内两次采样差分
+  read_cpu() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4+$6+$7+$8}' /proc/stat; }
+  set -- $(read_cpu); _t1=$1; _b1=$2; sleep 1; set -- $(read_cpu); _t2=$1; _b2=$2
+  echo "cpu_pct=$(awk -v t1=$_t1 -v b1=$_b1 -v t2=$_t2 -v b2=$_b2 'BEGIN{d=t2-t1; if(d>0) printf "%.1f", 100*(b2-b1)/d}')"
+  echo "swap_pct=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{if(t+0>0) printf "%.1f", 100*(t-f)/t}' /proc/meminfo)"
+  awk 'NR>2 && $1!="lo:"{rx+=$2; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}' /proc/net/dev
+  # sensors -u 纯 ASCII 输出,未装 lm-sensors 则留空(插件容错)
+  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/_input:/{v=$NF+0; if(v>m && v<120) m=v} END{if(m+0>0) printf "%.0f", m}')"
 else
   echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
   echo "cores=$(sysctl -n hw.ncpu)"
@@ -41,6 +51,12 @@ else
   echo "uptime_s=$(( $(date +%s) - boot ))"
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
+  # top 第一采样是开机均值,-l 2 取末行;-s 1 即差分间隔
+  echo "cpu_pct=$(/usr/bin/top -l 2 -n 0 -s 1 | awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}')"
+  echo "swap_pct=$(sysctl -n vm.swapusage | awk -F'[= ]+' '{for(i=1;i<=NF;i++){if($i=="used")u=$(i+1); if($i=="total")t=$(i+1)}} END{gsub(/M/,"",u);gsub(/M/,"",t); if(t+0>0) printf "%.1f", 100*u/t; else printf "0.0"}')"
+  # 只统计 <Link#> 行,否则每接口多地址行重复计数
+  /usr/sbin/netstat -ib | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
+  echo "temp_c="
 fi
 for a in "$@"; do
   case "$a" in
@@ -85,6 +101,16 @@ def parse_probe(text: str) -> dict:
         m["v6_egress"] = raw["v6_egress"] == "1"
     if "egress" in raw:
         m["egress"] = raw["egress"] == "1"
+    # 2026-11-04 扩展指标
+    if num("cpu_pct") is not None:
+        m["cpu_used_pct"] = num("cpu_pct")
+    if num("swap_pct") is not None:
+        m["swap_used_pct"] = num("swap_pct")
+    if num("temp_c") is not None:
+        m["temp_c"] = int(num("temp_c"))
+    rx, tx = num("net_rx_bytes"), num("net_tx_bytes")
+    if rx is not None and tx is not None:  # 计数器成对才写,速率由 collect 端差分
+        m["net_rx_bytes"], m["net_tx_bytes"] = int(rx), int(tx)
     return m
 
 
@@ -98,7 +124,9 @@ def breaches(metrics: dict, thr: dict, role: str | None = None) -> dict[str, tup
     if "egress" in metrics and role in thr.get("egress", {}).get("alert_roles", []):
         out["egress"] = None if metrics["egress"] else ("crit", "外网出口不通(上游随身 WiFi 掉线?)")
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
-                             ("load", "load_per_core", "x")):
+                             ("load", "load_per_core", "x"),
+                             ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
+                             ("swap", "swap_used_pct", "%")):
         if key not in metrics:
             continue
         t = thr[key if key != "load_per_core" else "load_per_core"]
@@ -201,9 +229,10 @@ def main() -> int:
         results = list(pool.map(lambda h: probe_host(h, me, h["zone"] in ("home", "mobile")), probed))
 
     try:
-        prev_hosts = json.loads((state_dir() / "state.json").read_text()).get("hosts", {})
+        _prev = json.loads((state_dir() / "state.json").read_text())
+        prev_hosts, prev_ts = _prev.get("hosts", {}), _prev.get("ts") or 0
     except (OSError, ValueError):
-        prev_hosts = {}
+        prev_hosts, prev_ts = {}, 0
 
     state = {"ts": time.time(), "collector": me, "hosts": {}}
     for h, res in zip(probed, results):
@@ -212,6 +241,14 @@ def main() -> int:
         failing = res["state"] in ("down", "noaccess")
         res["fails"] = prev_hosts.get(h["id"], {}).get("fails", 0) + 1 if failing else 0
         if res["state"] == "up":
+            # 网络速率差分: 计数器差 / 时间差;dt>=60 防 --only 调试产生天文速率,
+            # uptime 回退 = 对端重启 = 计数器清零,跳过本轮
+            p = prev_hosts.get(h["id"], {})
+            dt = state["ts"] - prev_ts
+            if (dt >= 60 and "net_rx_bytes" in res and "net_rx_bytes" in p
+                    and res.get("uptime_s", 0) >= p.get("uptime_s", 0)):
+                res["net_rx_kbps"] = round(max(0, res["net_rx_bytes"] - p["net_rx_bytes"]) * 8 / dt / 1000)
+                res["net_tx_kbps"] = round(max(0, res["net_tx_bytes"] - p["net_tx_bytes"]) * 8 / dt / 1000)
             res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr, h['role']).items()}
         state["hosts"][h["id"]] = res
 
@@ -232,9 +269,19 @@ def main() -> int:
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
+    # --only 调试时把未采集机器的上一轮数据并回,避免 state 缩成单机把 SwiftBar 面板闪灰
+    if a.only:
+        for hid, pdata in prev_hosts.items():
+            state["hosts"].setdefault(hid, pdata)
     tmp = d / "state.tmp"
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     tmp.replace(d / "state.json")
+    # 历史时序(SwiftBar sparkline 数据源): 每轮 append 精简一行,轮转由 rotate_logs 管
+    row = {"ts": round(state["ts"]),
+           **{hid: {k: r[k] for k in ("cpu_used_pct", "mem_used_pct", "load_per_core", "net_rx_kbps")
+                    if k in r} for hid, r in state["hosts"].items() if r.get("state") == "up"}}
+    with open(d / "history.jsonl", "a") as f:
+        f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     if a.notify:
         rec = heartbeat.beat("fleet-collect")
         wd = watchdog_alias()

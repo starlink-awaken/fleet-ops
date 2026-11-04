@@ -35,12 +35,6 @@ Host embp2014 embp2014-ts macbook-pro-2
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host muse
-    HostName 100.90.203.0
-    StrictHostKeyChecking yes
-    ServerAliveInterval 30
-    ServerAliveCountMax 3
-
 Host bot-01
     HostName 192.168.77.21
     User root

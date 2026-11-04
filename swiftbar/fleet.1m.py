@@ -69,6 +69,41 @@ def action(label: str, tool: str, *args: str, indent: str = "") -> str:
     return f"{indent}{label} | bash={exe} {params} terminal=false refresh=true"
 
 
+def fmt_rate(kbps: float) -> str:
+    """kbps → 人话: <1000 用 Kbps, ≥1000 用 Mb/s。"""
+    return f"{kbps:.0f}K" if kbps < 1000 else f"{kbps/1000:.1f}M"
+
+
+def cpu_sparkline(hid: str, points: int = 20) -> str:
+    """从 history.jsonl 尾部读该机最近 N 个 CPU 采样,画 ▁▂▃▄▅▆▇█ 迷你趋势。
+
+    尾读 64KB 容忍轮转半行(逐行 try);无数据返回空串(调用方不渲染)。
+    """
+    path = STATE / "history.jsonl"
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 65536))
+            tail = f.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return ""
+    vals = []
+    for line in tail.splitlines():
+        try:
+            row = json.loads(line)
+            v = row.get(hid, {}).get("cpu_used_pct")
+            if v is not None:
+                vals.append(float(v))
+        except (ValueError, AttributeError):
+            continue
+    if len(vals) < 3:
+        return ""
+    vals = vals[-points:]
+    blocks = "▁▂▃▄▅▆▇█"
+    return "".join(blocks[min(7, int(v / 100 * 8))] for v in vals)
+
+
 def fmt_age(sec: float) -> str:
     sec = int(sec)
     if sec < 90:
@@ -133,6 +168,10 @@ def main() -> None:
                         "warn" if "warn" in (h.get("breaches") or {}).values() else None
                 dot = {"crit": "🔴", "warn": "🟡"}.get(worst, "🟢")
                 bits = []
+                if "cpu_used_pct" in h:
+                    bits.append(f"C{h['cpu_used_pct']:.0f}%")
+                if "temp_c" in h and h["temp_c"] is not None:
+                    bits.append(f"{h['temp_c']}°")
                 if "disk_used_pct" in h:
                     bits.append(f"盘{h['disk_used_pct']:.0f}%")
                 if "mem_used_pct" in h:
@@ -143,6 +182,19 @@ def main() -> None:
                     bits.append("⛔无外网")
                 color = {"crit": "red", "warn": "orange"}.get(worst, "")
                 print(f"{dot} {hid:<14} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
+                # 子菜单: 网速/swap/探针延迟 + CPU 趋势(2026-11-04)
+                sub = []
+                if "net_rx_kbps" in h:
+                    sub.append(f"↑{fmt_rate(h['net_tx_kbps'])} ↓{fmt_rate(h['net_rx_kbps'])}")
+                if "swap_used_pct" in h:
+                    sub.append(f"swap {h['swap_used_pct']:.0f}%")
+                if "probe_ms" in h:
+                    sub.append(f"{h['probe_ms']:.0f}ms")
+                if sub:
+                    print(f"--{'  '.join(sub)} | size=11")
+                spark = cpu_sparkline(hid)
+                if spark:
+                    print(f"--CPU {spark} | size=11 font=Menlo")
             elif st == "noaccess":
                 print(f"🟠 {hid:<14} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
                 print(f"--{h.get('reason', '')[:100]} | size=11")

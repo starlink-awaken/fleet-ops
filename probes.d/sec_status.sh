@@ -9,5 +9,11 @@ case "$(uname -s)" in
       n=$(lastb -a -s today 2>/dev/null | grep -c "ssh") || n=""
       [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null && echo "sshbrute_today=$n"
     fi
+    # 密码认证生效面(加固基线 drift 检测)。root 才能跑 sshd -T; rocky 系有双 sshd
+    # 二进制, /usr/sbin/sshd 才读磁盘真值(hosts.toml tencent-sv 踩过); 读不到就整行不输出
+    if [ "$(id -u)" = 0 ] && [ -x /usr/sbin/sshd ]; then
+      pa=$(/usr/sbin/sshd -T 2>/dev/null | awk 'tolower($1)=="passwordauthentication"{print tolower($2); exit}')
+      if [ "$pa" = "no" ]; then echo "pwauth=0"; elif [ "$pa" = "yes" ]; then echo "pwauth=1"; fi
+    fi
     ;;
 esac

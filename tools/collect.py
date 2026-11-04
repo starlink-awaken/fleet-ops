@@ -165,7 +165,8 @@ def breaches(metrics: dict, thr: dict, role: str | None = None) -> dict[str, tup
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
                              ("load", "load_per_core", "x"),
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
-                             ("swap", "swap_used_pct", "%")):
+                             ("swap", "swap_used_pct", "%"),
+                             ("sshbrute", "sshbrute_today", "次")):
         if key not in metrics:
             continue
         t = thr[key if key != "load_per_core" else "load_per_core"]
@@ -176,6 +177,11 @@ def breaches(metrics: dict, thr: dict, role: str | None = None) -> dict[str, tup
             out[check] = ("warn", f"{key}={v}{unit} (>= {t['warn']})")
         else:
             out[check] = None
+    # 安全角 text/开关型(2026-11-04: 之前只采集不告警, hk-vm fail2ban 崩 22 分钟无人知)
+    if "f2b" in metrics:
+        out["f2b"] = ("warn", "fail2ban 不在运行(暴破封禁失效)") if metrics["f2b"] == "down" else None
+    if "pwauth" in metrics:
+        out["pwauth"] = ("crit", "sshd 密码认证仍开启(加固回退?)") if metrics["pwauth"] == 1 else None
     return out
 
 

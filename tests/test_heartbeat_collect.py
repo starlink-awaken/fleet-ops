@@ -96,6 +96,20 @@ class CollectTests(unittest.TestCase):
         b = collect.breaches({"disk_used_pct": 95.0}, THR)
         self.assertEqual(b["disk"][0], "crit")
 
+    def test_breaches_security_corner(self):
+        """安全角: sshbrute 数值阈值 + f2b/pwauth 开关型(2026-11-04 前只采集不告警的缺口)"""
+        thr = {"sshbrute_today": {"warn": 200, "crit": 600}}
+        self.assertIsNone(collect.breaches({"sshbrute_today": 100}, thr)["sshbrute"])
+        self.assertEqual(collect.breaches({"sshbrute_today": 235}, thr)["sshbrute"][0], "warn")
+        self.assertEqual(collect.breaches({"sshbrute_today": 700}, thr)["sshbrute"][0], "crit")
+        # f2b: down 才告警, up 正常, 未采集(未装)不进结果
+        self.assertEqual(collect.breaches({"f2b": "down"}, {})["f2b"][0], "warn")
+        self.assertIsNone(collect.breaches({"f2b": "up"}, {})["f2b"])
+        self.assertNotIn("f2b", collect.breaches({}, {}))
+        # pwauth: 开(=1)即 crit(加固回退), 关(=0)正常
+        self.assertEqual(collect.breaches({"pwauth": 1}, {})["pwauth"][0], "crit")
+        self.assertIsNone(collect.breaches({"pwauth": 0}, {})["pwauth"])
+
     def test_ssh_failure_classification(self):
         c = collect.classify_failure
         self.assertEqual(c("ssh: connect to host x port 22: Connection refused"), "noaccess")

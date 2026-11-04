@@ -25,6 +25,10 @@ crit = 85
 warn = 60
 crit = 90
 
+[sshbrute_today]      # 今日 ssh 暴破失败次数(probes.d/sec_status.sh)。公网 VPS 常年有底噪, 取"异常放量"
+warn = 200
+crit = 600
+
 # 不可达:active 的机器 crit;optional(常离线)的机器只记 info
 # noaccess = ssh 被拒绝/认证失败:对端有响应只是不能采集(例如 sshd 没开),只提醒不叫醒
 # mobile = 笔记本(会休眠/移动),不可达只提醒不叫醒

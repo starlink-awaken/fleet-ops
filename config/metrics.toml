@@ -91,3 +91,12 @@ type = "int"
 render = ""           # =1 时告警(密码认证开启=加固回退), 不进主行; 仅 root 且 sshd -T 可读的机器有值
 history = false
 
+[metrics.derp_bj_fail]
+type = "int"
+render = ""           # DERP 北京中继 TCP 拨测故障(0=健康); 不进主行, 告警走 thresholds
+history = true
+
+[metrics.derp_sh_fail]
+type = "int"
+render = ""           # DERP 上海中继; TLS 层校验由 hub 侧 derp-probe.sh 分层负责
+history = true

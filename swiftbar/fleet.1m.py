@@ -147,7 +147,24 @@ def fmt_age(sec: float) -> str:
     return f"{sec // 3600}h"
 
 
+def wol_table() -> dict[str, str]:
+    """hosts.toml 的 id→wol_mac 粗解析(py3.9 无 tomllib; 与 tools/wol.py 同口径)。"""
+    out: dict[str, str] = {}
+    cur = None
+    try:
+        for line in (REPO / "inventory" / "hosts.toml").read_text().splitlines():
+            s = line.strip()
+            if s.startswith('id = "'):
+                cur = s.split('"')[1]
+            elif cur and s.startswith('wol_mac = "'):
+                out[cur] = s.split('"')[1]
+    except OSError:
+        pass
+    return out
+
+
 def main() -> None:
+    WOL = wol_table()
     state = load(STATE / "state.json")
     # info 级只进日报,不进菜单栏
     alerts = {k: v for k, v in load(STATE / "alerts.json").items()
@@ -249,6 +266,9 @@ def main() -> None:
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             else:
                 print(f"⚪ {hid:<14} {h['tier']}  未采集 | font=Menlo size=12 color=gray")
+            # WOL 一键唤醒: 有 wol_mac 的物理机在 down/noaccess 时显示(lab 网段机器经 bot-01 中继广播)
+            if st in ("down", "noaccess") and hid in WOL:
+                print(action(f"🔔 WOL 唤醒 {hid}", "wol.py", "--relay", "bot-01", "--host", hid, indent="--"))
         print("---")
 
     # IPv6:出站是否可用 + 外部探测的暴露结果

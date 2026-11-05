@@ -41,11 +41,31 @@ def macs_from_inventory() -> dict[str, str]:
     return out
 
 
+def wake_via_relay(mac: str, relay_alias: str) -> bool:
+    """经 lab 网段内的机器(bot-01 等)中继广播——MBP/mini 不在 lab 网段, 本地广播发不进去。
+    中继机上不需要预装任何东西: wake 逻辑经 python3 -c 传过去。"""
+    snippet = (
+        "import socket\n"
+        f"pkt = bytes.fromhex('ff'*6 + '{mac.replace(':', '').replace('-', '').lower()}'*16)\n"
+        "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+        "s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)\n"
+        "for _ in range(3): s.sendto(pkt, ('255.255.255.255', 9))\n"
+        "print('relayed')"
+    )
+    import subprocess
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+                        relay_alias, "python3", "-c", snippet], capture_output=True, text=True, timeout=20)
+    return r.returncode == 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     if not args:
         print(__doc__)
         return 2
+    relay = None
+    if args[0] == "--relay":
+        relay, args = args[1], args[2:]
     if args[0] in ("--host", "--all"):
         table = macs_from_inventory()
         if args[0] == "--all":
@@ -57,10 +77,15 @@ def main() -> int:
                 print(f"清单里没有 wol_mac: {' '.join(missing)}", file=sys.stderr)
     else:
         targets = {m: m for m in args}
+    ok = True
     for hid, mac in targets.items():
-        wake(mac)
-        print(f"已广播唤醒包: {hid} ({mac})")
-    return 0
+        if relay:
+            ok = wake_via_relay(mac, relay) and ok
+            print(f"经 {relay} 广播唤醒包: {hid} ({mac}) {'✅' if ok else '❌'}")
+        else:
+            wake(mac)
+            print(f"已广播唤醒包: {hid} ({mac})")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

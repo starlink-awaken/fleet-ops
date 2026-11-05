@@ -110,6 +110,14 @@ Host vm-browser-01
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host bwg2
+    HostName 74.211.101.240
+    ProxyJump tencent-sv
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host unit-studio-01 unit-studio
     HostName 100.124.50.75
     User xiamingxing

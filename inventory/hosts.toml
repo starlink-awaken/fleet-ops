@@ -330,8 +330,11 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "via"
+via = "tencent-sv"
+lan_ip = "74.211.101.240"
 ssh_alias = "bwg2"
+notes = "2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐断(bwg2本机iptables/nft/sshd日志全清白, 流量未达VM)——采集改经 tencent-sv 跳板绕过; 上游信誉解封不可控, 观察项。"
 
 [[host]]
 id = "bwg3"

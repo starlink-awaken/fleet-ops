@@ -236,12 +236,14 @@
     },
     {
       "id": "bwg2",
+      "lan_ip": "74.211.101.240",
       "os": "linux",
-      "reach": "alias",
+      "reach": "via",
       "role": "vps",
       "ssh_alias": "bwg2",
       "status": "active",
       "tier": "T2",
+      "via": "tencent-sv",
       "zone": "cloud"
     },
     {

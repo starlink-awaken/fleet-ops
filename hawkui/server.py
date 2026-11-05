@@ -267,7 +267,7 @@ async def build_topology() -> dict:
     except (OSError, json.JSONDecodeError, asyncio.TimeoutError):
         pass
 
-    # fleet 机器 → tailnet peer 匹配(tailnet_name / tailnet_ip)
+    # fleet 机器 → tailnet peer 匹配(tailnet_name / tailnet_ip / 直接从 state.json 读)
     def match_peer(inv: dict) -> dict | None:
         tn, tip = inv.get("tailnet_name", ""), inv.get("tailnet_ip", "")
         for p in peers.values():
@@ -275,6 +275,12 @@ async def build_topology() -> dict:
                 return p
             if tip and tip in (p.get("TailscaleIPs") or []):
                 return p
+        # 回退：尝试用 state.json 中的 probe 信息匹配
+        h = state.get("hosts", {}).get(inv.get("id", ""), {})
+        if h.get("v6_addr"):
+            for p in peers.values():
+                if h["v6_addr"] in (p.get("TailscaleIPs") or []):
+                    return p
         return None
 
     state = read_state()

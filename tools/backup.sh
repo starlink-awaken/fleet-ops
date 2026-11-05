@@ -27,8 +27,7 @@ restic snapshots --quiet >/dev/null 2>&1 || restic init
 if [ "${1:-}" = "verify" ]; then
   # 恢复验证: 拿 fleet-ops 的 README 捞出来比对——备份的可信度 = 真的能恢复
   TMP=$(mktemp -d)
-  restic restore latest --target "$TMP" --include "*/Project/fleet-ops/README.md" >/dev/null 2>&1 \
-    || restic restore latest --target "$TMP" --include "*/fleet-ops/*" -- 2>/dev/null || true
+  restic restore latest --target "$TMP" --include "*/Project/fleet-ops/README.md" >/dev/null 2>&1
   F=$(find "$TMP" -name "README.md" -path "*fleet-ops*" | head -1)
   if [ -n "$F" ] && [ -s "$F" ]; then
     echo "✅ 恢复验证通过: $(wc -c < "$F" | tr -d ' ')B README 可捞回"

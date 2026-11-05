@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
 """Wake-on-LAN: 向 lab 网段广播 magic packet 唤醒物理机。
 
-  wol.py <mac> [mac ...]          直接按 MAC 唤醒
-  wol.py --host bot-02 [bot-03]   按 hosts.toml 的 wol_mac 字段唤醒
-  wol.py --all                    唤醒清单里所有有 wol_mac 的机器
+  wol.py <mac> [mac ...]                      直接按 MAC 唤醒(须在 lab 网段内跑)
+  wol.py --host bot-02 [bot-03]               按 hosts.toml 的 wol_mac 字段唤醒
+  wol.py --all                                唤醒清单里所有有 wol_mac 的机器
+  wol.py --relay bot-01 --host bot-02         经 lab 内机器中继(在 MBP/mini 等网段外跑)
 
-必须在 lab 网段内的机器上跑(bot-01/unit-studio-01/um870)——UDP 广播不跨网段。
-远程用法: ssh bot-01 python3 - < args 详见 README 或 fleet 文档。
-2026-11-05: 8 台 bot 群实测 Wake-on: g(重启后保持), MAC 已入册 inventory/hosts.toml。
+SwiftBar 面板的 down 行"🔔 WOL 唤醒"按钮走 --relay 路径。广播不跨网段,
+中继机上零依赖(逻辑经 python3 -c 传过去)。
+2026-11-05: 8 台 bot 群实测 Wake-on: g(重启后保持), bot-02 实测唤醒成功。
 """
 from __future__ import annotations
 
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
 
-def wake(mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> None:
+def _clean_mac(mac: str) -> str:
+    """MAC → 12 位小写 hex; 非法值 raise(两条唤醒路径共用同一清洗)。"""
     clean = mac.replace(":", "").replace("-", "").strip().lower()
     if len(clean) != 12 or any(c not in "0123456789abcdef" for c in clean):
         raise ValueError(f"非法 MAC: {mac}")
-    pkt = bytes.fromhex("ff" * 6 + clean * 16)
+    return clean
+
+
+def wake(mac: str, broadcast: str = "255.255.255.255", port: int = 9) -> None:
+    pkt = bytes.fromhex("ff" * 6 + _clean_mac(mac) * 16)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     s.sendto(pkt, (broadcast, port))
@@ -46,13 +53,12 @@ def wake_via_relay(mac: str, relay_alias: str) -> bool:
     中继机上不需要预装任何东西: wake 逻辑经 python3 -c 传过去。"""
     snippet = (
         "import socket\n"
-        f"pkt = bytes.fromhex('ff'*6 + '{mac.replace(':', '').replace('-', '').lower()}'*16)\n"
+        f"pkt = bytes.fromhex('ff'*6 + '{_clean_mac(mac)}'*16)\n"
         "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
         "s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)\n"
         "for _ in range(3): s.sendto(pkt, ('255.255.255.255', 9))\n"
         "print('relayed')"
     )
-    import subprocess
     r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
                         relay_alias, "python3", "-c", snippet], capture_output=True, text=True, timeout=20)
     return r.returncode == 0
@@ -80,8 +86,9 @@ def main() -> int:
     ok = True
     for hid, mac in targets.items():
         if relay:
-            ok = wake_via_relay(mac, relay) and ok
-            print(f"经 {relay} 广播唤醒包: {hid} ({mac}) {'✅' if ok else '❌'}")
+            this_ok = wake_via_relay(mac, relay)  # 打印看本次, 聚合看总量(累积 ok 只影响退出码)
+            ok = this_ok and ok
+            print(f"经 {relay} 广播唤醒包: {hid} ({mac}) {'✅' if this_ok else '❌'}")
         else:
             wake(mac)
             print(f"已广播唤醒包: {hid} ({mac})")

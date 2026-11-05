@@ -292,7 +292,19 @@ def main() -> int:
     except (OSError, ValueError):
         prev_hosts, prev_ts = {}, 0
 
+    # 采集 Tailnet peer 信息(用于拓扑连线)
+    tailnet_peers = {}
+    try:
+        ts_output = subprocess.run(["tailscale", "status", "--json"],
+                                   capture_output=True, text=True, timeout=5).stdout
+        if ts_output:
+            ts_data = json.loads(ts_output)
+            tailnet_peers = ts_data.get("Peer", {})
+    except Exception:
+        pass  # tailscale 不可用，继续运行
+    
     state = {"ts": time.time(), "collector": me, "hosts": {},
+             "Peer": tailnet_peers,  # ← HawkUI-Fleet 需要这个来生成拓扑连线
              # 渲染投影: 插件(py3.9 无 tomllib)纯消费, 配置源单一(metrics.toml)
              "_metrics": {k: {"render": c.get("render", ""), "order": c.get("order", 99)}
                           for k, c in METRICS_CFG.items() if c.get("render")}}
@@ -357,7 +369,7 @@ def main() -> int:
     # host 用 zone 名(不在清单 → tier_of 返回 None → 不降级, crit 直达 push 通道)
     if a.notify:
         outages = zone_outages(probed, results)
-        for zone in ("home", "lab", "cloud", "mobile"):
+        for zone in sorted({h["zone"] for h in probed}):
             if zone in outages:
                 notify.send(f"{zone}-zone", "outage", "crit",
                             f"{zone} 区 {outages[zone]} 台 active 机器全员失联(网段断电/出口故障?)")

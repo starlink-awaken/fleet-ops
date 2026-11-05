@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def build(now: float) -> str:
         for hid in row:
             if hid != "ts":
                 per_host[hid] = per_host.get(hid, 0) + 1
-    avail = {h: c / rounds for h, c in per_host.items() if c and c >= max(2, rounds // 4)} if rounds else {}
+    avail = {h: c / rounds for h, c in per_host.items() if c >= max(2, rounds // 4)} if rounds else {}
 
     # 告警事件: events.jsonl 里 action=sent 的(真正推送过的), 按 key 计数
     events = [r for r in read_jsonl(d / "events.jsonl", since) if r.get("action") == "sent"]
@@ -97,7 +98,7 @@ def push(body: str) -> bool:
     try:
         topic = conf.read_text().strip()
     except OSError:
-        print(f"缺 {conf}, 不推送", file=__import__("sys").stderr)
+        print(f"缺 {conf}, 不推送", file=sys.stderr)
         return False
     r = subprocess.run(["curl", "-fsS", "--max-time", "15", "-H", "Title: fleet-日报",
                         "-H", "Tags: newspaper", "--data-binary", body,

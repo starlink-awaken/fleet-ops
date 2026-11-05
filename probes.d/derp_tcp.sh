@@ -13,13 +13,13 @@ case "$(hostname -s 2>/dev/null)" in
   bot-05|proud-bird-1) exit 0 ;;
 esac
 probe() { # $1=hostname
-  if command -v nc >/dev/null 2>&1; then
-    nc -z -w 4 "$1" 8443 >/dev/null 2>&1 && { echo 0; return; }
+  if command -v nc >/dev/null 2>&1 && nc -z -w 4 "$1" 8443 >/dev/null 2>&1; then
+    echo 0
+  elif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && timeout 4 bash -c "exec 3<>/dev/tcp/$1/8443" 2>/dev/null; then
+    echo 0
+  else
+    echo 1
   fi
-  if command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1; then
-    timeout 4 bash -c "exec 3<>/dev/tcp/$1/8443" 2>/dev/null && { echo 0; return; }
-  fi
-  echo 1
 }
 echo "derp_bj_fail=$(probe derp-bj.fshwjw.top)"
 echo "derp_sh_fail=$(probe derp.fshwjw.top)"

@@ -9,6 +9,8 @@
 # 密码: ~/.config/fleet-ops/restic-pass(600, 首次自动生成)——丢失=备份不可恢复, 建议抄进密码管理器。
 # 保留: 日7 周4 月6, restic 去重后增量极小。
 set -eu
+# PATH 自兜底: launchd 走 plist 的 EnvironmentVariables, 手动跑时 sh 默认 PATH 不含 homebrew
+PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"; export PATH
 
 REPO="sftp:studio-ts:~/.backups/fleet"
 PASS="$HOME/.config/fleet-ops/restic-pass"

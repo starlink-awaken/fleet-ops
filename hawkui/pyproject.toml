@@ -1,0 +1,9 @@
+[project]
+name = "hawkui-fleet"
+version = "0.1.0"
+description = "HawkUI-Fleet — 个人多机运维面板(fleet-ops 数据源,Vue3 + ECharts 前端)"
+requires-python = ">=3.11"
+dependencies = ["aiohttp>=3.9"]
+
+[project.scripts]
+hawkui = "server:main"

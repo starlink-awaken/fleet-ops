@@ -97,9 +97,9 @@ def validate(hosts: list[dict]) -> list[str]:
                 errors.append(f"{hid}: 跳板 {via} 自己也是 via,不允许多级跳转")
             if not h.get("lan_ip"):
                 errors.append(f"{hid}: reach=via 需要 lan_ip")
-        # 防止 IPv6 地址混入(运营商前缀会轮换)
+        # 防止 IPv6 地址混入(运营商前缀会轮换); wol_mac 是 MAC(冒号分隔)豁免
         for key, val in h.items():
-            if isinstance(val, str) and val.count(":") >= 3 and key not in ("notes",):
+            if isinstance(val, str) and val.count(":") >= 3 and key not in ("notes", "note", "wol_mac"):
                 errors.append(f"{hid}: 字段 {key} 看起来像 IPv6 地址,清单里不要写")
 
     gws = [h["id"] for h in hosts if h.get("role") == "lab-gw" and h.get("status") in ("active", "proposed")]

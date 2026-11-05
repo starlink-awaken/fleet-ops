@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HawkUI-Fleet · 多机运维面板</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">🦅 HawkUI<span class="brand-sub">-Fleet</span></div>
+    <nav class="tabs">
+      <button :class="{active: tab==='overview'}" @click="tab='overview'">总览</button>
+      <button :class="{active: tab==='topology'}" @click="tab='topology'">拓扑</button>
+      <button :class="{active: tab==='admin'}" @click="tab='admin'">管理</button>
+    </nav>
+    <div class="conn">
+      <span class="dot" :class="wsOk ? 'ok' : 'bad'"></span>
+      <span v-if="wsOk">实时</span><span v-else>重连中…</span>
+      <span class="sep">·</span>
+      <span>采集 {{ fmtAge(age) }}</span>
+      <span v-if="stale" class="stale-badge">数据过期</span>
+    </div>
+  </header>
+
+  <!-- ══════════ 总览 ══════════ -->
+  <main v-show="tab==='overview'" class="page">
+    <section class="statcards">
+      <div class="statcard"><div class="stat-num">{{ hosts.length }}</div><div class="stat-label">机器总数</div></div>
+      <div class="statcard ok"><div class="stat-num">{{ countBy('up') }}</div><div class="stat-label">在线</div></div>
+      <div class="statcard bad"><div class="stat-num">{{ countBy('down') }}</div><div class="stat-label">离线</div></div>
+      <div class="statcard warn"><div class="stat-num">{{ alertHosts.length }}</div><div class="stat-label">告警机器</div></div>
+      <div class="statcard"><div class="stat-num">{{ zones.length }}</div><div class="stat-label">Zone</div></div>
+    </section>
+
+    <section v-if="customAlerts.length" class="alert-banner">
+      <div v-for="a in customAlerts.slice(0,8)" :key="a.host+a.metric" class="alert-item" :class="a.severity">
+        <b>{{ a.host }}</b> · {{ metricName(a.metric) }} {{ a.op }} {{ a.threshold }}
+        <span v-if="a.for_minutes">(持续 {{ a.for_minutes }}min)</span>
+        <span class="alert-val">当前 {{ a.value }}</span>
+      </div>
+    </section>
+
+    <section class="filters">
+      <div class="filter-group"><span class="filter-label">Tier</span>
+        <button v-for="t in tiers" :key="t" :class="{on: filter.tier===t}" @click="filter.tier = filter.tier===t ? '' : t">{{ t || '全部' }}</button>
+      </div>
+      <div class="filter-group"><span class="filter-label">Zone</span>
+        <button v-for="z in zones" :key="z" :class="{on: filter.zone===z}" @click="filter.zone = filter.zone===z ? '' : z">{{ zoneName(z) }}</button>
+      </div>
+      <div class="filter-group"><span class="filter-label">状态</span>
+        <button v-for="s in ['','up','down','warn','crit']" :key="s" :class="{on: filter.status===s}" @click="filter.status = filter.status===s ? '' : s">{{ s ? statusName(s) : '全部' }}</button>
+      </div>
+      <input class="search" v-model="filter.q" placeholder="搜索机器名…">
+    </section>
+
+    <section class="grid">
+      <div v-for="h in filteredHosts" :key="h.id" class="hostcard" :class="h.status" @click="openHost(h)">
+        <div class="hc-head">
+          <span class="hc-name">{{ h.id }}</span>
+          <span class="hc-badges">
+            <span class="badge tier">{{ h.tier }}</span>
+            <span class="badge zone">{{ zoneName(h.zone) }}</span>
+          </span>
+        </div>
+        <div class="hc-role">{{ h.role || '—' }} · {{ h.os || '?' }} <span class="hc-state-dot" :class="h.status"></span></div>
+        <div class="meter"><label>CPU</label><div class="bar"><div class="fill cpu" :style="{width: pct(h.cpu_used_pct)}" :class="lvl(h.cpu_used_pct)"></div></div><span class="val">{{ fmt1(h.cpu_used_pct) }}%</span></div>
+        <div class="meter"><label>内存</label><div class="bar"><div class="fill mem" :style="{width: pct(h.mem_used_pct)}" :class="lvl(h.mem_used_pct)"></div></div><span class="val">{{ fmt1(h.mem_used_pct) }}%</span></div>
+        <div class="meter"><label>磁盘</label><div class="bar"><div class="fill disk" :style="{width: pct(h.disk_used_pct)}" :class="lvl(h.disk_used_pct)"></div></div><span class="val">{{ fmt1(h.disk_used_pct) }}%</span></div>
+        <div class="hc-foot">
+          <span>载 {{ fmt1(h.load_per_core) }}</span>
+          <span>↓{{ fmtK(h.net_rx_kbps) }} ↑{{ fmtK(h.net_tx_kbps) }}</span>
+          <span v-if="h.swap_used_pct > 80" class="swap-warn">swap {{ fmt0(h.swap_used_pct) }}%</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ══════════ 拓扑 ══════════ -->
+  <main v-show="tab==='topology'" class="page">
+    <div class="topo-legend">
+      <span v-for="z in topoZones" :key="z"><i class="dot" :style="{background: zoneColor(z)}"></i>{{ zoneName(z) }}</span>
+      <span class="topo-hint">中心节点 = 运维中枢 hub · 虚线 peer = tailnet 未纳管 · 60s 刷新</span>
+    </div>
+    <div id="topoChart" class="chart-box tall"></div>
+  </main>
+
+  <!-- ══════════ 管理 ══════════ -->
+  <main v-show="tab==='admin'" class="page">
+    <div class="admin-cols">
+      <section class="admin-card">
+        <h3>⚡ 远程命令执行 <span class="hint">(三层授权:总开关 · token · 命令白名单)</span></h3>
+        <div class="form-row">
+          <label>目标机器</label>
+          <select v-model="exec.host">
+            <option value="" disabled>选择机器…</option>
+            <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.id }} ({{ h.status }}{{ h.ssh_alias ? ' · ' + h.ssh_alias : '' }})</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>命令</label>
+          <input v-model="exec.command" placeholder="如: uptime / df -h / free -m" @input="previewExec"
+                 :class="{bad: execPreview && !execPreview.allowed}">
+          <span v-if="execPreview" class="exec-check" :class="execPreview.allowed ? 'ok' : 'bad'">
+            {{ execPreview.allowed ? '✓ 白名单内' : '✗ 不在白名单' }}
+          </span>
+        </div>
+        <div class="form-row">
+          <label>Token</label>
+          <input v-model="exec.token" type="password" placeholder="config.json 里的 exec.token">
+        </div>
+        <button class="btn primary" :disabled="!exec.host || !exec.command || exec.busy" @click="runExec">
+          {{ exec.busy ? '执行中…' : '确认执行' }}</button>
+        <div v-if="exec.result" class="exec-result" :class="exec.result.exit===0 ? 'ok' : 'bad'">
+          <div class="exec-meta">exit={{ exec.result.exit }} · {{ exec.result.host }}$ {{ exec.result.command }} · {{ fmtTs(exec.result.ts) }}</div>
+          <pre>{{ exec.result.output || '(无输出)' }}</pre>
+        </div>
+      </section>
+
+      <section class="admin-card">
+        <h3>🔔 告警阈值配置 <span class="hint">(保存后立即生效并广播)</span></h3>
+        <table class="th-table">
+          <thead><tr><th>指标</th><th>条件</th><th>阈值</th><th>持续(min)</th><th>级别</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="(t, i) in thEdit" :key="i">
+              <td><select v-model="t.metric"><option v-for="m in thMetrics" :key="m" :value="m">{{ metricName(m) }}</option></select></td>
+              <td><select v-model="t.op"><option>&gt;</option><option>&lt;</option></select></td>
+              <td><input type="number" v-model.number="t.value" step="any"></td>
+              <td><input type="number" v-model.number="t.for_minutes" min="0"></td>
+              <td><select v-model="t.severity"><option>warn</option><option>crit</option></select></td>
+              <td><button class="btn danger sm" @click="thEdit.splice(i,1)">✕</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="th-actions">
+          <button class="btn" @click="thEdit.push({metric:'cpu_used_pct',op:'>',value:80,for_minutes:5,severity:'warn'})">+ 添加阈值</button>
+          <button class="btn primary" @click="saveThresholds" :disabled="thBusy">{{ thBusy ? '保存中…' : '保存配置' }}</button>
+          <span v-if="thMsg" class="th-msg">{{ thMsg }}</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ══════════ 单机详情模态 ══════════ -->
+  <div v-if="detail" class="modal-mask" @click.self="closeHost">
+    <div class="modal">
+      <div class="modal-head">
+        <h2><span class="hc-state-dot big" :class="detail.status"></span>{{ detail.id }}
+          <span class="badge tier">{{ detail.tier }}</span>
+          <span class="badge zone">{{ zoneName(detail.zone) }}</span>
+          <span class="badge">{{ detail.role || '—' }}</span>
+        </h2>
+        <button class="btn" @click="closeHost">✕</button>
+      </div>
+      <div class="detail-kpis">
+        <div class="kpi"><div class="kpi-v" :class="lvl(detail.cpu_used_pct)">{{ fmt1(detail.cpu_used_pct) }}%</div><div class="kpi-l">CPU</div></div>
+        <div class="kpi"><div class="kpi-v" :class="lvl(detail.mem_used_pct)">{{ fmt1(detail.mem_used_pct) }}%</div><div class="kpi-l">内存</div></div>
+        <div class="kpi"><div class="kpi-v" :class="lvl(detail.disk_used_pct)">{{ fmt1(detail.disk_used_pct) }}%</div><div class="kpi-l">磁盘</div></div>
+        <div class="kpi"><div class="kpi-v">{{ fmt1(detail.load_per_core) }}</div><div class="kpi-l">负载/核</div></div>
+        <div class="kpi"><div class="kpi-v">{{ fmt1(detail.swap_used_pct) }}%</div><div class="kpi-l">Swap</div></div>
+        <div class="kpi"><div class="kpi-v">↓{{ fmtK(detail.net_rx_kbps) }}<br>↑{{ fmtK(detail.net_tx_kbps) }}</div><div class="kpi-l">网络 kbps</div></div>
+        <div class="kpi"><div class="kpi-v">{{ detail.cores ?? '?' }}</div><div class="kpi-l">核心</div></div>
+        <div class="kpi"><div class="kpi-v">{{ fmtDur(detail.uptime_s) }}</div><div class="kpi-l">运行时长</div></div>
+        <div class="kpi"><div class="kpi-v">{{ detail.probe_ms >= 0 ? detail.probe_ms + 'ms' : '—' }}</div><div class="kpi-l">探测延迟</div></div>
+      </div>
+      <div v-if="detailBreaches.length" class="detail-breaches">
+        <span v-for="b in detailBreaches" :key="b.k" class="breach" :class="b.v">{{ b.k }}: {{ b.v }}</span>
+      </div>
+      <div class="detail-charts">
+        <div class="chart-card"><h4>CPU %</h4><div :ref="el => chartEls.cpu = el" class="chart-box"></div></div>
+        <div class="chart-card"><h4>内存 %</h4><div :ref="el => chartEls.mem = el" class="chart-box"></div></div>
+        <div class="chart-card"><h4>负载/核</h4><div :ref="el => chartEls.load = el" class="chart-box"></div></div>
+        <div class="chart-card"><h4>网络 kbps</h4><div :ref="el => chartEls.net = el" class="chart-box"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/vue.global.prod.js"></script>
+<script src="vendor/echarts.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

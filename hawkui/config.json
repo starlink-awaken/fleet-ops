@@ -1,0 +1,56 @@
+{
+  "port": 3000,
+  "exec": {
+    "enabled": false,
+    "token": "100082b87288b64ef1d11946c1e4c306",
+    "allow_patterns": [
+      "uptime",
+      "hostname",
+      "df -h",
+      "df *",
+      "free -m",
+      "free *",
+      "top -l 1 *",
+      "tail *",
+      "head *",
+      "ps *",
+      "who",
+      "date",
+      "system_profiler *",
+      "tailscale status",
+      "du -sh *",
+      "vm_stat*"
+    ],
+    "timeout_s": 30
+  },
+  "thresholds": [
+    {
+      "metric": "cpu_used_pct",
+      "op": ">",
+      "value": 80,
+      "for_minutes": 5,
+      "severity": "warn"
+    },
+    {
+      "metric": "mem_used_pct",
+      "op": ">",
+      "value": 90,
+      "for_minutes": 10,
+      "severity": "warn"
+    },
+    {
+      "metric": "disk_used_pct",
+      "op": ">",
+      "value": 90,
+      "for_minutes": 0,
+      "severity": "crit"
+    },
+    {
+      "metric": "load_per_core",
+      "op": ">",
+      "value": 2.0,
+      "for_minutes": 15,
+      "severity": "warn"
+    }
+  ]
+}

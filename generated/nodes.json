@@ -262,7 +262,7 @@
       "role": "inference",
       "ssh_alias": "unit-studio",
       "status": "active",
-      "tailnet_ip": "100.90.191.45",
+      "tailnet_ip": "100.124.50.75",
       "tier": "T1",
       "zone": "lab"
     },

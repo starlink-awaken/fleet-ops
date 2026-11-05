@@ -233,6 +233,7 @@ createApp({
         const r = await fetch("/api/alerts-config");
         thEdit.value = (await r.json()).thresholds || [];
       } catch { /* WS 快照会带 */ }
+      loadTopo(); // 首次加载拓扑数据，确保首次点击拓扑标签时有数据
       topoTimer = setInterval(() => { if (tab.value === "topology") loadTopo(); }, 60000);
       window.addEventListener("resize", () => { topoChart && topoChart.resize(); Object.values(charts).forEach(c => c && c.resize()); });
     });

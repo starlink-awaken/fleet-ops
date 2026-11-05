@@ -307,6 +307,7 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "optional"
+notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。"
 reach = "alias"
 ssh_alias = "aly"
 

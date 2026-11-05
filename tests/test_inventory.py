@@ -33,7 +33,7 @@ class RealInventory(unittest.TestCase):
     def test_no_ipv6_literals_in_inventory(self):
         text = (Path(inventory_gen.__file__).parent.parent / "inventory/hosts.toml").read_text()
         for line in text.splitlines():
-            if line.lstrip().startswith("#") or line.startswith("notes"):
+            if line.lstrip().startswith("#") or line.startswith(("notes", "wol_mac")):
                 continue
             self.assertNotRegex(line, r"\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}\b", line)
 

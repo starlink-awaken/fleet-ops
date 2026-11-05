@@ -110,6 +110,22 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(collect.breaches({"pwauth": 1}, {})["pwauth"][0], "crit")
         self.assertIsNone(collect.breaches({"pwauth": 0}, {})["pwauth"])
 
+    def test_zone_outages(self):
+        """群体失联: 同 zone active 全灭才报, 部分灭/小 zone/optional 不报"""
+        zo = collect.zone_outages
+        host = lambda z, s="active": {"zone": z, "status": s}
+        up, dn = {"state": "up"}, {"state": "down"}
+        # lab 全灭(13 台取样 4) → 报
+        self.assertEqual(zo([host("lab")] * 4, [dn] * 4), {"lab": 4})
+        # 部分灭 → 不报
+        self.assertEqual(zo([host("lab")] * 4, [dn, dn, dn, up]), {})
+        # optional 不参与: 剩 0 台 active → 不报
+        self.assertEqual(zo([host("lab", "optional")] * 4, [dn] * 4), {})
+        # <3 台的小 zone 全灭 → 不报(统计意义不足)
+        self.assertEqual(zo([host("home")] * 2, [dn, dn]), {})
+        # noaccess 也算失联形态
+        self.assertEqual(zo([host("lab")] * 3, [dn, {"state": "noaccess"}, dn]), {"lab": 3})
+
     def test_ssh_failure_classification(self):
         c = collect.classify_failure
         self.assertEqual(c("ssh: connect to host x port 22: Connection refused"), "noaccess")

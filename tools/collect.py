@@ -261,6 +261,18 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     return {"state": "up", "probe_ms": round((time.time() - t0) * 1000), **parse_probe(r.stdout)}
 
 
+def zone_outages(hosts: list[dict], results: list[dict]) -> dict[str, int]:
+    """群体失联检测(2026-11-05): 同 zone 的 active 机器全灭是网段断电/出口故障级事件,
+    单机 reach 告警(T2 被 tier 策略降级不推送)会集体漏报。返回 {zone: 灭机数};
+    部分灭不报(单机事件), active <3 台的 zone 无统计意义。"""
+    by_zone: dict[str, list] = {}
+    for h, r in zip(hosts, results):
+        if h["status"] == "active":
+            by_zone.setdefault(h["zone"], []).append(r["state"])
+    return {z: len(states) for z, states in by_zone.items()
+            if len(states) >= 3 and all(s in ("down", "noaccess") for s in states)}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notify", action="store_true")
@@ -342,6 +354,15 @@ def main() -> int:
     up = sum(r["state"] == "up" for r in results)
     down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]
     skipped = sum(r["state"] == "skipped" for r in results)
+    # host 用 zone 名(不在清单 → tier_of 返回 None → 不降级, crit 直达 push 通道)
+    if a.notify:
+        outages = zone_outages(probed, results)
+        for zone in ("home", "lab", "cloud", "mobile"):
+            if zone in outages:
+                notify.send(f"{zone}-zone", "outage", "crit",
+                            f"{zone} 区 {outages[zone]} 台 active 机器全员失联(网段断电/出口故障?)")
+            else:
+                notify.resolve(f"{zone}-zone", "outage")
     print(f"采集完成: up={up} down={down or 0} skipped={skipped}  -> {d / 'state.json'}")
     return 0
 

@@ -12,7 +12,7 @@ set -eu
 # PATH 自兜底: launchd 走 plist 的 EnvironmentVariables, 手动跑时 sh 默认 PATH 不含 homebrew
 PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"; export PATH
 
-REPO="sftp:studio-ts:~/.backups/fleet"
+REPO="sftp:studio-ts:.backups/fleet"  # 相对远端 home(restic 不接受 ~ 开头)
 PASS="$HOME/.config/fleet-ops/restic-pass"
 export RESTIC_PASSWORD_FILE="$PASS" RESTIC_REPOSITORY="$REPO"
 

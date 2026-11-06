@@ -90,3 +90,4 @@ history = false
 type = "int"
 render = ""           # =1 时告警(密码认证开启=加固回退), 不进主行; 仅 root 且 sshd -T 可读的机器有值
 history = false
+

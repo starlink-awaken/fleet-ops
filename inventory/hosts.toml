@@ -425,3 +425,17 @@ wol_mac = "68:5b:35:bf:0f:b5"
 ssh_alias = "bot-08"
 ssh_user = "root"
 zone = "lab"
+
+[[host]]
+id = "tencent-light-01"
+aliases = ["tencent-light"]
+role = "vps"
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+lan_ip = "82.156.154.76"
+ssh_alias = "tencent-light-01"
+ssh_user = "root"
+notes = "腾讯云轻量(lighthouse), CentOS 7 EOL。跑 nginx(80) 反代 node(127.0.0.1:3000, lighthouse 默认应用)。2026-11-06 纳管: mini+MBP 双钥匙已种。安全整改: PasswordAuthentication 待关(EOL+古sshd 高危), fail2ban 待装。"

@@ -188,3 +188,10 @@ body {
 @media (max-width: 760px) { .detail-charts { grid-template-columns: 1fr; } }
 .chart-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px 6px; }
 .chart-card h4 { margin: 0 0 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
+
+/* 对象样本的出处与文件更新时间分开展示。 */
+.observation-meta { font-size: 11px; line-height: 1.6; color: var(--muted, #94a3b8); margin: 8px 0; overflow-wrap: anywhere; }
+.hostcard.timeout, .hostcard.noaccess { border-color: #f5a623; }
+.hostcard.skipped, .hostcard.unknown { border-color: #64748b; }
+.hc-state-dot.timeout, .hc-state-dot.noaccess { background: #f5a623; }
+.hc-state-dot.skipped, .hc-state-dot.unknown { background: #64748b; }

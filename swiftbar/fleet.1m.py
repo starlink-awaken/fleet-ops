@@ -14,10 +14,14 @@ import json
 import os
 import shlex
 import shutil
+import sys
 import time
 from pathlib import Path
 
 REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
+sys.path.insert(0, str(REPO))
+from hawkui.observation import project_host, valid_epoch
+
 STATE = Path(os.environ.get("FLEET_OPS_STATE", Path.home() / ".local/state/fleet-ops"))
 STALE_AFTER = 15 * 60  # 采集结果超过 15 分钟视为过期
 
@@ -174,7 +178,7 @@ def main() -> None:
     live = {k: v for k, v in alerts.items() if k not in silenced}
     crit = sum(v["severity"] == "crit" for v in live.values())
     warn = sum(v["severity"] == "warn" for v in live.values())
-    age = now - state["ts"] if state.get("ts") else None
+    age = now - state["ts"] if valid_epoch(state.get("ts"), now) else None
     stale = age is None or age > STALE_AFTER
 
     hosts = state.get("hosts", {})
@@ -196,9 +200,9 @@ def main() -> None:
     # 摘要头条(下拉第一屏): 总览 + 数据新鲜度
     if not stale:
         fresh = f"{fmt_age(age)}前" if age is not None else "?"
-        print(f"📊 {n_up} up · {n_bad} down/skip · 数据 {fresh} | size=11 color=gray")
+        print(f"📊 {n_up} up · {n_bad} 未成功 · 文件更新 {fresh} | size=11 color=gray")
     else:
-        print(f"⚠️ 采集数据{'缺失' if age is None else '已过期 ' + fmt_age(age)}(采集器是否在跑?) | color=orange")
+        print(f"⚠️ 状态文件{'缺失' if age is None else '已过期 ' + fmt_age(age)}(采集器是否在跑?) | color=orange")
         print("---")
 
     if live or silenced:
@@ -223,6 +227,13 @@ def main() -> None:
             continue
         print(f"{ZONE_TITLE[zone]}  {zone_head(rows)} | size=11 color=gray")
         for hid, h in sorted(rows):
+            projected = project_host(hid, h, state, now)
+            sample_age = projected["observation_age_s"]
+            sample_when = fmt_age(sample_age) + "前" if sample_age is not None else "未知"
+            source = projected["observation_source"]
+            carried = " · 沿用" if projected["carried_forward"] else ""
+            observation_line = (f"--样本 {sample_when} · 来源 {source.get('collector') or '?'}"
+                                f"/{source.get('transport', 'unknown')} · 结果 {projected['observation_result']}{carried}")
             st = h.get("state")
             if st == "up":
                 worst = "crit" if "crit" in (h.get("breaches") or {}).values() else \
@@ -262,10 +273,12 @@ def main() -> None:
                 print(f"🟠 {hid:<14} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             elif st == "down":
-                print(f"🔴 {hid:<14} {h['tier']}  不可达 | font=Menlo size=12 color=red")
+                label = "采集超时" if h.get("observation_result") == "timeout" else "不可达"
+                print(f"🔴 {hid:<14} {h['tier']}  {label} | font=Menlo size=12 color=red")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             else:
                 print(f"⚪ {hid:<14} {h['tier']}  未采集 | font=Menlo size=12 color=gray")
+            print(observation_line + " | size=11 color=gray")
             # WOL 一键唤醒: 有 wol_mac 的物理机在 down/noaccess 时显示(lab 网段机器经 bot-01 中继广播)
             if st in ("down", "noaccess") and hid in WOL:
                 print(action(f"🔔 WOL 唤醒 {hid}", "wol.py", "--relay", "bot-01", "--host", hid, indent="--"))
@@ -325,7 +338,7 @@ def main() -> None:
     print(f"打开告警历史 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
     print(f"打开任务事件 | bash=/usr/bin/open param1={STATE / 'jobs.jsonl'} terminal=false")
     if state.get("ts"):
-        print(f"采集于 {fmt_age(now - state['ts'])} 前 · 采集机 {state.get('collector') or '?'} | size=11 color=gray")
+        print(f"文件更新 {fmt_age(age) if age is not None else '未知'} 前 · 写入机 {state.get('collector') or '?'} | size=11 color=gray")
 
 
 if __name__ == "__main__":

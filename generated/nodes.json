@@ -314,6 +314,17 @@
       "tier": "T0",
       "via": "bot-01",
       "zone": "lab"
+    },
+    {
+      "id": "tencent-light-01",
+      "lan_ip": "82.156.154.76",
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "tencent-light-01",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
     }
   ]
 }

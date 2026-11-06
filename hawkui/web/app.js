@@ -10,8 +10,8 @@ const METRIC_NAMES = {
 };
 const ZONE_NAMES = { home: "家庭", lab: "实验网", cloud: "公网 VPS", mobile: "移动", unmanaged: "未纳管" };
 const ZONE_COLORS = { home: "#4cc38a", lab: "#8b7cf6", cloud: "#f5a623", mobile: "#38bdf8", unmanaged: "#64748b", "?": "#94a3b8" };
-const STATUS_NAMES = { up: "在线", down: "离线", warn: "警告", crit: "严重", unknown: "未知" };
-const STATUS_COLORS = { up: "#4cc38a", down: "#ef4444", warn: "#f5a623", crit: "#ef4444", unknown: "#64748b" };
+const STATUS_NAMES = { up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集", skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知" };
+const STATUS_COLORS = { up: "#4cc38a", down: "#ef4444", warn: "#f5a623", crit: "#ef4444", unknown: "#64748b", timeout: "#f5a623", noaccess: "#f5a623", skipped: "#64748b" };
 const fmt1 = v => (typeof v === "number" ? v.toFixed(1).replace(/\.0$/, "") : "—");
 const fmt0 = v => (typeof v === "number" ? Math.round(v) : "—");
 const pct = v => Math.max(0, Math.min(100, v || 0)) + "%";
@@ -23,6 +23,11 @@ const fmtDur = s => { if (!s || s < 0) return "—"; const d = Math.floor(s / 86
 const metricName = m => METRIC_NAMES[m] || m;
 const zoneName = z => ZONE_NAMES[z] || z;
 const statusName = s => STATUS_NAMES[s] || s;
+const observationText = h => {
+  const source = h.observation_source || {};
+  const when = h.observation_age_s == null ? "未知" : fmtAge(h.observation_age_s);
+  return `样本 ${when} · 来源 ${source.collector || "?"}/${source.transport || "unknown"} · 结果 ${h.observation_result || "unknown"}${h.carried_forward ? " · 沿用" : ""}`;
+};
 const zoneColor = z => ZONE_COLORS[z] || "#94a3b8";
 
 createApp({
@@ -154,6 +159,7 @@ createApp({
             const n = p.data.meta;
             return `<b>${n.name}</b><br>${n.zone} · ${n.tier} · ${n.role}` +
               `<br>状态: ${statusName(n.status)}${n.on_tailnet ? " · tailnet" : ""}` +
+              `<br>${observationText(n)}<br>尝试: ${fmtAge(n.attempt_age_s)}` +
               `<br>流量: ↓${fmtK(n.peer_rx / 1024)} ↑${fmtK(n.peer_tx / 1024)} KB`;
           },
         },
@@ -173,7 +179,7 @@ createApp({
             symbolSize: tierSize[n.tier] || 20,
             itemStyle: {
               color: n.zone === "unmanaged" ? "#334155" : zoneColor(n.zone),
-              borderColor: n.online ? STATUS_COLORS[n.status] || "#4cc38a" : "#ef4444",
+              borderColor: STATUS_COLORS[n.status] || "#64748b",
               borderWidth: n.id === t.hub ? 4 : 2.5,
               borderType: n.on_tailnet ? "solid" : "dashed",
             },
@@ -247,7 +253,7 @@ createApp({
       thEdit, thBusy, thMsg, thMetrics, chartEls, tiers, zones, topoZones,
       countBy, alertHosts, filteredHosts, detailBreaches,
       openHost, closeHost, previewExec, runExec, saveThresholds,
-      fmt1, fmt0, pct, lvl, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,
+      fmt1, fmt0, pct, lvl, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor, observationText,
     };
   },
 }).mount("#app");

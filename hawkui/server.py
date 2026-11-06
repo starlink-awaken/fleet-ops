@@ -26,6 +26,11 @@ from pathlib import Path
 
 from aiohttp import web, WSMsgType
 
+try:
+    from .observation import host_status, project_host, threshold_alerts, valid_epoch
+except ImportError:  # python server.py
+    from observation import host_status, project_host, threshold_alerts, valid_epoch
+
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
 INVENTORY_PATH = Path.home() / "Project/fleet-ops/inventory/hosts.toml"
@@ -77,7 +82,7 @@ def load_config() -> dict:
     return cfg
 
 
-CONFIG = load_config()
+CONFIG = json.loads(json.dumps(DEFAULT_CONFIG))  # import 无配置写入；make_app 初始化。
 
 # ───────────────────────── fleet-ops 数据读取 ─────────────────────────
 
@@ -180,64 +185,27 @@ def evaluate_thresholds() -> list[dict]:
     state = read_state()
     hosts: dict = state.get("hosts", {})
     hist = read_history(hours=2) if any(t.get("for_minutes", 0) > 0 for t in CONFIG["thresholds"]) else []
-    alerts: list[dict] = []
-    for t in CONFIG["thresholds"]:
-        metric, op, val = t["metric"], t["op"], t["value"]
-        mins = t.get("for_minutes", 0)
-        for hid, h in hosts.items():
-            v = h.get(metric)
-            if not isinstance(v, (int, float)):
-                continue
-            over = v > val if op == ">" else (v < val if op == "<" else False)
-            if not over:
-                continue
-            if mins > 0:
-                cutoff = time.time() - mins * 60
-                series = [
-                    r[hid][metric] for r in hist
-                    if r.get("ts", 0) >= cutoff
-                    and isinstance(r.get(hid), dict)
-                    and isinstance(r[hid].get(metric), (int, float))
-                    and (r[hid][metric] > val if op == ">" else r[hid][metric] < val)
-                ]
-                # 无历史数据时退化为"当前值超标即报"(首轮兜底)
-                if series and len(series) < max(2, int(mins / 5)):
-                    continue
-            alerts.append({
-                "host": hid, "metric": metric, "value": v, "op": op,
-                "threshold": val, "for_minutes": mins,
-                "severity": t.get("severity", "warn"), "ts": time.time(),
-            })
-    return alerts
-
-
-def host_status(h: dict) -> str:
-    """up / down / stale / warn / crit — crit>warn>down 优先。"""
-    if h.get("state") != "up":
-        return "down"
-    b = h.get("breaches") or {}
-    if any(v == "crit" for v in b.values() if isinstance(v, str)):
-        return "crit"
-    if any(v == "warn" for v in b.values() if isinstance(v, str)):
-        return "warn"
-    return "up"
+    return threshold_alerts(hosts, hist, CONFIG["thresholds"], time.time())
 
 
 def build_snapshot() -> dict:
     state = read_state()
-    age = time.time() - state.get("ts", 0) if state.get("ts") else 1e9
+    now = time.time()
+    age = now - state["ts"] if valid_epoch(state.get("ts"), now) else None
     hosts = {
         hid: {
-            **h, "status": host_status(h),
+            **project_host(hid, h, state, now),
             "ssh_alias": resolve_ssh_alias(hid),
         } for hid, h in state.get("hosts", {}).items()
     }
     return {
         "type": "snapshot",
-        "ts": state.get("ts", 0),
+        "ts": state["ts"] if valid_epoch(state.get("ts"), now) else None,
         "collector": state.get("collector", ""),
-        "age_s": round(age, 1),
-        "stale": age > STALE_AFTER,
+        "age_s": round(age, 1) if age is not None else None,
+        "stale": age is None or age > STALE_AFTER,
+        "collection_scope": state.get("collection_scope", "unknown"),
+        "selected_host_ids": state.get("selected_host_ids", []),
         "hosts": hosts,
         "fleet_alerts": read_fleet_alerts(),
         "custom_alerts": evaluate_thresholds(),
@@ -293,12 +261,14 @@ async def build_topology() -> dict:
     for hid, inv in INVENTORY.items():
         p = match_peer(inv)
         h = state.get("hosts", {}).get(hid, {})
+        projected = project_host(hid, h, state, now)
         nodes.append({
+            **projected,
             "id": hid, "name": hid, "zone": inv.get("zone", h.get("zone", "?")),
             "tier": inv.get("tier", h.get("tier", "?")), "role": inv.get("role", ""),
-            "status": host_status(h) if h else "unknown",
+            "status": projected["status"],
             "on_tailnet": p is not None,
-            "online": bool(p and p.get("Online")) if p else (h.get("state") == "up"),
+            "online": bool(p.get("Online")) if p else None,
             "peer_rx": p.get("RxBytes", 0) if p else 0,
             "peer_tx": p.get("TxBytes", 0) if p else 0,
         })
@@ -480,7 +450,15 @@ async def h_index(request):
 # ───────────────────────── 启动 ─────────────────────────
 
 
-def make_app() -> web.Application:
+def make_app(*, config_path: Path | None = None, state_path: Path | None = None) -> web.Application:
+    global CONFIG, CONFIG_PATH, FLEET_STATE
+    if config_path is not None:
+        CONFIG_PATH = Path(config_path)
+    if state_path is not None:
+        FLEET_STATE = Path(state_path)
+    CONFIG = load_config()
+    _cache.update(state_mtime=0.0, state=None)
+    _topo_cache.update(at=0.0, data=None)
     app = web.Application()
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)

@@ -1,0 +1,82 @@
+"""无 I/O 的观测投影。UTC epoch 秒；文件更新时间不代表主机样本时间。
+
+兼容 Python 3.9，供 HawkUI 与 SwiftBar 共用；不导入 server 或读取配置。
+"""
+from __future__ import annotations
+
+import math
+
+
+def valid_epoch(value, now):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and 0 < value <= now)
+
+
+def host_status(host):
+    result = host.get('observation_result')
+    if result == 'timeout':
+        return 'timeout'
+    state = host.get('state')
+    if state != 'up':
+        return state if state in ('down', 'noaccess', 'skipped') else 'unknown'
+    breaches = host.get('breaches') or {}
+    for level in ('crit', 'warn'):
+        if level in breaches.values():
+            return level
+    return 'up'
+
+
+def project_host(hid, host, state, now):
+    observed = host.get('observed_at')
+    known = valid_epoch(observed, now)
+    source = host.get('observation_source')
+    if not isinstance(source, dict):
+        source = {'collector': None, 'transport': 'unknown'}
+    selected = state.get('selected_host_ids')
+    carried = (state.get('collection_scope') == 'partial'
+               and isinstance(selected, list) and hid not in selected)
+    return {
+        **host,
+        'status': host_status(host),
+        'observed_at': observed if known else None,
+        'attempted_at': host.get('attempted_at') if valid_epoch(host.get('attempted_at'), now) else None,
+        'observation_age_s': round(now - observed, 1) if known else None,
+        'observation_time_status': 'known' if known else 'unknown',
+        'attempt_age_s': round(now - host['attempted_at'], 1) if valid_epoch(host.get('attempted_at'), now) else None,
+        'carried_forward': carried,
+        'observation_result': host.get('observation_result', 'unknown'),
+        'observation_source': source,
+    }
+
+
+def threshold_alerts(hosts, history, thresholds, now):
+    """只把可定位到成功样本的阈值展示出来；沿用样本保留原始时间。"""
+    alerts = []
+    for threshold in thresholds:
+        metric, op, limit = threshold['metric'], threshold['op'], threshold['value']
+        minutes = threshold.get('for_minutes', 0)
+        for hid, host in hosts.items():
+            observed = host.get('observed_at')
+            if (host.get('state') != 'up' or host.get('observation_result') != 'success'
+                    or not valid_epoch(observed, now)):
+                continue
+            value = host.get(metric)
+            if not isinstance(value, (int, float)):
+                continue
+            over = value > limit if op == '>' else value < limit if op == '<' else False
+            if not over:
+                continue
+            if minutes > 0:
+                cutoff = observed - minutes * 60
+                series = [row[hid][metric] for row in history
+                          if row.get('ts', 0) >= cutoff
+                          and isinstance(row.get(hid), dict)
+                          and isinstance(row[hid].get(metric), (int, float))
+                          and (row[hid][metric] > limit if op == '>' else row[hid][metric] < limit)]
+                # 保留既有首轮兜底与点数口径，本次只修正时间归属。
+                if series and len(series) < max(2, int(minutes / 5)):
+                    continue
+            alerts.append(dict(host=hid, metric=metric, value=value, op=op,
+                               threshold=limit, for_minutes=minutes,
+                               severity=threshold.get('severity', 'warn'), ts=observed))
+    return alerts

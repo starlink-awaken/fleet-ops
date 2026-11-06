@@ -27,9 +27,9 @@ from pathlib import Path
 from aiohttp import web, WSMsgType
 
 try:
-    from .observation import host_status, project_host, threshold_alerts, valid_epoch
+    from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
 except ImportError:  # python server.py
-    from observation import host_status, project_host, threshold_alerts, valid_epoch
+    from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
 
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
@@ -37,7 +37,6 @@ INVENTORY_PATH = Path.home() / "Project/fleet-ops/inventory/hosts.toml"
 WEB_DIR = HAWKUI_DIR / "web"
 CONFIG_PATH = HAWKUI_DIR / "config.json"
 
-STALE_AFTER = 15 * 60  # 与 fleet-ops 采集周期对齐:超过 15 分钟视为过期
 
 DEFAULT_CONFIG = {
     "port": 3000,
@@ -191,7 +190,7 @@ def evaluate_thresholds() -> list[dict]:
 def build_snapshot() -> dict:
     state = read_state()
     now = time.time()
-    age = now - state["ts"] if valid_epoch(state.get("ts"), now) else None
+    age = state_age(state, now)
     hosts = {
         hid: {
             **project_host(hid, h, state, now),
@@ -203,7 +202,7 @@ def build_snapshot() -> dict:
         "ts": state["ts"] if valid_epoch(state.get("ts"), now) else None,
         "collector": state.get("collector", ""),
         "age_s": round(age, 1) if age is not None else None,
-        "stale": age is None or age > STALE_AFTER,
+        "stale": is_stale(state, now),
         "collection_scope": state.get("collection_scope", "unknown"),
         "selected_host_ids": state.get("selected_host_ids", []),
         "hosts": hosts,

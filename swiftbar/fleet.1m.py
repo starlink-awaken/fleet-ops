@@ -20,10 +20,10 @@ from pathlib import Path
 
 REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
 sys.path.insert(0, str(REPO))
-from hawkui.observation import project_host, valid_epoch
+from hawkui.observation import is_stale, project_host, state_age
 
 STATE = Path(os.environ.get("FLEET_OPS_STATE", Path.home() / ".local/state/fleet-ops"))
-STALE_AFTER = 15 * 60  # 采集结果超过 15 分钟视为过期
+# 过期阈值已在 hawkui.observation.STALE_AFTER_S 统一(HawkUI/SwiftBar 共享, 与采集周期对齐)
 
 CONF = Path(os.environ.get("FLEET_OPS_CONFIG", Path.home() / ".config/fleet-ops"))
 
@@ -178,8 +178,8 @@ def main() -> None:
     live = {k: v for k, v in alerts.items() if k not in silenced}
     crit = sum(v["severity"] == "crit" for v in live.values())
     warn = sum(v["severity"] == "warn" for v in live.values())
-    age = now - state["ts"] if valid_epoch(state.get("ts"), now) else None
-    stale = age is None or age > STALE_AFTER
+    age = state_age(state, now)
+    stale = is_stale(state, now)
 
     hosts = state.get("hosts", {})
     n_up = sum(1 for h in hosts.values() if h.get("state") == "up")

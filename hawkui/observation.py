@@ -12,6 +12,21 @@ def valid_epoch(value, now):
             and math.isfinite(value) and 0 < value <= now)
 
 
+STALE_AFTER_S = 15 * 60  # 与 fleet-ops 采集周期对齐: 超过 15 分钟视为过期(HawkUI 与 SwiftBar 共用)
+
+
+def state_age(state, now):
+    """state.json 顶层 ts → 距今秒数;非法/缺失返回 None。"""
+    ts = state.get("ts") if isinstance(state, dict) else None
+    return now - ts if valid_epoch(ts, now) else None
+
+
+def is_stale(state, now, limit=STALE_AFTER_S):
+    """采集快照是否过期(时间戳非法或距上次采集超过 limit 秒)。"""
+    age = state_age(state, now)
+    return age is None or age > limit
+
+
 def host_status(host):
     result = host.get('observation_result')
     if result == 'timeout':

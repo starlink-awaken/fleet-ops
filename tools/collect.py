@@ -197,12 +197,14 @@ def ssh_name_resolves(name: str) -> bool:
     return False
 
 
-def watchdog_alias() -> str | None:
-    """外部看门狗的 ssh 别名(本机私有配置 ~/.config/fleet-ops/watchdog);没配就不推。"""
+def watchdogs() -> list[str]:
+    """外部看门狗的 ssh 别名列表(本机私有配置 ~/.config/fleet-ops/watchdog, 逗号分隔可多个)。
+    多看门狗互为备份: 推送失败只警告, 心跳副本各有各的超时判定。"""
     try:
-        return (local_config_dir() / "watchdog").read_text().strip() or None
+        raw = (local_config_dir() / "watchdog").read_text().strip()
     except OSError:
-        return None
+        return []
+    return [w.strip() for w in raw.replace("\n", ",").split(",") if w.strip()]
 
 
 def classify_failure(stderr_line: str) -> str:
@@ -359,9 +361,9 @@ def main() -> int:
         f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     if a.notify:
         rec = heartbeat.beat("fleet-collect")
-        wd = watchdog_alias()
-        if wd and not heartbeat.push(rec, wd):
-            print(f"警告: 心跳推送到外部看门狗 {wd} 失败", file=sys.stderr)
+        for wd in watchdogs():
+            if not heartbeat.push(rec, wd):
+                print(f"警告: 心跳推送到外部看门狗 {wd} 失败", file=sys.stderr)
 
     up = sum(r["state"] == "up" for r in results)
     down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]

@@ -87,7 +87,10 @@ def evaluate(entries: list[dict], grace: float, me: str | None, *, now: float | 
             continue
         seen = last_seen(e)
         if seen is None:
-            out.append({"name": e["name"], "host": e["host"], "ok": False, "age": None, "reason": "从未出现"})
+            # 从未出现 ≠ 曾经跑过然后挂了:前者是"注册了但执行体没落地"的欠账(声明执行鸿沟),
+            # 后者才是事故。never 标记让告警层降级 warn 并换文案,不拿 crit 叫醒人。
+            out.append({"name": e["name"], "host": e["host"], "ok": False, "age": None,
+                        "never": True, "reason": "从未出现(执行体未落地?)"})
             continue
         age = now - seen
         limit = e["ttl"] * grace
@@ -125,16 +128,18 @@ def main() -> int:
         print(f"{'OK  ' if r['ok'] else 'FAIL'} {r['name']:18} {r['reason'] or ('age=%ss' % r['age'])}")
         if a.notify:
             check = f"heartbeat:{r['name']}"
+            # never(从未出现) = 声明了但执行体没落地 → warn 提示不叫醒; 真超时才 crit
+            sev = "warn" if r.get("never") else "crit"
             if a.hub:
                 if r["ok"]:
                     notify_via_hub(a.hub, "resolve", "--host", r["host"], "--check", check)
                 else:
                     notify_via_hub(a.hub, "send", "--host", r["host"], "--check", check,
-                                   "--severity", "crit", "--msg", f"心跳失败: {r['reason']}")
+                                   "--severity", sev, "--msg", f"心跳失败: {r['reason']}")
             elif r["ok"]:
                 notify.resolve(r["host"], check)
             else:
-                notify.send(r["host"], check, "crit", f"心跳失败: {r['reason']}")
+                notify.send(r["host"], check, sev, f"心跳失败: {r['reason']}")
     return 1 if bad else 0
 
 

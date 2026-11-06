@@ -23,3 +23,4 @@ probe() { # $1=hostname
 }
 echo "derp_bj_fail=$(probe derp-bj.fshwjw.top)"
 echo "derp_sh_fail=$(probe derp.fshwjw.top)"
+echo "derp_light_fail=$(probe derp-light.fshwjw.top)"

@@ -53,3 +53,7 @@ crit = 0.5
 [derp_sh_fail]
 warn = 0.5
 crit = 0.5
+
+[derp_light_fail]      # 第三节点(2026-11-06 在役); 同两节点口径: 单点故障也立即知道
+warn = 0.5
+crit = 0.5

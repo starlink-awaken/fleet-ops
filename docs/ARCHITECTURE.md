@@ -22,8 +22,12 @@
      ├─ 阈值判断 → notify.py ─┐       │
      └─ heartbeat beat ───────┼──▶ alerts.json / events.jsonl
                               │       │
-         外部 VPS 看门狗 ◀─ push ┘       ▼
-       (盯 hub 心跳,失联则推送)    SwiftBar fleet.1m.py(只读展示 + 一键操作)
+    双 VPS 看门狗 ◀─ push ┘    │       ├─▶ HawkUI(:3000, WS<1s 广播, launchd 守护)
+  (sv+light 互备,            │       │      └─ 自写 health.json → 心跳反监控
+   失联则推送)                │       └─▶ SwiftBar(只读展示 + ssh直达/动作/阈值告警)
+                              │       │
+   schedule.toml(调度真源) ── schedule_check 对账(每小时, 漂移告警)
+   restic 备份: studio-ts 主 repo + unit-studio 异地副本(Phase 2)
 ```
 
 ## 组件职责
@@ -36,7 +40,11 @@
 | `tools/heartbeat.py` | 声明项核对:从未出现 / 超时 | 不改被托管任务的代码(用产物 mtime 当心跳) |
 | `tools/watchdog.sh` | VPS 上盯 hub 心跳 | 不依赖 hub 本身 |
 | `tools/v6_exposure.py` | 从外部探测家里 v6 入站 | 不把地址外发给第三方服务 |
-| `swiftbar/fleet.1m.py` | 展示 + 触发动作 | 不采集、不直接连机器 |
+| `tools/schedule_check.py` | 调度声明(schedule.toml) vs 实机 plist 对账 | 不生成/不落 plist(生成归 inventory_gen 域) |
+| `tools/drift_check.py` | tailnet 对账 + 未纳管节点 + KiwiVM 重置哨兵 | 不自动改清单 |
+| `tools/open_ssh.py` | 菜单栏 ssh 直达(iTerm 开窗, 必须本机执行) | 不经 hub 转发 |
+| `hawkui/`(server.py) | web 面板: WS 广播/拓扑/exec 三层授权/自定义阈值 | 对 fleet 产物只读;自身状态只写本目录 |
+| `swiftbar/fleet.1m.py` | 展示 + 触发动作 + HawkUI 阈值告警透出 | 不采集、不直接连机器 |
 
 ## 告警策略
 
@@ -46,9 +54,13 @@
 - 恢复显式记录;静音有到期时间。
 - 外部通道未配置时事件里记 `push-unconfigured`,而不是静默丢弃。
 
-## 调度(待落地)
+## 调度(已落地, 2026-11-07)
 
-目标是 `config/schedule/<role>.yaml` 声明所有周期任务并由生成器渲染 plist/crontab,把 mini 上 `scheduler-compile.py`"生成,勿手改"的做法推广到全部机器。当前只有 `collect.py` 与 `heartbeat.py check` 需要被调度,见 `docs/ROADMAP.md`。
+`config/schedule.toml` 是 fleet 域调度的唯一事实源;`tools/schedule_check.py`(每小时挂 cycle.sh)对账
+声明 vs 实机 launchd plist,漂移即告警 —— 手改 plist 会被逮住。设计取舍:只对账不生成(生成器是
+inventory_gen 域,一个工具不做两张皮);只收编 fleet 域,Workspace/clash-speed 外域不碰。
+kind 语法:`interval:秒 | daily:H:M | minutes:m1,m2`。加新调度三步:schedule.toml 声明 → 部署 plist →
+下个整点对账绿。
 
 ## 与现有体系的关系
 

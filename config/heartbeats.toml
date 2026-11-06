@@ -38,3 +38,8 @@ host = "control-01"
 ttl = 90000
 source = "file:~/Backups/studio-work-agent/last-sync.json"
 note = "mini 每天 03:30 从 Studio 拉取配置归档(WorkAgent studio-pull-backup);last-sync.json 在每次成功拉取后更新。Studio 侧的 second-host-backup.json 只是 10-19 的一次性回执,不代表备份停了"
+
+[[heartbeat]]
+name = "sqlite-backup-mbp"
+host = "control-01"
+ttl = 1800

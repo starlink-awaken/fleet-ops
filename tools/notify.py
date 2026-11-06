@@ -89,7 +89,12 @@ def run_external(name: str, title: str, body: str) -> str:
 
 def send(host: str, check: str, severity: str, msg: str, *, now: float | None = None,
          hosts: list[dict] | None = None, routes: dict | None = None, deliver=run_external) -> dict:
-    """返回 {action, effective_severity, key, delivered}。action: sent|cooldown|silenced。"""
+    """返回 {action, effective_severity, key, delivered, delivery_status}。
+
+    sent 只表示所有要求的通道成功;delivery_failed 保留失败结果。
+    失败按 routes.retry_seconds(默认 60 秒)节流为 retry_cooldown,
+    成功仍用 cooldown_seconds;静音为 silenced。重试会重新尝试全部通道。
+    """
     now = time.time() if now is None else now
     routes = routes or load_toml(CONFIG / "routes.toml")
     alerts_path, events_path = _paths()
@@ -104,39 +109,77 @@ def send(host: str, check: str, severity: str, msg: str, *, now: float | None = 
             eff, note = "warn", f"tier {tier} 不推送,crit 降级为 warn"
 
     prev = alerts.get(key)
+    firing_same = prev and prev.get("status") == "firing"
     entry = {"host": host, "check": check, "severity": eff, "msg": msg, "status": "firing",
-             "first_ts": prev["first_ts"] if prev and prev.get("status") == "firing" else now,
-             "last_ts": now, "count": (prev["count"] + 1) if prev and prev.get("status") == "firing" else 1,
+             "first_ts": prev["first_ts"] if firing_same else now,
+             "last_ts": now, "count": (prev["count"] + 1) if firing_same else 1,
              "last_sent_ts": prev.get("last_sent_ts", 0) if prev else 0,
-             "silenced_until": prev.get("silenced_until", 0) if prev else 0}
+             "silenced_until": prev.get("silenced_until", 0) if prev else 0,
+             "delivery_status": "pending", "delivery_severity": None, "last_attempt_ts": None,
+             "delivery_attempts": 0, "delivered": []}
+    if firing_same:
+        # 旧状态没有独立的投递结果。保留其正时间戳冷却,但不把零哨兵当成功。
+        entry.update(delivery_status=prev.get("delivery_status", "legacy" if entry["last_sent_ts"] > 0 else "pending"),
+                     delivery_severity=prev.get("delivery_severity", prev["severity"]),
+                     last_attempt_ts=prev.get("last_attempt_ts"),
+                     delivery_attempts=prev.get("delivery_attempts", 0),
+                     delivered=prev.get("delivered", []))
 
     if entry["silenced_until"] > now:
         alerts[key] = entry
         _save_alerts(alerts_path, alerts)
         _event(events_path, ts=now, key=key, severity=eff, action="silenced", msg=msg)
-        return {"action": "silenced", "effective_severity": eff, "key": key, "delivered": []}
+        return {"action": "silenced", "effective_severity": eff, "key": key, "delivered": [],
+                "delivery_status": entry["delivery_status"]}
 
-    firing_same = prev and prev.get("status") == "firing"
-    escalated = firing_same and SEVERITIES.index(eff) > SEVERITIES.index(prev["severity"])
+    # 静音期间 severity 仍跟踪当前告警,冷却只能参照上次真实尝试的严重度。
+    attempted_severity = entry["delivery_severity"]
+    escalated = firing_same and (attempted_severity is None or
+                                SEVERITIES.index(eff) > SEVERITIES.index(attempted_severity))
     cooldown = routes["cooldown_seconds"][eff]
-    if firing_same and not escalated and now - entry["last_sent_ts"] < cooldown:
+    action = None
+    if firing_same and not escalated:
+        if entry["delivery_status"] == "failed":
+            last_attempt = entry["last_attempt_ts"]
+            if last_attempt is not None and now - last_attempt < routes.get("retry_seconds", 60):
+                action = "retry_cooldown"
+        elif entry["delivery_status"] in ("delivered", "legacy") and now - entry["last_sent_ts"] < cooldown:
+            action = "cooldown"
+    if action:
         alerts[key] = entry
         _save_alerts(alerts_path, alerts)
-        return {"action": "cooldown", "effective_severity": eff, "key": key, "delivered": []}
+        return {"action": action, "effective_severity": eff, "key": key, "delivered": [],
+                "delivery_status": entry["delivery_status"]}
 
     delivered = []
+    succeeded = True
     title = f"[{eff.upper()}] {host}/{check}"
     for ch in routes["severity"][eff]["channels"]:
         if ch in ("log", "swiftbar"):
             delivered.append(ch)
         else:
-            delivered.append(deliver(ch, title, msg))
-    entry["last_sent_ts"] = now
+            try:
+                result = deliver(ch, title, msg)
+            except Exception:
+                # 单通道异常不能丢失本次尝试或阻断后续通道;不记录可能含秘密的异常正文。
+                result = f"{ch}-error"
+            if not isinstance(result, str):
+                result = f"{ch}-error"
+            delivered.append(result)
+            succeeded = succeeded and result == f"{ch}-ok"
+    entry.update(last_attempt_ts=now, delivery_severity=eff, delivery_attempts=entry["delivery_attempts"] + 1,
+                 delivery_status="delivered" if succeeded else "failed", delivered=delivered)
+    if succeeded:
+        entry["last_sent_ts"] = now
+    action = "sent" if succeeded else "delivery_failed"
     alerts[key] = entry
     _save_alerts(alerts_path, alerts)
-    _event(events_path, ts=now, key=key, severity=eff, action="sent", msg=msg,
-           delivered=delivered, **({"note": note} if note else {}))
-    return {"action": "sent", "effective_severity": eff, "key": key, "delivered": delivered}
+    _event(events_path, ts=now, key=key, severity=eff, action=action, msg=msg,
+           delivered=delivered, delivery_status=entry["delivery_status"],
+           last_attempt_ts=now, delivery_severity=eff, delivery_attempts=entry["delivery_attempts"],
+           **({"note": note} if note else {}))
+    return {"action": action, "effective_severity": eff, "key": key, "delivered": delivered,
+            "delivery_status": entry["delivery_status"]}
 
 
 def resolve(host: str, check: str, *, now: float | None = None) -> bool:
@@ -201,7 +244,9 @@ def main() -> int:
     a = ap.parse_args()
 
     if a.cmd == "send":
-        print(json.dumps(send(a.host, a.check, a.severity, a.msg), ensure_ascii=False))
+        result = send(a.host, a.check, a.severity, a.msg)
+        print(json.dumps(result, ensure_ascii=False))
+        return 1 if result["action"] in ("delivery_failed", "retry_cooldown") else 0
     elif a.cmd == "resolve":
         print("resolved" if resolve(a.host, a.check) else "not-firing")
     elif a.cmd == "silence":

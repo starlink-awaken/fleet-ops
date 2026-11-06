@@ -44,6 +44,8 @@ if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   step v6_exposure uv run --script tools/v6_exposure.py --notify || echo "$(stamp) v6_exposure rc=$?"
   echo "$(stamp) == drift_check"
   step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
+  echo "$(stamp) == schedule_check"
+  step schedule_check uv run --script tools/schedule_check.py --notify || echo "$(stamp) schedule_check rc=$?"
   echo "$(stamp) == events_pull"
   step events_pull uv run --script tools/events.py pull || echo "$(stamp) events_pull rc=$?"
   touch "$marker"

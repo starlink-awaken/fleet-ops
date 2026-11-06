@@ -1,0 +1,49 @@
+# fleet 周期任务清单 —— 调度域的唯一事实源(2026-11-07 落地 ARCHITECTURE.md "调度(待落地)"承诺)
+#
+# 每个 [[job]] 对应一台机器上的一个 launchd/cron 调度, tools/schedule_check.py 对账:
+# 实机 plist 与此处声明不一致 → 漂移告警(改调度必须先改这里, 手改 plist 会被逮住)。
+# 只声明 fleet 域任务; Workspace 生态/clash-speed 等外域调度不收编(边界见 docs/ARCHITECTURE.md)。
+#
+# 字段: host(机器 id) / name(launchd Label 尾段, plist = ~/Library/LaunchAgents/com.fleetops.<name>.plist)
+#       kind(interval=StartInterval 秒 | daily=每日 H:M) / cmd(uv run --script 后的工具与参数)
+#       note(为什么存在 —— 删任务前先读)
+
+[[job]]
+host = "control-01"
+name = "cycle"
+kind = "interval:300"
+cmd = "sh tools/cycle.sh"
+note = "总环: collect(每5min) + heartbeat check + 每小时 v6_exposure/drift_check/events"
+
+[[job]]
+host = "control-01"
+name = "daily-report"
+kind = "daily:8:00"
+cmd = "--script tools/daily_report.py"
+note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)"
+
+[[job]]
+host = "control-01"
+name = "logrotate"
+kind = "daily:3:40"
+cmd = "run --script tools/rotate_logs.py"
+note = "日志轮转(logs.toml 驱动)"
+
+[[job]]
+host = "control-01"
+name = "magpie-audit"
+kind = "daily:3:50"
+cmd = "run --script tools/magpie_audit.py --notify"
+note = "magpie providers 变更审计"
+
+[[job]]
+host = "infer-01"
+name = "sqlite-backup"
+kind = "minutes:0,30"   # 每小时 00/30 双触发(比 interval 稳, 漂移恢复对齐整点)
+cmd = "release 沙盒 runner(略) --run"
+note = "SQLite 快照+上报(依赖哈希锁, 升级 fleetlib/notify/heartbeat 需重登记锁表)"
+
+# 下列为 hub 上 fleet 域之外的调度存档(不校验, 备忘):
+#   drift_check / v6_exposure / events_pull —— 挂在 cycle.sh 每小时分支里, 非独立 launchd
+#   VPS 看门狗(tencent-sv/tencent-light-01) —— 在 VPS 侧 crontab, fleet 心跳反查它
+#   derp-watchdog(tencent-sh/light) —— Linux cron */5, 存 SSH 部署, 不入 launchd 域

@@ -102,6 +102,24 @@ def generated_stale() -> bool:
     return r.returncode != 0
 
 
+def reset_suspicion(hosts: list[dict], state: dict) -> dict:
+    """KiwiVM 月重置哨兵: 声明了 reset_day 的机器, 若接近重置日且本轮 noaccess/down,
+    提示"重置怀疑" —— 重置会换 HostKey/主机名, noaccess(拒连) 是其指纹。返回 {host_id: msg}。"""
+    out = {}
+    day = time.localtime().tm_mday
+    for h in hosts:
+        rd = h.get("reset_day")
+        if not isinstance(rd, int) or not 1 <= rd <= 31:
+            continue
+        near = abs(day - rd) <= 2 or (day >= 29 and rd <= 2) or (day <= 2 and rd >= 29)  # 跨月容错
+        rec = (state.get("hosts", {}) or {}).get(h["id"], {})
+        if near and rec.get("state") in ("noaccess", "down"):
+            out[h["id"]] = (f"{h['id']} 失联且临近每月 {rd} 日 KiwiVM 重置日 —— "
+                            "重置会换 HostKey/主机名: 先查 KiwiVM 面板确认, 重置过则重种 "
+                            "known_hosts(ssh-keygen -R)并核对 ssh config")
+    return out
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -117,6 +135,13 @@ def run(*, notify_on: bool = False) -> dict:
     if generated_stale():
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
+    # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
+    try:
+        state = json.loads((state_dir() / "state.json").read_text())
+    except (OSError, ValueError):
+        state = {}
+    for hid, msg in reset_suspicion(hosts, state).items():
+        findings.append({"kind": "reset-suspect", "key": hid, "severity": "warn", "msg": msg})
     out = {"ts": time.time(), "findings": findings}
 
     d = state_dir()

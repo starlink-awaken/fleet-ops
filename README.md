@@ -32,7 +32,7 @@
 inventory/hosts.toml        机器清单(SSOT)
 generated/                  由清单生成(ssh 片段、节点 JSON、Ansible 清单),提交入仓便于审阅 diff
 config/                     路由、阈值、心跳声明、IPv6 探测配置(均不含密钥)
-tools/                      inventory_gen / notify / heartbeat / collect / v6_exposure / watchdog.sh
+tools/                      inventory_gen / notify / heartbeat / collect / v6_exposure / open_ssh / watchdog.sh
 swiftbar/fleet.1m.py        菜单栏插件(只读状态文件,不采集)
 ansible/                    Linux 基线 role
 docs/                       架构、网络、IPv6、路线图、决策记录(ADR)、runbook

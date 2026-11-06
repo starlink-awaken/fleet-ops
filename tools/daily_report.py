@@ -72,6 +72,15 @@ def build(now: float) -> str:
     brutes = sorted(((h.get("sshbrute_today", 0), k) for k, h in hosts.items()), reverse=True)[:3]
 
     lines = []
+    # 到期哨兵: tencent-light-01 (12 月到期, 撤收清单见 hosts.toml notes / fleet.yaml)。
+    # 12-01 起每天置顶提醒; 剩 7 天升级措辞。到期后机器销毁, 本块随撤收清单一起删。
+    import datetime
+    expiry = datetime.date(time.localtime(now).tm_year, 12, 15)
+    days_left = (expiry - datetime.date.fromtimestamp(now)).days
+    if 0 <= days_left <= 14:
+        prefix = "🔴 最后冲刺" if days_left <= 7 else "🟡 到期倒计时"
+        lines.append(f"{prefix}: tencent-light-01 轻量机剩 {days_left} 天 —— 撤 derp-light(DNS+ACL 903+看门狗) / "
+                     f"vantages+watchdog 移除 / 备份迁移, 清单见 hosts.toml notes")
     if rounds:
         total = len(avail)
         full = sum(1 for v in avail.values() if v >= 0.95)

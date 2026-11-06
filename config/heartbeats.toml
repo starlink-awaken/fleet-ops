@@ -39,9 +39,11 @@ ttl = 90000
 source = "file:~/Backups/studio-work-agent/last-sync.json"
 note = "mini 每天 03:30 从 Studio 拉取配置归档(WorkAgent studio-pull-backup);last-sync.json 在每次成功拉取后更新。Studio 侧的 second-host-backup.json 只是 10-19 的一次性回执,不代表备份停了"
 
-# 2026-11-06 摘除: sqlite-backup-mbp 注册自 14:16 wip 提交以来执行体从未落地(声明执行鸿沟),
-# 按每 45 分钟一次 crit 告警刷屏 9 次。执行体真正落地时再加回本注册。
-# [[heartbeat]]
-# name = "sqlite-backup-mbp"
-# host = "control-01"
-# ttl = 1800
+# 2026-11-06 复查: 执行体实际存在(MBP com.fleetops.sqlite-backup launchd, 每30min, 快照全SUCCESS),
+# 此前"未落地"为误判——真因是 runner 依赖哈希锁过旧(5eacf9c 升级 heartbeat 后 TRANSPORT_FAILED),
+# 远端静默 exit(1) 伪装成传输失败。哈希已重登记, 注册恢复。
+[[heartbeat]]
+name = "sqlite-backup-mbp"
+host = "control-01"
+ttl = 4800
+note = "MBP com.fleetops.sqlite-backup launchd 每 30min 本地快照+上报; 调度每30分钟, ttl 4800s 容两轮失败"

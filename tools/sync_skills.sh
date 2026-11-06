@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# 按 config/skills-core.txt 把 iCloud 来源里的 skill 软链到 ~/.claude/skills(幂等)。
+# 按 config/skills-core.txt 把来源目录里的 skill 软链到 ~/.claude/skills(幂等)。
+# 来源默认是 git 真源 dotfiles/sharedconf/Skills-Common(2026-11-06 起脱离 iCloud:
+# iCloud 容器一旦未登录/未同步,读取会阻塞而非报错,直接把 claude 启动拖死)。
 # 只管理"指向来源目录"的软链;遇到同名的实体目录/其他软链一律跳过并报告,不覆盖。
 # 用法: sync_skills.sh [--dry-run] [--prune]   (--prune: 删除指向来源目录但已不在清单里的软链)
 set -euo pipefail
 
-SRC="${SKILLS_SRC:-$HOME/Library/Mobile Documents/com~apple~CloudDocs/SharedConf/Skills-Common}"
+SRC="${SKILLS_SRC:-$HOME/dotfiles/sharedconf/Skills-Common}"
 DST="${SKILLS_DST:-$HOME/.claude/skills}"
 LIST="$(cd "$(dirname "$0")/.." && pwd)/config/skills-core.txt"
 dry=0; prune=0
 for a in "$@"; do case "$a" in --dry-run) dry=1 ;; --prune) prune=1 ;; *) echo "未知参数: $a" >&2; exit 2 ;; esac; done
 
-[[ -d "$SRC" ]] || { echo "来源目录不存在: $SRC(iCloud 未登录/未同步?)" >&2; exit 1; }
+[[ -d "$SRC" ]] || { echo "来源目录不存在: $SRC(dotfiles 未拉取或 sharedconf 缺失?)" >&2; exit 1; }
 run() { if (( dry )); then echo "[dry-run] $*"; else "$@"; fi; }
 run mkdir -p "$DST"
 

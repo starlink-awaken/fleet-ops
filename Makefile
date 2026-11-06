@@ -21,6 +21,6 @@ install-swiftbar:
 brew-check:
 	brew bundle check --file=macos/Brewfile.common --verbose
 
-# 按 config/skills-core.txt 把 iCloud 来源里的 skill 软链到 ~/.claude/skills(幂等,不覆盖已有)
+# 按 config/skills-core.txt 把 git 真源里的 skill 软链到 ~/.claude/skills(幂等,不覆盖已有)
 skills-sync:
 	tools/sync_skills.sh

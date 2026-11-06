@@ -1,4 +1,4 @@
-# Studio 的核心 skills(2026-10-25 用户确认)。每行一个名字,来源 iCloud SharedConf/Skills-Common。
+# Studio 的核心 skills(2026-10-25 用户确认)。每行一个名字,来源 dotfiles/sharedconf/Skills-Common(git 真源,2026-11-06 起脱离 iCloud)。
 # 应用:make skills-sync   预演:tools/sync_skills.sh --dry-run
 # 增删只改这里;脚本只管理指向该来源目录的软链,不碰 ~/.claude/skills/synced(账号同步)与其他文件。
 

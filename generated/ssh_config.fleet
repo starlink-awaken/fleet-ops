@@ -161,3 +161,11 @@ Host bot-08
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host tencent-light-01 tencent-light
+    HostName 82.156.154.76
+    User root
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+

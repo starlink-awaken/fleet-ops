@@ -17,6 +17,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from urllib.request import urlopen
 
 REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
 sys.path.insert(0, str(REPO))
@@ -151,6 +152,16 @@ def fmt_age(sec: float) -> str:
     return f"{sec // 3600}h"
 
 
+def hawkui_custom_alerts() -> list:
+    """本机 HawkUI 面板的自定义阈值告警(:3000 现算不落盘 → 拉一次 API)。
+    HawkUI 不在/超时 → 空列表静默(菜单栏不依赖面板存活)。"""
+    try:
+        with urlopen("http://127.0.0.1:3000/api/overview", timeout=1) as r:
+            return json.loads(r.read()).get("custom_alerts") or []
+    except Exception:
+        return []
+
+
 def wol_table() -> dict[str, str]:
     """hosts.toml 的 id→wol_mac 粗解析(py3.9 无 tomllib; 与 tools/wol.py 同口径)。"""
     out: dict[str, str] = {}
@@ -219,6 +230,14 @@ def main() -> None:
             for key in sorted(silenced):
                 print(f"--{key} | size=11 color=gray")
         print("---")
+    # HawkUI 阈值告警(面板现算的 custom_alerts, 不通则本节自动消失)
+    custom = hawkui_custom_alerts()
+    if custom:
+        print(f"HawkUI 阈值告警 ({len(custom)}) | size=11 color=orange")
+        for a in custom:
+            print(f"--🦅 {a.get('host')}: {a.get('metric')} {a.get('op')} {a.get('value')}"
+                  f" (阈值 {a.get('threshold')}, {a.get('severity')}) | size=11")
+        print("---")
 
     hosts = state.get("hosts", {})
     for zone in ZONE_ORDER:
@@ -279,6 +298,9 @@ def main() -> None:
             else:
                 print(f"⚪ {hid:<14} {h['tier']}  未采集 | font=Menlo size=12 color=gray")
             print(observation_line + " | size=11 color=gray")
+            # ssh 一键直达: 本机 iTerm 开窗连过去(必须本机执行, 不走 action() 的 hub 转发)
+            print(f"--⌨️ ssh 连接 | bash=/usr/bin/python3 param1={REPO}/tools/open_ssh.py "
+                  f"param2={hid} terminal=false refresh=false")
             # WOL 一键唤醒: 有 wol_mac 的物理机在 down/noaccess 时显示(lab 网段机器经 bot-01 中继广播)
             if st in ("down", "noaccess") and hid in WOL:
                 print(action(f"🔔 WOL 唤醒 {hid}", "wol.py", "--relay", "bot-01", "--host", hid, indent="--"))
@@ -334,6 +356,7 @@ def main() -> None:
 
     print(action("立即采集并告警", "collect.py", "--notify"))
     print(action("重新检查心跳", "heartbeat.py", "check", "--notify"))
+    print("🦅 打开 HawkUI 面板 | bash=/usr/bin/open param1=http://localhost:3000 terminal=false")
     print(f"打开仓库目录 | bash=/usr/bin/open param1={REPO} terminal=false")
     print(f"打开告警历史 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
     print(f"打开任务事件 | bash=/usr/bin/open param1={STATE / 'jobs.jsonl'} terminal=false")

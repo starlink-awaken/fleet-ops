@@ -43,6 +43,9 @@ def host_status(host):
 
 def project_host(hid, host, state, now):
     observed = host.get('observed_at')
+    # 老采集器(collect.py)不写 observed_at: 回退本轮 state.ts(整轮原子写, 顶层时间即样本时间)
+    if not valid_epoch(observed, now):
+        observed = state.get('ts') if valid_epoch(state.get('ts'), now) else None
     known = valid_epoch(observed, now)
     source = host.get('observation_source')
     if not isinstance(source, dict):
@@ -59,20 +62,29 @@ def project_host(hid, host, state, now):
         'observation_time_status': 'known' if known else 'unknown',
         'attempt_age_s': round(now - host['attempted_at'], 1) if valid_epoch(host.get('attempted_at'), now) else None,
         'carried_forward': carried,
-        'observation_result': host.get('observation_result', 'unknown'),
+        # 老采集器不写 observation_result: up 即成功样本, 其他状态如实透传
+        'observation_result': ('success' if host.get('state') == 'up'
+                               and host.get('observation_result') is None
+                               else host.get('observation_result', 'unknown')),
         'observation_source': source,
     }
 
 
-def threshold_alerts(hosts, history, thresholds, now):
-    """只把可定位到成功样本的阈值展示出来；沿用样本保留原始时间。"""
+def threshold_alerts(hosts, history, thresholds, now, sample_ts=None):
+    """只把可定位到成功样本的阈值展示出来；沿用样本保留原始时间。
+
+    老采集器不写 observed_at/observation_result: 时间回退本轮 state.ts,
+    result 缺失时 up 即成功样本 —— sample_ts 由调用方(server)传 state 顶层 ts。"""
     alerts = []
     for threshold in thresholds:
         metric, op, limit = threshold['metric'], threshold['op'], threshold['value']
         minutes = threshold.get('for_minutes', 0)
         for hid, host in hosts.items():
             observed = host.get('observed_at')
-            if (host.get('state') != 'up' or host.get('observation_result') != 'success'
+            if not valid_epoch(observed, now):
+                observed = sample_ts if valid_epoch(sample_ts, now) else None
+            result = host.get('observation_result')
+            if (host.get('state') != 'up' or result not in ('success', None)
                     or not valid_epoch(observed, now)):
                 continue
             value = host.get(metric)

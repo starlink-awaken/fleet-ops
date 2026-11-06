@@ -47,3 +47,11 @@ name = "sqlite-backup-mbp"
 host = "control-01"
 ttl = 4800
 note = "MBP com.fleetops.sqlite-backup launchd 每 30min 本地快照+上报; 调度每30分钟, ttl 4800s 容两轮失败"
+
+# 2026-11-06 打通: HawkUI 面板自报健康(server watcher 每 60s 写 health.json), 面板挂了 fleet 会叫
+[[heartbeat]]
+name = "hawkui-server"
+host = "infer-01"
+ttl = 900
+source = "file:~/Project/fleet-ops/hawkui/health.json"
+note = "HawkUI 面板(server.py :3000)存活; watcher 每 60s 自写健康文件, mtime 即心跳"

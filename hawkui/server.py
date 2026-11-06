@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import json
+import os
 import secrets
 import sys
 import time
@@ -184,7 +185,9 @@ def evaluate_thresholds() -> list[dict]:
     state = read_state()
     hosts: dict = state.get("hosts", {})
     hist = read_history(hours=2) if any(t.get("for_minutes", 0) > 0 for t in CONFIG["thresholds"]) else []
-    return threshold_alerts(hosts, hist, CONFIG["thresholds"], time.time())
+    now = time.time()
+    sample_ts = state.get("ts") if valid_epoch(state.get("ts"), now) else None
+    return threshold_alerts(hosts, hist, CONFIG["thresholds"], now, sample_ts=sample_ts)
 
 
 def build_snapshot() -> dict:
@@ -314,11 +317,21 @@ async def watcher_loop():
     """1s 轮询 state.json mtime;变化即广播快照(<2s 刷新硬指标)。告警状态变化也推。"""
     global _last_alert_sig
     last_mtime = 0.0
+    last_health = 0.0
     while True:
         try:
             mtime = (FLEET_STATE / "state.json").stat().st_mtime
         except OSError:
             mtime = 0.0
+        now = time.time()
+        # 自报健康: 每 60s 写一次心跳文件, 让 fleet heartbeat 体系能盯住面板自身(mtime 即心跳)
+        if now - last_health >= 60:
+            last_health = now
+            try:
+                (CONFIG_PATH.parent / "health.json").write_text(
+                    json.dumps({"ts": now, "pid": os.getpid()}))
+            except OSError:
+                pass
         if mtime != last_mtime:
             last_mtime = mtime
             snap = build_snapshot()

@@ -43,8 +43,10 @@ class HeartbeatTests(unittest.TestCase):
 
     def test_declared_but_never_seen_is_failure(self):
         r = heartbeat.evaluate([{"name": "job", "host": "me", "ttl": 60}], 1.5, "me", now=1000)
+        # never-beaten = 声明了但执行体没落地: 仍是失败, 但带 never 标记(告警层降级 warn)
         self.assertFalse(r[0]["ok"])
-        self.assertEqual(r[0]["reason"], "从未出现")
+        self.assertTrue(r[0]["never"])
+        self.assertIn("从未出现", r[0]["reason"])
 
     def test_fresh_and_stale(self):
         heartbeat.beat("job", host="me", now=1000)

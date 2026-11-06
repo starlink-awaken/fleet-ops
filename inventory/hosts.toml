@@ -218,7 +218,7 @@ lan_ip = "192.168.77.10"
 wol_mac = "38:05:25:39:48:ea"
 ssh_alias = "um870"
 ssh_user = "root"
-notes = "Mac 硬件(MacPro 形态)跑 Proxmox VE 9.2.2, hostname exec-host-01, 30GB。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启), bot-01~08 是独立 Macmini5,1 物理机不在本机。⚠️ 2026-11-06 实证: PVE 内 reboot 会致苹果 EFI 趴窝(整机失联, WOL 唤不醒)——重启一律 shutdown -h 后到场按电源。温度注意: applesmc 的 TC0G 是 Tjmax 阈值非当前温度。温度取中位数已在探针处理。"
+notes = "PC 平台(DDR5 内存槽, 2026-11-06 用户实证非苹果——旧认知 Mac 硬件系误登记, 待开机 dmidecode 补型号)。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。"
 
 [[host]]
 id = "vm-code-01"

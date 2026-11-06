@@ -218,7 +218,7 @@ lan_ip = "192.168.77.10"
 wol_mac = "38:05:25:39:48:ea"
 ssh_alias = "um870"
 ssh_user = "root"
-notes = "PC 平台(DDR5 内存槽, 2026-11-06 用户实证非苹果——旧认知 Mac 硬件系误登记, 待开机 dmidecode 补型号)。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。"
+notes = "MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。"
 
 [[host]]
 id = "vm-code-01"

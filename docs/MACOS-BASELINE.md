@@ -52,13 +52,13 @@ brew bundle --file=macos/Brewfile.studio          # 仅 Studio
   ```
 
   ⇒ ⚠ **前提**:MBP 必须能用 **`ssh mbp` 反向回连 mini** ⇒ 也就是 **MBP 的 `~/.ssh/config` 里 `mini`/`mini-ts` 别名要正常** ⇒ ⇒ **正好依赖上面那条 Include 修复**(Include 哑的时候 `ssh mini` 走的是手写 Host 块 ⇒ 可能连的是旧地址)⇒ ⇒ **两条坑叠在一起,修完 Include 这条才走得通**。
-  ⇒ ⚠ **push 方向**:mini ⇒ github 正常;**MBP ⇒ github 仍不通** ⇒ ⇒ **要发布 MBP 上的改动,先在 MBP 提交 → mini 取对象合并 → 由 mini 推 origin**(本轮 dotfiles 收敛就是这么做的:`c70e917` ⇒ `b34f7aa` ⇒ 两机同提交)。
+  ⇒ ⚠ **push 方向(2026-11-08 实测订正)**:mini ⇒ github 正常;**MBP ⇒ GitHub 网络已恢复**(`git ls-remote origin main` **rc=0 成功**,`curl https://github.com/` 200)⇒ ⇒ **但 `gh` 没装 ⇒ git credential helper 报 `gh: command not found`** ⇒ ⇒ **需要认证的 push 仍不可用**;无认证的 fetch/ls-remote 可用 ⇒ ⇒ **仍建议**:要发布 MBP 上的改动,先在 MBP 提交 → mini 取对象合并 → 由 mini 推 origin(本轮 dotfiles 收敛就是这么做的:`c70e917` ⇒ `b34f7aa` ⇒ 两机同提交)。
 
 ## 待办
 
 - 👤 主机名:Studio 的 `scutil --get HostName` 未设置,终端/日志里显示 `bogon`(反向解析给的)。需 sudo:`! sudo scutil --set HostName studio-01`
 - 👤 Time Machine 无目标;Studio 只有 mini 每天拉取的配置归档,没有整机备份
-- `brew outdated` 里还剩 bun、python@3.15、icu4c@78 等;GUI 应用(claude、cursor、chrome…)不在运行中升级。更正:colima 实际没在运行,docker/docker-compose 已于 10-25 升级(29.9.2 / 5.6.1)
+- `brew outdated --formula`(2026-11-08 在 **mini** 实测)还剩:`fd` / `fmt` / `fzf` / `langgraph-cli` / `pipx` / `summarize`;GUI 应用(claude、cursor、chrome…)不在运行中升级。更正:colima 实际没在运行,docker/docker-compose 已于 10-25 升级(29.9.2 / 5.6.1)
 
 ## skills / MCP(2026-10-25)
 

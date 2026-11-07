@@ -76,6 +76,8 @@ def validate(hosts: list[dict]) -> list[str]:
             claim(a, hid, "别名")
         if h.get("ssh_alias"):
             claim(h["ssh_alias"], hid, "ssh_alias")
+        if h.get("lan_alias"):
+            claim(h["lan_alias"], hid, "lan_alias")
 
     by_id = {h["id"]: h for h in hosts if "id" in h}
     for h in hosts:
@@ -87,6 +89,8 @@ def validate(hosts: list[dict]) -> list[str]:
             errors.append(f"{hid}: reach=lan 但没有 lan_ip")
         if reach == "alias" and not h.get("ssh_alias"):
             errors.append(f"{hid}: reach=alias 但没有 ssh_alias")
+        if h.get("lan_alias") and not h.get("lan_ip"):
+            errors.append(f"{hid}: 有 lan_alias 但没有 lan_ip")
         if reach == "via":
             via = h.get("via")
             if via not in by_id:

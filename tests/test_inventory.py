@@ -71,8 +71,27 @@ class ValidationRules(unittest.TestCase):
     def test_bad_enum(self):
         self.assertTrue(validate([host(tier="T9")]))
 
+    def test_lan_alias_needs_lan_ip(self):
+        errs = validate([host(reach="tailnet", tailnet_ip="100.1.1.1", lan_alias="x-lan", lan_ip=None)])
+        self.assertTrue(any("lan_alias" in e for e in errs))
+
 
 class Rendering(unittest.TestCase):
+    def test_lan_alias_gets_its_own_host_block(self):
+        # lan_alias = 同网段直连的第二个入口: 必须单独出一个 Host 块指向 lan_ip;
+        # 混进主块就会解析成 tailnet 地址, 这个入口就白登记了。
+        cfg = inventory_gen.ssh_config(load_inventory())
+        self.assertIn("Host studio-lan\n    HostName 192.168.77.103", cfg)
+        main_block = [ln for ln in cfg.splitlines() if ln.startswith("Host studio-01 ")][0]
+        self.assertNotIn("studio-lan", main_block)
+
+    def test_unmanaged_entries_are_marked_unverified(self):
+        # 未纳管 = 未经核实: 投影里必须带「（待核）」限定, 别把登记值当事实。
+        md = inventory_gen.inventory_md(load_inventory())
+        row = [ln for ln in md.splitlines() if ln.startswith("| `muse`")]
+        self.assertTrue(row, "muse 行缺失")
+        self.assertIn("（待核）", row[0])
+
     def test_proxyjump_only_for_via_hosts(self):
         gw = host(id="gw", role="lab-gw")
         leaf = host(id="leaf", reach="via", via="gw", lan_ip="192.168.77.5")

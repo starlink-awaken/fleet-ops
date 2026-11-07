@@ -34,12 +34,25 @@ brew bundle --file=macos/Brewfile.studio          # 仅 Studio
 - mini 补装:yq direnv git-delta git-lfs just shfmt hyperfine watchexec trufflehog(`HOMEBREW_NO_INSTALL_UPGRADE=1`,不升级既有依赖;`bash` 作为依赖被带入)。
 - MBP 补装:yq git-lfs just shellcheck shfmt hyperfine watchexec rclone。
 - 发现:mini 与 MBP 的 `.gitconfig` 都设了 `filter.lfs.required = true`,但此前两台**没有装 git-lfs**,LFS 仓库会直接报错;现已补装。
-- Studio SSH:`Include` fleet 生成的别名片段(须置于 `Match all` 之后,否则 `Include` 落进上一个 Host 块变成条件包含),对 mini/mbp 开连接复用(`ControlPersist 10m`)。
+- Studio SSH:`Include` fleet 生成的别名片段,对 mini/mbp 开连接复用(`ControlPersist 10m`)。⚠⚠⚥ **Include 放置规则(2026-11-07 21:4x 三机逐一核过)**:`Include` 必须落在**顶层**(所有 `Host` 块之前)⇒ **两种合法形态**:① 直接放在文件最前面(mini 就是第 2 行);② 放在一个 `Match all` 块里、且该 `Match all` 在所有 `Host` 块之前(Studio 是第 33–34 行)。⇒ ⇒ **非法形态:落在某个具体 `Host <名字>` 块内部** ⇒ 那时 Include 变成**条件包含** ⇒ 它自己的 `Host` 段**完全不生效**(受控实验:`zzz-a` 在块内 → 不解析;放顶层 → 1.1.1.1)。
 - ⚠⚠⚥ **2026-11-07 21:4x 在 MBP 上踩到同一个坑(已修)**: MBP 的 `~/.ssh/config` 把 `Include ~/Project/fleet-ops/generated/ssh_config.fleet` 放在**第 52 行、且落在 `Host tencent-sv` 块内部**(没有终止的 Host 行)⇒ ⇒ **整份生成配置在 MBP 上一直是哑的**(ssh 实测: Include 在 Host 块内部时,它自己的 Host 段**完全不生效**; 放在顶层才生效 ⇒ 受控实验: `zzz-a` 在块内 → 不解析, 在顶层 → 1.1.1.1)⇒ ⇒ 表现为「`ssh -G` 解析不出 fleet 独有别名(ai-infer-01 / mac-studio / mbp-master …)」。
   ⇒ **修法**: Include 移到文件**最前面**(第一个 Host 块之前)—— mini 本来就在第 2 行 ⇒ **两机语义一致(生成优先 ⇒ 走 tailnet 地址)**。
   ⇒ ⚠ **代价要知道**: 生成优先意味着同名别名的**地址**由清单决定(如 `embp2014` 从手写的旧家网段 192.168.31.195 改成 tailnet 100.65.44.118 —— 这是改进); 但**同名别名的手写参数**(User/Port/ProxyJump/StrictHostKeyChecking)**会被生成段盖掉** ⇒ 需要特殊参数就别在清单里登记同名。
   ⇒ ⚠ **诊断口诀**: `ssh -v -G <别名> | grep 'Reading configuration data'` 看有没有读到生成文件; **读到 ≠ 生效** ⇒ 再看 `ssh -G <别名> | grep hostname` 是不是还是别名本身(是 ⇒ 段没生效)。
 - Studio 新增 `~/.tmux.conf` 与 `~/.local/bin/tailscale`(包装脚本;软链会因 bundleIdentifier 未知而崩)。
+- ⚠⚠⚥ **2026-11-07 21:5x:MBP 的 git 到 github 不通 ⇒ 改走「从 mini 取 git 对象」**(实测):`git fetch` **rc=124 超时**(git/https 协议层挂住)⇒ 但 `curl https://github.com/` 首页 **能通(200)** ⇒ ⇒ **不是网络不通,是 git 协议这条路径不通**。
+  ⇒ **根因**:MBP 的 git 全局配置里 `http.https://github.com.proxy=127.0.0.1:7890` 指向一个**当时已经死了的代理** ⇒ ⇒ 走代理 → 连接被拒/挂死(000);清掉后直连 → 200。⇒ **处置**: `git config --global --unset http.https://github.com.proxy`(已清,之后若代理真活着再按需加回)。
+  ⇒ **替代同步路径(实测可行,不经 github)**:MBP 直接从 mini 的本地仓库取对象 ⇒
+
+  ```sh
+  # 在 MBP 上(以 fleet-ops 为例)
+  cd ~/Project/fleet-ops
+  git fetch ssh://mini/Users/xiamingxing/Project/fleet-ops main
+  git merge --ff-only FETCH_HEAD
+  ```
+
+  ⇒ ⚠ **前提**:MBP 必须能用 **`ssh mbp` 反向回连 mini** ⇒ 也就是 **MBP 的 `~/.ssh/config` 里 `mini`/`mini-ts` 别名要正常** ⇒ ⇒ **正好依赖上面那条 Include 修复**(Include 哑的时候 `ssh mini` 走的是手写 Host 块 ⇒ 可能连的是旧地址)⇒ ⇒ **两条坑叠在一起,修完 Include 这条才走得通**。
+  ⇒ ⚠ **push 方向**:mini ⇒ github 正常;**MBP ⇒ github 仍不通** ⇒ ⇒ **要发布 MBP 上的改动,先在 MBP 提交 → mini 取对象合并 → 由 mini 推 origin**(本轮 dotfiles 收敛就是这么做的:`c70e917` ⇒ `b34f7aa` ⇒ 两机同提交)。
 
 ## 待办
 

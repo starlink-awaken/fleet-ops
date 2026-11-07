@@ -8,6 +8,7 @@
 
 | 想做什么 | 看哪里 / 跑什么 |
 |---|---|
+| **看全部机器清单(可读版)** | **`generated/INVENTORY.md`**(由清单自动生成:29 台表 + 域×状态汇总 + 每台备注) |
 | 加/改一台机器 | 改 `inventory/hosts.toml` → `make gen` → 提交 `generated/` |
 | 看全局状态 | 菜单栏 SwiftBar 的 `fleet`(`make install-swiftbar`) |
 | 手动采集一轮 | `uv run --script tools/collect.py [--notify]` |
@@ -30,7 +31,7 @@
 
 ```
 inventory/hosts.toml        机器清单(SSOT)
-generated/                  由清单生成(ssh 片段、节点 JSON、Ansible 清单),提交入仓便于审阅 diff
+generated/                  由清单生成(ssh 片段、节点 JSON、Ansible 清单、INVENTORY.md 可读清单),提交入仓便于审阅 diff
 config/                     路由、阈值、心跳声明、IPv6 探测配置(均不含密钥)
 tools/                      inventory_gen / notify / heartbeat / collect / v6_exposure / open_ssh / watchdog.sh
 swiftbar/fleet.1m.py        菜单栏插件(只读状态文件,不采集)

@@ -19,7 +19,9 @@ import asyncio
 import fnmatch
 import json
 import os
+import re
 import secrets
+import shlex
 import sys
 import time
 import tomllib
@@ -34,6 +36,9 @@ except ImportError:  # python server.py
 
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
+# hub 的 ssh 别名(告警操作转发目标; alerts.json 真源在 hub, 本机副本操作会被 rsync 覆盖)
+HUB_ALIAS = ((Path.home() / ".config/fleet-ops/hub").read_text().strip()
+             if (Path.home() / ".config/fleet-ops/hub").exists() else "mini")
 INVENTORY_PATH = Path.home() / "Project/fleet-ops/inventory/hosts.toml"
 WEB_DIR = HAWKUI_DIR / "web"
 CONFIG_PATH = HAWKUI_DIR / "config.json"
@@ -399,6 +404,47 @@ async def h_alerts_config_put(request):
     return web.json_response({"ok": True, "thresholds": CONFIG["thresholds"]})
 
 
+async def h_notify(request):
+    """告警操作(resolve/silence): 转发到 hub 的 tools/notify.py(alerts.json 真源在 hub)。
+    授权与 exec 同源(token + 总开关);action 枚举 + host/check 标识符白名单,
+    subprocess 列表传参 + shlex.quote 拼远端命令 —— 无注入面。"""
+    body = await request.json()
+    token = (request.headers.get("X-Hawk-Token") or body.get("token") or "")
+    if not CONFIG["exec"]["enabled"]:
+        return web.json_response({"error": "管理操作未启用(exec.enabled=false)"}, status=403)
+    if not secrets.compare_digest(token, CONFIG["exec"]["token"]):
+        return web.json_response({"error": "token 无效"}, status=403)
+    action = body.get("action")
+    if action not in ("resolve", "silence"):
+        return web.json_response({"error": "action 仅支持 resolve|silence"}, status=400)
+    host, check = body.get("host", ""), body.get("check", "")
+    if not all(re.fullmatch(r"[A-Za-z0-9._:-]+", s) for s in (host, check)) or not host or not check:
+        return web.json_response({"error": "host/check 须为标识符字符集"}, status=400)
+    if action == "resolve":
+        args = ["--host", shlex.quote(host), "--check", shlex.quote(check)]
+    else:  # silence: 位置参数 key(host/check) + --for 时长
+        try:
+            minutes = max(5, min(24 * 60, int(body.get("for_minutes", 60))))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "for_minutes 须为分钟数"}, status=400)
+        args = [shlex.quote(f"{host}/{check}"), "--for", f"{minutes}m"]
+    remote = " ".join(["cd ~/Project/fleet-ops &&", "uv", "run", "--script", "tools/notify.py",
+                       action, *args])
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", HUB_ALIAS, remote]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=20)
+        ok = proc.returncode == 0
+        return web.json_response({"ok": ok, "action": action, "host": host, "check": check,
+                                  "output": out.decode(errors="replace")[-2000:]},
+                                 status=200 if ok else 500)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": "hub 响应超时(20s)"}, status=504)
+    except OSError as e:
+        return web.json_response({"error": f"ssh 启动失败: {e}"}, status=500)
+
+
 async def h_exec_preview(request):
     """前端预检:命令是否在白名单。不执行。"""
     body = await request.json()
@@ -486,6 +532,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_put("/api/alerts-config", h_alerts_config_put)
     app.router.add_post("/api/exec/preview", h_exec_preview)
     app.router.add_post("/api/exec", h_exec)
+    app.router.add_post("/api/notify", h_notify)
     app.router.add_get("/ws", h_ws)
     app.router.add_static("/", WEB_DIR)
     return app

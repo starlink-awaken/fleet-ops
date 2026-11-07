@@ -27,7 +27,7 @@ launchctl load ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 |---|---|
 | **总览** | 在线/离线/告警统计,Tier/Zone/状态/关键字筛选,机器卡片墙;点击卡片 → 单机详情(9 项实时 KPI + CPU/内存/负载/网络 4 张 24h 历史趋势图 + fleet 自带 breaches) |
 | **拓扑** | Tailscale 网络拓扑力导向图:zone 着色、hub 居中、relay 虚线、未纳管 peer 灰色;60s 自动刷新 |
-| **管理** | 远程命令执行(三层授权);告警阈值 CRUD(保存即生效并实时广播) |
+| **管理** | 远程命令执行(三层授权);**告警操作(静音1h/标记已处理, 转发 hub notify.py, 需 exec.enabled=true + Token)**;告警阈值 CRUD(保存即生效并实时广播) |
 
 自定义阈值告警触发时,总览页顶部横幅高亮。
 

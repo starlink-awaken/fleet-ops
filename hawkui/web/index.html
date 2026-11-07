@@ -118,6 +118,22 @@
           <div class="exec-meta">exit={{ exec.result.exit }} · {{ exec.result.host }}$ {{ exec.result.command }} · {{ fmtTs(exec.result.ts) }}</div>
           <pre>{{ exec.result.output || '(无输出)' }}</pre>
         </div>
+
+      </section>
+      <section class="admin-card">
+        <h3>🔕 告警操作 <span class="hint">(转发 hub notify.py: 静音 / 标记已处理; 需上方 Token)</span></h3>
+        <div v-if="!firingAlerts.length" class="hint">当前无 firing 告警 ✅</div>
+        <div v-for="a in firingAlerts" :key="a.key" class="alert-op-row">
+          <div class="alert-op-main">
+            <span class="alert-op-key">{{ a.key }} ×{{ a.count }}</span>
+            <span class="alert-op-msg">{{ a.msg }}</span>
+          </div>
+          <div class="alert-op-btns">
+            <button class="btn small" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音1h</button>
+            <button class="btn small" :disabled="!exec.token" @click="actAlert(a, 'resolve')">已处理</button>
+          </div>
+        </div>
+        <div v-if="alertOpMsg" class="hint">{{ alertOpMsg }}</div>
       </section>
 
       <section class="admin-card">

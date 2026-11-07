@@ -56,6 +56,25 @@ createApp({
     const zones = computed(() => [...new Set(hosts.value.map(h => h.zone).filter(Boolean))]);
     const topoZones = ref([]);
     const countBy = s => hosts.value.filter(h => h.status === s).length;
+    // firing 告警列表(供管理页静音/已处理; key=host/check 与 alerts.json 同构)
+    const firingAlerts = computed(() => Object.entries(fleetAlerts.value)
+      .filter(([k, v]) => v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
+      .map(([key, v]) => ({ key, count: v.count || 1, msg: (v.msg || "").slice(0, 80),
+                            host: (v.host || key.split("/")[0]), check: (v.check || key.split("/")[1] || "") }))
+      .sort((a, b) => b.count - a.count));
+    const alertOpMsg = ref("");
+    async function actAlert(a, action) {
+      alertOpMsg.value = `${action} ${a.key} …`;
+      try {
+        const r = await fetch("/api/notify", {
+          method: "POST", headers: { "Content-Type": "application/json", "X-Hawk-Token": exec.token },
+          body: JSON.stringify({ action, host: a.host, check: a.check, for_minutes: 60 }),
+        });
+        const d = await r.json();
+        alertOpMsg.value = d.ok ? `✅ ${action} ${a.key} 完成` : `❌ ${d.error || d.output || "失败"}`;
+      } catch (e) { alertOpMsg.value = `❌ ${String(e)}`; }
+    }
+
     const alertHosts = computed(() => [...new Set([
       ...customAlerts.value.map(a => a.host),
       ...hosts.value.filter(h => h.status === "warn" || h.status === "crit").map(h => h.id),
@@ -250,6 +269,7 @@ createApp({
 
     return {
       tab, wsOk, stale, age, hosts, customAlerts, fleetAlerts, detail, filter, exec, execPreview,
+      firingAlerts, actAlert, alertOpMsg,
       thEdit, thBusy, thMsg, thMetrics, chartEls, tiers, zones, topoZones,
       countBy, alertHosts, filteredHosts, detailBreaches,
       openHost, closeHost, previewExec, runExec, saveThresholds,

@@ -53,6 +53,17 @@ with ThreadPoolExecutor(max_workers=min(32, len(ports))) as pool:
 RESPONSE_RE = re.compile(r"([1-9][0-9]{0,4})=(open|closed|unknown)")
 
 
+def merge_port_status(by_vantage: dict[str, dict[str, str]], ports: list[int]) -> dict[str, str]:
+    """多探测点证据合成: 任一 open 即 open; 全员一致 closed 才 closed; 否则 unknown(不猜)。"""
+    merged = {}
+    for p in ports:
+        observations = [r[str(p)] for r in by_vantage.values()]
+        merged[str(p)] = ("open" if "open" in observations else
+                          "closed" if observations and all(s == "closed" for s in observations)
+                          else "unknown")
+    return merged
+
+
 def validate_ports(ports: list[int]) -> None:
     if (not isinstance(ports, list) or not ports
             or any(type(p) is not int or not 1 <= p <= 65535 for p in ports)
@@ -176,11 +187,7 @@ def main() -> int:
                 except ValueError:
                     pass  # 非法目标地址是未完成的探测,不能解除已有告警。
             by_vantage[v] = {str(p): (response or {}).get(p, "unknown") for p in ports}
-        merged = {}
-        for p in ports:
-            observations = [r[str(p)] for r in by_vantage.values()]
-            merged[str(p)] = ("open" if "open" in observations else
-                              "closed" if all(s == "closed" for s in observations) else "unknown")
+        merged = merge_port_status(by_vantage, ports)
         results[hid] = merged
         opened = sorted(int(p) for p, s in merged.items() if s == "open")
         observed = sum(s in ("open", "closed") for r in by_vantage.values() for s in r.values())

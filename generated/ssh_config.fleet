@@ -34,9 +34,11 @@ Host infer-01 mbp mbp-ts macbook-pro-brew mbp-master
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host embp2014 embp2014-ts macbook-pro-2
+Host embp2014 embp2014-ts macbook-pro-2 mbp-backup
     HostName 100.65.44.118
     User xiamingxing
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -45,6 +47,9 @@ Host embp2014 embp2014-ts macbook-pro-2
 Host bot-01
     HostName 100.99.63.14
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -53,6 +58,9 @@ Host bot-01
 Host bot-02
     HostName 192.168.77.22
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -62,6 +70,9 @@ Host bot-02
 Host bot-03
     HostName 192.168.77.23
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -71,6 +82,9 @@ Host bot-03
 Host bot-04
     HostName 192.168.77.24
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -80,6 +94,9 @@ Host bot-04
 Host bot-05
     HostName 192.168.77.25
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -89,6 +106,9 @@ Host bot-05
 Host exec-host-01 um870
     HostName 192.168.77.10
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -98,6 +118,9 @@ Host exec-host-01 um870
 Host vm-code-01
     HostName 192.168.77.11
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -107,23 +130,20 @@ Host vm-code-01
 Host vm-browser-01
     HostName 192.168.77.12
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host bwg2
-    HostName 74.211.101.240
-    ProxyJump tencent-sv
-    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
-    StrictHostKeyChecking accept-new
-    ServerAliveInterval 30
-    ServerAliveCountMax 3
-
-Host unit-studio-01 unit-studio unit-studio-ts unit-studio-lan
+Host unit-studio-01 unit-studio unit-studio-ts
     HostName 100.124.50.75
     User xiamingxing
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -132,6 +152,9 @@ Host unit-studio-01 unit-studio unit-studio-ts unit-studio-lan
 Host compute-i9-01 compute-i9 compute-i9-ts
     HostName 100.99.19.109
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -140,6 +163,9 @@ Host compute-i9-01 compute-i9 compute-i9-ts
 Host bot-06
     HostName 192.168.77.26
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -149,6 +175,9 @@ Host bot-06
 Host bot-07
     HostName 192.168.77.27
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -158,6 +187,9 @@ Host bot-07
 Host bot-08
     HostName 192.168.77.28
     User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     ProxyJump bot-01
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
@@ -167,6 +199,8 @@ Host bot-08
 Host tencent-light-01 tencent-light
     HostName 82.156.154.76
     User root
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30

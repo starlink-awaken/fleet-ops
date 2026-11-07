@@ -8,7 +8,7 @@
 | id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |
 |---|---|---|---|---|---|---|---|---|---|
 | `control-01` | mini, mini-ts, mac-mini-brew, Mac-mini, macmini, mini-home, mini-home-01 | 家庭 | hub | T0 | macos | 在役 | tailnet 直连 | 100.64.110.118 | `xiamingxing@mini-ts` |
-| `embp2014` | embp2014-ts, macbook-pro-2 | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
+| `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
 | `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
 | `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 | 100.99.63.14 | `root@bot-01` |
 | `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
@@ -22,14 +22,14 @@
 | `exec-host-01` | um870 | 单位/实验 | hypervisor | T0 | linux | 在役 | 经跳板 | 192.168.77.10 (经 bot-01) | `root@um870` |
 | `lab-gw-01` | — | 单位/实验 | lab-gw | T0 | linux | 设计中 | 同网段直连 | 192.168.77.30 | `?@lab-gw-01` |
 | `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01, studio-02, studio-02-lan, studio-02-ts, unit-studio-02, unit-studio-02-lan, unit-studio-02-ts | 单位/实验 | infer | T1 | macos | 在役 | tailnet 直连 | 100.74.244.58 | `xiamingxing@studio-ts` |
-| `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts, unit-studio-lan | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 | 100.124.50.75 | `xiamingxing@unit-studio` |
+| `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 | 100.124.50.75 | `xiamingxing@unit-studio` |
 | `vm-browser-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.12 (经 bot-01) | `root@vm-browser-01` |
 | `vm-code-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.11 (经 bot-01) | `root@vm-code-01` |
 | `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
 | `aly` | — | 云 | vps | T2 | linux | 可选/可离线 | 沿用既有别名 | — | `?@aly` |
 | `bd-bj` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bd-bj` |
 | `bj-aly` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bj-aly` |
-| `bwg2` | — | 云 | vps | T2 | linux | 在役 | 经跳板 | 74.211.101.240 (经 tencent-sv) | `?@bwg2` |
+| `bwg2` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | 74.211.101.240 | `?@bwg2` |
 | `bwg3` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bwg3` |
 | `hk-vm` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@hk-vm` |
 | `muse` | — | 云 | bot | T2 | unknown | 未纳管 | tailnet 直连 | 100.90.203.0 | `?@muse` |
@@ -53,7 +53,7 @@
 ## 每台机器的备注（含命名陷阱）
 
 - **`control-01`** —— 事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。
-- **`studio-01`** —— M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。
+- **`studio-01`** —— M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x: SSH 服务正常(单位网 LAN .103 实测通), 但 Tailscale 打洞不通(100.74.244.58 ping 100% 丢包, bot-01 的 tailscaled 正常 ⇒ 疑 studio 侧 macOS 客户端未走可用路径, 办公室封 UDP)—— 单位网内用 ssh studio-lan(.103) 兜底, TS 待修。
 - **`infer-01`** —— 主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。
 - **`embp2014`** —— 2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。
 - **`y7000p`** —— 只读算力节点(Windows),不做配置同步。
@@ -65,8 +65,8 @@
 - **`bot-04`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
 - **`bot-05`** —— Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。
 - **`exec-host-01`** —— MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。
-- **`vm-code-01`** —— um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。
-- **`vm-browser-01`** —— um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。
+- **`vm-code-01`** —— um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。
+- **`vm-browser-01`** —— um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。
 - **`tencent-sv`** —— IPv6 出站实测可用。外部看门狗(2026-10-24 选定,待推送地址后上膛)。已加固:仅公钥登录、firewalld(放行 ssh+8443)。Rocky 9.4;校验 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一个二进制)。
 - **`hk-vm`** —— Debian 12;IPv6 出站实测可用。外部看门狗候选。
 - **`tencent-sh`** —— 有 v6 路由(出站未测)。

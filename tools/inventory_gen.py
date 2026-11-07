@@ -41,8 +41,12 @@ def ssh_config(hosts: list[dict]) -> str:
         lines = [f"Host {' '.join(names)}", f"    HostName {target}"]
         if h.get("ssh_user"):
             lines.append(f"    User {h['ssh_user']}")
-        if h.get("ssh_key"):
-            lines += [f"    IdentityFile ~/.ssh/{h['ssh_key']}", "    IdentitiesOnly yes"]
+        keys = h.get("ssh_keys") or ([h["ssh_key"]] if h.get("ssh_key") else [])
+        if keys:
+            # 多把钥匙按序输出(双机各自的可用钥匙文件名不同, 不存在的文件 ssh 会跳过);
+            # IdentitiesOnly 限定只试列出的这些, 不落入默认钥匙链。
+            lines += [f"    IdentityFile ~/.ssh/{k}" for k in keys]
+            lines.append("    IdentitiesOnly yes")
         if h["reach"] == "via":
             lines.append(f"    ProxyJump {h['via']}")
         lines += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)", "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]

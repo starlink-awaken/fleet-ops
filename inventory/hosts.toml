@@ -46,7 +46,7 @@ lan_ip = "192.168.77.103"
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x: SSH 服务正常(单位网 LAN .103 实测通), 但 Tailscale 打洞不通(100.74.244.58 ping 100% 丢包, bot-01 的 tailscaled 正常 ⇒ 疑 studio 侧 macOS 客户端未走可用路径, 办公室封 UDP)—— 单位网内用 ssh studio-lan(.103) 兜底, TS 待修。"
 
 [[host]]
 id = "infer-01"
@@ -66,7 +66,7 @@ notes = "主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,
 
 [[host]]
 id = "embp2014"
-aliases = ["embp2014-ts", "macbook-pro-2"]
+aliases = ["embp2014-ts", "macbook-pro-2", "mbp-backup"]
 role = "workstation"
 tier = "T2"
 zone = "home"
@@ -77,6 +77,7 @@ tailnet_name = "macbook-pro-2"
 tailnet_ip = "100.65.44.118"
 ssh_alias = "embp2014-ts"
 ssh_user = "xiamingxing"
+ssh_key = "id_ed25519"
 notes = "2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。"
 
 [[host]]
@@ -125,6 +126,7 @@ lan_ip = "192.168.77.21"
 wol_mac = "3c:07:54:4c:b7:d1"
 ssh_alias = "bot-01"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。"
 
 [[host]]
@@ -155,6 +157,7 @@ lan_ip = "192.168.77.22"
 wol_mac = "3c:07:54:3d:1a:37"
 ssh_alias = "bot-02"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
@@ -171,6 +174,7 @@ lan_ip = "192.168.77.23"
 wol_mac = "40:6c:8f:44:e6:d3"
 ssh_alias = "bot-03"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
@@ -187,6 +191,7 @@ lan_ip = "192.168.77.24"
 wol_mac = "3c:07:54:0a:0d:74"
 ssh_alias = "bot-04"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。"
 
 [[host]]
@@ -203,6 +208,7 @@ lan_ip = "192.168.77.25"
 wol_mac = "40:6c:8f:15:f1:c5"
 ssh_alias = "bot-05"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。"
 
 [[host]]
@@ -219,6 +225,7 @@ lan_ip = "192.168.77.10"
 wol_mac = "38:05:25:39:48:ea"
 ssh_alias = "um870"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。"
 
 [[host]]
@@ -233,7 +240,8 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.11"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
+notes = "um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。"
 
 [[host]]
 id = "vm-browser-01"
@@ -247,7 +255,8 @@ reach = "via"
 via = "bot-01"
 lan_ip = "192.168.77.12"
 ssh_user = "root"
-notes = "um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
+notes = "um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。"
 
 # ───────────────────────── 公网 VPS ─────────────────────────
 # 当前只记名字与角色;详细(线路/用途/到期)仍在 dotfiles 的 ClashConfig/fleet.yaml,后续迁移合并。
@@ -331,8 +340,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "via"
-via = "tencent-sv"
+reach = "alias"
+# 2026-11-07 22:1x: via→alias —— 生成段(v4+ProxyJump tencent-sv)会遮蔽各机手写 v6 主路(MBP: v6+ProxyJump mini; mini: v6 直连)。
+# 主路交还各机手写段管; tencent-sv 跳板路(2026-11-05 采集绕行)需要时手动 ssh -J tencent-sv。
 lan_ip = "74.211.101.240"
 ssh_alias = "bwg2"
 reset_day = 23   # KiwiVM 每月重置日: 重置后 HostKey 变 → noaccess/卡住的"重置怀疑"哨兵用
@@ -352,7 +362,7 @@ ssh_alias = "bwg3"
 # ---- 2026-11-04 清单对齐(运维面板规划落地): 新登记 5 台, 先 unregistered 待可达性升级后转 active ----
 [[host]]
 id = "unit-studio-01"
-aliases = ["unit-studio", "unit-studio-01", "unit-studio-ts", "unit-studio-lan"]
+aliases = ["unit-studio", "unit-studio-01", "unit-studio-ts"]
 role = "inference"
 tier = "T1"
 os = "macos"
@@ -364,6 +374,7 @@ lan_ip = "192.168.77.112"
 wol_mac = "bc:89:c1:d8:b6:83"
 ssh_alias = "unit-studio"
 ssh_user = "xiamingxing"
+ssh_key = "id_ed25519"
 zone = "lab"
 note = "单位 Studio M5 Max 64G + 931G Model 盘; oMLX :8000 + code-server :3000; Tailnet 直连"
 
@@ -381,6 +392,7 @@ lan_ip = "192.168.77.109"
 wol_mac = "00:e0:4c:b5:03:41"
 ssh_alias = "compute-i9"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
 note = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)"
 
@@ -397,6 +409,7 @@ lan_ip = "192.168.77.26"
 wol_mac = "68:5b:35:bf:07:d9"
 ssh_alias = "bot-06"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
 
 [[host]]
@@ -412,6 +425,7 @@ lan_ip = "192.168.77.27"
 wol_mac = "68:5b:35:be:fe:d9"
 ssh_alias = "bot-07"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
 
 [[host]]
@@ -427,6 +441,7 @@ lan_ip = "192.168.77.28"
 wol_mac = "68:5b:35:bf:0f:b5"
 ssh_alias = "bot-08"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
 
 [[host]]
@@ -441,4 +456,5 @@ reach = "lan"
 lan_ip = "82.156.154.76"
 ssh_alias = "tencent-light-01"
 ssh_user = "root"
+ssh_key = "id_ed25519"
 notes = "腾讯云轻量(lighthouse), CentOS 7 EOL(yum 已切 vault 源)。2026-11-06 纳管: mini+MBP 双钥匙已种。加固完成: PasswordAuthentication 已关 + PermitRootLogin prohibit-password + fail2ban(backend=systemd)。职责: 双看门狗冗余之一(mini 心跳双推实到) + derp 第三节点在役(derp-light.fshwjw.top:8443+STUN 3478, LE acme.sh dns_cf 自动续+cron+证书哨兵, ACL RegionID 903, mini netcheck 实测 14.6ms)。⚠️ 无 v6 出站(errno 113, 2026-11-07 实测), 不承担 v6 探测点。12 月到期 — 撤收清单: vantages 已摘/watchdog 移除 + ACL 903 块删 + DNS derp-light 删 + derper 停用 + acme cron 清。"

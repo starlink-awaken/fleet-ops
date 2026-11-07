@@ -46,7 +46,7 @@ lan_ip = "192.168.77.103"
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x: SSH 服务正常(单位网 LAN .103 实测通), 但 Tailscale 打洞不通(100.74.244.58 ping 100% 丢包, bot-01 的 tailscaled 正常 ⇒ 疑 studio 侧 macOS 客户端未走可用路径, 办公室封 UDP)—— 单位网内用 ssh studio-lan(.103) 兜底, TS 待修。"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。"
 
 [[host]]
 id = "infer-01"

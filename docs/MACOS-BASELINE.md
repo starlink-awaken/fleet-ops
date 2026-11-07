@@ -35,6 +35,10 @@ brew bundle --file=macos/Brewfile.studio          # 仅 Studio
 - MBP 补装:yq git-lfs just shellcheck shfmt hyperfine watchexec rclone。
 - 发现:mini 与 MBP 的 `.gitconfig` 都设了 `filter.lfs.required = true`,但此前两台**没有装 git-lfs**,LFS 仓库会直接报错;现已补装。
 - Studio SSH:`Include` fleet 生成的别名片段(须置于 `Match all` 之后,否则 `Include` 落进上一个 Host 块变成条件包含),对 mini/mbp 开连接复用(`ControlPersist 10m`)。
+- ⚠⚠⚥ **2026-11-07 21:4x 在 MBP 上踩到同一个坑(已修)**: MBP 的 `~/.ssh/config` 把 `Include ~/Project/fleet-ops/generated/ssh_config.fleet` 放在**第 52 行、且落在 `Host tencent-sv` 块内部**(没有终止的 Host 行)⇒ ⇒ **整份生成配置在 MBP 上一直是哑的**(ssh 实测: Include 在 Host 块内部时,它自己的 Host 段**完全不生效**; 放在顶层才生效 ⇒ 受控实验: `zzz-a` 在块内 → 不解析, 在顶层 → 1.1.1.1)⇒ ⇒ 表现为「`ssh -G` 解析不出 fleet 独有别名(ai-infer-01 / mac-studio / mbp-master …)」。
+  ⇒ **修法**: Include 移到文件**最前面**(第一个 Host 块之前)—— mini 本来就在第 2 行 ⇒ **两机语义一致(生成优先 ⇒ 走 tailnet 地址)**。
+  ⇒ ⚠ **代价要知道**: 生成优先意味着同名别名的**地址**由清单决定(如 `embp2014` 从手写的旧家网段 192.168.31.195 改成 tailnet 100.65.44.118 —— 这是改进); 但**同名别名的手写参数**(User/Port/ProxyJump/StrictHostKeyChecking)**会被生成段盖掉** ⇒ 需要特殊参数就别在清单里登记同名。
+  ⇒ ⚠ **诊断口诀**: `ssh -v -G <别名> | grep 'Reading configuration data'` 看有没有读到生成文件; **读到 ≠ 生效** ⇒ 再看 `ssh -G <别名> | grep hostname` 是不是还是别名本身(是 ⇒ 段没生效)。
 - Studio 新增 `~/.tmux.conf` 与 `~/.local/bin/tailscale`(包装脚本;软链会因 bundleIdentifier 未知而崩)。
 
 ## 待办

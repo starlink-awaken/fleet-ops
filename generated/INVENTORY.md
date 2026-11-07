@@ -1,0 +1,78 @@
+# 机器清单（自动生成）
+
+> 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
+> 要改机器请改清单再 `make gen`；本文件是清单的**可读投影**，不是第二个事实源。
+
+共 **29** 台。
+
+| id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |
+|---|---|---|---|---|---|---|---|---|---|
+| `control-01` | mini, mini-ts, mac-mini-brew, Mac-mini, macmini, mini-home, mini-home-01 | 家庭 | hub | T0 | macos | 在役 | tailnet 直连 | 100.64.110.118 | `xiamingxing@mini-ts` |
+| `embp2014` | embp2014-ts, macbook-pro-2 | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
+| `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
+| `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 | 100.99.63.14 | `root@bot-01` |
+| `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
+| `bot-03` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.23 (经 bot-01) | `root@bot-03` |
+| `bot-04` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.24 (经 bot-01) | `root@bot-04` |
+| `bot-05` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.25 (经 bot-01) | `root@bot-05` |
+| `bot-06` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.26 (经 bot-01) | `root@bot-06` |
+| `bot-07` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.27 (经 bot-01) | `root@bot-07` |
+| `bot-08` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.28 (经 bot-01) | `root@bot-08` |
+| `compute-i9-01` | compute-i9, compute-i9-ts | 单位/实验 | compute | T2 | linux | 在役 | tailnet 直连 | 100.99.19.109 | `root@compute-i9` |
+| `exec-host-01` | um870 | 单位/实验 | hypervisor | T0 | linux | 在役 | 经跳板 | 192.168.77.10 (经 bot-01) | `root@um870` |
+| `lab-gw-01` | — | 单位/实验 | lab-gw | T0 | linux | 设计中 | 同网段直连 | 192.168.77.30 | `?@lab-gw-01` |
+| `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01, studio-02, studio-02-lan, studio-02-ts, unit-studio-02, unit-studio-02-lan, unit-studio-02-ts | 单位/实验 | infer | T1 | macos | 在役 | tailnet 直连 | 100.74.244.58 | `xiamingxing@studio-ts` |
+| `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts, unit-studio-lan | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 | 100.124.50.75 | `xiamingxing@unit-studio` |
+| `vm-browser-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.12 (经 bot-01) | `root@vm-browser-01` |
+| `vm-code-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.11 (经 bot-01) | `root@vm-code-01` |
+| `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
+| `aly` | — | 云 | vps | T2 | linux | 可选/可离线 | 沿用既有别名 | — | `?@aly` |
+| `bd-bj` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bd-bj` |
+| `bj-aly` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bj-aly` |
+| `bwg2` | — | 云 | vps | T2 | linux | 在役 | 经跳板 | 74.211.101.240 (经 tencent-sv) | `?@bwg2` |
+| `bwg3` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@bwg3` |
+| `hk-vm` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@hk-vm` |
+| `muse` | — | 云 | bot | T2 | unknown | 未纳管 | tailnet 直连 | 100.90.203.0 | `?@muse` |
+| `tencent-light-01` | tencent-light | 云 | vps | T2 | linux | 在役 | 同网段直连 | 82.156.154.76 | `root@tencent-light-01` |
+| `tencent-sh` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@tencent-sh` |
+| `tencent-sv` | — | 云 | vps | T2 | linux | 在役 | 沿用既有别名 | — | `?@tencent-sv` |
+
+## 按域 × 状态
+
+| 域 | 状态 | 台数 |
+|---|---|---|
+| 家庭 | 在役 | 1 |
+| 家庭 | 可选/可离线 | 2 |
+| 单位/实验 | 在役 | 14 |
+| 单位/实验 | 设计中 | 1 |
+| 随身 | 在役 | 1 |
+| 云 | 在役 | 8 |
+| 云 | 可选/可离线 | 1 |
+| 云 | 未纳管 | 1 |
+
+## 每台机器的备注（含命名陷阱）
+
+- **`control-01`** —— 事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。
+- **`studio-01`** —— M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。
+- **`infer-01`** —— 主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。
+- **`embp2014`** —— 2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。
+- **`y7000p`** —— 只读算力节点(Windows),不做配置同步。
+- **`muse`** —— 用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。
+- **`bot-01`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。
+- **`lab-gw-01`** —— 拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器)。建议形态:um870 上一个专用 LXC(Debian 13,1 vCPU/512MB,只跑 tailscale 与采集器)。lan_ip 为占位,创建时按实际分配改;proposed 状态不进 ssh/ansible/采集,上线后改 active 并填 tailnet_ip、role_deployed=true。
+- **`bot-02`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
+- **`bot-03`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
+- **`bot-04`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
+- **`bot-05`** —— Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。
+- **`exec-host-01`** —— MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。
+- **`vm-code-01`** —— um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。
+- **`vm-browser-01`** —— um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通。
+- **`tencent-sv`** —— IPv6 出站实测可用。外部看门狗(2026-10-24 选定,待推送地址后上膛)。已加固:仅公钥登录、firewalld(放行 ssh+8443)。Rocky 9.4;校验 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一个二进制)。
+- **`hk-vm`** —— Debian 12;IPv6 出站实测可用。外部看门狗候选。
+- **`tencent-sh`** —— 有 v6 路由(出站未测)。
+- **`bj-aly`** —— 无 v6 路由。
+- **`aly`** —— 阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。
+- **`bwg2`** —— 2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐断(bwg2本机iptables/nft/sshd日志全清白, 流量未达VM)——采集改经 tencent-sv 跳板绕过; 上游信誉解封不可控, 观察项。2026-11-07 深挖: 主路已改 v6 直连(2607:8700:5501:b294::2, 不被墙), v4+Clash 降级 bwg2-relay 备份路; mini probe 7258→2367ms。reset_day=23: KiwiVM 每月 23 日自动重置(主机名/HostKey/配置全变), 重置后须重种 known_hosts+同步 ssh config, drift_check 会提示。
+- **`unit-studio-01`** —— 单位 Studio M5 Max 64G + 931G Model 盘; oMLX :8000 + code-server :3000; Tailnet 直连
+- **`compute-i9-01`** —— i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)
+- **`tencent-light-01`** —— 腾讯云轻量(lighthouse), CentOS 7 EOL(yum 已切 vault 源)。2026-11-06 纳管: mini+MBP 双钥匙已种。加固完成: PasswordAuthentication 已关 + PermitRootLogin prohibit-password + fail2ban(backend=systemd)。职责: 双看门狗冗余之一(mini 心跳双推实到) + derp 第三节点在役(derp-light.fshwjw.top:8443+STUN 3478, LE acme.sh dns_cf 自动续+cron+证书哨兵, ACL RegionID 903, mini netcheck 实测 14.6ms)。⚠️ 无 v6 出站(errno 113, 2026-11-07 实测), 不承担 v6 探测点。12 月到期 — 撤收清单: vantages 已摘/watchdog 移除 + ACL 903 块删 + DNS derp-light 删 + derper 停用 + acme cron 清。

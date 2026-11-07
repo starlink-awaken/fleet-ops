@@ -13,7 +13,7 @@
 ## 数据流
 
 ```
- inventory/hosts.toml ──inventory_gen──▶ generated/{ssh_config.fleet, nodes.json, ansible_inventory.ini}
+ inventory/hosts.toml ──inventory_gen──▶ generated/{ssh_config.fleet, nodes.json, ansible_inventory.ini, INVENTORY.md}
           │
           ▼
    collect.py (hub 上每 5 分钟)

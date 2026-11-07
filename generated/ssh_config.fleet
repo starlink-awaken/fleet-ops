@@ -1,5 +1,8 @@
 # 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。
-# 使用:在 ~/.ssh/config 末尾加  Include ~/Project/fleet-ops/generated/ssh_config.fleet
+# 使用:在 ~/.ssh/config 里加  Include ~/Project/fleet-ops/generated/ssh_config.fleet
+# ⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时,
+#   它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)。
+#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。
 
 Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini mini-home mini-home-01
     HostName 100.64.110.118
@@ -11,7 +14,7 @@ Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini mini-home mini-home-
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 studio-02 studio-02-lan unit-studio-02 unit-studio-02-lan
+Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 studio-02 studio-02-lan studio-02-ts unit-studio-02 unit-studio-02-lan unit-studio-02-ts
     HostName 100.74.244.58
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519

@@ -33,7 +33,7 @@ notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75
 
 [[host]]
 id = "studio-01"
-aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01", "studio-home", "studio-home-01", "studio-02", "studio-02-lan", "unit-studio-02", "unit-studio-02-lan"]
+aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01", "studio-home", "studio-home-01", "studio-02", "studio-02-lan", "studio-02-ts", "unit-studio-02", "unit-studio-02-lan", "unit-studio-02-ts"]
 role = "infer"
 tier = "T1"
 zone = "lab"
@@ -91,7 +91,7 @@ reach = "tailnet"
 tailnet_name = "win-y7000p-01"
 tailnet_ip = "100.64.43.36"
 notes = "只读算力节点(Windows),不做配置同步。"
-
+ssh_user = "xia"
 [[host]]
 id = "muse"
 aliases = []

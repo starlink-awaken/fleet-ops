@@ -21,7 +21,10 @@ HEADER = "# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手
 
 def ssh_config(hosts: list[dict]) -> str:
     """生成可被 `Include` 的 ssh 配置片段。不覆盖已有别名:ssh 取第一个匹配,已有配置在前则优先。"""
-    out = [HEADER, "# 使用:在 ~/.ssh/config 末尾加  Include ~/Project/fleet-ops/generated/ssh_config.fleet\n\n"]
+    out = [HEADER, "# 使用:在 ~/.ssh/config 里加  Include ~/Project/fleet-ops/generated/ssh_config.fleet\n",
+           "# ⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时,\n",
+           "#   它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)。\n",
+           "#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。\n\n"]
     for h in hosts:
         if h["status"] in ("unregistered", "proposed") or h["os"] == "windows":
             continue
@@ -83,11 +86,55 @@ def ansible_inventory(hosts: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def inventory_md(hosts: list[dict]) -> str:
+    """给人看的机器清单(自动生成 ⇒ 不会与 hosts.toml 漂移)。"""
+    zone_cn = {"home": "家庭", "lab": "单位/实验", "cloud": "云", "mobile": "随身"}
+    status_cn = {"active": "在役", "optional": "可选/可离线", "proposed": "设计中", "unregistered": "未纳管"}
+    reach_cn = {"tailnet": "tailnet 直连", "lan": "同网段直连", "via": "经跳板", "alias": "沿用既有别名"}
+    order = {"home": 0, "lab": 1, "mobile": 2, "cloud": 3}
+    lines = [
+        "# 机器清单（自动生成）",
+        "",
+        "> 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。",
+        "> 要改机器请改清单再 `make gen`；本文件是清单的**可读投影**，不是第二个事实源。",
+        "",
+        f"共 **{len(hosts)}** 台。",
+        "",
+        "| id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for h in sorted(hosts, key=lambda x: (order.get(x["zone"], 9), x["id"])):
+        aliases = ", ".join(h.get("aliases", []))
+        addr = h.get("tailnet_ip") or h.get("lan_ip") or h.get("ip") or h.get("tailnet_name") or "—"
+        if h.get("via"):
+            addr += f" (经 {h['via']})"
+        ssh = f"{h.get('ssh_user', '?')}@{h.get('ssh_alias') or h['id']}"
+        lines.append(
+            f"| `{h['id']}` | {aliases or '—'} | {zone_cn.get(h['zone'], h['zone'])} | {h.get('role', '')} | "
+            f"{h.get('tier', '')} | {h.get('os', '')} | {status_cn.get(h['status'], h['status'])} | "
+            f"{reach_cn.get(h['reach'], h['reach'])} | {addr} | `{ssh}` |"
+        )
+    counts: dict[tuple[str, str], int] = {}
+    for h in hosts:
+        counts[(h["zone"], h["status"])] = counts.get((h["zone"], h["status"]), 0) + 1
+    lines += ["", "## 按域 × 状态", "", "| 域 | 状态 | 台数 |", "|---|---|---|"]
+    for (z, s), n in sorted(counts.items(), key=lambda kv: (order.get(kv[0][0], 9), kv[0][1])):
+        lines.append(f"| {zone_cn.get(z, z)} | {status_cn.get(s, s)} | {n} |")
+    noted = [(h["id"], (h.get("notes") or h.get("note") or "").strip()) for h in hosts]
+    noted = [(i, n) for i, n in noted if n]
+    if noted:
+        lines += ["", "## 每台机器的备注（含命名陷阱）", ""]
+        for i, n in noted:
+            lines.append(f"- **`{i}`** —— {n}")
+    return "\n".join(lines) + "\n"
+
+
 def render(hosts: list[dict]) -> dict[str, str]:
     return {
         "ssh_config.fleet": ssh_config(hosts),
         "nodes.json": nodes_json(hosts),
         "ansible_inventory.ini": ansible_inventory(hosts),
+        "INVENTORY.md": inventory_md(hosts),
     }
 
 

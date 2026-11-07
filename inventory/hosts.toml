@@ -16,7 +16,7 @@ schema = 1
 
 [[host]]
 id = "control-01"
-aliases = ["mini", "mini-ts", "mac-mini-brew", "Mac-mini", "macmini"]
+aliases = ["mini", "mini-ts", "mac-mini-brew", "Mac-mini", "macmini", "mini-home", "mini-home-01"]
 role = "hub"
 tier = "T0"
 zone = "home"
@@ -33,7 +33,7 @@ notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75
 
 [[host]]
 id = "studio-01"
-aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01"]
+aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01", "studio-home", "studio-home-01", "studio-02", "studio-02-lan", "unit-studio-02", "unit-studio-02-lan"]
 role = "infer"
 tier = "T1"
 zone = "lab"
@@ -42,14 +42,15 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "studio-home-01"
 tailnet_ip = "100.74.244.58"
+lan_ip = "192.168.77.103"
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。"
 
 [[host]]
 id = "infer-01"
-aliases = ["mbp", "mbp-ts", "macbook-pro-brew"]
+aliases = ["mbp", "mbp-ts", "macbook-pro-brew", "mbp-master"]
 role = "workstation"
 tier = "T1"
 zone = "mobile"
@@ -76,11 +77,11 @@ tailnet_name = "macbook-pro-2"
 tailnet_ip = "100.65.44.118"
 ssh_alias = "embp2014-ts"
 ssh_user = "xiamingxing"
-notes = "2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。"
+notes = "2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。"
 
 [[host]]
 id = "y7000p"
-aliases = ["xia-y7000p"]
+aliases = ["xia-y7000p", "win-y7000p", "win-y7000p-01"]
 role = "compute"
 tier = "T2"
 zone = "home"
@@ -351,7 +352,7 @@ ssh_alias = "bwg3"
 # ---- 2026-11-04 清单对齐(运维面板规划落地): 新登记 5 台, 先 unregistered 待可达性升级后转 active ----
 [[host]]
 id = "unit-studio-01"
-aliases = ["unit-studio", "unit-studio-01"]
+aliases = ["unit-studio", "unit-studio-01", "unit-studio-ts", "unit-studio-lan"]
 role = "inference"
 tier = "T1"
 os = "macos"
@@ -368,7 +369,7 @@ note = "单位 Studio M5 Max 64G + 931G Model 盘; oMLX :8000 + code-server :300
 
 [[host]]
 id = "compute-i9-01"
-aliases = []
+aliases = ["compute-i9", "compute-i9-ts"]
 role = "compute"
 tier = "T2"
 os = "linux"
@@ -378,6 +379,7 @@ tailnet_name = "compute-i9-01"
 tailnet_ip = "100.99.19.109"
 lan_ip = "192.168.77.109"
 wol_mac = "00:e0:4c:b5:03:41"
+ssh_alias = "compute-i9"
 ssh_user = "root"
 zone = "lab"
 note = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)"

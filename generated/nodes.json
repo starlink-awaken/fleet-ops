@@ -19,6 +19,7 @@
     },
     {
       "id": "studio-01",
+      "lan_ip": "192.168.77.103",
       "os": "macos",
       "reach": "tailnet",
       "role": "infer",
@@ -274,6 +275,7 @@
       "os": "linux",
       "reach": "tailnet",
       "role": "compute",
+      "ssh_alias": "compute-i9",
       "status": "active",
       "tailnet_ip": "100.99.19.109",
       "tier": "T2",

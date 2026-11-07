@@ -41,7 +41,7 @@ step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stam
 marker="$STATE/.v6_exposure.last"
 if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   echo "$(stamp) == v6_exposure"
-  step v6_exposure uv run --script tools/v6_exposure.py --notify || echo "$(stamp) v6_exposure rc=$?"
+  step v6_exposure uv run --script tools/v6_exposure.py --notify --tolerate-unknown || echo "$(stamp) v6_exposure rc=$?"
   echo "$(stamp) == drift_check"
   step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
   echo "$(stamp) == schedule_check"

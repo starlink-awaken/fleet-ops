@@ -50,7 +50,7 @@ with ThreadPoolExecutor(max_workers=min(32, len(ports))) as pool:
     for line in pool.map(check, ports):
         print(line, flush=True)
 """
-RESPONSE_RE = re.compile(r"([1-9][0-9]{0,4})=(open|closed)")
+RESPONSE_RE = re.compile(r"([1-9][0-9]{0,4})=(open|closed|unknown)")
 
 
 def validate_ports(ports: list[int]) -> None:
@@ -112,6 +112,8 @@ def probe(vantage: str, addr: str, ports: list[int]) -> dict[int, str] | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notify", action="store_true")
+    ap.add_argument("--tolerate-unknown", action="store_true",
+                    help="DROP 型防火墙下 UNKNOWN 属正常态: rc 按 0 记(调度器用, 避免台账恒 fail)")
     ap.add_argument("--addr", action="append", default=[], metavar="ID=ADDR")
     a = ap.parse_args()
 
@@ -197,7 +199,13 @@ def main() -> int:
 
     snapshot["status"] = "EXPOSED" if "EXPOSED" in statuses else "UNKNOWN" if "UNKNOWN" in statuses else "CLOSED"
     save()
-    return {"EXPOSED": 1, "UNKNOWN": 2, "CLOSED": 0}[snapshot["status"]]
+    rc = {"EXPOSED": 1, "UNKNOWN": 2, "CLOSED": 0}[snapshot["status"]]
+    # DROP 型防火墙(家宽常态)下 UNKNOWN 结构性不可达, 是"正常态"而非故障:
+    # --tolerate-unknown 供调度器(cycle.sh)用, 让 jobs 台账不记恒定 fail; snapshot.status 仍如实。
+    if rc == 2 and a.tolerate_unknown:
+        print("(tolerate-unknown: DROP 防火墙下 UNKNOWN 属正常态, rc 按 0 记)")
+        return 0
+    return rc
 
 
 if __name__ == "__main__":

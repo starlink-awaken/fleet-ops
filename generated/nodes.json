@@ -26,7 +26,7 @@
       "status": "active",
       "tailnet_ip": "100.74.244.58",
       "tier": "T1",
-      "zone": "home"
+      "zone": "lab"
     },
     {
       "id": "infer-01",

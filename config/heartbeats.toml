@@ -54,4 +54,4 @@ name = "hawkui-server"
 host = "infer-01"
 ttl = 900
 source = "file:~/Project/fleet-ops/hawkui/health.json"
-note = "HawkUI 面板(server.py :3000)存活; watcher 每 60s 自写健康文件, mtime 即心跳"
+note = "HawkUI 面板(server.py :3000)存活; watcher 每 60s 自写健康文件, mtime 即心跳。已知盲区(接受): 本心跳仅 MBP 醒着时有效——合盖/关机期间无人核对(面板与核对者同机)。面板进程级故障由 launchd KeepAlive 兜底重启。"

@@ -344,8 +344,12 @@ def main() -> int:
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
-    # --only 调试时把未采集机器的上一轮数据并回,避免 state 缩成单机把 SwiftBar 面板闪灰
+    # --only 调试时把未采集机器的上一轮数据并回,避免 state 缩成单机把 SwiftBar 面板闪灰。
+    # 标记 partial + 实际采集名单: 观察投影(observation.project_host)据此把并回数据标
+    # carried_forward(样本时间沿用旧轮), 否则并回数据被盖本轮 ts 假装新鲜(review 2026-11-07)。
     if a.only:
+        state["collection_scope"] = "partial"
+        state["selected_host_ids"] = sorted(h["id"] for h in probed)
         for hid, pdata in prev_hosts.items():
             state["hosts"].setdefault(hid, pdata)
     tmp = d / "state.tmp"

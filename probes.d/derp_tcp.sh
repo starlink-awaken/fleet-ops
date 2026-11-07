@@ -5,17 +5,20 @@
 # 输出故障计数: 0=健康 1=故障(与 thresholds "越大越糟" 语义一致)。
 # 降级链: nc(openbsd 系, macOS/多数 Linux) → timeout+bash /dev/tcp(bot 集群无 nc); 任一通即健康。
 #
-# 已知边界豁免(2026-11-05 实测): 下列机器到两台 DERP 的 8443 真实不可达, 属机器自身网络
+# 已知边界豁免(2026-11-05 实测): 下列机器到 DERP 的 8443 真实不可达, 属机器自身网络
 # 受限而非 DERP 故障, 不输出指标以免常态告警:
 #   bot-05     — 单位实验网受限(其余 bot 正常, 个案待查)
-#   proud-bird-1 (bwg2) — 被墙 VPS, 跨境出站受限(ssh 也需经 Clash 绕行)
+#   proud-bird-1 (bwg2) — 被墙 VPS, 跨境出站受限(ssh 需 v6/跳板)
+# 注意: 本片段与 sec_status.sh 拼在同一段远端 sh 里执行(collect.py 按字母序拼接),
+#       绝不能用 exit —— 会吞掉后续片段(曾致豁免机的 f2b/暴破/pwauth 指标静默消失)。
 case "$(hostname -s 2>/dev/null)" in
-  bot-05|proud-bird-1) exit 0 ;;
+  bot-05|proud-bird-1) SKIP_DERP=1 ;;
 esac
-probe() { # $1=hostname
-  if command -v nc >/dev/null 2>&1 && nc -z -w 4 "$1" 8443 >/dev/null 2>&1; then
+if [ -z "$SKIP_DERP" ]; then
+probe() { # $1=hostname; -w/timeout 2: DERP 黑洞时 3 端点最多 6s, 不吃满 40s 探针预算
+  if command -v nc >/dev/null 2>&1 && nc -z -w 2 "$1" 8443 >/dev/null 2>&1; then
     echo 0
-  elif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && timeout 4 bash -c "exec 3<>/dev/tcp/$1/8443" 2>/dev/null; then
+  elif command -v bash >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && timeout 2 bash -c "exec 3<>/dev/tcp/$1/8443" 2>/dev/null; then
     echo 0
   else
     echo 1
@@ -24,3 +27,4 @@ probe() { # $1=hostname
 echo "derp_bj_fail=$(probe derp-bj.fshwjw.top)"
 echo "derp_sh_fail=$(probe derp.fshwjw.top)"
 echo "derp_light_fail=$(probe derp-light.fshwjw.top)"
+fi

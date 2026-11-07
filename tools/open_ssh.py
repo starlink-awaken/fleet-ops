@@ -14,6 +14,10 @@ REPO = Path(os.path.realpath(__file__)).parent.parent
 
 def ssh_alias(hid: str) -> str:
     """hosts.toml 粗解析: 该 id 的 ssh_alias(无则回退 id 本身, 多数 id 即 ssh 别名)。py3.9 兼容。"""
+    # 注入防护(review 2026-11-07): 结果要拼进 AppleScript, 非白名单字符直接拒绝
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", hid or ""):
+        raise SystemExit(f"非法 host id: {hid!r}")
     cur_id = None
     try:
         for line in (REPO / "inventory" / "hosts.toml").read_text().splitlines():

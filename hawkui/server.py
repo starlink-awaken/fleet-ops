@@ -383,9 +383,15 @@ async def h_alerts_config_put(request):
     valid_metrics = {"cpu_used_pct", "mem_used_pct", "disk_used_pct", "load_per_core",
                      "swap_used_pct", "net_rx_kbps", "net_tx_kbps", "probe_ms"}
     for t in th:
+        # review 2026-11-07 加固: for_minutes/severity 若带字符串类型, 后续算术比较(for_minutes*60)
+        # 与 severity 路由会 TypeError/KeyError —— 在广播路径上抛异常会杀 watcher 循环。
         if not isinstance(t, dict) or t.get("metric") not in valid_metrics \
                 or t.get("op") not in (">", "<") \
-                or not isinstance(t.get("value"), (int, float)):
+                or not isinstance(t.get("value"), (int, float)) \
+                or isinstance(t.get("value"), bool) \
+                or not isinstance(t.get("for_minutes", 0), int) \
+                or t.get("severity", "warn") not in ("warn", "crit") \
+                or not isinstance(t.get("severity", "warn"), str):
             return web.json_response({"error": f"bad threshold: {t!r}"}, status=400)
     CONFIG["thresholds"] = th
     CONFIG_PATH.write_text(json.dumps(CONFIG, ensure_ascii=False, indent=2))

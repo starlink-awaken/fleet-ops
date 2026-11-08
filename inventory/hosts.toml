@@ -48,7 +48,7 @@ notes = "小米 NAS(minasc74188), 家庭 LAN 192.168.31.180。2026-10-22 盘点�
 
 [[host]]
 id = "studio-01"
-aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01", "studio-home", "studio-home-01", "studio-02", "studio-02-lan", "studio-02-ts", "unit-studio-02", "unit-studio-02-lan", "unit-studio-02-ts"]
+aliases = ["studio", "studio-ts", "mac-studio", "ai-infer-01", "studio-home", "studio-home-01"]
 role = "infer"
 tier = "T1"
 zone = "lab"
@@ -62,7 +62,7 @@ lan_alias = ["studio-lan", "studio-home-lan"]
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。2026-11-08 复核(mini 侧实测): ping 100.74.244.58 = 100% 丢包(Tailscale 端点不回 ICMP, 常态, ≠ 服务不可达)⇒ nc -z -w 5 100.74.244.58 22 = tcp22 open ⇒ ssh studio 'echo SSH_OK; hostname' = SSH_OK / studio-01 ⇒ 【读到 = SSH 层可用】; ⚠ 读到 ≠ 生效: 该结论只覆盖 SSH 可登录, 推理服务(oMLX/LM Studio)是否在跑未测。studio-lan 已登记进本清单(lan_alias)⇒ 两机同一别名、同一地址, 不再靠各机手写 ssh config。"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。2026-11-08 复核(mini 侧实测): ping 100.74.244.58 = 100% 丢包(Tailscale 端点不回 ICMP, 常态, ≠ 服务不可达)⇒ nc -z -w 5 100.74.244.58 22 = tcp22 open ⇒ ssh studio 'echo SSH_OK; hostname' = SSH_OK / studio-01 ⇒ 【读到 = SSH 层可用】; ⚠ 读到 ≠ 生效: 该结论只覆盖 SSH 可登录, 推理服务(oMLX/LM Studio)是否在跑未测。studio-lan 已登记进本清单(lan_alias)⇒ 两机同一别名、同一地址, 不再靠各机手写 ssh config。⚠ 2026-11-08 实测补登: 3437(magpie-bun 插件宿主, 绑 127.0.0.1)在听 ⇒ 已登记为端点; ⚠ 【本机完全没有代理】—— 7890 不在听 ⇒ 不登记代理端点(不猜)。⚠⚠⚥ 2026-11-08 22:30~23:00 T-A20 只读诊断(mini 侧实测, 全程零写动作): 【无 gui/501 域】(实测 launchctl print gui/501 = Domain does not support specified action) ⇒ ⇒ launchctl bootstrap gui/501 走不通; 【无免密 sudo】(lsof 只见本用户 ⇒ 端口面须用 netstat); ⚠ 4 个 LaunchAgent plist 实存但全部未加载(ai.multica.daemon / com.google.GoogleUpdater.wake / com.user.mount-shared-disks / com.yetone.magpie.serve) ⇒ ⇒ launchctl list 里无任何第三方 com.*/ai.* 作业; ⚠⚠⚥ omlx 监管面有两个且互相冲突: (1) cron 哨兵 ~/.local/bin/ensure-studio-services.sh(* * * * *, 靠 lsof -nP -iTCP:8000 -sTCP:LISTEN 判活) ⇒ 它是唯一把 omlx 拉起来过的那个(2026-11-08 20:24:01); (2) root 级 /Library/LaunchDaemons/com.local.work-agent.studio-omlx.plist(plist mtime = Nov 8 20:23, KeepAlive{SuccessfulExit=false} + ThrottleInterval=30) ⇒ ⇒ 永远抢不到那个端口 ⇒ ⇒ launchctl 实测 runs=277 / last exit code=3 ⇒ ⇒ 每 30 秒一次 EADDRINUSE ⇒ ⇒ ~/Library/Logs/WorkAgent/mlx.error.log 已 3.98 MB 且仍在涨(无轮转); ⚠⚠⚥ 触发源 = 2026-11-07 06:09 关机 + 07:02 重启(last + kern.boottime + 日志时间戳三者吻合) ⇒ ⇒ omlx 随关机而死 ⇒ ⇒ 重启后 37 小时(到 11-08 20:24)一次都没起来 ⇒ ⇒ 【自愈能力未经实证】(此前写的 自愈已实证 已由 T-A20 证伪); ⚠ 2026-11-08 订正: 'studio-02' / 'studio-02-lan' / 'unit-studio-02' / 'unit-studio-02-lan' 这组【历史错名】已从 aliases 移除 —— 它们实测全部指向本机, 留着只会骗人(2026-11-07 保留它是为了不打断既有脚本, 现在那批脚本已改从本清单派生); 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。"
 
 [[host]]
 id = "infer-01"
@@ -399,7 +399,7 @@ ssh_alias = "unit-studio"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
 zone = "lab"
-note = "单位 Studio M5 Max 64G + 931G Model 盘; oMLX :8000 + code-server :3000; Tailnet 直连"
+note = "单位 Studio M5 Max 64G + 931G Model 盘; Tailnet 直连。⚠ 角色(2026-11-08 用户裁决 P-1): 【单位实验网推理主力】(与 dotfiles ClashConfig/fleet.yaml 的 单位推理主力 一致)。⚠⚠⚥ 2026-11-08 mini 侧实测: 在听 3000(code-server, 有登录会话) / 8001(splash, 只绑 100.124.50.75 —— 同机 LAN 192.168.77.112:8001 实测 closed) / 7890 + 9090(mihomo, 兼本机 Tailscale 出口跳板, 有 gui 域 ⇒ 有人在用) / 3773 / 5000 / 7000 / 17800-17819 等; ⚠⚠⚥ 【8000 实测不在监听】—— omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】(端口不听的成因归批次 3 的 T-A20 只读诊断); ⚠ 本机无 dotfiles 仓 ⇒ 完全不在配置治理链内; ⚠ ~/Project/work-agent 不是 git 仓 ⇒ 运行态无溯源(批次 3 T-A24); ⚠ 凭据面: ~/.omlx/admin_api_key 600; ~/.config/mihomo/config.yaml 644(含 secret:)、~/.config/code-server/config.yaml 644(含 password) ⇒ ⇒ 权限待订正(批次 2); ⚠ 整机带出 ~/Project/work-agent/.secrets/(700, 6 个 600 文件)⇒ ⇒ 处置待裁决(批次 2)。"
 
 [[host]]
 id = "compute-i9-01"
@@ -824,7 +824,18 @@ transport = "http"
 api = "omlx-app"
 bind = "100.74.244.58"
 status = "active"
-note = "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠ LAN 口 192.168.77.103:8000 从 MBP 侧是 'No route to host' ⇒ 该服务只绑 tailnet 地址 ⇒ 智能网关里的 *-lan 变体必然探不通(设计如此, 但会刷错误日志)。"
+note = "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠⚠⚥ 2026-11-09 订正: 【该服务只绑 tailnet 地址】这句是【从路由层症状推出的结论】、不是绑定层的实测 —— ⚠ 2026-11-08/09 mini 侧实测 netstat 显示 *.8000 ⇒ 绑的是 0.0.0.0 全接口(lsof 实测 python3.1 PID 19702 TCP *:8000 LISTEN)⇒ ⇒ 【只绑 tailnet】不成立; ⚠ 当时从 MBP 侧看到的 No route to host 是路由/防火墙层现象, 不是绑定层 ⇒ ⇒ 智能网关里的 *-lan 变体探不通的真正原因在网络层, 不在绑定。⚠ 绑定参数: LaunchDaemon 与 cron 哨兵都用 --host 0.0.0.0。⚠ 另: 该机有【两个监管者抢同一个端口】(cron 哨兵 ＋ root 级 LaunchDaemon KeepAlive)⇒ 每 30 秒一次 EADDRINUSE(详见 hosts 表 studio-01 的 notes 与 work-agent docs/2026-11-08-STUDIO-OMLX-SUPERVISOR-DIAGNOSIS.md)。"
+
+[[endpoint]]
+id = "studio-01-magpie-plugin-host"
+host = "studio-01"
+port = 3437
+service = "magpie-bun"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.3437 在听 ⇒ magpie 插件宿主(bun) ⇒ ⚠ 只绑本机 ⇒ 不跨机可达。"
 
 [[endpoint]]
 id = "studio-01-magpie"
@@ -848,6 +859,39 @@ api = "openai-v1"
 bind = "100.124.50.75"
 status = "active"
 note = "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。⚠ 实测边界: 该端点只能走 tailnet 口 —— 同机 LAN 192.168.77.112:8001 实测 closed, 不可用。"
+
+[[endpoint]]
+id = "unit-studio-01-mihomo-mixed"
+host = "unit-studio-01"
+port = 7890
+service = "clash-meta"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "⚠ 2026-11-08/09 mini 侧实测(netstat): *.7890 与 127.0.0.1.7890 都在听 ⇒ mihomo 内核在役; ⚠ 该机同时是【Tailscale 出口/代理跳板】(有 gui 域 ⇒ 有人在用)⇒ ⇒ 它是单位实验网里唯一有代理出口的机器; ⚠ 凭据面: ~/.config/mihomo/config.yaml 644 且含 secret: ⇒ 权限待订正(批次 2)。"
+
+[[endpoint]]
+id = "unit-studio-01-mihomo-controller"
+host = "unit-studio-01"
+port = 9090
+service = "clash-meta-controller"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.9090 在听 ⇒ mihomo 外部控制器; ⚠ 只绑本机 ⇒ 不跨机可达。"
+
+[[endpoint]]
+id = "unit-studio-01-omlx"
+host = "unit-studio-01"
+port = 8000
+service = "omlx"
+transport = "http"
+api = "omlx-app"
+bind = "100.124.50.75"
+status = "planned"
+note = "⚠⚠⚥ 2026-11-08/09 mini 侧实测: omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】⇒ ⇒ 按 fleet-ops 的既有口径登记为 planned(不是 active); ⚠ 端口不听的成因(监管者未查明)归批次 3 的只读诊断; ⚠ 该机两把凭据与 studio-01 同指纹(见 hosts 表 notes)。⚠ 计划口径: hosts.toml 原 note 写 oMLX :8000 在役, 本条按实测改判。"
 
 [[endpoint]]
 id = "unit-studio-01-code-server"

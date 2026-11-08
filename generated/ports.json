@@ -456,12 +456,25 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "127.0.0.1",
+      "host": "studio-01",
+      "id": "studio-01-magpie-plugin-host",
+      "kind": null,
+      "note": "⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.3437 在听 ⇒ magpie 插件宿主(bun) ⇒ ⚠ 只绑本机 ⇒ 不跨机可达。",
+      "port": 3437,
+      "reach": "local",
+      "service": "magpie-bun",
+      "status": "active",
+      "transport": "http"
+    },
+    {
       "api": "omlx-app",
       "bind": "100.74.244.58",
       "host": "studio-01",
       "id": "studio-01-omlx",
       "kind": null,
-      "note": "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠ LAN 口 192.168.77.103:8000 从 MBP 侧是 'No route to host' ⇒ 该服务只绑 tailnet 地址 ⇒ 智能网关里的 *-lan 变体必然探不通(设计如此, 但会刷错误日志)。",
+      "note": "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠⚠⚥ 2026-11-09 订正: 【该服务只绑 tailnet 地址】这句是【从路由层症状推出的结论】、不是绑定层的实测 —— ⚠ 2026-11-08/09 mini 侧实测 netstat 显示 *.8000 ⇒ 绑的是 0.0.0.0 全接口(lsof 实测 python3.1 PID 19702 TCP *:8000 LISTEN)⇒ ⇒ 【只绑 tailnet】不成立; ⚠ 当时从 MBP 侧看到的 No route to host 是路由/防火墙层现象, 不是绑定层 ⇒ ⇒ 智能网关里的 *-lan 变体探不通的真正原因在网络层, 不在绑定。⚠ 绑定参数: LaunchDaemon 与 cron 哨兵都用 --host 0.0.0.0。⚠ 另: 该机有【两个监管者抢同一个端口】(cron 哨兵 ＋ root 级 LaunchDaemon KeepAlive)⇒ 每 30 秒一次 EADDRINUSE(详见 hosts 表 studio-01 的 notes 与 work-agent docs/2026-11-08-STUDIO-OMLX-SUPERVISOR-DIAGNOSIS.md)。",
       "port": 8000,
       "reach": "tailnet",
       "service": "omlx",
@@ -482,6 +495,32 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "*",
+      "host": "unit-studio-01",
+      "id": "unit-studio-01-mihomo-mixed",
+      "kind": null,
+      "note": "⚠ 2026-11-08/09 mini 侧实测(netstat): *.7890 与 127.0.0.1.7890 都在听 ⇒ mihomo 内核在役; ⚠ 该机同时是【Tailscale 出口/代理跳板】(有 gui 域 ⇒ 有人在用)⇒ ⇒ 它是单位实验网里唯一有代理出口的机器; ⚠ 凭据面: ~/.config/mihomo/config.yaml 644 且含 secret: ⇒ 权限待订正(批次 2)。",
+      "port": 7890,
+      "reach": "any",
+      "service": "clash-meta",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "omlx-app",
+      "bind": "100.124.50.75",
+      "host": "unit-studio-01",
+      "id": "unit-studio-01-omlx",
+      "kind": null,
+      "note": "⚠⚠⚥ 2026-11-08/09 mini 侧实测: omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】⇒ ⇒ 按 fleet-ops 的既有口径登记为 planned(不是 active); ⚠ 端口不听的成因(监管者未查明)归批次 3 的只读诊断; ⚠ 该机两把凭据与 studio-01 同指纹(见 hosts 表 notes)。⚠ 计划口径: hosts.toml 原 note 写 oMLX :8000 在役, 本条按实测改判。",
+      "port": 8000,
+      "reach": "tailnet",
+      "service": "omlx",
+      "status": "planned",
+      "transport": "http"
+    },
+    {
       "api": "openai-v1",
       "bind": "100.124.50.75",
       "host": "unit-studio-01",
@@ -491,6 +530,19 @@
       "port": 8001,
       "reach": "tailnet",
       "service": "splash",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "127.0.0.1",
+      "host": "unit-studio-01",
+      "id": "unit-studio-01-mihomo-controller",
+      "kind": null,
+      "note": "⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.9090 在听 ⇒ mihomo 外部控制器; ⚠ 只绑本机 ⇒ 不跨机可达。",
+      "port": 9090,
+      "reach": "local",
+      "service": "clash-meta-controller",
       "status": "active",
       "transport": "http"
     },

@@ -13,7 +13,7 @@
 
 | 日期 | 事项 | 动作 | 日报预警 |
 |---|---|---|---|
-| 2026-12-15 | tencent-light-01 轻量机到期 | 撤收清单见 hosts.toml notes：derp-light（DNS+ACL 903+看门狗）+ vantages 移除 + **CF dns_cf key 回收** + **看门狗降级预案（撤后外部看门狗仅剩 tencent-sv）** | 12-01 起 🟡，剩 3 天 🔴 |
+| 2026-12-15 | tencent-light-01 轻量机到期 | 撤收清单见 hosts.toml notes：derp-light（DNS+ACL 903+看门狗）+ vantages 移除 + **CF dns_cf key 回收**（token `0fe2d249…` 与 bj-aly 同一把，回收后该 token 仅剩 1 处）+ ntfy token 副本回收。**看门狗降级无忧**：2026-11-09 起 bd-bj 上岗第三宿主，撤收后仍剩 sv+bd-bj 双宿主 | 12-01 起 🟡，剩 7 天 🔴 |
 
 ## 已核实健康（不告警）
 

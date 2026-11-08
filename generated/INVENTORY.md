@@ -74,6 +74,7 @@
 - **`tencent-sh`** —— 有 v6 路由(出站未测)。
 - **`bj-aly`** —— 无 v6 路由。
 - **`aly`** —— 阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。
+- **`bd-bj`** —— 2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。light 12 月撤收后余双宿主(sv+bd-bj)。
 - **`bwg2`** —— 2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐断(bwg2本机iptables/nft/sshd日志全清白, 流量未达VM)——采集改经 tencent-sv 跳板绕过; 上游信誉解封不可控, 观察项。2026-11-07 深挖: 主路已改 v6 直连(2607:8700:5501:b294::2, 不被墙), v4+Clash 降级 bwg2-relay 备份路; mini probe 7258→2367ms。reset_day=23: KiwiVM 每月 23 日自动重置(主机名/HostKey/配置全变), 重置后须重种 known_hosts+同步 ssh config, drift_check 会提示。
 - **`unit-studio-01`** —— 单位 Studio M5 Max 64G + 931G Model 盘; oMLX :8000 + code-server :3000; Tailnet 直连
 - **`compute-i9-01`** —— i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)

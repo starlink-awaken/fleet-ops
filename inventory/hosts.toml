@@ -351,6 +351,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "bd-bj"
+notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。light 12 月撤收后余双宿主(sv+bd-bj)。"
 
 [[host]]
 id = "bwg2"

@@ -27,11 +27,24 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "mini-home-01"
 tailnet_ip = "100.64.110.118"
+lan_ip = "192.168.31.237"
 ssh_alias = "mini-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
 writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
-notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。" 
+notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。2026-11-08 实测 en0 = 192.168.31.237(家庭 LAN)⇒ 补登 lan_ip(此前本机没有任何 LAN 地址登记 ⇒ 同网段入口无处登记)。"
+
+[[host]]
+id = "nas"
+aliases = []
+role = "nas"
+tier = "T2"
+zone = "home"
+os = "unknown"
+status = "active"
+reach = "lan"
+lan_ip = "192.168.31.180"
+notes = "小米 NAS(minasc74188), 家庭 LAN 192.168.31.180。2026-10-22 盘点曾 HTTP_VERIFIED(web 管理面在听)。⚠ 2026-11-08 从同 LAN 的 mini 实测: 80/443/5000/445/22 全部 closed + ping 100% 丢包 ⇒ 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。SSH 未开放(端口 22 实测 closed)⇒ 不登记 ssh_alias; OS 未能核实 ⇒ os=unknown。"
 
 [[host]]
 id = "studio-01"
@@ -63,6 +76,7 @@ reach = "tailnet"
 tailnet_name = "mbp-master"
 tailnet_ip = "100.68.80.44"
 lan_ip = "192.168.77.100"
+lan_ips = ["192.168.77.2"]
 ssh_alias = "mbp-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
@@ -477,7 +491,7 @@ notes = "腾讯云轻量(lighthouse), CentOS 7 EOL(yum 已切 vault 源)。2026-
 #
 # 规则:
 #   - 只登记【实测到过】的端点; 拿不准的写 status="planned" 并在 note 里写明实测结论。
-#   - bind 只能是 127.0.0.1 / "*" / 该机登记过的 tailnet_ip / lan_ip
+#   - bind 只能是 127.0.0.1 / "*" / 该机登记过的 tailnet_ip / lan_ip / lan_ips 里的地址
 #     ⇒ 校验器会拦「绑在没登记过的地址上」(端口搬了家的典型形态)。
 #   - api 是协议面: openai-v1 | lm-studio-native | omlx-app | dash | none
 #   - kind 是 omlxc 适配器类型(omlx_app | lm_studio | ollama), 只有推理端点需要。
@@ -573,6 +587,39 @@ api = "none"
 bind = "127.0.0.1"
 status = "active"
 note = "magpie 插件宿主(bun)。"
+
+[[endpoint]]
+id = "control-01-aetherforge"
+host = "control-01"
+port = 4000
+service = "aetherforge-gateway"
+transport = "http"
+api = "openai-v1"
+bind = "100.64.110.118"
+status = "active"
+note = "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.64.110.118:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。"
+
+[[endpoint]]
+id = "control-01-llm-gateway"
+host = "control-01"
+port = 9290
+service = "llm-gateway"
+transport = "http"
+api = "openai-v1"
+bind = "100.64.110.118"
+status = "active"
+note = "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.64.110.118:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。"
+
+[[endpoint]]
+id = "control-01-omlx-embed"
+host = "control-01"
+port = 18700
+service = "omlx-embed"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-11-08 实测 lsof: python3.1 *:18700 ⇒ 绑全部接口。embedding 面, 非推理端点 ⇒ 不填 kind(不进 omlxc 后端投影)。"
 
 # ── infer-01(MBP) ──────────────────────────────────────────────────────
 [[endpoint]]
@@ -699,6 +746,72 @@ bind = "127.0.0.1"
 status = "active"
 note = "zg server。"
 
+[[endpoint]]
+id = "infer-01-magpie-bun"
+host = "infer-01"
+port = 3437
+service = "magpie-bun"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-11-08 实测 lsof: magpie-bun 127.0.0.1:3437 ⇒ 只绑回环 ⇒ 仅本机可达。"
+
+[[endpoint]]
+id = "infer-01-aetherforge"
+host = "infer-01"
+port = 4000
+service = "aetherforge-gateway"
+transport = "http"
+api = "openai-v1"
+bind = "100.68.80.44"
+status = "active"
+note = "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.68.80.44:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。"
+
+[[endpoint]]
+id = "infer-01-llm-gateway"
+host = "infer-01"
+port = 9290
+service = "llm-gateway"
+transport = "http"
+api = "openai-v1"
+bind = "100.68.80.44"
+status = "active"
+note = "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.68.80.44:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。"
+
+[[endpoint]]
+id = "infer-01-preseed-http"
+host = "infer-01"
+port = 8088
+service = "preseed-http"
+transport = "http"
+api = "none"
+bind = "192.168.77.2"
+status = "active"
+note = "2026-11-08 实测 lsof: python 192.168.77.2:8088 ⇒ 绑【单位实验网第二块地址】(en10, 已登记进 lan_ips)。同机 127.0.0.1 与 tailnet 100.68.80.44 均不可达 ⇒ 只能从同网段访问。"
+
+[[endpoint]]
+id = "infer-01-omlx-tunnel-unit"
+host = "infer-01"
+port = 18081
+service = "omlx-tunnel-unit"
+transport = "ssh"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-11-08 实测 lsof: ssh 127.0.0.1:18081 ⇒ 跨机隧道端口(ssh 转发), 只绑回环 ⇒ 仅本机可达(别当服务端口对外登记)。"
+
+[[endpoint]]
+id = "infer-01-lmlink-co"
+host = "infer-01"
+port = 39855
+service = "lmlink-co"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-11-08 实测 lsof: lmlink-co *:39855 ⇒ 绑全部接口。"
+
 # ── studio-01(单位 M5 Max) ─────────────────────────────────────────────
 [[endpoint]]
 id = "studio-01-omlx"
@@ -732,7 +845,18 @@ transport = "http"
 api = "openai-v1"
 bind = "100.124.50.75"
 status = "active"
-note = "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。"
+note = "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。⚠ 实测边界: 该端点只能走 tailnet 口 —— 同机 LAN 192.168.77.112:8001 实测 closed, 不可用。"
+
+[[endpoint]]
+id = "unit-studio-01-code-server"
+host = "unit-studio-01"
+port = 3000
+service = "code-server"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。"
 
 # ── compute-i9-01 / y7000p / bot-01 ────────────────────────────────────
 [[endpoint]]
@@ -745,6 +869,17 @@ api = "lm-studio-native"
 bind = "100.99.19.109"
 status = "planned"
 note = "⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。"
+
+[[endpoint]]
+id = "compute-i9-01-lb-worker"
+host = "compute-i9-01"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。"
 
 [[endpoint]]
 id = "y7000p-lm-studio"
@@ -767,3 +902,37 @@ api = "none"
 bind = "100.99.63.14"
 status = "active"
 note = "2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。"
+
+# ── exec-host-01 / nas ─────────────────────────────────────────────────
+[[endpoint]]
+id = "exec-host-01-pve-web-ui"
+host = "exec-host-01"
+port = 8006
+service = "pve-web-ui"
+transport = "https"
+api = "none"
+bind = "192.168.77.10"
+status = "active"
+note = "⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。"
+
+[[endpoint]]
+id = "nas-web"
+host = "nas"
+port = 80
+service = "nas-web"
+transport = "http"
+api = "none"
+bind = "192.168.31.180"
+status = "planned"
+note = "2026-10-22 盘点: nginx 1.24.0 在听(web 管理面, 曾 HTTP_VERIFIED)。⚠ 2026-11-08 从同 LAN 的 mini 实测 80 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。"
+
+[[endpoint]]
+id = "nas-admin-api"
+host = "nas"
+port = 5000
+service = "nas-admin-api"
+transport = "http"
+api = "none"
+bind = "192.168.31.180"
+status = "planned"
+note = "2026-10-22 盘点: 有管理 API(HTTP 容量接口曾返回 451)。⚠ 2026-11-08 从同 LAN 的 mini 实测 5000 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。"

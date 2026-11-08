@@ -17,6 +17,13 @@ Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini mini-home mini-home-
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host nas
+    HostName 192.168.31.180
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 studio-02 studio-02-lan studio-02-ts unit-studio-02 unit-studio-02-lan unit-studio-02-ts
     HostName 100.74.244.58
     User xiamingxing

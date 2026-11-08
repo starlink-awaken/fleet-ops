@@ -3,12 +3,13 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 要改机器请改清单再 `make gen`；本文件是清单的**可读投影**，不是第二个事实源。
 
-共 **29** 台。
+共 **30** 台。
 
 | id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |
 |---|---|---|---|---|---|---|---|---|---|
 | `control-01` | mini, mini-ts, mac-mini-brew, Mac-mini, macmini, mini-home, mini-home-01 | 家庭 | hub | T0 | macos | 在役 | tailnet 直连 | 100.64.110.118 | `xiamingxing@mini-ts` |
 | `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
+| `nas` | — | 家庭 | nas | T2 | unknown | 在役 | 同网段直连 | 192.168.31.180 | `?@nas` |
 | `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
 | `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 + 同网段直连(bot-01-lan) | 100.99.63.14 | `root@bot-01` |
 | `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
@@ -41,7 +42,7 @@
 
 | 域 | 状态 | 台数 |
 |---|---|---|
-| 家庭 | 在役 | 1 |
+| 家庭 | 在役 | 2 |
 | 家庭 | 可选/可离线 | 2 |
 | 单位/实验 | 在役 | 14 |
 | 单位/实验 | 设计中 | 1 |
@@ -52,7 +53,8 @@
 
 ## 每台机器的备注（含命名陷阱）
 
-- **`control-01`** —— 事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。
+- **`control-01`** —— 事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。2026-11-08 实测 en0 = 192.168.31.237(家庭 LAN)⇒ 补登 lan_ip(此前本机没有任何 LAN 地址登记 ⇒ 同网段入口无处登记)。
+- **`nas`** —— 小米 NAS(minasc74188), 家庭 LAN 192.168.31.180。2026-10-22 盘点曾 HTTP_VERIFIED(web 管理面在听)。⚠ 2026-11-08 从同 LAN 的 mini 实测: 80/443/5000/445/22 全部 closed + ping 100% 丢包 ⇒ 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。SSH 未开放(端口 22 实测 closed)⇒ 不登记 ssh_alias; OS 未能核实 ⇒ os=unknown。
 - **`studio-01`** —— M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。2026-11-08 复核(mini 侧实测): ping 100.74.244.58 = 100% 丢包(Tailscale 端点不回 ICMP, 常态, ≠ 服务不可达)⇒ nc -z -w 5 100.74.244.58 22 = tcp22 open ⇒ ssh studio 'echo SSH_OK; hostname' = SSH_OK / studio-01 ⇒ 【读到 = SSH 层可用】; ⚠ 读到 ≠ 生效: 该结论只覆盖 SSH 可登录, 推理服务(oMLX/LM Studio)是否在跑未测。studio-lan 已登记进本清单(lan_alias)⇒ 两机同一别名、同一地址, 不再靠各机手写 ssh config。
 - **`infer-01`** —— ⚠ 2026-11-08 实测补登 LAN 地址: 本机在单位网有两块地址 —— en0=192.168.77.100(主)、en10=192.168.77.2; 两者同段 192.168.77.0/24。此前清单里 infer-01 竟没有 lan_ip ⇒ 同网段入口无处登记。⚠ 另: ClashX Meta 在本机的 7890 曾长期 CLOSED(核心跑空配置), 且它的 Clash 订阅节点全站不通 ⇒ 详见端点台账 infer-01-clash-mixed 的 note。主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。
 - **`embp2014`** —— 2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。

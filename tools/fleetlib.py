@@ -63,7 +63,7 @@ def endpoint_reach(ep: dict, host: dict) -> str:
 
     local   = 只绑 127.0.0.1(仅本机可达)
     tailnet = 绑在 tailnet 地址(跨网可达)
-    lan     = 绑在同网段地址(仅同网段可达)
+    lan     = 绑在同网段地址(仅同网段可达)—— lan_ip 与 lan_ips 里的地址都算
     other   = 绑在未登记的地址上(不该出现;validate 会拦)
     """
     bind = (ep.get("bind") or "").strip()
@@ -75,6 +75,8 @@ def endpoint_reach(ep: dict, host: dict) -> str:
         return "tailnet"
     if host.get("lan_ip") and bind == host["lan_ip"]:
         return "lan"
+    if bind in lan_ips(host):
+        return "lan"
     return "other"
 
 
@@ -85,6 +87,19 @@ def lan_aliases(h: dict) -> list[str]:
     统一在这里归一化, 下游不必再判断类型。
     """
     raw = h.get("lan_alias")
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    return [str(x) for x in raw]
+
+
+def lan_ips(h: dict) -> list[str]:
+    """该机登记过的全部 LAN 地址(一台机器同网段可能有多块网卡地址)。
+
+    lan_ips 可以写成单个字符串或字符串列表; 统一在这里归一化, 下游不必再判断类型。
+    """
+    raw = h.get("lan_ips")
     if not raw:
         return []
     if isinstance(raw, str):
@@ -167,7 +182,7 @@ def validate(hosts: list[dict]) -> list[str]:
 def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
     """端点台账的校验。返回错误列表;空列表表示通过。
 
-    重点拦住「端口搬了家」: bind 必须是该机登记过的地址(127.0.0.1 / tailnet_ip / lan_ip),
+    重点拦住「端口搬了家」: bind 必须是该机登记过的地址(127.0.0.1 / tailnet_ip / lan_ip / lan_ips),
     否则端点会指向一台没人登记的机器 —— 这正是 2026-11-08 omlxc 噪声的成因。
     """
     errors: list[str] = []
@@ -209,6 +224,9 @@ def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
         for key in ("tailnet_ip", "lan_ip"):
             if host.get(key):
                 allowed.add(host[key])
+        # 一台机器同网段可能有多块网卡地址(如 MBP 的 en0 + en10)⇒ lan_ips 里的地址
+        # 与 lan_ip 同等有效; 没写 lan_ips 的机器行为不变。
+        allowed.update(lan_ips(host))
         if bind not in allowed:
             errors.append(f"{eid}: bind={bind!r} 不是该机登记过的地址 {sorted(allowed)}")
 

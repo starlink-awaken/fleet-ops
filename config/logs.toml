@@ -33,6 +33,26 @@ paths = ["~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs
          "~/Library/Application Support/oMLX/logs/server.log"]
 note = "kilo/opencode/oMLX 的单文件日志从不轮转(实测 188MB/26MB/123MB)"
 
+# ── ~/.local/log:launchd 的 StandardOut/StandardErrorPath 落点(两机)──────
+# 2026-11-08 体检新增。此前这一整目录【没有任何轮转声明】⇒ 崩溃循环的常驻作业
+# 会把错误日志无限写大:实测 control-01 侧 com.local.decision-svc.err.log 13MB/
+# com.local.zg-server.err.log 4.7MB;infer-01 侧 com.omlxc.daemon.err.log 114MB
+# (整目录 277MB)⇒ 且 omlxc 守护重启后仍在以 ~100KB/分钟 增长。
+# 为什么这类文件适合 copytruncate:它们由 launchd 以 O_APPEND 打开并长期持有 fd
+# ⇒ 截断后进程继续写同一个 inode,不会丢 fd 也不会重建文件。
+# ⚠ 只收 *.log 与 *.err(纯追加型 stdout/stderr 捕获);
+# ⚠ *.jsonl(如 route-pilot.jsonl)【不在此列】—— 需先确认是追加还是重写,
+#   重写型文件做 copytruncate 有截断风险 ⇒ 宁可先不轮转,也不冒险改坏。
+[[log]]
+host = "control-01"
+paths = ["~/.local/log/*.log", "~/.local/log/*.err"]
+note = "launchd StandardOut/StandardErrorPath 落点;崩溃循环作业的错误日志主要在此"
+
+[[log]]
+host = "infer-01"
+paths = ["~/.local/log/*.log", "~/.local/log/*.err"]
+note = "同 control-01;实测 com.omlxc.daemon.err.log 单文件 114MB"
+
 # ── 按天数清理:应用自己按会话/按天新建日志,无需 copytruncate ──────────
 [[log]]
 host = "control-01"

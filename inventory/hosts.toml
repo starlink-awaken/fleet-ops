@@ -378,6 +378,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "bwg3"
+reset_day = 2   # KiwiVM 每月 02 日重置(fleet.yaml 记录对齐, 2026-11-08 audit)
 
 # ---- 2026-11-04 清单对齐(运维面板规划落地): 新登记 5 台, 先 unregistered 待可达性升级后转 active ----
 [[host]]

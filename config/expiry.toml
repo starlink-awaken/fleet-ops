@@ -11,18 +11,25 @@ title = "bwg2 KiwiVM 月重置"
 action = "重置后重种 known_hosts + 同步 ssh config(drift_check 会提示)"
 
 [[event]]
+id = "bwg3-monthly-reset"
+type = "monthly"
+day = 2
+title = "bwg3 KiwiVM 月重置"
+action = "同 bwg2(重种 known_hosts + 同步 config); 注: KiwiVM 面板凭据名与实体映射(BWG1/BWG2 VEID)待 W0 核实"
+
+[[event]]
 id = "tencent-light-expiry"
 type = "date"
 date = "2026-12-15"
 days_warn = 14
 title = "tencent-light-01 轻量机到期"
-action = "撤收: derp-light(DNS+ACL903+看门狗)+vantages 移除 + CF dns_cf key 回收 + 看门狗降级预案(撤后外部看门狗仅剩 tencent-sv)——完整清单见 hosts.toml notes"
+action = "撤收: derp-light(DNS+ACL903+看门狗)+vantages 移除 + CF dns_cf key 回收(共四处副本: bj-aly/sh/aly/light) + ntfy token 副本回收 + 看门狗降级预案(撤后仅 tencent-sv 单点)——完整清单见 hosts.toml notes"
 
 [[event]]
 id = "derp-le-certs"
 type = "note"
-title = "LE 证书 derp/derp-bj/derp-light(acme.sh 自动续)"
-note = "2026-11-08 核实三证书自动续全部有效——仅记录不告警"
+title = "LE 证书 derp(12-22)/derp-bj(12-23)/aly.cer(12-20) acme.sh 自动续"
+note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警; derp-light 2027-01-05 续期日, 若撤收后 cron 未清会刷 dns_cf 失败日志"
 
 [[event]]
 id = "domain-fshwjw"

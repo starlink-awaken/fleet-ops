@@ -20,7 +20,7 @@ import sys
 import time
 from pathlib import Path
 
-from fleetlib import state_dir
+from fleetlib import CONFIG, state_dir
 
 
 def read_jsonl(path: Path, since: float) -> list[dict]:
@@ -40,18 +40,18 @@ def read_jsonl(path: Path, since: float) -> list[dict]:
 
 def expiry_section(now: float) -> list[str]:
     """到期与周期事件分节。真源 config/expiry.toml(机器读), 人读投影 docs/OPERATIONS-CALENDAR.md。
-    date 型在 days_warn 窗口内预警; monthly 型前 1 日+当日提醒; UNKNOWN/note 不进日报。"""
+    date 型在 days_warn 窗口内预警(≤7 天升红); monthly 型前 1 日+当日提醒; UNKNOWN/note 不进日报。"""
     import datetime
     import tomllib
     try:
-        conf = tomllib.loads((Path(__file__).resolve().parent.parent / "config" / "expiry.toml").read_text())
+        conf = tomllib.loads((CONFIG / "expiry.toml").read_text())
     except (OSError, ValueError, tomllib.TOMLDecodeError):
         return []
     today = datetime.date.fromtimestamp(now)
     out: list[str] = []
     for ev in conf.get("event", []):
-        et = ev.get("type")
-        if et == "date":
+        title, action = ev.get("title", "?"), ev.get("action", "")
+        if ev.get("type") == "date":
             ds = str(ev.get("date", ""))
             if ds == "UNKNOWN":
                 continue
@@ -61,14 +61,12 @@ def expiry_section(now: float) -> list[str]:
                 continue
             left = (target - today).days
             if 0 <= left <= int(ev.get("days_warn", 14)):
-                prefix = "🔴 最后冲刺" if left <= 3 else "🟡 到期倒计时"
-                out.append(f"{prefix}: {ev.get('title', '?')} 剩 {left} 天 —— {ev.get('action', '')}")
-        elif et == "monthly":
-            day = int(ev.get("day", 0))
-            if day == today.day:
-                out.append(f"🗓 {ev.get('title', '?')} 今日 —— {ev.get('action', '')}")
-            elif day - today.day == 1:
-                out.append(f"🗓 {ev.get('title', '?')} 明日 —— {ev.get('action', '')}")
+                prefix = "🔴 最后冲刺" if left <= 7 else "🟡 到期倒计时"
+                out.append(f"{prefix}: {title} 剩 {left} 天 —— {action}")
+        elif ev.get("type") == "monthly":
+            delta = int(ev.get("day", 0)) - today.day
+            if delta in (0, 1):
+                out.append(f"🗓 {title} {'今日' if delta == 0 else '明日'} —— {action}")
     return out
 
 

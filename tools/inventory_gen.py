@@ -24,7 +24,27 @@ def ssh_config(hosts: list[dict]) -> str:
     out = [HEADER, "# 使用:在 ~/.ssh/config 里加  Include ~/Project/fleet-ops/generated/ssh_config.fleet\n",
            "# ⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时,\n",
            "#   它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)。\n",
-           "#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。\n\n"]
+           "#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。\n",
+           "# lan_alias(如 studio-lan): 同网段直连的第二个入口 ⇒ 只在【同网段内】可达, 跨网段不通。\n\n"]
+
+    def block(names: list[str], target: str, h: dict, *, proxy_jump: str | None = None,
+              comment: str | None = None) -> str:
+        lines = [f"Host {' '.join(names)}", f"    HostName {target}"]
+        if h.get("ssh_user"):
+            lines.append(f"    User {h['ssh_user']}")
+        keys = h.get("ssh_keys") or ([h["ssh_key"]] if h.get("ssh_key") else [])
+        if keys:
+            # 多把钥匙按序输出(双机各自的可用钥匙文件名不同, 不存在的文件 ssh 会跳过);
+            # IdentitiesOnly 限定只试列出的这些, 不落入默认钥匙链。
+            lines += [f"    IdentityFile ~/.ssh/{k}" for k in keys]
+            lines.append("    IdentitiesOnly yes")
+        if proxy_jump:
+            lines.append(f"    ProxyJump {proxy_jump}")
+        if comment:
+            lines.append(f"    # {comment}")
+        lines += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)", "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]
+        return "\n".join(lines) + "\n"
+
     for h in hosts:
         if h["status"] in ("unregistered", "proposed") or h["os"] == "windows":
             continue
@@ -38,19 +58,13 @@ def ssh_config(hosts: list[dict]) -> str:
             target = h.get("tailnet_ip") or h["tailnet_name"]
         else:  # lan / via
             target = h["lan_ip"]
-        lines = [f"Host {' '.join(names)}", f"    HostName {target}"]
-        if h.get("ssh_user"):
-            lines.append(f"    User {h['ssh_user']}")
-        keys = h.get("ssh_keys") or ([h["ssh_key"]] if h.get("ssh_key") else [])
-        if keys:
-            # 多把钥匙按序输出(双机各自的可用钥匙文件名不同, 不存在的文件 ssh 会跳过);
-            # IdentitiesOnly 限定只试列出的这些, 不落入默认钥匙链。
-            lines += [f"    IdentityFile ~/.ssh/{k}" for k in keys]
-            lines.append("    IdentitiesOnly yes")
-        if h["reach"] == "via":
-            lines.append(f"    ProxyJump {h['via']}")
-        lines += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)", "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]
-        out.append("\n".join(lines) + "\n")
+        out.append(block(names, target, h,
+                         proxy_jump=h["via"] if h["reach"] == "via" else None))
+        # lan_alias: 同一台机器的【同网段直连】入口(与主路径并存), 取代各机手写 ssh config 里的第二份清单。
+        lan_alias = h.get("lan_alias")
+        if lan_alias and h.get("lan_ip") and h["reach"] != "lan":
+            out.append(block([lan_alias], h["lan_ip"], h,
+                             comment="LAN 直连别名: 同网段内的更短路径(仅同网段可达)"))
     return "".join(out)
 
 
@@ -112,11 +126,18 @@ def inventory_md(hosts: list[dict]) -> str:
         addr = h.get("tailnet_ip") or h.get("lan_ip") or h.get("ip") or h.get("tailnet_name") or "—"
         if h.get("via"):
             addr += f" (经 {h['via']})"
+        reach = reach_cn.get(h["reach"], h["reach"])
+        if h.get("lan_alias"):
+            reach += f" + 同网段直连({h['lan_alias']})"
+        if h["status"] == "unregistered":
+            # 未纳管 = 未经核实: 措辞加限定, 别把登记值投影成事实。
+            reach += "（待核）"
+            addr += "（待核）"
         ssh = f"{h.get('ssh_user', '?')}@{h.get('ssh_alias') or h['id']}"
         lines.append(
             f"| `{h['id']}` | {aliases or '—'} | {zone_cn.get(h['zone'], h['zone'])} | {h.get('role', '')} | "
             f"{h.get('tier', '')} | {h.get('os', '')} | {status_cn.get(h['status'], h['status'])} | "
-            f"{reach_cn.get(h['reach'], h['reach'])} | {addr} | `{ssh}` |"
+            f"{reach} | {addr} | `{ssh}` |"
         )
     counts: dict[tuple[str, str], int] = {}
     for h in hosts:

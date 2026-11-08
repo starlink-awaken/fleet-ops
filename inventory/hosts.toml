@@ -8,6 +8,8 @@
 # tier: T0 = 中枢/网关/备份(告警推送);T1 = 主力/推理(告警推送);T2 = 尽力而为(只进日报)
 # zone: home | lab | cloud | mobile
 # reach: tailnet(经 tailnet 直连)| lan(同网段直连)| via(经 via 指定的跳板)| alias(沿用现有 ssh 别名)
+# lan_alias: 可选;同一台机器在【同网段直连】路径下的另一个入口(如 studio-lan)⇒ 生成段会单独出一个 Host 块指向 lan_ip
+#   —— 只在同网段内可达, 跨网段不通; 用来替代各机手写 ssh config 里的第二份清单。
 # status: active | proposed(已设计未部署)| optional(可离线)| unregistered(发现但未纳管)
 
 schema = 1
@@ -43,10 +45,11 @@ reach = "tailnet"
 tailnet_name = "studio-home-01"
 tailnet_ip = "100.74.244.58"
 lan_ip = "192.168.77.103"
+lan_alias = "studio-lan"
 ssh_alias = "studio-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。"
+notes = "M5 Max / 64GB;oMLX、LM Studio、magpie;WorkAgent 托管。需 Remote Login 才能被 ssh。2026-11-07 用户确认: 物理位置已迁至单位实验网;Tailnet 历史名称 studio-home-01 保留,此位置登记不代表服务验收。⚠⚠⚥ 2026-11-07 21:3x 对账订正: 'studio-02'/'studio-02-lan'/'unit-studio-02'/'unit-studio-02-lan' 这组【历史错名】实测全部指向【本机】(MBP 手写 ssh config 里 = 192.168.77.103), 它们【不是】第二台 studio —— 单位那台是 unit-studio-01(100.124.50.75 / 192.168.77.112)。保留登记是为了不打断既有脚本, 但别被名字骗了。2026-11-07 22:1x 曾测 TS 超时(疑搬网过渡态); 2026-11-08 复测结案: TS 已自愈 —— MBP tailscale ping 走 LAN 直连 192.168.77.103:41641 仅 3ms, ssh 双向实测通(MBP 同网 + mini 跨网), 3 连稳定。教训: TS 排障用 tailscale ping(TS 层), 系统 ICMP ping 不触发 disco 打洞易误判; 换网后 tailscaled 需时间收敛。LAN 快路(studio-lan .103)保留作单位网内加速项。2026-11-08 复核(mini 侧实测): ping 100.74.244.58 = 100% 丢包(Tailscale 端点不回 ICMP, 常态, ≠ 服务不可达)⇒ nc -z -w 5 100.74.244.58 22 = tcp22 open ⇒ ssh studio 'echo SSH_OK; hostname' = SSH_OK / studio-01 ⇒ 【读到 = SSH 层可用】; ⚠ 读到 ≠ 生效: 该结论只覆盖 SSH 可登录, 推理服务(oMLX/LM Studio)是否在跑未测。studio-lan 已登记进本清单(lan_alias)⇒ 两机同一别名、同一地址, 不再靠各机手写 ssh config。"
 
 [[host]]
 id = "infer-01"
@@ -104,7 +107,7 @@ status = "unregistered"
 reach = "tailnet"
 tailnet_name = "muse"
 tailnet_ip = "100.90.203.0"
-notes = "用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。"
+notes = "用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。⚠ 2026-11-08 地址形态待核: tailnet_ip 100.90.203.0 主机位全 0, 疑为网段地址而非单播主机地址 ⇒ 该值未经核实, 勿据此拨号; 真实地址待用户在 tailnet 控制面确认(未纳管 ⇒ 不进 ssh/ansible/采集段)。"
 
 # ───────────────────────── 实验网(单位) 192.168.77.0/24 ─────────────────────────
 # 目标:只有 lab-gw 一个节点入 tailnet,其余经它跳转(见 docs/NETWORK.md)。

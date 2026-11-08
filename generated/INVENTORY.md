@@ -10,7 +10,7 @@
 | `control-01` | mini, mini-ts, mac-mini-brew, Mac-mini, macmini, mini-home, mini-home-01 | 家庭 | hub | T0 | macos | 在役 | tailnet 直连 | 100.64.110.118 | `xiamingxing@mini-ts` |
 | `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
 | `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
-| `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 | 100.99.63.14 | `root@bot-01` |
+| `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 + 同网段直连(bot-01-lan) | 100.99.63.14 | `root@bot-01` |
 | `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
 | `bot-03` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.23 (经 bot-01) | `root@bot-03` |
 | `bot-04` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.24 (经 bot-01) | `root@bot-04` |
@@ -18,11 +18,11 @@
 | `bot-06` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.26 (经 bot-01) | `root@bot-06` |
 | `bot-07` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.27 (经 bot-01) | `root@bot-07` |
 | `bot-08` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.28 (经 bot-01) | `root@bot-08` |
-| `compute-i9-01` | compute-i9, compute-i9-ts | 单位/实验 | compute | T2 | linux | 在役 | tailnet 直连 | 100.99.19.109 | `root@compute-i9` |
-| `exec-host-01` | um870 | 单位/实验 | hypervisor | T0 | linux | 在役 | 经跳板 | 192.168.77.10 (经 bot-01) | `root@um870` |
+| `compute-i9-01` | compute-i9, compute-i9-ts | 单位/实验 | compute | T2 | linux | 在役 | tailnet 直连 + 同网段直连(compute-i9-lan) | 100.99.19.109 | `root@compute-i9` |
+| `exec-host-01` | um870 | 单位/实验 | hypervisor | T0 | linux | 在役 | 经跳板 + 同网段直连(um870-lan) | 192.168.77.10 (经 bot-01) | `root@um870` |
 | `lab-gw-01` | — | 单位/实验 | lab-gw | T0 | linux | 设计中 | 同网段直连 | 192.168.77.30 | `?@lab-gw-01` |
-| `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01, studio-02, studio-02-lan, studio-02-ts, unit-studio-02, unit-studio-02-lan, unit-studio-02-ts | 单位/实验 | infer | T1 | macos | 在役 | tailnet 直连 + 同网段直连(studio-lan) | 100.74.244.58 | `xiamingxing@studio-ts` |
-| `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 | 100.124.50.75 | `xiamingxing@unit-studio` |
+| `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01, studio-02, studio-02-lan, studio-02-ts, unit-studio-02, unit-studio-02-lan, unit-studio-02-ts | 单位/实验 | infer | T1 | macos | 在役 | tailnet 直连 + 同网段直连(studio-lan, studio-home-lan) | 100.74.244.58 | `xiamingxing@studio-ts` |
+| `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-studio-lan) | 100.124.50.75 | `xiamingxing@unit-studio` |
 | `vm-browser-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.12 (经 bot-01) | `root@vm-browser-01` |
 | `vm-code-01` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.11 (经 bot-01) | `root@vm-code-01` |
 | `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
@@ -57,7 +57,7 @@
 - **`infer-01`** —— 主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。
 - **`embp2014`** —— 2014 款 MBP(家人办公机),常离线。id 待与 machine-anchors 对齐。⚠⚠⚥ 2026-11-07 21:3x 对账订正: MBP 手写 ssh config 里的 'embp2014'(不带 -ts) 指向 192.168.31.195 —— 那是【家庭旧网段】地址, 在单位网里不可达 ⇒ 要连它只能用 embp2014-ts(100.65.44.118); 另 'embp2014-ts mbp-backup' 同指这一台 ⇒ ⚠ 'mbp-backup' 这个名字【也】有误导性(mbp 那台是 infer-01)。
 - **`y7000p`** —— 只读算力节点(Windows),不做配置同步。
-- **`muse`** —— 用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。⚠ 2026-11-08 地址形态待核: tailnet_ip 100.90.203.0 主机位全 0, 疑为网段地址而非单播主机地址 ⇒ 该值未经核实, 勿据此拨号; 真实地址待用户在 tailnet 控制面确认(未纳管 ⇒ 不进 ssh/ansible/采集段)。
+- **`muse`** —— 用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。✅ 2026-11-08 10:2x 地址形态已核实: mini 上 tailscale status 实测 peer 名『muse』的地址正是 100.90.203.0 ⇒ 主机位全 0 是【这台设备的分配地址】, 不是网段广播地址(此前『疑为网段地址』的怀疑不成立, 该值可以直接引用)。但同一行显示该 peer 当前 offline(last seen 20h 前)⇒ 地址正确 ≠ 设备在线, 仍无 SSH 通道。未纳管 ⇒ 不进 ssh/ansible/采集段; 要启用需在该机上开启 ssh 或 tailscale ssh。
 - **`bot-01`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。
 - **`lab-gw-01`** —— 拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器)。建议形态:um870 上一个专用 LXC(Debian 13,1 vCPU/512MB,只跑 tailscale 与采集器)。lan_ip 为占位,创建时按实际分配改;proposed 状态不进 ssh/ansible/采集,上线后改 active 并填 tailnet_ip、role_deployed=true。
 - **`bot-02`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。

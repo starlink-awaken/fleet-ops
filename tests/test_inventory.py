@@ -75,15 +75,54 @@ class ValidationRules(unittest.TestCase):
         errs = validate([host(reach="tailnet", tailnet_ip="100.1.1.1", lan_alias="x-lan", lan_ip=None)])
         self.assertTrue(any("lan_alias" in e for e in errs))
 
+    def test_lan_alias_list_form_also_needs_lan_ip(self):
+        errs = validate([host(reach="tailnet", tailnet_ip="100.1.1.1",
+                              lan_alias=["x-lan", "y-lan"], lan_ip=None)])
+        self.assertTrue(any("lan_alias" in e for e in errs))
+
+    def test_lan_alias_must_not_duplicate_own_alias(self):
+        # 同一个名字出现在主块与 lan 块 ⇒ ssh 取先匹配的那个, 行为取决于清单顺序 ⇒ 判错。
+        errs = validate([host(reach="tailnet", tailnet_ip="100.1.1.1",
+                              aliases=["x-lan"], lan_alias=["x-lan"], lan_ip="192.168.77.9")])
+        self.assertTrue(any("重复" in e for e in errs))
+
+    def test_lan_alias_collision_between_hosts(self):
+        errs = validate([host(id="a-01", lan_alias="x-lan"), host(id="a-02", lan_alias="x-lan")])
+        self.assertTrue(any("名称冲突" in e for e in errs))
+
 
 class Rendering(unittest.TestCase):
     def test_lan_alias_gets_its_own_host_block(self):
         # lan_alias = 同网段直连的第二个入口: 必须单独出一个 Host 块指向 lan_ip;
         # 混进主块就会解析成 tailnet 地址, 这个入口就白登记了。
         cfg = inventory_gen.ssh_config(load_inventory())
-        self.assertIn("Host studio-lan\n    HostName 192.168.77.103", cfg)
+        self.assertIn("Host studio-lan studio-home-lan\n    HostName 192.168.77.103", cfg)
         main_block = [ln for ln in cfg.splitlines() if ln.startswith("Host studio-01 ")][0]
         self.assertNotIn("studio-lan", main_block)
+
+    def test_multiple_lan_aliases_share_one_block(self):
+        # 一台机器同网段有多个入口(studio-lan / studio-home-lan)⇒ 合成一个 Host 块,
+        # 两个名字都解析到 lan_ip; 分成两块会让第二个名字落到别处。
+        cfg = inventory_gen.ssh_config(load_inventory())
+        block = [ln for ln in cfg.splitlines() if ln.startswith("Host studio-lan")]
+        self.assertEqual(len(block), 1)
+        self.assertEqual(block[0], "Host studio-lan studio-home-lan")
+
+    def test_all_lab_lan_fast_paths_are_registered(self):
+        # 回归: 这些别名原先只活在 MBP 手写 ssh config 里(事实源被破坏),
+        # 现在必须全部在清单上 ⇒ 两机同一别名同一地址。
+        from fleetlib import lan_aliases
+        registered = {a for h in load_inventory() for a in lan_aliases(h)}
+        for name in ("studio-lan", "studio-home-lan", "unit-studio-lan",
+                     "compute-i9-lan", "um870-lan", "bot-01-lan"):
+            self.assertIn(name, registered)
+
+    def test_lan_block_fails_fast_across_segments(self):
+        # 生成段两机共用, LAN 地址在别的网段本就不可达 ⇒ 必须给短超时,
+        # 否则「不在同网段」会表现为长时间干等。
+        cfg = inventory_gen.ssh_config(load_inventory())
+        lan_block = cfg.split("Host studio-lan studio-home-lan")[1].split("Host ")[0]
+        self.assertIn("ConnectTimeout 6", lan_block)
 
     def test_unmanaged_entries_are_marked_unverified(self):
         # 未纳管 = 未经核实: 投影里必须带「（待核）」限定, 别把登记值当事实。

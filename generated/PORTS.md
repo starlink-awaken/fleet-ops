@@ -3,31 +3,45 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 
-共 **25** 条端点。
+共 **39** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
+| `control-01-aetherforge` | `control-01` | 4000 | aetherforge-gateway | `100.64.110.118` | 跨网(tailnet) | openai-v1 | active |
+| `infer-01-aetherforge` | `infer-01` | 4000 | aetherforge-gateway | `100.68.80.44` | 跨网(tailnet) | openai-v1 | active |
 | `infer-01-clash-dist-serve` | `infer-01` | 9843 | clash-dist-serve | `100.68.80.44` | 跨网(tailnet) | none | active |
 | `control-01-clash-mixed` | `control-01` | 7890 | clash-meta | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-clash-mixed` | `infer-01` | 7890 | clash-meta | `127.0.0.1` | 仅本机 | none | active |
 | `control-01-clash-api` | `control-01` | 9090 | clash-meta | `127.0.0.1` | 仅本机 | dash | active |
 | `infer-01-clash-api` | `infer-01` | 9090 | clash-meta | `127.0.0.1` | 仅本机 | dash | active |
 | `infer-01-code-server` | `infer-01` | 3000 | code-server | `127.0.0.1` | 仅本机 | dash | active |
+| `unit-studio-01-code-server` | `unit-studio-01` | 3000 | code-server | `*` | 全部接口 | none | active |
 | `infer-01-decision-svc` | `infer-01` | 8890 | decision-svc | `127.0.0.1` | 仅本机 | dash | active |
+| `compute-i9-01-lb-worker` | `compute-i9-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `control-01-llm-gateway` | `control-01` | 9290 | llm-gateway | `100.64.110.118` | 跨网(tailnet) | openai-v1 | active |
+| `infer-01-llm-gateway` | `infer-01` | 9290 | llm-gateway | `100.68.80.44` | 跨网(tailnet) | openai-v1 | active |
 | `control-01-lm-studio` | `control-01` | 1234 | lm-studio | `*` | 全部接口 | lm-studio-native | active |
 | `infer-01-lm-studio` | `infer-01` | 1234 | lm-studio | `127.0.0.1` | 仅本机 | lm-studio-native | active |
 | `compute-i9-01-lm-studio` | `compute-i9-01` | 1234 | lm-studio | `100.99.19.109` | 跨网(tailnet) | lm-studio-native | planned |
 | `y7000p-lm-studio` | `y7000p` | 1234 | lm-studio | `100.64.43.36` | 跨网(tailnet) | lm-studio-native | active |
+| `infer-01-lmlink-co` | `infer-01` | 39855 | lmlink-co | `*` | 全部接口 | none | active |
 | `control-01-magpie` | `control-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-magpie` | `infer-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
 | `studio-01-magpie` | `studio-01` | 3425 | magpie | `100.74.244.58` | 跨网(tailnet) | openai-v1 | active |
 | `control-01-magpie-plugin-host` | `control-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
+| `infer-01-magpie-bun` | `infer-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | active |
+| `nas-admin-api` | `nas` | 5000 | nas-admin-api | `192.168.31.180` | 同网段 | none | planned |
+| `nas-web` | `nas` | 80 | nas-web | `192.168.31.180` | 同网段 | none | planned |
 | `control-01-ollama` | `control-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-ollama` | `infer-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-server` | `infer-01` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
 | `studio-01-omlx` | `studio-01` | 8000 | omlx | `100.74.244.58` | 跨网(tailnet) | omlx-app | active |
+| `control-01-omlx-embed` | `control-01` | 18700 | omlx-embed | `*` | 全部接口 | none | active |
 | `infer-01-omlx-smart-gateway` | `infer-01` | 18080 | omlx-smart-gateway | `127.0.0.1` | 仅本机 | lm-studio-native | active |
+| `infer-01-omlx-tunnel-unit` | `infer-01` | 18081 | omlx-tunnel-unit | `127.0.0.1` | 仅本机 | none | active |
+| `infer-01-preseed-http` | `infer-01` | 8088 | preseed-http | `192.168.77.2` | 同网段 | none | active |
+| `exec-host-01-pve-web-ui` | `exec-host-01` | 8006 | pve-web-ui | `192.168.77.10` | 同网段 | none | active |
 | `unit-studio-01-splash` | `unit-studio-01` | 8001 | splash | `100.124.50.75` | 跨网(tailnet) | openai-v1 | active |
 | `bot-01-ssh` | `bot-01` | 22 | ssh | `100.99.63.14` | 跨网(tailnet) | none | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
@@ -43,6 +57,9 @@
 - **`control-01-ollama`** —— Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。
 - **`control-01-zg-server`** —— zg server(0.3.0); 2026-11-08 --check-ready rc=0。
 - **`control-01-magpie-plugin-host`** —— magpie 插件宿主(bun)。
+- **`control-01-aetherforge`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.64.110.118:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
+- **`control-01-llm-gateway`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.64.110.118:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
+- **`control-01-omlx-embed`** —— 2026-11-08 实测 lsof: python3.1 *:18700 ⇒ 绑全部接口。embedding 面, 非推理端点 ⇒ 不填 kind(不进 omlxc 后端投影)。
 - **`infer-01-omlx-server`** —— oMLX server 0.7.2 本机在跑; /v1/models 200, /api/status 200, /api/v1/models 404 ⇒ 适配器必须 kind=omlx_app(它打 /api/status), 用 lm_studio 会探活失败。
 - **`infer-01-lm-studio`** —— LM Studio 0.4.28; /v1/models 200、/api/v1/models 200 ⇒ kind=lm_studio 正确。⚠ 2026-11-08 实测 /api/v1/models 返回 0 个模型(盘上无已下载模型)。
 - **`infer-01-omlx-smart-gateway`** —— ★ 集群智能网关(~/.local/bin/omlx-smart-gateway.py, launchd 作业 com.user.omlx-smart-gateway, gui/501 域 KeepAlive)。/v1/models 与 /api/v1/models 都 200, 聚合 fleet 各机模型。⚠⚠ 2026-11-08 教训: 它【曾经】没在跑 ⇒ omlxc 三条后端全指向它 ⇒ 每轮探活失败 ≈ 100KB/分钟错误日志; 实测【配置是对的、服务是坏的】⇒ 修的是「保证它在」, 不是改端口。该脚本未入任何 git 仓(治理缺口)。
@@ -54,9 +71,20 @@
 - **`infer-01-code-server`** —— code-server。
 - **`infer-01-ollama`** —— Ollama。
 - **`infer-01-zg-server`** —— zg server。
+- **`infer-01-magpie-bun`** —— 2026-11-08 实测 lsof: magpie-bun 127.0.0.1:3437 ⇒ 只绑回环 ⇒ 仅本机可达。
+- **`infer-01-aetherforge`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.68.80.44:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
+- **`infer-01-llm-gateway`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.68.80.44:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
+- **`infer-01-preseed-http`** —— 2026-11-08 实测 lsof: python 192.168.77.2:8088 ⇒ 绑【单位实验网第二块地址】(en10, 已登记进 lan_ips)。同机 127.0.0.1 与 tailnet 100.68.80.44 均不可达 ⇒ 只能从同网段访问。
+- **`infer-01-omlx-tunnel-unit`** —— 2026-11-08 实测 lsof: ssh 127.0.0.1:18081 ⇒ 跨机隧道端口(ssh 转发), 只绑回环 ⇒ 仅本机可达(别当服务端口对外登记)。
+- **`infer-01-lmlink-co`** —— 2026-11-08 实测 lsof: lmlink-co *:39855 ⇒ 绑全部接口。
 - **`studio-01-omlx`** —— 2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠ LAN 口 192.168.77.103:8000 从 MBP 侧是 'No route to host' ⇒ 该服务只绑 tailnet 地址 ⇒ 智能网关里的 *-lan 变体必然探不通(设计如此, 但会刷错误日志)。
 - **`studio-01-magpie`** —— 2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。
-- **`unit-studio-01-splash`** —— ★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。
+- **`unit-studio-01-splash`** —— ★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。⚠ 实测边界: 该端点只能走 tailnet 口 —— 同机 LAN 192.168.77.112:8001 实测 closed, 不可用。
+- **`unit-studio-01-code-server`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。
 - **`compute-i9-01-lm-studio`** —— ⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。
+- **`compute-i9-01-lb-worker`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。
 - **`y7000p-lm-studio`** —— 2026-11-08 实测 /v1/models 200 ⇒ 推理可用(ollxc 的 y7000p 后端正是它)。
 - **`bot-01-ssh`** —— 2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。
+- **`exec-host-01-pve-web-ui`** —— ⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。
+- **`nas-web`** —— 2026-10-22 盘点: nginx 1.24.0 在听(web 管理面, 曾 HTTP_VERIFIED)。⚠ 2026-11-08 从同 LAN 的 mini 实测 80 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。
+- **`nas-admin-api`** —— 2026-10-22 盘点: 有管理 API(HTTP 容量接口曾返回 451)。⚠ 2026-11-08 从同 LAN 的 mini 实测 5000 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。

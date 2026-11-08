@@ -1,4 +1,5 @@
 import copy
+import json
 import subprocess
 import sys
 import unittest
@@ -116,6 +117,76 @@ class EndpointLedger(unittest.TestCase):
                                   [endpoint(bind="100.9.9.9")])
         self.assertTrue(any("不是该机登记过的地址" in e for e in errs))
 
+    def test_lan_ips_address_is_a_valid_bind(self):
+        # 一台机器同网段有多块网卡地址(MBP 的 en0 + en10)⇒ lan_ips 里的地址同样有效。
+        h = host(tailnet_ip="100.1.1.1", lan_ip="192.168.77.9", lan_ips=["192.168.77.2"])
+        errs = validate_endpoints([h], [endpoint(bind="192.168.77.2")])
+        self.assertEqual(errs, [])
+
+    def test_lan_ips_does_not_loosen_other_addresses(self):
+        # 加了 lan_ips 也不放宽: 没登记过的地址仍然判错。
+        h = host(tailnet_ip="100.1.1.1", lan_ip="192.168.77.9", lan_ips=["192.168.77.2"])
+        errs = validate_endpoints([h], [endpoint(bind="192.168.77.3")])
+        self.assertTrue(any("不是该机登记过的地址" in e for e in errs))
+
+    def test_bind_error_lists_all_candidate_addresses(self):
+        # 报错信息要体现全部候选地址(含 lan_ips)⇒ 一眼看出该用哪个地址。
+        h = host(tailnet_ip="100.1.1.1", lan_ip="192.168.77.9", lan_ips=["192.168.77.2"])
+        errs = validate_endpoints([h], [endpoint(bind="10.0.0.1")])
+        self.assertTrue(any("192.168.77.2" in e and "192.168.77.9" in e for e in errs))
+
+    def test_duplicate_socket_rejected_for_lan_ips_bind(self):
+        # lan_ips 放开了地址, 但同一 host 的同一 (bind, port) 仍然只能登记一次。
+        h = host(lan_ip="192.168.77.9", lan_ips=["192.168.77.2"])
+        errs = validate_endpoints([h], [endpoint(bind="192.168.77.2"),
+                                        endpoint(id="ep-02", bind="192.168.77.2")])
+        self.assertTrue(any("端点冲突" in e for e in errs))
+
+    def test_measured_endpoints_are_registered(self):
+        # 2026-11-08 实测补登的端点必须在台账里, 且绑定地址与实测一致。
+        by_id = {e["id"]: e for e in load_endpoints()}
+        expected = {
+            "control-01-aetherforge": ("control-01", 4000, "100.64.110.118", "active"),
+            "control-01-llm-gateway": ("control-01", 9290, "100.64.110.118", "active"),
+            "control-01-omlx-embed": ("control-01", 18700, "*", "active"),
+            "infer-01-magpie-bun": ("infer-01", 3437, "127.0.0.1", "active"),
+            "infer-01-aetherforge": ("infer-01", 4000, "100.68.80.44", "active"),
+            "infer-01-llm-gateway": ("infer-01", 9290, "100.68.80.44", "active"),
+            "infer-01-preseed-http": ("infer-01", 8088, "192.168.77.2", "active"),
+            "infer-01-omlx-tunnel-unit": ("infer-01", 18081, "127.0.0.1", "active"),
+            "infer-01-lmlink-co": ("infer-01", 39855, "*", "active"),
+            "exec-host-01-pve-web-ui": ("exec-host-01", 8006, "192.168.77.10", "active"),
+            "compute-i9-01-lb-worker": ("compute-i9-01", 8080, "*", "active"),
+            "unit-studio-01-code-server": ("unit-studio-01", 3000, "*", "active"),
+            "nas-web": ("nas", 80, "192.168.31.180", "planned"),
+            "nas-admin-api": ("nas", 5000, "192.168.31.180", "planned"),
+        }
+        for eid, (hid, port, bind, status) in expected.items():
+            self.assertIn(eid, by_id)
+            ep = by_id[eid]
+            self.assertEqual((ep["host"], ep["port"], ep["bind"], ep["status"]),
+                             (hid, port, bind, status), eid)
+            self.assertTrue(ep.get("note"), f"{eid} 缺 note(实测证据)")
+
+    def test_new_machine_nas_is_registered(self):
+        # nas: 2026-11-08 实测全 closed ⇒ 登记为在册但不可达; SSH 关 ⇒ 无 ssh_alias。
+        by_id = {h["id"]: h for h in load_inventory()}
+        self.assertIn("nas", by_id)
+        h = by_id["nas"]
+        self.assertEqual(h["lan_ip"], "192.168.31.180")
+        self.assertEqual(h["zone"], "home")
+        self.assertEqual(h["status"], "active")
+        self.assertNotIn("ssh_alias", h)
+
+    def test_control_01_lan_ip_registered(self):
+        by_id = {h["id"]: h for h in load_inventory()}
+        self.assertEqual(by_id["control-01"]["lan_ip"], "192.168.31.237")
+
+    def test_infer_01_lan_ips_registered(self):
+        by_id = {h["id"]: h for h in load_inventory()}
+        self.assertEqual(by_id["infer-01"]["lan_ip"], "192.168.77.100")
+        self.assertEqual(by_id["infer-01"]["lan_ips"], ["192.168.77.2"])
+
     def test_unknown_host_rejected(self):
         errs = validate_endpoints([host()], [endpoint(host="ghost")])
         self.assertTrue(any("不在机器清单里" in e for e in errs))
@@ -139,6 +210,11 @@ class EndpointLedger(unittest.TestCase):
         self.assertEqual(endpoint_reach(endpoint(bind="192.168.77.9"), h), "lan")
         self.assertEqual(endpoint_reach(endpoint(bind="*"), h), "any")
 
+    def test_reach_of_a_lan_ips_bind_is_lan(self):
+        # lan_ips 里的地址同样是该机登记过的同网段地址 ⇒ 可达面是 lan, 不是「未登记地址」。
+        h = host(lan_ip="192.168.77.9", lan_ips=["192.168.77.2"])
+        self.assertEqual(endpoint_reach(endpoint(bind="192.168.77.2"), h), "lan")
+
     def test_ports_projection_covers_every_endpoint(self):
         eps = load_endpoints()
         data = inventory_gen.ports_json(load_inventory(), eps)
@@ -161,6 +237,37 @@ class EndpointLedger(unittest.TestCase):
         r = subprocess.run([sys.executable, str(Path(inventory_gen.__file__)), "--check"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+class NodeProjection(unittest.TestCase):
+    """nodes.json 投影: 别名要原样带出(别仓靠它把 mini/mbp 映射到机器 id)。"""
+
+    def test_nodes_json_carries_aliases(self):
+        data = json.loads(inventory_gen.nodes_json(load_inventory()))
+        by_id = {n["id"]: n for n in data["nodes"]}
+        self.assertIn("mini", by_id["control-01"]["aliases"])
+        self.assertIn("mbp", by_id["infer-01"]["aliases"])
+        self.assertIn("um870", by_id["exec-host-01"]["aliases"])
+
+    def test_nodes_json_aliases_default_to_empty_list(self):
+        h = host()
+        h.pop("aliases", None)
+        data = json.loads(inventory_gen.nodes_json([h]))
+        self.assertEqual(data["nodes"][0]["aliases"], [])
+
+    def test_nodes_json_node_count_unchanged(self):
+        hosts = load_inventory()
+        data = json.loads(inventory_gen.nodes_json(hosts))
+        self.assertEqual(len(data["nodes"]), len(hosts))
+
+    def test_ports_md_unaffected_by_aliases(self):
+        # aliases 只进 nodes.json; 端点台账视图(PORTS.md)不应因此变形。
+        hs = load_inventory()
+        same = copy.deepcopy(hs)
+        for h in same:
+            h["aliases"] = list(h.get("aliases", [])) + ["probe-alias"]
+        self.assertEqual(inventory_gen.ports_md(hs, load_endpoints()),
+                         inventory_gen.ports_md(same, load_endpoints()))
 
 
 class Rendering(unittest.TestCase):

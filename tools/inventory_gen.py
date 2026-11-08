@@ -80,7 +80,13 @@ def nodes_json(hosts: list[dict]) -> str:
     """给采集器/看板用的节点清单(不含任何密钥信息)。"""
     keep = ("id", "role", "tier", "zone", "os", "status", "reach", "via", "ssh_alias",
             "tailnet_ip", "lan_ip", "writer_of")
-    nodes = [{k: h[k] for k in keep if k in h} for h in hosts]
+    nodes = []
+    for h in hosts:
+        node = {k: h[k] for k in keep if k in h}
+        # 别名原样透传: 别仓(work-agent 端口对账等)要能把 mini/mbp/studio/um870
+        # 这类叫法映射到机器 id, 只靠这份 JSON 投影, 不用回去读 TOML。
+        node["aliases"] = [str(a) for a in h.get("aliases", [])]
+        nodes.append(node)
     return json.dumps({"generated_from": "inventory/hosts.toml", "nodes": nodes},
                       ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 

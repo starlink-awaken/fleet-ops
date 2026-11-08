@@ -27,6 +27,19 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "*",
+      "host": "compute-i9-01",
+      "id": "compute-i9-01-lb-worker",
+      "kind": null,
+      "note": "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。",
+      "port": 8080,
+      "reach": "any",
+      "service": "lb-worker",
+      "status": "active",
+      "transport": "http"
+    },
+    {
       "api": "lm-studio-native",
       "bind": "*",
       "host": "control-01",
@@ -62,6 +75,19 @@
       "port": 3437,
       "reach": "local",
       "service": "magpie-bun",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
+      "bind": "100.64.110.118",
+      "host": "control-01",
+      "id": "control-01-aetherforge",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.64.110.118:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。",
+      "port": 4000,
+      "reach": "tailnet",
+      "service": "aetherforge-gateway",
       "status": "active",
       "transport": "http"
     },
@@ -119,6 +145,19 @@
     },
     {
       "api": "openai-v1",
+      "bind": "100.64.110.118",
+      "host": "control-01",
+      "id": "control-01-llm-gateway",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.64.110.118:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。",
+      "port": 9290,
+      "reach": "tailnet",
+      "service": "llm-gateway",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
       "bind": "127.0.0.1",
       "host": "control-01",
       "id": "control-01-ollama",
@@ -129,6 +168,32 @@
       "service": "ollama",
       "status": "active",
       "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "*",
+      "host": "control-01",
+      "id": "control-01-omlx-embed",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python3.1 *:18700 ⇒ 绑全部接口。embedding 面, 非推理端点 ⇒ 不填 kind(不进 omlxc 后端投影)。",
+      "port": 18700,
+      "reach": "any",
+      "service": "omlx-embed",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.77.10",
+      "host": "exec-host-01",
+      "id": "exec-host-01-pve-web-ui",
+      "kind": null,
+      "note": "⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。",
+      "port": 8006,
+      "reach": "lan",
+      "service": "pve-web-ui",
+      "status": "active",
+      "transport": "https"
     },
     {
       "api": "lm-studio-native",
@@ -173,6 +238,32 @@
       "api": "none",
       "bind": "127.0.0.1",
       "host": "infer-01",
+      "id": "infer-01-magpie-bun",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: magpie-bun 127.0.0.1:3437 ⇒ 只绑回环 ⇒ 仅本机可达。",
+      "port": 3437,
+      "reach": "local",
+      "service": "magpie-bun",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
+      "bind": "100.68.80.44",
+      "host": "infer-01",
+      "id": "infer-01-aetherforge",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.68.80.44:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。",
+      "port": 4000,
+      "reach": "tailnet",
+      "service": "aetherforge-gateway",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "127.0.0.1",
+      "host": "infer-01",
       "id": "infer-01-clash-mixed",
       "kind": null,
       "note": "★ 2026-11-08 修复前这里是 CLOSED: ClashX Meta 核心跑着一份 196 字节的空配置(无 mixed-port), 真正的配置在 ~/.config/clash.meta/config.yaml 却没被加载 ⇒ 凡是走 127.0.0.1:7890 的(git/curl/ssh github)全部失败。修法: PUT /configs?force=true {path: ~/.config/clash.meta/config.yaml}(仓内 sync-mac.sh 同款机制)。",
@@ -209,6 +300,19 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "192.168.77.2",
+      "host": "infer-01",
+      "id": "infer-01-preseed-http",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python 192.168.77.2:8088 ⇒ 绑【单位实验网第二块地址】(en10, 已登记进 lan_ips)。同机 127.0.0.1 与 tailnet 100.68.80.44 均不可达 ⇒ 只能从同网段访问。",
+      "port": 8088,
+      "reach": "lan",
+      "service": "preseed-http",
+      "status": "active",
+      "transport": "http"
+    },
+    {
       "api": "dash",
       "bind": "127.0.0.1",
       "host": "infer-01",
@@ -231,6 +335,19 @@
       "port": 9090,
       "reach": "local",
       "service": "clash-meta",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
+      "bind": "100.68.80.44",
+      "host": "infer-01",
+      "id": "infer-01-llm-gateway",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:9290 与 100.68.80.44:9290 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。",
+      "port": 9290,
+      "reach": "tailnet",
+      "service": "llm-gateway",
       "status": "active",
       "transport": "http"
     },
@@ -274,6 +391,58 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "127.0.0.1",
+      "host": "infer-01",
+      "id": "infer-01-omlx-tunnel-unit",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: ssh 127.0.0.1:18081 ⇒ 跨机隧道端口(ssh 转发), 只绑回环 ⇒ 仅本机可达(别当服务端口对外登记)。",
+      "port": 18081,
+      "reach": "local",
+      "service": "omlx-tunnel-unit",
+      "status": "active",
+      "transport": "ssh"
+    },
+    {
+      "api": "none",
+      "bind": "*",
+      "host": "infer-01",
+      "id": "infer-01-lmlink-co",
+      "kind": null,
+      "note": "2026-11-08 实测 lsof: lmlink-co *:39855 ⇒ 绑全部接口。",
+      "port": 39855,
+      "reach": "any",
+      "service": "lmlink-co",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.31.180",
+      "host": "nas",
+      "id": "nas-web",
+      "kind": null,
+      "note": "2026-10-22 盘点: nginx 1.24.0 在听(web 管理面, 曾 HTTP_VERIFIED)。⚠ 2026-11-08 从同 LAN 的 mini 实测 80 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。",
+      "port": 80,
+      "reach": "lan",
+      "service": "nas-web",
+      "status": "planned",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.31.180",
+      "host": "nas",
+      "id": "nas-admin-api",
+      "kind": null,
+      "note": "2026-10-22 盘点: 有管理 API(HTTP 容量接口曾返回 451)。⚠ 2026-11-08 从同 LAN 的 mini 实测 5000 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。",
+      "port": 5000,
+      "reach": "lan",
+      "service": "nas-admin-api",
+      "status": "planned",
+      "transport": "http"
+    },
+    {
       "api": "openai-v1",
       "bind": "100.74.244.58",
       "host": "studio-01",
@@ -300,12 +469,25 @@
       "transport": "http"
     },
     {
+      "api": "none",
+      "bind": "*",
+      "host": "unit-studio-01",
+      "id": "unit-studio-01-code-server",
+      "kind": null,
+      "note": "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。",
+      "port": 3000,
+      "reach": "any",
+      "service": "code-server",
+      "status": "active",
+      "transport": "http"
+    },
+    {
       "api": "openai-v1",
       "bind": "100.124.50.75",
       "host": "unit-studio-01",
       "id": "unit-studio-01-splash",
       "kind": null,
-      "note": "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。",
+      "note": "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。⚠ 实测边界: 该端点只能走 tailnet 口 —— 同机 LAN 192.168.77.112:8001 实测 closed, 不可用。",
       "port": 8001,
       "reach": "tailnet",
       "service": "splash",

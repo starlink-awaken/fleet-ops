@@ -2,7 +2,17 @@
   "generated_from": "inventory/hosts.toml",
   "nodes": [
     {
+      "aliases": [
+        "mini",
+        "mini-ts",
+        "mac-mini-brew",
+        "Mac-mini",
+        "macmini",
+        "mini-home",
+        "mini-home-01"
+      ],
       "id": "control-01",
+      "lan_ip": "192.168.31.237",
       "os": "macos",
       "reach": "tailnet",
       "role": "hub",
@@ -18,6 +28,31 @@
       "zone": "home"
     },
     {
+      "aliases": [],
+      "id": "nas",
+      "lan_ip": "192.168.31.180",
+      "os": "unknown",
+      "reach": "lan",
+      "role": "nas",
+      "status": "active",
+      "tier": "T2",
+      "zone": "home"
+    },
+    {
+      "aliases": [
+        "studio",
+        "studio-ts",
+        "mac-studio",
+        "ai-infer-01",
+        "studio-home",
+        "studio-home-01",
+        "studio-02",
+        "studio-02-lan",
+        "studio-02-ts",
+        "unit-studio-02",
+        "unit-studio-02-lan",
+        "unit-studio-02-ts"
+      ],
       "id": "studio-01",
       "lan_ip": "192.168.77.103",
       "os": "macos",
@@ -30,6 +65,12 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "mbp",
+        "mbp-ts",
+        "macbook-pro-brew",
+        "mbp-master"
+      ],
       "id": "infer-01",
       "lan_ip": "192.168.77.100",
       "os": "macos",
@@ -42,6 +83,11 @@
       "zone": "mobile"
     },
     {
+      "aliases": [
+        "embp2014-ts",
+        "macbook-pro-2",
+        "mbp-backup"
+      ],
       "id": "embp2014",
       "os": "macos",
       "reach": "tailnet",
@@ -53,6 +99,11 @@
       "zone": "home"
     },
     {
+      "aliases": [
+        "xia-y7000p",
+        "win-y7000p",
+        "win-y7000p-01"
+      ],
       "id": "y7000p",
       "os": "windows",
       "reach": "tailnet",
@@ -63,6 +114,7 @@
       "zone": "home"
     },
     {
+      "aliases": [],
       "id": "muse",
       "os": "unknown",
       "reach": "tailnet",
@@ -73,6 +125,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "bot-01",
       "lan_ip": "192.168.77.21",
       "os": "linux",
@@ -85,6 +138,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "lab-gw-01",
       "lan_ip": "192.168.77.30",
       "os": "linux",
@@ -95,6 +149,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-02",
       "lan_ip": "192.168.77.22",
       "os": "linux",
@@ -107,6 +162,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-03",
       "lan_ip": "192.168.77.23",
       "os": "linux",
@@ -119,6 +175,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-04",
       "lan_ip": "192.168.77.24",
       "os": "linux",
@@ -131,6 +188,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-05",
       "lan_ip": "192.168.77.25",
       "os": "linux",
@@ -143,6 +201,9 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "um870"
+      ],
       "id": "exec-host-01",
       "lan_ip": "192.168.77.10",
       "os": "linux",
@@ -155,6 +216,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "vm-code-01",
       "lan_ip": "192.168.77.11",
       "os": "linux",
@@ -166,6 +228,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "vm-browser-01",
       "lan_ip": "192.168.77.12",
       "os": "linux",
@@ -177,6 +240,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "tencent-sv",
       "os": "linux",
       "reach": "alias",
@@ -187,6 +251,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "hk-vm",
       "os": "linux",
       "reach": "alias",
@@ -197,6 +262,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "tencent-sh",
       "os": "linux",
       "reach": "alias",
@@ -207,6 +273,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "bj-aly",
       "os": "linux",
       "reach": "alias",
@@ -217,6 +284,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "aly",
       "os": "linux",
       "reach": "alias",
@@ -227,6 +295,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "bd-bj",
       "os": "linux",
       "reach": "alias",
@@ -237,6 +306,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "bwg2",
       "lan_ip": "74.211.101.240",
       "os": "linux",
@@ -248,6 +318,7 @@
       "zone": "cloud"
     },
     {
+      "aliases": [],
       "id": "bwg3",
       "os": "linux",
       "reach": "alias",
@@ -258,6 +329,11 @@
       "zone": "cloud"
     },
     {
+      "aliases": [
+        "unit-studio",
+        "unit-studio-01",
+        "unit-studio-ts"
+      ],
       "id": "unit-studio-01",
       "lan_ip": "192.168.77.112",
       "os": "macos",
@@ -270,6 +346,10 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "compute-i9",
+        "compute-i9-ts"
+      ],
       "id": "compute-i9-01",
       "lan_ip": "192.168.77.109",
       "os": "linux",
@@ -282,6 +362,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-06",
       "lan_ip": "192.168.77.26",
       "os": "linux",
@@ -294,6 +375,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-07",
       "lan_ip": "192.168.77.27",
       "os": "linux",
@@ -306,6 +388,7 @@
       "zone": "lab"
     },
     {
+      "aliases": [],
       "id": "bot-08",
       "lan_ip": "192.168.77.28",
       "os": "linux",
@@ -318,6 +401,9 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "tencent-light"
+      ],
       "id": "tencent-light-01",
       "lan_ip": "82.156.154.76",
       "os": "linux",

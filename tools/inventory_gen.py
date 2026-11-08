@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from fleetlib import GENERATED, active, lan_aliases, load_inventory, validate
+from fleetlib import GENERATED, active, endpoint_reach, lan_aliases, load_endpoints, load_inventory, validate, validate_endpoints
 
 HEADER = "# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。\n"
 
@@ -162,12 +162,113 @@ def inventory_md(hosts: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(hosts: list[dict]) -> dict[str, str]:
+def ports_json(hosts: list[dict], endpoints: list[dict]) -> str:
+    """端点台账的机器可读投影 —— 端点维度的唯一台账(端口/地址/协议/可达面)。"""
+    by_id = {h["id"]: h for h in hosts}
+    rows = []
+    for ep in endpoints:
+        host = by_id.get(ep.get("host"), {})
+        rows.append({
+            "id": ep.get("id"),
+            "host": ep.get("host"),
+            "port": ep.get("port"),
+            "service": ep.get("service"),
+            "transport": ep.get("transport"),
+            "api": ep.get("api", "none"),
+            "bind": ep.get("bind"),
+            "reach": endpoint_reach(ep, host),
+            "kind": ep.get("kind"),
+            "status": ep.get("status", "active"),
+            "note": ep.get("note", ""),
+        })
+    rows.sort(key=lambda r: (r["host"] or "", r["port"] or 0))
+    return json.dumps({
+        "generated_from": "inventory/hosts.toml",
+        "scope_note": "端点台账：机器 × 端点 × 端口的唯一登记处。work-agent 的 ports.json、"
+                      "omlxc 的 [[backends]]、omlx-smart-gateway 的 endpoint pool 都应从这里投影，"
+                      "不再各写一份。bind 只允许 127.0.0.1 / 该机 tailnet_ip / 该机 lan_ip。",
+        "endpoints": rows,
+    }, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def ports_md(hosts: list[dict], endpoints: list[dict]) -> str:
+    """端点台账的人读视图:按服务分组,一眼看清「端口归谁、谁能到」。"""
+    by_id = {h["id"]: h for h in hosts}
+    reach_cn = {"local": "仅本机", "tailnet": "跨网(tailnet)", "lan": "同网段", "any": "全部接口", "other": "⚠未登记地址"}
+    lines = [
+        "# 端点台账（自动生成）",
+        "",
+        "> 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。",
+        "> 端口的唯一登记处；改端口请改清单再 `make gen`。",
+        "",
+        f"共 **{len(endpoints)}** 条端点。",
+        "",
+        "| 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for ep in sorted(endpoints, key=lambda e: (e.get("service", ""), e.get("port", 0))):
+        host = by_id.get(ep.get("host"), {})
+        bind = ep.get("bind", "")
+        lines.append(
+            f"| `{ep.get('id')}` | `{ep.get('host')}` | {ep.get('port')} | {ep.get('service', '')} | "
+            f"`{bind}` | {reach_cn.get(endpoint_reach(ep, host), '?')} | {ep.get('api', 'none')} | "
+            f"{ep.get('status', 'active')} |"
+        )
+    notes = [(e.get("id"), (e.get("note") or "").strip()) for e in endpoints]
+    notes = [(i, n) for i, n in notes if n]
+    if notes:
+        lines += ["", "## 端点备注（含命名陷阱与实测证据）", ""]
+        for i, n in notes:
+            lines.append(f"- **`{i}`** —— {n}")
+    return "\n".join(lines) + "\n"
+
+
+def omlxc_backends_toml(hosts: list[dict], endpoints: list[dict]) -> str:
+    """把带 kind 的端点投影成 omlxc 的 [[backends]] 块。
+
+    omlxc 的适配器按 kind 分派(kind=omlx_app 打 /api/status,kind=lm_studio 打原生面),
+    端口写错或 kind 写错 ⇒ 探活失败 ⇒ 每轮打一条 traceback(2026-11-08 实测 ~100KB/分钟)。
+    ⇒ 后端列表不再手写, 由端点台账生成。
+    """
+    by_id = {h["id"]: h for h in hosts}
+    blocks = []
+    for ep in endpoints:
+        kind = ep.get("kind")
+        if not kind:
+            continue
+        if ep.get("status", "active") != "active":
+            continue
+        host = by_id.get(ep.get("host"), {})
+        blocks.append(
+            "\n".join([
+                "[[backends]]",
+                f"id = \"{ep.get('id')}\"",
+                f"node_id = \"{ep.get('host')}\"",
+                f"kind = \"{kind}\"",
+                f"base_url = \"{ep.get('transport', 'http')}://{ep.get('bind')}:{ep.get('port')}\"",
+                "protocol_version = \"openai-v1\"",
+                "probe_timeout_seconds = 10.0",
+                "readiness_probe = \"state\"",
+                f"# 投影自 inventory/hosts.toml 的端点 {ep.get('id')}"
+                f"（机器 {ep.get('host')} / {host.get('tailnet_name') or ep.get('host')}）",
+            ])
+        )
+    header = ("# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。\n"
+              "# 部署:拷到 ~/.config/omlxc/ 并 `omlxc daemon reload` 或重启守护。\n"
+              "# ⚠ 改端口请改 inventory/hosts.toml 的 [[endpoint]],别改这里。\n\n")
+    return header + "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def render(hosts: list[dict], endpoints: list[dict] | None = None) -> dict[str, str]:
+    endpoints = endpoints if endpoints is not None else []
     return {
         "ssh_config.fleet": ssh_config(hosts),
         "nodes.json": nodes_json(hosts),
         "ansible_inventory.ini": ansible_inventory(hosts),
         "INVENTORY.md": inventory_md(hosts),
+        "ports.json": ports_json(hosts, endpoints),
+        "PORTS.md": ports_md(hosts, endpoints),
+        "omlxc_backends.toml": omlxc_backends_toml(hosts, endpoints),
     }
 
 
@@ -178,14 +279,15 @@ def main() -> int:
     args = ap.parse_args()
 
     hosts = load_inventory()
-    errors = validate(hosts)
+    endpoints = load_endpoints()
+    errors = validate(hosts) + validate_endpoints(hosts, endpoints)
     if errors:
         print("清单校验失败:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 2
 
-    files = render(hosts)
+    files = render(hosts, endpoints)
     if args.write:
         GENERATED.mkdir(exist_ok=True)
         for name, text in files.items():

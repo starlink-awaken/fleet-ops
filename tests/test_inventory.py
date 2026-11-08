@@ -7,12 +7,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import inventory_gen  # noqa: E402
-from fleetlib import load_inventory, validate  # noqa: E402
+from fleetlib import (  # noqa: E402
+    endpoint_reach,
+    load_endpoints,
+    load_inventory,
+    validate,
+    validate_endpoints,
+)
 
 
 def host(**kw):
     base = dict(id="a-01", aliases=[], role="worker", tier="T2", zone="lab", os="linux",
                 status="active", reach="lan", lan_ip="192.168.77.9")
+    base.update(kw)
+    return base
+
+
+def endpoint(**kw):
+    base = dict(id="ep-01", host="a-01", port=8000, service="omlx", transport="http",
+                api="openai-v1", bind="192.168.77.9", status="active")
     base.update(kw)
     return base
 
@@ -89,6 +102,65 @@ class ValidationRules(unittest.TestCase):
     def test_lan_alias_collision_between_hosts(self):
         errs = validate([host(id="a-01", lan_alias="x-lan"), host(id="a-02", lan_alias="x-lan")])
         self.assertTrue(any("名称冲突" in e for e in errs))
+
+
+class EndpointLedger(unittest.TestCase):
+    """端点台账: 端口的唯一登记处 —— 校验与投影都要拦住漂移。"""
+
+    def test_real_endpoints_are_valid(self):
+        self.assertEqual(validate_endpoints(load_inventory(), load_endpoints()), [])
+
+    def test_bind_must_be_a_registered_address_of_that_host(self):
+        # 端口搬了家的典型形态: 服务还在, 但绑在没人登记过的地址上。
+        errs = validate_endpoints([host(tailnet_ip="100.1.1.1")],
+                                  [endpoint(bind="100.9.9.9")])
+        self.assertTrue(any("不是该机登记过的地址" in e for e in errs))
+
+    def test_unknown_host_rejected(self):
+        errs = validate_endpoints([host()], [endpoint(host="ghost")])
+        self.assertTrue(any("不在机器清单里" in e for e in errs))
+
+    def test_duplicate_socket_rejected(self):
+        errs = validate_endpoints([host()], [endpoint(), endpoint(id="ep-02")])
+        self.assertTrue(any("端点冲突" in e for e in errs))
+
+    def test_bad_port_rejected(self):
+        errs = validate_endpoints([host()], [endpoint(port=70000)])
+        self.assertTrue(any("port" in e for e in errs))
+
+    def test_duplicate_endpoint_id_rejected(self):
+        errs = validate_endpoints([host()], [endpoint(), endpoint(port=8001)])
+        self.assertTrue(any("id 重复" in e for e in errs))
+
+    def test_reach_is_derived_not_handwritten(self):
+        h = host(tailnet_ip="100.1.1.1", lan_ip="192.168.77.9")
+        self.assertEqual(endpoint_reach(endpoint(bind="127.0.0.1"), h), "local")
+        self.assertEqual(endpoint_reach(endpoint(bind="100.1.1.1"), h), "tailnet")
+        self.assertEqual(endpoint_reach(endpoint(bind="192.168.77.9"), h), "lan")
+        self.assertEqual(endpoint_reach(endpoint(bind="*"), h), "any")
+
+    def test_ports_projection_covers_every_endpoint(self):
+        eps = load_endpoints()
+        data = inventory_gen.ports_json(load_inventory(), eps)
+        self.assertIn('"endpoints"', data)
+        for ep in eps:
+            self.assertIn(ep["id"], data)
+
+    def test_omlxc_backends_projection_matches_endpoints(self):
+        # omlxc 后端由端点台账生成 ⇒ 端口/kind 不会再各写一份。
+        eps = load_endpoints()
+        text = inventory_gen.omlxc_backends_toml(load_inventory(), eps)
+        for ep in eps:
+            if not ep.get("kind") or ep.get("status", "active") != "active":
+                continue
+            self.assertIn(f'id = "{ep["id"]}"', text)
+            self.assertIn(f'kind = "{ep["kind"]}"', text)
+            self.assertIn(f'{ep["bind"]}:{ep["port"]}', text)
+
+    def test_generated_files_are_in_sync_including_endpoints(self):
+        r = subprocess.run([sys.executable, str(Path(inventory_gen.__file__)), "--check"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class Rendering(unittest.TestCase):

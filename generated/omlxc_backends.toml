@@ -1,0 +1,33 @@
+# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。
+# 部署:拷到 ~/.config/omlxc/ 并 `omlxc daemon reload` 或重启守护。
+# ⚠ 改端口请改 inventory/hosts.toml 的 [[endpoint]],别改这里。
+
+[[backends]]
+id = "infer-01-omlx-server"
+node_id = "infer-01"
+kind = "omlx_app"
+base_url = "http://127.0.0.1:8000"
+protocol_version = "openai-v1"
+probe_timeout_seconds = 10.0
+readiness_probe = "state"
+# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-server（机器 infer-01 / mbp-master）
+
+[[backends]]
+id = "infer-01-lm-studio"
+node_id = "infer-01"
+kind = "lm_studio"
+base_url = "http://127.0.0.1:1234"
+protocol_version = "openai-v1"
+probe_timeout_seconds = 10.0
+readiness_probe = "state"
+# 投影自 inventory/hosts.toml 的端点 infer-01-lm-studio（机器 infer-01 / mbp-master）
+
+[[backends]]
+id = "infer-01-omlx-smart-gateway"
+node_id = "infer-01"
+kind = "lm_studio"
+base_url = "http://127.0.0.1:18080"
+protocol_version = "openai-v1"
+probe_timeout_seconds = 10.0
+readiness_probe = "state"
+# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-smart-gateway（机器 infer-01 / mbp-master）

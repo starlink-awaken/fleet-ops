@@ -16,6 +16,12 @@ REACHES = ("tailnet", "lan", "via", "alias")
 STATUSES = ("active", "proposed", "optional", "unregistered")
 OSES = ("macos", "linux", "windows", "unknown")
 
+# 端点台账(机器 × 端点 × 端口)——与 hosts.toml 同文件, 由它投影到各处
+ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh")
+ENDPOINT_APIS = ("openai-v1", "lm-studio-native", "omlx-app", "dash", "none")
+ENDPOINT_STATUSES = ("active", "planned", "retired")
+ENDPOINT_KINDS = ("omlx_app", "lm_studio", "ollama", "lm_link")
+
 
 def state_dir() -> Path:
     """运行时状态目录(不入仓)。可用 FLEET_OPS_STATE 覆盖,测试用。"""
@@ -45,6 +51,31 @@ def load_toml(path: Path) -> dict:
 
 def load_inventory(path: Path = INVENTORY) -> list[dict]:
     return load_toml(path)["host"]
+
+
+def load_endpoints(path: Path = INVENTORY) -> list[dict]:
+    """端点台账(同文件的顶层 [[endpoint]] 数组);空则返回 []。"""
+    return load_toml(path).get("endpoint", [])
+
+
+def endpoint_reach(ep: dict, host: dict) -> str:
+    """端点的可达面: 推导, 不手写 —— 避免「地址改了、reach 没改」的漂移。
+
+    local   = 只绑 127.0.0.1(仅本机可达)
+    tailnet = 绑在 tailnet 地址(跨网可达)
+    lan     = 绑在同网段地址(仅同网段可达)
+    other   = 绑在未登记的地址上(不该出现;validate 会拦)
+    """
+    bind = (ep.get("bind") or "").strip()
+    if bind in ("127.0.0.1", "localhost", "::1"):
+        return "local"
+    if bind == "*":
+        return "any"
+    if host.get("tailnet_ip") and bind == host["tailnet_ip"]:
+        return "tailnet"
+    if host.get("lan_ip") and bind == host["lan_ip"]:
+        return "lan"
+    return "other"
 
 
 def lan_aliases(h: dict) -> list[str]:
@@ -130,6 +161,64 @@ def validate(hosts: list[dict]) -> list[str]:
     gws = [h["id"] for h in hosts if h.get("role") == "lab-gw" and h.get("status") in ("active", "proposed")]
     if len(gws) > 1:
         errors.append(f"实验网只允许一个 lab-gw,当前有: {gws}")
+    return errors
+
+
+def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
+    """端点台账的校验。返回错误列表;空列表表示通过。
+
+    重点拦住「端口搬了家」: bind 必须是该机登记过的地址(127.0.0.1 / tailnet_ip / lan_ip),
+    否则端点会指向一台没人登记的机器 —— 这正是 2026-11-08 omlxc 噪声的成因。
+    """
+    errors: list[str] = []
+    by_id = {h["id"]: h for h in hosts if "id" in h}
+    seen_ids: dict[str, bool] = {}
+    seen_sockets: dict[tuple, str] = {}
+
+    for ep in endpoints:
+        eid = ep.get("id")
+        if not eid:
+            errors.append(f"端点缺少 id: {ep}")
+            continue
+        if eid in seen_ids:
+            errors.append(f"端点 id 重复: {eid}")
+        seen_ids[eid] = True
+
+        hid = ep.get("host")
+        host = by_id.get(hid)
+        if host is None:
+            errors.append(f"{eid}: host={hid!r} 不在机器清单里")
+            continue
+
+        port = ep.get("port")
+        if not isinstance(port, int) or not (1 <= port <= 65535):
+            errors.append(f"{eid}: port={port!r} 不在 1..65535")
+            continue
+
+        if ep.get("transport") not in ENDPOINT_TRANSPORTS:
+            errors.append(f"{eid}: transport={ep.get('transport')!r} 不在 {ENDPOINT_TRANSPORTS}")
+        if ep.get("api", "none") not in ENDPOINT_APIS:
+            errors.append(f"{eid}: api={ep.get('api')!r} 不在 {ENDPOINT_APIS}")
+        if ep.get("status", "active") not in ENDPOINT_STATUSES:
+            errors.append(f"{eid}: status={ep.get('status')!r} 不在 {ENDPOINT_STATUSES}")
+        if ep.get("kind") and ep["kind"] not in ENDPOINT_KINDS:
+            errors.append(f"{eid}: kind={ep.get('kind')!r} 不在 {ENDPOINT_KINDS}")
+
+        bind = (ep.get("bind") or "").strip()
+        allowed = {"127.0.0.1", "localhost", "*"}
+        for key in ("tailnet_ip", "lan_ip"):
+            if host.get(key):
+                allowed.add(host[key])
+        if bind not in allowed:
+            errors.append(f"{eid}: bind={bind!r} 不是该机登记过的地址 {sorted(allowed)}")
+
+        sock = (hid, bind, port)
+        if sock in seen_sockets:
+            errors.append(f"端点冲突: {hid} 的 {bind}:{port} 同时登记在 {seen_sockets[sock]} 与 {eid}")
+        seen_sockets[sock] = eid
+
+        if bind.count(":") >= 3:
+            errors.append(f"{eid}: bind 看起来像 IPv6 地址, 清单里不要写")
     return errors
 
 

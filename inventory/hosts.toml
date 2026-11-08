@@ -62,10 +62,11 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "mbp-master"
 tailnet_ip = "100.68.80.44"
+lan_ip = "192.168.77.100"
 ssh_alias = "mbp-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。"
+notes = "⚠ 2026-11-08 实测补登 LAN 地址: 本机在单位网有两块地址 —— en0=192.168.77.100(主)、en10=192.168.77.2; 两者同段 192.168.77.0/24。此前清单里 infer-01 竟没有 lan_ip ⇒ 同网段入口无处登记。⚠ 另: ClashX Meta 在本机的 7890 曾长期 CLOSED(核心跑空配置), 且它的 Clash 订阅节点全站不通 ⇒ 详见端点台账 infer-01-clash-mixed 的 note。主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。"
 
 [[host]]
 id = "embp2014"
@@ -465,3 +466,304 @@ ssh_alias = "tencent-light-01"
 ssh_user = "root"
 ssh_key = "id_ed25519"
 notes = "腾讯云轻量(lighthouse), CentOS 7 EOL(yum 已切 vault 源)。2026-11-06 纳管: mini+MBP 双钥匙已种。加固完成: PasswordAuthentication 已关 + PermitRootLogin prohibit-password + fail2ban(backend=systemd)。职责: 双看门狗冗余之一(mini 心跳双推实到) + derp 第三节点在役(derp-light.fshwjw.top:8443+STUN 3478, LE acme.sh dns_cf 自动续+cron+证书哨兵, ACL RegionID 903, mini netcheck 实测 14.6ms)。⚠️ 无 v6 出站(errno 113, 2026-11-07 实测), 不承担 v6 探测点。12 月到期 — 撤收清单: vantages 已摘/watchdog 移除 + ACL 903 块删 + DNS derp-light 删 + derper 停用 + acme cron 清。"
+
+# ══════════════════════════════════════════════════════════════════════════
+# 端点台账(机器 × 端点 × 端口)—— 与上面的机器清单同源, 唯一登记处
+# ══════════════════════════════════════════════════════════════════════════
+# 为什么单独列一段: 端口此前散在 5 处(fleet-ops hosts.toml、work-agent ports.json、
+# omlxc config.toml 的 [[backends]]、omlx-smart-gateway.py 的 endpoint pool、Clash fleet.yaml)
+# ⇒ 每改一次端口就有一处会漏 ⇒ 2026-11-08 现场就吃到一次: omlxc 的三条后端全指向
+#    当时没在跑的智能网关 ⇒ 探活失败 ⇒ 每分钟 ~100KB 错误日志。
+#
+# 规则:
+#   - 只登记【实测到过】的端点; 拿不准的写 status="planned" 并在 note 里写明实测结论。
+#   - bind 只能是 127.0.0.1 / "*" / 该机登记过的 tailnet_ip / lan_ip
+#     ⇒ 校验器会拦「绑在没登记过的地址上」(端口搬了家的典型形态)。
+#   - api 是协议面: openai-v1 | lm-studio-native | omlx-app | dash | none
+#   - kind 是 omlxc 适配器类型(omlx_app | lm_studio | ollama), 只有推理端点需要。
+#   - 投影产物: generated/ports.json · generated/PORTS.md · generated/omlxc_backends.toml
+#
+# 测量基准: 2026-11-08 现场实测(lsof 监听 + curl 协议面 + nc 可达性), 两机各一遍。
+
+# ── control-01(mini) ───────────────────────────────────────────────────
+[[endpoint]]
+id = "control-01-clash-mixed"
+host = "control-01"
+port = 7890
+service = "clash-meta"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "ClashX Meta 内核 mixed-port。2026-11-08 实测 nc 通、curl 经代理到 github 200(6.7s; 同刻直连 1.0s ⇒ 代理反而更慢, 但海外站点仍需它)。"
+
+[[endpoint]]
+id = "control-01-clash-api"
+host = "control-01"
+port = 9090
+service = "clash-meta"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "ClashX Meta external-controller(secret 在 ~/.config/clash.meta/secret, 不进仓)。"
+
+[[endpoint]]
+id = "control-01-magpie"
+host = "control-01"
+port = 3425
+service = "magpie"
+transport = "http"
+api = "openai-v1"
+bind = "*"
+status = "active"
+note = "magpie 网关, 绑全部接口(家里与单位同用)。"
+
+[[endpoint]]
+id = "control-01-magpie-webdav"
+host = "control-01"
+port = 8090
+service = "magpie-webdav"
+transport = "http"
+api = "none"
+bind = "100.64.110.118"
+status = "active"
+note = "rclone serve webdav, 只绑 tailnet 地址 ⇒ 【不要用 127.0.0.1 测, 会得 000】。2026-11-08 已交回 launchd(com.local.magpie-webdav, gui 域), PROPFIND 401 = 鉴权正常。"
+
+[[endpoint]]
+id = "control-01-lm-studio"
+host = "control-01"
+port = 1234
+service = "lm-studio"
+transport = "http"
+api = "lm-studio-native"
+bind = "*"
+status = "active"
+note = "LM Studio 本机服务面。"
+
+[[endpoint]]
+id = "control-01-ollama"
+host = "control-01"
+port = 11434
+service = "ollama"
+transport = "http"
+api = "openai-v1"
+bind = "127.0.0.1"
+status = "active"
+note = "Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。"
+
+[[endpoint]]
+id = "control-01-zg-server"
+host = "control-01"
+port = 7999
+service = "zg"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "zg server(0.3.0); 2026-11-08 --check-ready rc=0。"
+
+[[endpoint]]
+id = "control-01-magpie-plugin-host"
+host = "control-01"
+port = 3437
+service = "magpie-bun"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "magpie 插件宿主(bun)。"
+
+# ── infer-01(MBP) ──────────────────────────────────────────────────────
+[[endpoint]]
+id = "infer-01-omlx-server"
+host = "infer-01"
+port = 8000
+service = "omlx"
+transport = "http"
+api = "omlx-app"
+kind = "omlx_app"
+bind = "127.0.0.1"
+status = "active"
+note = "oMLX server 0.7.2 本机在跑; /v1/models 200, /api/status 200, /api/v1/models 404 ⇒ 适配器必须 kind=omlx_app(它打 /api/status), 用 lm_studio 会探活失败。"
+
+[[endpoint]]
+id = "infer-01-lm-studio"
+host = "infer-01"
+port = 1234
+service = "lm-studio"
+transport = "http"
+api = "lm-studio-native"
+kind = "lm_studio"
+bind = "127.0.0.1"
+status = "active"
+note = "LM Studio 0.4.28; /v1/models 200、/api/v1/models 200 ⇒ kind=lm_studio 正确。⚠ 2026-11-08 实测 /api/v1/models 返回 0 个模型(盘上无已下载模型)。"
+
+[[endpoint]]
+id = "infer-01-omlx-smart-gateway"
+host = "infer-01"
+port = 18080
+service = "omlx-smart-gateway"
+transport = "http"
+api = "lm-studio-native"
+kind = "lm_studio"
+bind = "127.0.0.1"
+status = "active"
+note = "★ 集群智能网关(~/.local/bin/omlx-smart-gateway.py, launchd 作业 com.user.omlx-smart-gateway, gui/501 域 KeepAlive)。/v1/models 与 /api/v1/models 都 200, 聚合 fleet 各机模型。⚠⚠ 2026-11-08 教训: 它【曾经】没在跑 ⇒ omlxc 三条后端全指向它 ⇒ 每轮探活失败 ≈ 100KB/分钟错误日志; 实测【配置是对的、服务是坏的】⇒ 修的是「保证它在」, 不是改端口。该脚本未入任何 git 仓(治理缺口)。"
+
+[[endpoint]]
+id = "infer-01-decision-svc"
+host = "infer-01"
+port = 8890
+service = "decision-svc"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "决策服务; /health → {status:ok, loaded:[laya-multilingual]}; 2026-11-08 实测真实推理成功。"
+
+[[endpoint]]
+id = "infer-01-magpie"
+host = "infer-01"
+port = 3425
+service = "magpie"
+transport = "http"
+api = "openai-v1"
+bind = "*"
+status = "active"
+note = "magpie 网关(绑全部接口)。"
+
+[[endpoint]]
+id = "infer-01-clash-mixed"
+host = "infer-01"
+port = 7890
+service = "clash-meta"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "★ 2026-11-08 修复前这里是 CLOSED: ClashX Meta 核心跑着一份 196 字节的空配置(无 mixed-port), 真正的配置在 ~/.config/clash.meta/config.yaml 却没被加载 ⇒ 凡是走 127.0.0.1:7890 的(git/curl/ssh github)全部失败。修法: PUT /configs?force=true {path: ~/.config/clash.meta/config.yaml}(仓内 sync-mac.sh 同款机制)。"
+
+[[endpoint]]
+id = "infer-01-clash-api"
+host = "infer-01"
+port = 9090
+service = "clash-meta"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "ClashX Meta external-controller(secret 见 ssot/settings.yaml)。"
+
+[[endpoint]]
+id = "infer-01-clash-dist-serve"
+host = "infer-01"
+port = 9843
+service = "clash-dist-serve"
+transport = "http"
+api = "none"
+bind = "100.68.80.44"
+status = "active"
+note = "Clash 配置的网内只读分发服务(/s/<TOKEN>/<name>.yaml, token 在 ~/.config/clash.meta/dist-token 不进仓)。⚠ 脚本里 HOST 硬编码 100.68.80.44(=MBP 自己), 所以 mini 上那个同名实例绑不了这个地址 ⇒ mini 的分发服务形同虚设。"
+
+[[endpoint]]
+id = "infer-01-code-server"
+host = "infer-01"
+port = 3000
+service = "code-server"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "code-server。"
+
+[[endpoint]]
+id = "infer-01-ollama"
+host = "infer-01"
+port = 11434
+service = "ollama"
+transport = "http"
+api = "openai-v1"
+bind = "127.0.0.1"
+status = "active"
+note = "Ollama。"
+
+[[endpoint]]
+id = "infer-01-zg-server"
+host = "infer-01"
+port = 7999
+service = "zg"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "zg server。"
+
+# ── studio-01(单位 M5 Max) ─────────────────────────────────────────────
+[[endpoint]]
+id = "studio-01-omlx"
+host = "studio-01"
+port = 8000
+service = "omlx"
+transport = "http"
+api = "omlx-app"
+bind = "100.74.244.58"
+status = "active"
+note = "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠ LAN 口 192.168.77.103:8000 从 MBP 侧是 'No route to host' ⇒ 该服务只绑 tailnet 地址 ⇒ 智能网关里的 *-lan 变体必然探不通(设计如此, 但会刷错误日志)。"
+
+[[endpoint]]
+id = "studio-01-magpie"
+host = "studio-01"
+port = 3425
+service = "magpie"
+transport = "http"
+api = "openai-v1"
+bind = "100.74.244.58"
+status = "active"
+note = "2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。"
+
+# ── unit-studio-01(单位主力 Studio) ───────────────────────────────────
+[[endpoint]]
+id = "unit-studio-01-splash"
+host = "unit-studio-01"
+port = 8001
+service = "splash"
+transport = "http"
+api = "openai-v1"
+bind = "100.124.50.75"
+status = "active"
+note = "★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。"
+
+# ── compute-i9-01 / y7000p / bot-01 ────────────────────────────────────
+[[endpoint]]
+id = "compute-i9-01-lm-studio"
+host = "compute-i9-01"
+port = 1234
+service = "lm-studio"
+transport = "http"
+api = "lm-studio-native"
+bind = "100.99.19.109"
+status = "planned"
+note = "⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。"
+
+[[endpoint]]
+id = "y7000p-lm-studio"
+host = "y7000p"
+port = 1234
+service = "lm-studio"
+transport = "http"
+api = "lm-studio-native"
+bind = "100.64.43.36"
+status = "active"
+note = "2026-11-08 实测 /v1/models 200 ⇒ 推理可用(ollxc 的 y7000p 后端正是它)。"
+
+[[endpoint]]
+id = "bot-01-ssh"
+host = "bot-01"
+port = 22
+service = "ssh"
+transport = "ssh"
+api = "none"
+bind = "100.99.63.14"
+status = "active"
+note = "2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。"

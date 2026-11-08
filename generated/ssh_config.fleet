@@ -24,7 +24,7 @@ Host nas
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 studio-02 studio-02-lan studio-02-ts unit-studio-02 unit-studio-02-lan unit-studio-02-ts
+Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01
     HostName 100.74.244.58
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519

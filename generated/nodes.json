@@ -45,13 +45,7 @@
         "mac-studio",
         "ai-infer-01",
         "studio-home",
-        "studio-home-01",
-        "studio-02",
-        "studio-02-lan",
-        "studio-02-ts",
-        "unit-studio-02",
-        "unit-studio-02-lan",
-        "unit-studio-02-ts"
+        "studio-home-01"
       ],
       "id": "studio-01",
       "lan_ip": "192.168.77.103",

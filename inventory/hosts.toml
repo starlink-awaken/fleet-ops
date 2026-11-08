@@ -216,8 +216,8 @@ notes = "Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知
 [[host]]
 id = "bot-05"
 aliases = []
-role = "backup"
-tier = "T0"
+role = "worker"
+tier = "T2"
 zone = "lab"
 os = "linux"
 status = "active"
@@ -228,7 +228,7 @@ wol_mac = "40:6c:8f:15:f1:c5"
 ssh_alias = "bot-05"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。"
+notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。 2026-11-08 audit 订正: 其上 PBS 为空壳(job/namespace/备份组全空, 仅 10-21 VMID199 演练残留), role 诚实降级 worker/T2, um870 的 vzdump 第二目标实为同盘假冗余——真正的备份体系等 V6.0 五层存储统一设计(W1+); PBS 容器保留不拆。"
 
 [[host]]
 id = "exec-host-01"

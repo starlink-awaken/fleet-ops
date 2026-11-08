@@ -193,10 +193,10 @@
       "lan_ip": "192.168.77.25",
       "os": "linux",
       "reach": "via",
-      "role": "backup",
+      "role": "worker",
       "ssh_alias": "bot-05",
       "status": "active",
-      "tier": "T0",
+      "tier": "T2",
       "via": "bot-01",
       "zone": "lab"
     },

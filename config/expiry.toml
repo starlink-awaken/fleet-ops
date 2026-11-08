@@ -1,0 +1,39 @@
+# 到期与周期事件真源(机器读)。人读投影: docs/OPERATIONS-CALENDAR.md
+# 类型: date=一次性到期(days_warn 提前预警) / monthly=每月固定日(前1日+当日提醒)
+#       note=仅记录不告警 / date=UNKNOWN=待补全(W0 审计项, 补真实日期后自动进日报)
+# 改本文件无需任何生成步骤——daily_report 每次运行直接读取。
+
+[[event]]
+id = "bwg2-monthly-reset"
+type = "monthly"
+day = 23
+title = "bwg2 KiwiVM 月重置"
+action = "重置后重种 known_hosts + 同步 ssh config(drift_check 会提示)"
+
+[[event]]
+id = "tencent-light-expiry"
+type = "date"
+date = "2026-12-15"
+days_warn = 14
+title = "tencent-light-01 轻量机到期"
+action = "撤收: derp-light(DNS+ACL903+看门狗)+vantages 移除 + CF dns_cf key 回收 + 看门狗降级预案(撤后外部看门狗仅剩 tencent-sv)——完整清单见 hosts.toml notes"
+
+[[event]]
+id = "derp-le-certs"
+type = "note"
+title = "LE 证书 derp/derp-bj/derp-light(acme.sh 自动续)"
+note = "2026-11-08 核实三证书自动续全部有效——仅记录不告警"
+
+[[event]]
+id = "domain-fshwjw"
+type = "date"
+date = "UNKNOWN"
+title = "fshwjw.top 域名注册到期"
+action = "待补(W0): 注册商处查到期日, 补后自动进日报"
+
+[[event]]
+id = "vps-instance-expiry"
+type = "date"
+date = "UNKNOWN"
+title = "tencent-sv / tencent-sh 实例到期"
+action = "待补(W0): 云控制台查, 补后自动进日报"

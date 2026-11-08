@@ -38,6 +38,40 @@ def read_jsonl(path: Path, since: float) -> list[dict]:
     return rows
 
 
+def expiry_section(now: float) -> list[str]:
+    """到期与周期事件分节。真源 config/expiry.toml(机器读), 人读投影 docs/OPERATIONS-CALENDAR.md。
+    date 型在 days_warn 窗口内预警; monthly 型前 1 日+当日提醒; UNKNOWN/note 不进日报。"""
+    import datetime
+    import tomllib
+    try:
+        conf = tomllib.loads((Path(__file__).resolve().parent.parent / "config" / "expiry.toml").read_text())
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return []
+    today = datetime.date.fromtimestamp(now)
+    out: list[str] = []
+    for ev in conf.get("event", []):
+        et = ev.get("type")
+        if et == "date":
+            ds = str(ev.get("date", ""))
+            if ds == "UNKNOWN":
+                continue
+            try:
+                target = datetime.date.fromisoformat(ds)
+            except ValueError:
+                continue
+            left = (target - today).days
+            if 0 <= left <= int(ev.get("days_warn", 14)):
+                prefix = "🔴 最后冲刺" if left <= 3 else "🟡 到期倒计时"
+                out.append(f"{prefix}: {ev.get('title', '?')} 剩 {left} 天 —— {ev.get('action', '')}")
+        elif et == "monthly":
+            day = int(ev.get("day", 0))
+            if day == today.day:
+                out.append(f"🗓 {ev.get('title', '?')} 今日 —— {ev.get('action', '')}")
+            elif day - today.day == 1:
+                out.append(f"🗓 {ev.get('title', '?')} 明日 —— {ev.get('action', '')}")
+    return out
+
+
 def build(now: float) -> str:
     since = now - 86400
     d = state_dir()
@@ -71,16 +105,7 @@ def build(now: float) -> str:
     disks = sorted((h.get("disk_used_pct", 0), k) for k, h in hosts.items() if h.get("state") == "up")[-3:]
     brutes = sorted(((h.get("sshbrute_today", 0), k) for k, h in hosts.items()), reverse=True)[:3]
 
-    lines = []
-    # 到期哨兵: tencent-light-01 (12 月到期, 撤收清单见 hosts.toml notes / fleet.yaml)。
-    # 12-01 起每天置顶提醒; 剩 7 天升级措辞。到期后机器销毁, 本块随撤收清单一起删。
-    import datetime
-    expiry = datetime.date(time.localtime(now).tm_year, 12, 15)
-    days_left = (expiry - datetime.date.fromtimestamp(now)).days
-    if 0 <= days_left <= 14:
-        prefix = "🔴 最后冲刺" if days_left <= 7 else "🟡 到期倒计时"
-        lines.append(f"{prefix}: tencent-light-01 轻量机剩 {days_left} 天 —— 撤 derp-light(DNS+ACL 903+看门狗) / "
-                     f"vantages+watchdog 移除 / 备份迁移, 清单见 hosts.toml notes")
+    lines = expiry_section(now)
     if rounds:
         total = len(avail)
         full = sum(1 for v in avail.values() if v >= 0.95)

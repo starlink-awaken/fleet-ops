@@ -15,7 +15,7 @@
 | `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
 | `bot-03` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.23 (经 bot-01) | `root@bot-03` |
 | `bot-04` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.24 (经 bot-01) | `root@bot-04` |
-| `bot-05` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.25 (经 bot-01) | `root@bot-05` |
+| `bot-05` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.25 (经 bot-01) | `root@bot-05` |
 | `bot-06` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.26 (经 bot-01) | `root@bot-06` |
 | `bot-07` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.27 (经 bot-01) | `root@bot-07` |
 | `bot-08` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.28 (经 bot-01) | `root@bot-08` |
@@ -65,7 +65,7 @@
 - **`bot-02`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
 - **`bot-03`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
 - **`bot-04`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
-- **`bot-05`** —— Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。
+- **`bot-05`** —— Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。 2026-11-08 audit 订正: 其上 PBS 为空壳(job/namespace/备份组全空, 仅 10-21 VMID199 演练残留), role 诚实降级 worker/T2, um870 的 vzdump 第二目标实为同盘假冗余——真正的备份体系等 V6.0 五层存储统一设计(W1+); PBS 容器保留不拆。
 - **`exec-host-01`** —— MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。
 - **`vm-code-01`** —— um870 上的 Debian 13 VM。local-brain job worker(uvicorn:8080, lab内网)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。
 - **`vm-browser-01`** —— um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /home/browser)。2026-11-04 经 um870 qm guest exec 注入 mini 公钥, root 免密已通(mini 侧)。2026-11-07 实测: MBP 侧 publickey 拒绝(MBP 公钥未种)——ssh_keys 已按 lab 惯例填双钥匙(um870 专钥=local-brain-um870 若已种则 MBP 直通; mini 主已种)。

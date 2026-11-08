@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from fleetlib import GENERATED, active, load_inventory, validate
+from fleetlib import GENERATED, active, lan_aliases, load_inventory, validate
 
 HEADER = "# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。\n"
 
@@ -25,10 +25,12 @@ def ssh_config(hosts: list[dict]) -> str:
            "# ⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时,\n",
            "#   它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)。\n",
            "#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。\n",
-           "# lan_alias(如 studio-lan): 同网段直连的第二个入口 ⇒ 只在【同网段内】可达, 跨网段不通。\n\n"]
+           "# lan_alias(如 studio-lan / studio-home-lan): 同网段直连的入口 ⇒ 只在【同网段内】可达, 跨网段不通。\n",
+           "#   一台机器可有多个同网段别名 ⇒ 合成同一个 Host 块; 该块带 ConnectTimeout 6,\n",
+           "#   使「不在同网段」表现为快速失败(生成段两机共用, LAN 地址在家宽网段本就不可达)。\n\n"]
 
     def block(names: list[str], target: str, h: dict, *, proxy_jump: str | None = None,
-              comment: str | None = None) -> str:
+              comment: str | None = None, connect_timeout: int | None = None) -> str:
         lines = [f"Host {' '.join(names)}", f"    HostName {target}"]
         if h.get("ssh_user"):
             lines.append(f"    User {h['ssh_user']}")
@@ -40,6 +42,8 @@ def ssh_config(hosts: list[dict]) -> str:
             lines.append("    IdentitiesOnly yes")
         if proxy_jump:
             lines.append(f"    ProxyJump {proxy_jump}")
+        if connect_timeout:
+            lines.append(f"    ConnectTimeout {connect_timeout}")
         if comment:
             lines.append(f"    # {comment}")
         lines += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)", "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30", "    ServerAliveCountMax 3", ""]
@@ -61,10 +65,14 @@ def ssh_config(hosts: list[dict]) -> str:
         out.append(block(names, target, h,
                          proxy_jump=h["via"] if h["reach"] == "via" else None))
         # lan_alias: 同一台机器的【同网段直连】入口(与主路径并存), 取代各机手写 ssh config 里的第二份清单。
-        lan_alias = h.get("lan_alias")
-        if lan_alias and h.get("lan_ip") and h["reach"] != "lan":
-            out.append(block([lan_alias], h["lan_ip"], h,
-                             comment="LAN 直连别名: 同网段内的更短路径(仅同网段可达)"))
+        # 一台机器可以有多个同网段别名(如 studio-lan / studio-home-lan)⇒ 合成同一个 Host 块。
+        lan_names = lan_aliases(h)
+        if lan_names and h.get("lan_ip") and h["reach"] != "lan":
+            out.append(block(lan_names, h["lan_ip"], h,
+                             comment="LAN 直连别名: 同网段内的更短路径(仅同网段可达)",
+                             # 生成段两机共用, 而 LAN 地址在家宽网段不可达 ⇒ 给个短超时,
+                             # 让「不在同网段」表现为快速失败, 而不是干等默认超时。
+                             connect_timeout=6))
     return "".join(out)
 
 
@@ -127,8 +135,8 @@ def inventory_md(hosts: list[dict]) -> str:
         if h.get("via"):
             addr += f" (经 {h['via']})"
         reach = reach_cn.get(h["reach"], h["reach"])
-        if h.get("lan_alias"):
-            reach += f" + 同网段直连({h['lan_alias']})"
+        if lan_aliases(h):
+            reach += f" + 同网段直连({', '.join(lan_aliases(h))})"
         if h["status"] == "unregistered":
             # 未纳管 = 未经核实: 措辞加限定, 别把登记值投影成事实。
             reach += "（待核）"

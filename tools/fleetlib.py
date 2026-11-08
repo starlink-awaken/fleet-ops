@@ -47,6 +47,20 @@ def load_inventory(path: Path = INVENTORY) -> list[dict]:
     return load_toml(path)["host"]
 
 
+def lan_aliases(h: dict) -> list[str]:
+    """同网段直连入口的别名列表。
+
+    lan_alias 可以写成单个字符串(旧写法)或字符串列表(一台机器同网段有多个入口时用)。
+    统一在这里归一化, 下游不必再判断类型。
+    """
+    raw = h.get("lan_alias")
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    return [str(x) for x in raw]
+
+
 def validate(hosts: list[dict]) -> list[str]:
     """返回错误列表;空列表表示通过。"""
     errors: list[str] = []
@@ -76,8 +90,15 @@ def validate(hosts: list[dict]) -> list[str]:
             claim(a, hid, "别名")
         if h.get("ssh_alias"):
             claim(h["ssh_alias"], hid, "ssh_alias")
-        if h.get("lan_alias"):
-            claim(h["lan_alias"], hid, "lan_alias")
+        own_names = {hid, *h.get("aliases", []), h.get("ssh_alias")}
+        for a in lan_aliases(h):
+            claim(a, hid, "lan_alias")
+            if a in own_names:
+                # 同一个名字出现两次 ⇒ 生成器会出两个 Host 块, ssh 取先匹配的那个,
+                # 行为取决于清单顺序 ⇒ 别让它悄悄成立。
+                errors.append(f"{hid}: lan_alias '{a}' 与本机其它别名重复")
+            if not a.strip():
+                errors.append(f"{hid}: lan_alias 不能是空串")
 
     by_id = {h["id"]: h for h in hosts if "id" in h}
     for h in hosts:
@@ -89,7 +110,7 @@ def validate(hosts: list[dict]) -> list[str]:
             errors.append(f"{hid}: reach=lan 但没有 lan_ip")
         if reach == "alias" and not h.get("ssh_alias"):
             errors.append(f"{hid}: reach=alias 但没有 ssh_alias")
-        if h.get("lan_alias") and not h.get("lan_ip"):
+        if lan_aliases(h) and not h.get("lan_ip"):
             errors.append(f"{hid}: 有 lan_alias 但没有 lan_ip")
         if reach == "via":
             via = h.get("via")

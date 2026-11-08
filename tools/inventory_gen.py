@@ -192,7 +192,8 @@ def ports_json(hosts: list[dict], endpoints: list[dict]) -> str:
         "generated_from": "inventory/hosts.toml",
         "scope_note": "端点台账：机器 × 端点 × 端口的唯一登记处。work-agent 的 ports.json、"
                       "omlxc 的 [[backends]]、omlx-smart-gateway 的 endpoint pool 都应从这里投影，"
-                      "不再各写一份。bind 只允许 127.0.0.1 / 该机 tailnet_ip / 该机 lan_ip。",
+                      "不再各写一份。bind 只允许 127.0.0.1 / 该机 tailnet_ip / 该机 lan_ip / "
+                      "该机 lan_ips（多 LAN 地址）。",
         "endpoints": rows,
     }, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 

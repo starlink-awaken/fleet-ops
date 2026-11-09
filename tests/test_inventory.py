@@ -157,7 +157,10 @@ class EndpointLedger(unittest.TestCase):
             "infer-01-lmlink-co": ("infer-01", 39855, "*", "active"),
             "exec-host-01-pve-web-ui": ("exec-host-01", 8006, "192.168.77.10", "active"),
             "compute-i9-01-lb-worker": ("compute-i9-01", 8080, "*", "active"),
-            "unit-studio-01-code-server": ("unit-studio-01", 3000, "*", "active"),
+            # ⚠ 2026-11-10 06:27 实测订正: code-server 只绑 tailnet 地址(不是全接口)
+            #    ⇒ lsof 实测 node PID 78519 TCP 100.124.50.75:3000 LISTEN
+            #    ⇒ ⚠ 同一台机的 3000 【端口在但 HTTP 0 字节】(A-D30 二次复现)⇒ 见端点 note
+            "unit-studio-01-code-server": ("unit-studio-01", 3000, "100.124.50.75", "active"),
             "nas-web": ("nas", 80, "192.168.31.180", "planned"),
             "nas-admin-api": ("nas", 5000, "192.168.31.180", "planned"),
         }

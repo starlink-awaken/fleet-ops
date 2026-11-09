@@ -131,7 +131,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×3/dns_poison/f2b/sshbrute/pwauth) 
 |---|---|---|---|---|
 | ① | **fshwjw.top 域=DERP 全家单点**(三节点同域, 注册到期 UNKNOWN) | 域名过期/CF 封禁/CF 账号风控 | a) 查清注册到期补 expiry.toml; b) DERP 客户端可直连 IP+自签?(受限于 TS 客户端认域名, 评估 derp-light 用第二域名的成本); c) 至少: expiry 哨兵覆盖域名注册 | 小-中 |
 | ② | **mini 四合一单点**(hub/分发/ProxyJump/心跳) | mini 宕机→fleet 全盲+bwg2 断 | a) bd-bj 冷备升热备(部署 collect 只读副职, 心跳双推已具备); b) ProxyJump 备份路(直连 v6 家宽, 单位黑洞时不可用, 评估 sv 跳板当二跳) | 中 |
-| ③ | **随身 WiFi=实验网 11 台单出口**(无监控, 192.168.100.1 状态未知) | 断电/欠费/故障→lab 全断且无出口质量数据 | a) bot-01 加出口拨测(egress 探针已有, alert_roles 放开 bot-01); b) lab-gw-01 部署收尾(ADR-0005) | 小 |
+| ③ | **随身 WiFi=实验网 11 台单出口**(★2026-11-09 审核实锤: .1 网关活着且 egress 通——bot-01/02 全员实走 .1, "状态未知"销案; 仍无监控) | 断电/欠费/故障→lab 全断且无出口质量数据 | a) bot-01 出口拨测告警(✅11-09 已落 alert_hosts); b) lab-gw-01 已降级为扩容触发(ADR-0006) | 部分落地 |
 
 ### 黄(有告警或影响面小)
 | # | 风险 | 动作 | 量 |

@@ -37,6 +37,10 @@ step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect
 echo "$(stamp) == heartbeat"
 step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
 
+# 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj。
+# mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。
+step snapshot_push sh -c "ssh -o BatchMode=yes -o ConnectTimeout=8 bd-bj 'mkdir -p ~/.fleet-ops/snapshot' && scp -o BatchMode=yes -o ConnectTimeout=8 -q '$STATE/state.json' bd-bj:.fleet-ops/snapshot/state.json" || echo "$(stamp) snapshot_push rc=$? (bd-bj 不可达? 失败不阻主环)"
+
 # 暴露检查较慢(逐端口、逐探测点),每小时一次即可
 marker="$STATE/.v6_exposure.last"
 if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then

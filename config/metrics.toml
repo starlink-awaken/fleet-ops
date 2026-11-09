@@ -105,3 +105,8 @@ history = true
 type = "int"
 render = ""           # DERP 上海轻量第三节点(903, 2026-11-06 在役; 机器 12 月到期随之退役)
 history = true
+
+[metrics.dns_poison_fail]
+type = "int"
+render = ""           # DNS 污染哨兵(0=健康; probes.d/dns_poison.sh)。无本地 Clash DNS(6053)的机器无值
+history = true

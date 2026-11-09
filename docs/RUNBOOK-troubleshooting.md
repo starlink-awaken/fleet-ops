@@ -68,8 +68,10 @@ sudo sh -c 'printf "block return-rst in quick inet6 proto tcp from ! fd7a::/48 t
 
 **症状**: ssh 到 Mac 后 `launchctl bootstrap/kickstart/print gui/501/...` 全部报 `125: Domain does not support specified action`, 同一 plist 在本机终端正常。mini(studio 同款"怪癖")曾烧 6 发。
 **诊断一步**: `launchctl managername` —— ssh 会话 = **Background**(系统后台域), 不在 Aqua 用户域; gui/501 的操作资格根本没有。本机终端成功是因挂在 GUI 登录会话(Aqua)内。
+
+**2026-11-09 当晚定案升级**: mini 在 **Aqua 会话内**(远程桌面终端, managername=Aqua 实测) bootout/bootstrap gui/501 仍 125 —— ssh 上下文只解释了一半, **mini(及 studio, 同症状)的 per-user launchd 域本身有问题**(疑 SIP/MDM/launchd 损伤, 未深挖——收益不值)。结论: 本机队远程操作用户域 launchd 一律别指望, 保活走 cron(ssh 可达即可)。
 **出路**(按优先):
 1. 本机 GUI 终端跑 bootstrap(下次人在 mini 前时顺手, KeepAlive 随后接管)
 2. `sudo launchctl asuser 501 launchctl bootstrap gui/501 ...`(需 sudo, mini 无免密)
-3. **cron 保活兜底**(已部署: */5 检查端口没监听就拉起) —— ssh 可达即可, 零权限要求
+3. **cron 保活 = 正式设计非临时**(mini 已定案: */5 检查端口没监听就拉起; crontab 行带"勿撤"注释——2026-11-09 曾被误当临时兜底撤掉, 服务空窗 15 分钟)
 **注意**: osascript 提权弹窗在无人值守时段会卡死会话(2026-11-07 教训), 远程时段别用。

@@ -52,3 +52,14 @@ sudo sh -c 'printf "block return-rst in quick inet6 proto tcp from ! fd7a::/48 t
 验证: pfctl -a fleet-v6ssh -vsr 看 Packets 计数, 外部探测点复测。
 **根治**: 应用绑定改 127.0.0.1(magpie 的 3425 绑定键在 app 内部设置, MAGPIE_ADDR 环境变量**不生效**——待界面改)。
 **注意**: v6 地址随网络变(家=联通/单位=电信), 本机 pf 是唯一全天候方案; DROP 语义下 v6_exposure 显示 unknown(非 closed)属诚实行为。
+
+## 6. DNS 污染案(google→Twitter IP, 2026-11-09)
+
+**症状**: 浏览器连不上 google; `dig www.google.com` 回 104.244.42.197(Twitter 网段=经典 GFW 投毒假 IP)。
+**诊断三步**:
+1. `dig +short @127.0.0.1 -p 6053 www.google.com` — 命中 104.244.4*/31.13.*/69.171.* 等特征段 → 污染实锤
+2. 查 `~/.config/clash/repo/ssot/settings.yaml` 的 dns.nameserver — 国内 DoH(alidns/doh.pub) 混在通用段 = 抢答投毒源; 国外 DoH 无 `#组名` detour = 直连被墙全灭
+3. `curl 127.0.0.1:9090/dns/query?name=...`(带 Bearer) 交叉验证内核视角
+**修复**(2026-11-09 已落地): 通用 nameserver 只留国外 DoH 且带 `#智能路由` detour; cn/apple 域走 nameserver-policy 223 兜底; build.py --deploy + API PUT 重载。
+**防复发三件套**: ① build.py lint_dns_structure 门禁(通用段无 detour/混国内 DNS → 拒绝构建) ② probes.d/dns_poison.sh 哨兵(fleet 每 5min, 命中特征段或解析空 → dns_poison_fail=1 告警) ③ 本卡。
+**坑**: 修复窗口期 clash-health 日志会出现 google=000 暂态(节点抖动同款, 07:30/09:30 均见), dig 出真 IP + curl 200 才是判据, 别被半程日志带偏。

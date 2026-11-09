@@ -63,3 +63,13 @@ sudo sh -c 'printf "block return-rst in quick inet6 proto tcp from ! fd7a::/48 t
 **修复**(2026-11-09 已落地): 通用 nameserver 只留国外 DoH 且带 `#智能路由` detour; cn/apple 域走 nameserver-policy 223 兜底; build.py --deploy + API PUT 重载。
 **防复发三件套**: ① build.py lint_dns_structure 门禁(通用段无 detour/混国内 DNS → 拒绝构建) ② probes.d/dns_poison.sh 哨兵(fleet 每 5min, 命中特征段或解析空 → dns_poison_fail=1 告警) ③ 本卡。
 **坑**: 修复窗口期 clash-health 日志会出现 google=000 暂态(节点抖动同款, 07:30/09:30 均见), dig 出真 IP + curl 200 才是判据, 别被半程日志带偏。
+
+## 7. 远程 ssh 操作用户 launchd 域 125 案(2026-11-09 破案)
+
+**症状**: ssh 到 Mac 后 `launchctl bootstrap/kickstart/print gui/501/...` 全部报 `125: Domain does not support specified action`, 同一 plist 在本机终端正常。mini(studio 同款"怪癖")曾烧 6 发。
+**诊断一步**: `launchctl managername` —— ssh 会话 = **Background**(系统后台域), 不在 Aqua 用户域; gui/501 的操作资格根本没有。本机终端成功是因挂在 GUI 登录会话(Aqua)内。
+**出路**(按优先):
+1. 本机 GUI 终端跑 bootstrap(下次人在 mini 前时顺手, KeepAlive 随后接管)
+2. `sudo launchctl asuser 501 launchctl bootstrap gui/501 ...`(需 sudo, mini 无免密)
+3. **cron 保活兜底**(已部署: */5 检查端口没监听就拉起) —— ssh 可达即可, 零权限要求
+**注意**: osascript 提权弹窗在无人值守时段会卡死会话(2026-11-07 教训), 远程时段别用。

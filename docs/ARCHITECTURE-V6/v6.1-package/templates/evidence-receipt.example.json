@@ -1,0 +1,23 @@
+{
+  "schema_version": "v6-evidence/1",
+  "candidate_id": "W0-01",
+  "native_task_id": null,
+  "run_id": null,
+  "actor_id": "REPLACE_ME",
+  "verifier_id": null,
+  "observed_at": "REPLACE_UTC_RFC3339",
+  "evidence_level": "UNKNOWN",
+  "source_refs": [],
+  "code_sha": null,
+  "install_sha": null,
+  "state_root_identity": null,
+  "write_scope": null,
+  "test_results": [],
+  "negative_tests": [],
+  "artifact_sha256": {},
+  "cost_spend": null,
+  "side_effect_outcome": "NONE",
+  "status": "NOT_TESTED",
+  "human_verdict_ref": null,
+  "notes": "This is an empty template; does not attest completion."
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": "v6.1-readiness-gates/1.0",
+  "status": "PROPOSAL_ONLY",
+  "evaluation": "FAIL_CLOSED_UNKNOWN_IS_HOLD",
+  "created_on": "2026-11-09",
+  "scope": "M4_CONTROL_WRITER_CUTOVER",
+  "automatic_authorization": false,
+  "gates": [
+    {
+      "id": "G0-A",
+      "requirement": "SOURCES_INSTALL_PROCESS_STATE_MAP",
+      "evidence": "version-map + boot process + OMO ledger location + observed_at",
+      "on_unknown": "HOLD"
+    },
+    {
+      "id": "G0-B",
+      "requirement": "CRON_HOST_SCOPE_AND_BET_LEDGER_AUTHORITY",
+      "evidence": "two-host/two-worktree negative tests + native reconciled ledger",
+      "on_unknown": "HOLD"
+    },
+    {
+      "id": "G0-C",
+      "requirement": "FENCE_LEASE_IDEMPOTENCE_RESTORE",
+      "evidence": "tested replica restore, signed reviewer and no 2nd writer",
+      "on_unknown": "HOLD"
+    },
+    {
+      "id": "G0-D",
+      "requirement": "INDEPENDENT_MONITORING_NETWORK",
+      "evidence": "Fleet status freshness, external watchdog receipt, route failure oracle",
+      "on_unknown": "HOLD"
+    },
+    {
+      "id": "G0-E",
+      "requirement": "STUDIO_AUTH_RECOVERY",
+      "evidence": "authenticated inference, service supervisor singleton, reboot recovery test",
+      "on_unknown": "HOLD"
+    },
+    {
+      "id": "G0-F",
+      "requirement": "PRINCIPAL_APPROVAL_AND_DOMAIN_BOUNDARY",
+      "evidence": "specific scope, data level, node, model/cost, rollback, signed approval",
+      "on_unknown": "HOLD"
+    }
+  ]
+}

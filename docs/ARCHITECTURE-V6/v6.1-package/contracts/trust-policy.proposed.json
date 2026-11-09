@@ -1,0 +1,53 @@
+{
+  "schema_version": "v6.0",
+  "status": "PROPOSAL_ONLY",
+  "domains": {
+    "HOME": "Family private local data and IoT",
+    "LAB": "Personal computers in unit physical site",
+    "ORG": "Organization controlled systems; explicit organization approval",
+    "CLOUD": "External VPS and third-party APIs",
+    "MOBILE": "MBP mobility / approval context",
+    "OFFLINE": "Airgapped/rotated encrypted backup media"
+  },
+  "default_cross_domain": "DENY",
+  "classes": [
+    "PUBLIC",
+    "PERSONAL",
+    "HOME_PRIVATE",
+    "ORG_RESTRICTED",
+    "SECRET",
+    "SYSTEM_INTERNAL"
+  ],
+  "cross_domain_edges": [
+    {
+      "source": "HOME",
+      "target": "LAB",
+      "permission": "DENY_UNTIL_SCOPE_APPROVED",
+      "purpose": "Goal/query limited API"
+    },
+    {
+      "source": "LAB",
+      "target": "ORG",
+      "permission": "DENY_UNTIL_ORG_AND_PRINCIPAL_APPROVAL",
+      "purpose": "UOS authorized tools only"
+    },
+    {
+      "source": "LAB",
+      "target": "CLOUD",
+      "permission": "DENY_UNTIL_DATA_EXPORT_APPROVED",
+      "purpose": "Explicit cloud model or encrypted offsite backup"
+    },
+    {
+      "source": "CLOUD",
+      "target": "LAB",
+      "permission": "DENY_UNTIL_REVERSE_GATEWAY_APPROVED",
+      "purpose": "Scoped webhook / read-only probe"
+    },
+    {
+      "source": "HOME",
+      "target": "CLOUD",
+      "permission": "DENY_UNTIL_APPROVED",
+      "purpose": "External notification/files according to policies"
+    }
+  ]
+}

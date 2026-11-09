@@ -1,0 +1,27 @@
+# V6.1 candidate proposal only. Fleet-Ops hosts.toml remains physical truth.
+proposal_version: 6.1.0
+status: PROPOSED
+production:
+  control: control-m4pro
+  cutover_gate: G0-CONTROL-READY
+  workflow_ledger: EXISTING_OMO_STATE_ROOT_VERIFY_BEFORE_MIGRATION
+  app: mini-285h-01
+  domain_database: um870
+  memory_compute: studio-knowledge
+  model_inference: studio-inference
+infrastructure:
+  monitoring: mini-235h
+  build: build-i9
+  staging_restore: mini-285h-03
+  etl: mini-285h-02
+  experimental_network_gateway: bot-01
+  backup_pbs: bot-05
+  bot_pool_candidates: [bot-02, bot-03, bot-04, bot-06, bot-07, bot-08]
+home:
+  applications: home-m6
+  automation: home-ha
+  file_storage: home-nas
+  cuda: home-y7000p
+cloud:
+  edges: cloud-vps-group
+  no_default_inbound_access: true

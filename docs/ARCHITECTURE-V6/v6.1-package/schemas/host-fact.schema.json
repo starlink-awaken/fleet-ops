@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Observed host fact candidate",
+  "type": "object",
+  "required": [
+    "candidate_id",
+    "observed_at",
+    "evidence_level",
+    "sensitive_fields_redacted"
+  ],
+  "properties": {
+    "candidate_id": {
+      "type": "string"
+    },
+    "observed_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actual_host_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "os_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ram_gb": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "evidence_level": {
+      "enum": [
+        "VERIFIED",
+        "DOCUMENTED",
+        "USER_REPORTED",
+        "HISTORICAL",
+        "PROPOSED",
+        "UNKNOWN"
+      ]
+    },
+    "sensitive_fields_redacted": {
+      "const": true
+    }
+  },
+  "additionalProperties": true
+}

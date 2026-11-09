@@ -1,0 +1,188 @@
+{
+  "schema_version": "v6.1",
+  "status": "PROPOSED",
+  "risks": [
+    {
+      "id": "R01",
+      "severity": "P0",
+      "risk": "M4 control migration dual writer",
+      "mitigation_task": "W1-05",
+      "stop_rule": "STOP unless old writer fenced"
+    },
+    {
+      "id": "R02",
+      "severity": "P0",
+      "risk": "Unit ORG data leakage/UOS permissions",
+      "mitigation_task": "W4-04",
+      "stop_rule": "Default DENY"
+    },
+    {
+      "id": "R03",
+      "severity": "P0",
+      "risk": "bot-05 PBS role overwritten",
+      "mitigation_task": "W3-01",
+      "stop_rule": "No reinstall before verified"
+    },
+    {
+      "id": "R04",
+      "severity": "P0",
+      "risk": "Wrong current OMO state root",
+      "mitigation_task": "W0-01",
+      "stop_rule": "No control cutover"
+    },
+    {
+      "id": "R05",
+      "severity": "P0",
+      "risk": "Unverified memory promotion",
+      "mitigation_task": "W2-06",
+      "stop_rule": "Candidate until independent eval"
+    },
+    {
+      "id": "R06",
+      "severity": "P1",
+      "risk": "UM870 PG no real restore",
+      "mitigation_task": "W1-10",
+      "stop_rule": "No critical data onboarding"
+    },
+    {
+      "id": "R07",
+      "severity": "P1",
+      "risk": "Studio memory/compute resource contention",
+      "mitigation_task": "W2-02",
+      "stop_rule": "Measured budget and rollback"
+    },
+    {
+      "id": "R08",
+      "severity": "P1",
+      "risk": "285H RAM overcommit",
+      "mitigation_task": "W1-04",
+      "stop_rule": "Host reserve, paging alert"
+    },
+    {
+      "id": "R09",
+      "severity": "P1",
+      "risk": "Thermal/power/SSD wear",
+      "mitigation_task": "W5-03",
+      "stop_rule": "Reduce concurrency"
+    },
+    {
+      "id": "R10",
+      "severity": "P1",
+      "risk": "5G CPE CGNAT/instability",
+      "mitigation_task": "W4-05",
+      "stop_rule": "Keep old CPE rollback"
+    },
+    {
+      "id": "R11",
+      "severity": "P1",
+      "risk": "HA outage after migration",
+      "mitigation_task": "W4-02",
+      "stop_rule": "Backup and preserve box"
+    },
+    {
+      "id": "R12",
+      "severity": "P0",
+      "risk": "Unauthorized cloud model fallback",
+      "mitigation_task": "W3-06",
+      "stop_rule": "No implicit fallback"
+    },
+    {
+      "id": "R13",
+      "severity": "P1",
+      "risk": "False-green monitoring",
+      "mitigation_task": "W1-09",
+      "stop_rule": "Freshness negative tests"
+    },
+    {
+      "id": "R14",
+      "severity": "P2",
+      "risk": "Old bots inefficient",
+      "mitigation_task": "W3-10",
+      "stop_rule": "Canary only"
+    },
+    {
+      "id": "R15",
+      "severity": "P1",
+      "risk": "source-install-process SHA drift",
+      "mitigation_task": "W0-01",
+      "stop_rule": "Reconcile before writes"
+    },
+    {
+      "id": "R16",
+      "severity": "P2",
+      "risk": "Second broker/gateway reimplementation",
+      "mitigation_task": "W0-09",
+      "stop_rule": "Freeze duplicate proposal"
+    },
+    {
+      "id": "R17",
+      "severity": "P1",
+      "risk": "V5 old hardware assumption reused",
+      "mitigation_task": "W1-01",
+      "stop_rule": "Mark superseded placement"
+    },
+    {
+      "id": "R18",
+      "severity": "P0",
+      "risk": "Backup cannot be restored",
+      "mitigation_task": "W5-01",
+      "stop_rule": "Restore evidence required"
+    },
+    {
+      "id": "R19",
+      "severity": "P0",
+      "risk": "bot-01 gateway incorrectly used as ordinary Canary",
+      "mitigation_task": "W0-02",
+      "stop_rule": "Protect bot-01 and bot-05 infrastructure roles"
+    },
+    {
+      "id": "R20",
+      "severity": "P0",
+      "risk": "BET ledger CLI same command different workspace answers",
+      "mitigation_task": "W1-12",
+      "stop_rule": "No M4 writer cutover before reconciled truth"
+    },
+    {
+      "id": "R21",
+      "severity": "P0",
+      "risk": "Cron registry cross-host scope missing, leading false host drift",
+      "mitigation_task": "W1-12",
+      "stop_rule": "No automatic cron reinstall until host-specific oracle"
+    },
+    {
+      "id": "R22",
+      "severity": "P0",
+      "risk": "Studio oMLX competing supervisors and unproven reboot recovery",
+      "mitigation_task": "W1-11",
+      "stop_rule": "Do not rely on Studio as guaranteed 24x7 service"
+    },
+    {
+      "id": "R23",
+      "severity": "P0",
+      "risk": "Studio credentials copied or overly broad listener/authorization boundary",
+      "mitigation_task": "W1-11",
+      "stop_rule": "No network expansion / model access without ACL and credential review"
+    },
+    {
+      "id": "R24",
+      "severity": "P1",
+      "risk": "Network transport multiple route owners and active DERP single-domain dependency",
+      "mitigation_task": "W0-13",
+      "stop_rule": "No CPE cutover without route isolation and failure tests"
+    },
+    {
+      "id": "R25",
+      "severity": "P0",
+      "risk": "Real restore test mislabeled as READ_ONLY",
+      "mitigation_task": "W5-01",
+      "stop_rule": "Restore writes only to explicitly approved isolated staging"
+    },
+    {
+      "id": "R26",
+      "severity": "P1",
+      "risk": "Fleet remote state snapshot mistaken for OMO/data production hot-standby",
+      "mitigation_task": "W0-07",
+      "stop_rule": "Do not claim HA/DR without actual restore proof"
+    }
+  ]
+}

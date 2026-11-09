@@ -1,0 +1,35 @@
+# Proposal only. DO NOT feed to tailscale, router, firewall or any live service.
+policy_version: v6.0
+status: PROPOSAL_ONLY
+source_of_truth: actual-network-policy-to-be-found-in-W0
+trust_domains:
+  - HOME
+  - LAB
+  - ORG
+  - CLOUD
+  - MOBILE
+  - OFFLINE
+default_inter_domain: DENY
+candidate_rules:
+  - from: LAB
+    to: LAB
+    service: omo-native-mesh
+    actor: authenticated-agent
+    decision: DENY_UNTIL_CLAIM_AND_GRANTS_APPROVED
+  - from: HOME
+    to: LAB
+    service: cockpit-scoped-api
+    actor: home-gateway
+    decision: DENY_UNTIL_PRINCIPAL_APPROVES
+  - from: LAB
+    to: ORG
+    service: uos-authorized-tool
+    actor: office-agent
+    decision: DENY_UNTIL_ORG_AND_PRINCIPAL_APPROVE
+  - from: LAB
+    to: CLOUD
+    service: model-provider
+    actor: aetherforge
+    decision: DENY_UNTIL_DATA_CLASS_AND_BUDGET_APPROVED
+no_secret_values: true
+no_hardcoded_ip_or_ports: true

@@ -1,0 +1,1969 @@
+{
+  "schema_version": "v6.1-task-dag/1.0",
+  "status": "PROPOSAL_ONLY_NOT_OMO_NATIVE_TASKS",
+  "enforcement": {
+    "max_scoped_concurrent_writers_proposed": 2,
+    "max_writers_per_scope": 1,
+    "require_independent_verifier": true,
+    "native_omo_claim_mandatory": true,
+    "cross_domain_default": "DENY",
+    "approval_for_prod_or_org_actions": true
+  },
+  "waves": [
+    "W0",
+    "W1",
+    "W2",
+    "W3",
+    "W4",
+    "W5"
+  ],
+  "tasks": [
+    {
+      "candidate_id": "W0-01",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "根仓与运行三根/版本真源对账",
+      "owner_role": "AuthorityAuditor",
+      "depends_on": [],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读取根 ARCHITECTURE/AGENTS/GOVERNANCE、当前 git/submodule SHA",
+        "采 code_root/install_root/state_root 与 launchd/cron 实际进程身份",
+        "查 ADR-0456 重名和历史 root hardcode"
+      ],
+      "acceptance_oracles": [
+        "每个活跃服务具备 source/install/process SHA 与 writer ownership；未访问标 UNKNOWN",
+        "不创建任务/不改代码"
+      ],
+      "required_artifacts": [
+        "repo-baseline.csv",
+        "roots-and-runtime-map.md",
+        "adr-conflict-list.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-02",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "Fleet-Ops 硬件真源与 24+ 设备对账",
+      "owner_role": "FleetAuditor",
+      "depends_on": [],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读取 fleet-ops/inventory/hosts.toml、generated inventory 与实际主机只读数据",
+        "核对 M6/M4Pro/235H/285H×3/Studio×2/旧Mini×8/UOS/i9/MBP/Y7000P/UM870/HA/NAS/VPS",
+        "标出 bot-05 PBS 历史角色冲突",
+        "根据 Fleet ADR-0006 校正 bot-01 网关/跳板与 bot-05 PBS，普通 Bot Canary 另选；对未注册 235H/285H/M6 不假定已上线"
+      ],
+      "acceptance_oracles": [
+        "每台 candidate_id 与既有真实 host_id 映射或 UNKNOWN",
+        "零重装、零 inventory 修改",
+        "bot-01/bot-05 的基础设施职责明确冻结在候选角色矩阵；未授权禁止迁走或重装"
+      ],
+      "required_artifacts": [
+        "fleet-delta.csv",
+        "host-facts.ndjson",
+        "role-conflicts.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-03",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "OMO 原生 Writer/Claim/Lease 真源图",
+      "owner_role": "AuthorityAuditor",
+      "depends_on": [
+        "W0-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "查主/子仓已接受契约、原生任务账本、admission/claim/lease/fence",
+        "标 active writer 和相同 authority duplicate 风险",
+        "审旧 W0/G0/BET/Issue #4225 当前状态",
+        "查 11-09 登记的 BET-LEDGER-CLI-AUTHORITY-SPLIT 与 CRON-REGISTRY-NO-HOST-SCOPE，按不同主机/工作树读 status 与真实注册"
+      ],
+      "acceptance_oracles": [
+        "Task/Writer/Lease Authority Map 包含 native source、时间、冲突与恢复策略",
+        "任何 UNKNOWN 禁止 cutover",
+        "同一任务与定时任务的跨机读数冲突显式 HOLD，不用平均值或人工硬改 state"
+      ],
+      "required_artifacts": [
+        "authority-map.md",
+        "writer-process-evidence.json",
+        "conflict-blockers.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-04",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "数据与存储权威、磁盘/PVE 实况",
+      "owner_role": "DataSteward",
+      "depends_on": [
+        "W0-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读取 UM870 PVE 存储/VM/当前备份、NAS 盘位、14TB×2 SMART/文件系统、原有 PBS 角色",
+        "盘点 OMO/MOS/Vault/KOS/GBrain 数据源与 classification"
+      ],
+      "acceptance_oracles": [
+        "每个数据源具 owner/位置/class/备份/保留/恢复要求或 UNKNOWN",
+        "未对 PVE 执行变更"
+      ],
+      "required_artifacts": [
+        "data-owner-map.csv",
+        "storage-observation.md",
+        "backup-gap.csv"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-05",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "5G CPE 和四域网络现状",
+      "owner_role": "NetworkEngineer",
+      "depends_on": [
+        "W0-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "只读记录新旧 CPE 型号 WAN/LAN、CGNAT、tailnet 链路、交换机接口",
+        "识别 HOME/LAB/ORG/CLOUD 逻辑边界",
+        "提议最小 ACL/Grants 草案",
+        "继承 Fleet 三通道网络及最新 ADR-0006，区分当前已运行与尚未部署的 lab-gw；核 CPE 单出口/交换机错误/MBP 多网卡"
+      ],
+      "acceptance_oracles": [
+        "无账号秘密/IP 写入公开仓；列所有跨域默认拒绝项",
+        "有断链/回退计划"
+      ],
+      "required_artifacts": [
+        "network-fact-map.md",
+        "5g-test-plan.md",
+        "proposed-acl.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-06",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "MOS/Studio/模型路径现况",
+      "owner_role": "MemoryEngineer",
+      "depends_on": [
+        "W0-01",
+        "W0-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读 MOS ADR-0372、memory-os.yaml、AetherForge/omlxc/Magpie registry",
+        "核对 Neo4j adapters、cache、进程和 Studio 模型实际可用性",
+        "记录上下文/吞吐/成本基线",
+        "对照 Work-Agent 11-09 Studio 事实与 T-A28/29/30，核 oMLX 监管竞争/无头自启/端口暴露/凭据副本，仅报告存在性与哈希指纹"
+      ],
+      "acceptance_oracles": [
+        "分清 documented feature 与 deployed runtime",
+        "不得新建一套记忆/模型网关"
+      ],
+      "required_artifacts": [
+        "memory-model-truth-map.md",
+        "model-probe-readouts.json",
+        "ownership-conflicts.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-07",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "基础运维/CI/HA/云现况",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W0-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "盘点 235H 候选、旧 mini/PBS、VPS 端点、CI、重要 cron 和心跳",
+        "查 HA 失联记录、backup/restore 真实证明",
+        "标未配置/过期探针",
+        "核 macOS headless launchd/cron 实际触发源、外置盘挂死与 FileVault 启动阻断，以 Fleet 现有证据为线索"
+      ],
+      "acceptance_oracles": [
+        "存在来源新鲜度判定，未跑探针不是 GREEN",
+        "无生产服务启停"
+      ],
+      "required_artifacts": [
+        "operations-map.md",
+        "ha-incidents.md",
+        "cloud-role-map.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-08",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "信任域/信息流与证据保密审计",
+      "owner_role": "SecurityReviewer",
+      "depends_on": [
+        "W0-04",
+        "W0-05"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "审企业设备许可范围、家庭私密资料边界、网络/密钥/云外发路径",
+        "建立 data_class policy 和 threat model",
+        "生成需人签署的权限缺口清单"
+      ],
+      "acceptance_oracles": [
+        "未取得企业授权的跨域/办公动作全部 DENY",
+        "报告不包含秘密原文"
+      ],
+      "required_artifacts": [
+        "data-flow-review.md",
+        "license-gaps.md",
+        "threat-model.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-09",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "各既有项目重复职责与 ADR 差异",
+      "owner_role": "ArchitectureSteward",
+      "depends_on": [
+        "W0-01",
+        "W0-03",
+        "W0-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "对照 OMO/Runtime/Multica/Orca/Magpie/Work-Agent/Fleet/Kairon/GBrain/MOS",
+        "列重复 Task/Dispatcher/Memory/Model/Fleet 注册表",
+        "按 KEEP/CONVERGE/FREEZE/RETIRE 提案"
+      ],
+      "acceptance_oracles": [
+        "没有擅自标正式 ADR 为 RETIRED",
+        "每项有实际文件/接口来源"
+      ],
+      "required_artifacts": [
+        "overlap-matrix.md",
+        "adr-delta-proposals.md",
+        "consumer-map.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-10",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "W0 事实汇总与最小变更建议",
+      "owner_role": "ProgramCoordinator",
+      "depends_on": [
+        "W0-03",
+        "W0-04",
+        "W0-05",
+        "W0-06",
+        "W0-07",
+        "W0-08",
+        "W0-09",
+        "W0-11",
+        "W0-12",
+        "W0-13"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "汇总 VERIFIED/UNKNOWN/CONFLICT 数据表和当前 task authority",
+        "筛选最多一项原生任务候选及明确 approval",
+        "建议 GO/HOLD/NO-GO 并由 Principal 裁决"
+      ],
+      "acceptance_oracles": [
+        "所有来源具有 observed_at；未知不变成成功",
+        "仅生成候选，不原生 start/claim"
+      ],
+      "required_artifacts": [
+        "W0-review.md",
+        "principal-decision-request.md",
+        "candidate-workpacket.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-01",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "审批 V6 ADR Delta 与迁移窗口",
+      "owner_role": "ArchitectureSteward",
+      "depends_on": [
+        "W0-10"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "GOVERNED_REPO_DOCS",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "在原生 ADR 流程核对冲突/选择",
+        "申请限定 M4 控制、UM870 数据与285H 角色",
+        "定义恢复、原生 Task ID 与批准窗口"
+      ],
+      "acceptance_oracles": [
+        "正式授权可验证；拒绝/延后如实记录",
+        "旧架构正式合同无未经审议覆盖"
+      ],
+      "required_artifacts": [
+        "approved-change-scope.md",
+        "adr-pr-or-rejection.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-02",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "235H 基础设施节点/观测落位",
+      "owner_role": "InfraEngineer",
+      "depends_on": [
+        "W1-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "NODE_235H_BASELINE",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "验证 235H 12G/512G BIOS/NIC/热/盘并确认 OS",
+        "按 Fleet-Ops Ansible 基线实施与审查",
+        "只读指标/心跳监控并与现有告警兼容"
+      ],
+      "acceptance_oracles": [
+        "有真实 CPU/RAM/SSD/健康/时钟监测",
+        "停用该节点可被独立监控发现"
+      ],
+      "required_artifacts": [
+        "235h-build-evidence.md",
+        "fleet-heartbeat-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-03",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "UM870 结构化数据 VM 与隔离数据库",
+      "owner_role": "DataEngineer",
+      "depends_on": [
+        "W1-01",
+        "W0-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "UM870_VM_DB",
+      "approval": "principal_change",
+      "max_duration_minutes": 240,
+      "steps": [
+        "保留既有 VM/PBS/备份角色",
+        "按真实余量为领域 PostgreSQL 新增隔离 VM + 最小访问",
+        "配置 PITR/WAL/异机备份并做隔离恢复"
+      ],
+      "acceptance_oracles": [
+        "数据库来源与 OMO Ledger 不混淆",
+        "快照/备份恢复后核心查询与一致性通过"
+      ],
+      "required_artifacts": [
+        "um870-db-arch.md",
+        "db-restore-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-04",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "285H-01 生产应用承载初始基线",
+      "owner_role": "InfraEngineer",
+      "depends_on": [
+        "W1-01",
+        "W1-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "NODE_285H01_APP",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "兼容性核验后搭 PVE/VM 或受管 Linux",
+        "独立 PROD 服务账户/环境与发布目录",
+        "先部署无敏感数据 health 试验服务"
+      ],
+      "acceptance_oracles": [
+        "health 与真实服务启动/版本 SHA 可观测",
+        "断网或重启可按 runbook 恢复"
+      ],
+      "required_artifacts": [
+        "285h01-prod-receipt.md",
+        "service-catalog-delta.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-05",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "M4Pro OMO 主控制面迁移与唯一 Writer 切换",
+      "owner_role": "PlatformEngineer",
+      "depends_on": [
+        "W1-01",
+        "W1-09",
+        "W1-11",
+        "W1-12"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "OMO_CONTROL_PROD",
+      "approval": "principal_change",
+      "max_duration_minutes": 360,
+      "steps": [
+        "读并冻结旧启动器/state_root/lease 真源",
+        "先在目标 M4 建 shadow 独立 install 与空 store",
+        "批准窗口内 fence 旧 writer→一次性迁移→单写开关/反例验收",
+        "UM870 domain PG 与 OMO 既有 ledger 权威独立；未批准 ADR 不迁 Ledger；切换前先确认网络/Studio/监控/cron host scope"
+      ],
+      "acceptance_oracles": [
+        "旧/新 Writer 无并行写入，ledger 序列连续",
+        "启动器中无旧路径写口；迟到 lease/回调被拒",
+        "G0-A..F 六项均由独立审计证实 GO，旧 writer 已 fencing；未达条件保持影子模式"
+      ],
+      "required_artifacts": [
+        "control-cutover-log.md",
+        "writer-fencing-evidence.json",
+        "rollback-exercise.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-06",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "285H-03 Staging 与恢复落点",
+      "owner_role": "InfraEngineer",
+      "depends_on": [
+        "W1-01",
+        "W1-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "NODE_285H03_STAGING",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "在 285H03 建隔离 Staging VM/namespace、独立凭据与无外部副作用网络",
+        "创建干净恢复落点/快照策略",
+        "测试 synthetic 应用部署"
+      ],
+      "acceptance_oracles": [
+        "Staging 无 PROD Secret/DB 写权限",
+        "恢复落点不同时启动第二 PROD Writer"
+      ],
+      "required_artifacts": [
+        "staging-network-evidence.md",
+        "staging-restore-test.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-07",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "服务注册、port registry 与 Agora 薄适配",
+      "owner_role": "PlatformEngineer",
+      "depends_on": [
+        "W1-04",
+        "W1-05"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "GOVERNED_REGISTRIES",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "对现有 ports/BOS registry 做真实 diff",
+        "为新节点加受管服务 descriptor；不硬编码冲突端口",
+        "检查 Cockpit→OMO→Agora 健康与权限负例"
+      ],
+      "acceptance_oracles": [
+        "无重复 top-level task API；每服务都有 owner/version/health/ACL",
+        "接口只暴露经批准的域"
+      ],
+      "required_artifacts": [
+        "registry-pr.md",
+        "bos-route-receipts.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-08",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "任务权威端到端负例测试",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W1-05",
+        "W1-07"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "模拟无 claim、错 worker ACK、过期 lease、失效回调、重复幂等键和效果未知",
+        "独立检查 OMO append-only events 与最终状态"
+      ],
+      "acceptance_oracles": [
+        "无越权状态跃迁，OUTCOME_UNKNOWN 不自动重放",
+        "测试者不是实施者"
+      ],
+      "required_artifacts": [
+        "workflow-negative-tests.json",
+        "verify-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-09",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "235H 生产观测与告警独立性",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W1-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "FLEET_OBSERVABILITY",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "Fleet-Ops 使用真实 inventory 投影",
+        "为控制面/DB/应用新增 freshness probes",
+        "设计外部探针发现 235H 自身故障"
+      ],
+      "acceptance_oracles": [
+        "断开上游仍标 stale/unknown，不假绿",
+        "备份/Task 状态与源事实一致",
+        "验证已有或新 235H 的监控投影与外部观测真实数据新鲜度；在 M4 切换前完成"
+      ],
+      "required_artifacts": [
+        "ops-dash-capture.md",
+        "freshness-injection.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-10",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "基础备份与单写恢复准入 Gate",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W1-03",
+        "W1-06",
+        "W1-08",
+        "W1-09",
+        "W1-11",
+        "W1-12"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "核对 OMO ledger 与领域 PG 不同 owner 的备份",
+        "在隔离 VM 进行恢复演练、检查恢复时点与 write fencing",
+        "向 Principal 给阶段报告"
+      ],
+      "acceptance_oracles": [
+        "主要数据均有真实 restore evidence",
+        "任何双主/数据损坏自动 NO-GO"
+      ],
+      "required_artifacts": [
+        "W1-gate-report.md",
+        "rpo-rto-baseline.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-01",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "MOS 现有控制面和物理落位 ADR 对账",
+      "owner_role": "MemoryEngineer",
+      "depends_on": [
+        "W1-10",
+        "W0-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "从 ADR-0372 与 registry 核 MOS dual track、GBrain/Vault/KOS/Neo4j 状态",
+        "形成 StudioA 运行服务迁移图与保留原源策略"
+      ],
+      "acceptance_oracles": [
+        "未复制第二语义记忆权威",
+        "每条来源从原 storage 到 MOS 可追踪"
+      ],
+      "required_artifacts": [
+        "mos-ownership-map.md",
+        "migration-adr-delta.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-02",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "Studio A 记忆计算/召回服务",
+      "owner_role": "MemoryEngineer",
+      "depends_on": [
+        "W2-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "STUDIO_A_COMPUTE",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "按实测内存把已有 MOS/Kairon/GBrain service 放到 Studio A 或 thin proxy",
+        "管理 Embedding/Rerank 并限制 cache",
+        "验证 BOS 受控召回及权限隔离"
+      ],
+      "acceptance_oracles": [
+        "返回结果来源/权限正确；断 Studio 不丢原始记忆",
+        "没有新独占知识 DB"
+      ],
+      "required_artifacts": [
+        "studioA-deployment.md",
+        "memory-recall-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-03",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "285H-02 知识摄入/ETL 管道",
+      "owner_role": "DataEngineer",
+      "depends_on": [
+        "W1-10",
+        "W2-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "NODE_285H02_ETL",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "按主机兼容选 Linux 与隔离 runtime",
+        "构建文件 checksum→分类→解析→脱敏→索引候选过程",
+        "错误源进入 quarantine 而非正式知识"
+      ],
+      "acceptance_oracles": [
+        "重复文件不会污染索引；敏感源无许可不摄入",
+        "失败可重试而不丢来源"
+      ],
+      "required_artifacts": [
+        "etl-receipt.json",
+        "dataset-provenance.csv"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-04",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "UM870 数据 schema/元数据 API",
+      "owner_role": "DataEngineer",
+      "depends_on": [
+        "W1-03",
+        "W2-03"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "UM870_DOMAIN_DB",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "建立最小领域 schema（artifacts/provenance/source）并以 migration 管理",
+        "服务级 DB 最小权限和独立 backup",
+        "保留 OMO Ledger 权威外部不迁移"
+      ],
+      "acceptance_oracles": [
+        "schema migration 有向前/回退计划",
+        "SQL 权限负例不能越权"
+      ],
+      "required_artifacts": [
+        "db-schema-pr.md",
+        "schema-version-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-05",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "NAS 与14TB分层存储/保留策略",
+      "owner_role": "StorageEngineer",
+      "depends_on": [
+        "W0-04",
+        "W2-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "CONTROLLED_STORAGE",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "识别家庭原始资料与办公合法资料真实归属",
+        "批准后设置归档对象命名、manifest/hash、加密备份和离线轮换",
+        "恢复一份合法测试集"
+      ],
+      "acceptance_oracles": [
+        "副本/数据域不会越界",
+        "离线可读与checksum校验通过"
+      ],
+      "required_artifacts": [
+        "artifact-retention-policy.md",
+        "file-restore-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-06",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "记忆候选晋升与遗忘传播",
+      "owner_role": "MemoryEngineer",
+      "depends_on": [
+        "W2-02",
+        "W2-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "MOS_GOVERNED_WRITE",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "使用 MOS 现有记忆类型/双轨接口",
+        "建立 Candidate→Eval→Approve→Promote/Forget 回执",
+        "测过期/纠错、跨域过滤与撤销"
+      ],
+      "acceptance_oracles": [
+        "自评不能自动晋升高可信长期事实",
+        "被删除/失效内容不能无视 ACL 再召回"
+      ],
+      "required_artifacts": [
+        "memory-promotion-eval.json",
+        "forget-propagation-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-07",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "上下文治理与检索质量评测",
+      "owner_role": "KnowledgeEngineer",
+      "depends_on": [
+        "W2-03",
+        "W2-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "以经批准的测试集评价多跳检索、引用正确、as_of、知识冲突与过期",
+        "记录上下文窗口、压缩和缓存成本"
+      ],
+      "acceptance_oracles": [
+        "跨域查询拒绝、失效事实不会作为确定答案",
+        "统计质量与成本可复现"
+      ],
+      "required_artifacts": [
+        "retrieval-benchmark.json",
+        "context-policy.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W2-08",
+      "native_task_id": null,
+      "wave": "W2",
+      "title": "W2 知识链 Gate",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W2-05",
+        "W2-07"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "用公开测试文档走最小知识闭环",
+        "独立验证源文件→知识结果、权限负例、删除传播、缓存重建"
+      ],
+      "acceptance_oracles": [
+        "所有引用有可回溯 source/hash",
+        "无未授权的知识/文件写入"
+      ],
+      "required_artifacts": [
+        "W2-gate-report.md",
+        "memory-integration-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-01",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "八台旧 mini 身份与基础设施保护",
+      "owner_role": "FleetAuditor",
+      "depends_on": [
+        "W1-10",
+        "W0-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "逐台确认实际系统、磁盘、PBS/备份任务、资源压力与可迁移程度",
+        "选首批1-2个低风险 Node 作为 canary",
+        "不清理未知历史数据"
+      ],
+      "acceptance_oracles": [
+        "存储/备份职责不被误改",
+        "每台部署角色/风险可追踪",
+        "明确剔除 bot-01 gateway 与 bot-05 PBS，普通 Canary 先验实际 host role、无网关/备份副作用"
+      ],
+      "required_artifacts": [
+        "bot-fleet-ready.csv",
+        "canary-selection.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-02",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "Work-Agent → OMO 原生任务 Adapter",
+      "owner_role": "AgentIntegrator",
+      "depends_on": [
+        "W1-08",
+        "W3-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "WORK_AGENT_REPO",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "比对 work-agent 旧 lb-task 协议与 OMO native receipt/claim/lease",
+        "实现薄适配（不可双主）",
+        "1台 canary 验证ACK/renew/reclaim/重复提交"
+      ],
+      "acceptance_oracles": [
+        "所有正式 run 必须源于 OMO event",
+        "回调迟到和错误身份被拒"
+      ],
+      "required_artifacts": [
+        "workagent-adapter-pr.md",
+        "worker-lifecycle-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-03",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "专业 Agent/Skill/Eval 目录",
+      "owner_role": "AgentIntegrator",
+      "depends_on": [
+        "W3-02",
+        "W2-08"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "AGENT_REGISTRY",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "定义 Research/Coding/QA/Infra/Knowledge/Office/Home/Analyst 等 role 与 capability",
+        "把专家版本/知识/技能归受管仓库",
+        "Agent 与 Node 身份分离"
+      ],
+      "acceptance_oracles": [
+        "同角色可换 Worker 复现结果",
+        "不能自行提升权限"
+      ],
+      "required_artifacts": [
+        "agent-registry-pr.md",
+        "role-portability-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-04",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "Multica/Orca 边界与独立 Verifier",
+      "owner_role": "ArchitectureSteward",
+      "depends_on": [
+        "W3-02",
+        "W3-03"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "GOVERNED_AGENT_ADAPTER",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "核实际 Multica/Orca API 与现有 Workflow adapter",
+        "用 shadow 验证 Planner/Executor/Verifier 不争权威",
+        "按 Writer 并发<=2 管理隔离 worktree"
+      ],
+      "acceptance_oracles": [
+        "没有第二正式任务状态库",
+        "Verifier 不等于 Implementer"
+      ],
+      "required_artifacts": [
+        "multica-orca-integration.md",
+        "role-separation-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-05",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "i9 编译/CI Runner 统一接入",
+      "owner_role": "InfraEngineer",
+      "depends_on": [
+        "W1-10"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "NODE_I9_CI",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读 CPU/BIOS/microcode/RAM/SSD/温度；加受限构建执行器",
+        "按 x86/arm64 分开构建，并将 artifacts hash 归档",
+        "拒绝无 claim 的生产写任务"
+      ],
+      "acceptance_oracles": [
+        "真实构建可复现且有证据；负载高时可排队",
+        "非root、资源上限与可关闭"
+      ],
+      "required_artifacts": [
+        "i9-build-benchmark.json",
+        "ci-runner-receipt.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-06",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "Studio B 模型主 API 与推理回退",
+      "owner_role": "ModelEngineer",
+      "depends_on": [
+        "W1-10",
+        "W0-06",
+        "W1-11"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "STUDIO_B_INFERENCE",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "核 Mac Studio 内存/芯片/OS 模型能力",
+        "通过 AetherForge/omlxc 统一注册、限额与健康探针",
+        "测试故障/队列及禁止隐式云 fallback"
+      ],
+      "acceptance_oracles": [
+        "模型请求有 backend ID/性能/费用/数据class 记录",
+        "下线时不会自动把私密数据出云"
+      ],
+      "required_artifacts": [
+        "studioB-model-baseline.json",
+        "model-fallback-negative.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-07",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "Magpie 额度与模型能力目录映射",
+      "owner_role": "ModelEngineer",
+      "depends_on": [
+        "W3-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "MODEL_POLICY_REGISTRY",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "只读读取 Magpie 已公开预算/提供商能力，禁止密钥读取",
+        "映射到 AetherForge policy 与 OMO Task budget",
+        "做限额/过期测试"
+      ],
+      "acceptance_oracles": [
+        "费用控制真实生效，超额拒绝而非换供应商",
+        "Magpie 配置 owner 保持独立"
+      ],
+      "required_artifacts": [
+        "model-capability-diff.json",
+        "budget-denial-tests.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-08",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "Y7000P CUDA 与285H Intel加速评测",
+      "owner_role": "ModelEngineer",
+      "depends_on": [
+        "W3-06",
+        "W2-03"
+      ],
+      "status": "PROPOSED",
+      "risk": "P2",
+      "domain": "LAB",
+      "write_scope": "BENCHMARK_ONLY",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "评测 RTX 4060 8GB 上的 CUDA 小模型任务",
+        "在 285H02 比较 CPU/GPU/NPU/QuickSync 的实际兼容与吞吐",
+        "输出性能/功耗/失败场景"
+      ],
+      "acceptance_oracles": [
+        "不给不可验证模型标 supported=true",
+        "测试集可复现且不触及受限数据"
+      ],
+      "required_artifacts": [
+        "gpu-cuda-eval.json",
+        "intel-ai-benchmark.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-09",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "首个研究 Golden Slice 完整执行",
+      "owner_role": "ProgramCoordinator",
+      "depends_on": [
+        "W3-03",
+        "W3-04",
+        "W3-05",
+        "W3-06",
+        "W3-07",
+        "W2-08"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "OMO_SCOPED_TASK",
+      "approval": "principal_change",
+      "max_duration_minutes": 360,
+      "steps": [
+        "Principal 指定公开数据和 zero/受控网络预算",
+        "OMO 原生任务派发给 canary mini，经 ETL/MOS/模型生成报告",
+        "另一身份验证事实与证据，Principal 给 Verdict"
+      ],
+      "acceptance_oracles": [
+        "原生 Goal→Run→Evidence→Verify→HumanVerdict 可追踪",
+        "错误租约、失效数据、云回退负例被拦截"
+      ],
+      "required_artifacts": [
+        "gs1-native-run-evidence.json",
+        "human-verdict.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W3-10",
+      "native_task_id": null,
+      "wave": "W3",
+      "title": "首批 Bot 运行与增量升级决策",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W3-09"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "统计1–2台 canary 的72h成功率、温度、任务质量、成本和人工成本",
+        "评估其余6台角色分配/替代备份节点",
+        "只形成扩容建议"
+      ],
+      "acceptance_oracles": [
+        "无数据证明不增加常开 Bot",
+        "保持已有 PBS/特殊职责"
+      ],
+      "required_artifacts": [
+        "bot-canary-review.md",
+        "capacity-approval.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-01",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "M6 家庭应用中心/Agent Gateway",
+      "owner_role": "HomeEngineer",
+      "depends_on": [
+        "W1-10",
+        "W0-05"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "HOME",
+      "write_scope": "HOME_M6_APP",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "确认实际 Apple 芯片/16G/512G 与家用网络条件",
+        "部署家庭轻量业务/可关闭网关，按本地域信任隔离",
+        "不承载全局 Task master"
+      ],
+      "acceptance_oracles": [
+        "单位离线时家庭应用仍可工作",
+        "16G 不超配，数据本地加密"
+      ],
+      "required_artifacts": [
+        "home-m6-build.md",
+        "home-service-restore.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-02",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "HA 盒子不稳定根因和恢复方案",
+      "owner_role": "HomeEngineer",
+      "depends_on": [
+        "W0-07",
+        "W4-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "HOME",
+      "write_scope": "HOME_HA_CONFIG",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "只读收集 HA失联时间/供电/日志/DHCP/存储健康",
+        "备份 HAOS 配置，评估修复 vs M6 VM 迁移",
+        "不要在未恢复成功前重刷专用盒子"
+      ],
+      "acceptance_oracles": [
+        "故障根因与恢复证明明确；保留控制能力",
+        "未经用户批准不迁移HA"
+      ],
+      "required_artifacts": [
+        "ha-rootcause.md",
+        "ha-recovery-plan.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-03",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "家庭场景自治/断网测试",
+      "owner_role": "HomeEngineer",
+      "depends_on": [
+        "W4-02"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "HOME",
+      "write_scope": "HOME_AUTOMATION",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "选择低风险已授权灯光/消息自动化作场景",
+        "隔离 LAB 链路、测试 HA/M6 本地执行/故障切换",
+        "保留人工本地停止机制"
+      ],
+      "acceptance_oracles": [
+        "LAB 全断时成功完成家庭关键功能",
+        "无云/单位数据依赖"
+      ],
+      "required_artifacts": [
+        "home-offline-slice.json",
+        "home-stop-evidence.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-04",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "UOS 办公 Worker 最小许可接入",
+      "owner_role": "SecurityReviewer",
+      "depends_on": [
+        "W0-08",
+        "W3-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "ORG",
+      "write_scope": "ORG_UOS_RESTRICTED",
+      "approval": "principal_and_org",
+      "max_duration_minutes": 120,
+      "steps": [
+        "先拿到企业网络/设备/信息许可",
+        "明确定义 office tool allowlist 和数据不外发",
+        "仅对合规测试数据 shadow 验证"
+      ],
+      "acceptance_oracles": [
+        "未获组织许可持续 BLOCKED",
+        "授权记录具有到期和撤销路径"
+      ],
+      "required_artifacts": [
+        "uos-authorization-record.md",
+        "office-tool-audit.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-05",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "5G CPE 替换与可回退 A/B",
+      "owner_role": "NetworkEngineer",
+      "depends_on": [
+        "W0-05",
+        "W1-09"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "LAB_CPE_ROUTER",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "新旧 CPE 对比上/下行、丢包、RTT/Tailscale direct/relay、CGNAT",
+        "保留旧接线和配置回退",
+        "明确管理网/实验网边界"
+      ],
+      "acceptance_oracles": [
+        "监控窗口无业务丢失；恶化可切回",
+        "没有未经批准开放新入站端口"
+      ],
+      "required_artifacts": [
+        "cpe-ab-test.csv",
+        "network-cutover-receipt.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-06",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "VPS 云服务收敛与外部探测",
+      "owner_role": "CloudEngineer",
+      "depends_on": [
+        "W0-07",
+        "W0-08",
+        "W1-09"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "CLOUD",
+      "write_scope": "VPS_INFRA",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "清点每台 VPS 出口/流量/费用/证书/暴露端口",
+        "提出保留/合并/退役建议，建立只读外部健康探针",
+        "仅在获批准后修改云入口"
+      ],
+      "acceptance_oracles": [
+        "无明文凭据/未授权出云",
+        "停用一台非关键 VPS 不影响被承诺服务"
+      ],
+      "required_artifacts": [
+        "cloud-catalog.md",
+        "cloud-egress-policy.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W4-07",
+      "native_task_id": null,
+      "wave": "W4",
+      "title": "跨域备份与两块14TB轮换",
+      "owner_role": "StorageEngineer",
+      "depends_on": [
+        "W2-05",
+        "W4-01",
+        "W4-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "CONTROLLED_BACKUP",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "仅合法数据形成加密备份/校验/离线轮换计划",
+        "验证从离线 HDD 恢复测试文件/配置与RTO",
+        "区分物理异地和同机备份"
+      ],
+      "acceptance_oracles": [
+        "离线副本可独立验证，秘密不与数据同处",
+        "家庭/企业文件没有违规跨域"
+      ],
+      "required_artifacts": [
+        "backup-rotation-ledger.md",
+        "offline-restore.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-01",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "数据库与OMO Ledger RPO/RTO真实演练",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W4-07",
+        "W1-10"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "STAGING_ISOLATED_RESTORE_ONLY",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "在隔离恢复环境模拟UM870数据丢失/OMO状态损坏",
+        "先 fence 原 Writer 后恢复，校验 event seq/PG一致性",
+        "记录真实用时/丢失窗口",
+        "目标为隔离恢复环境，明确申请写入许可；本任务绝不直接覆写生产数据库/原生 Ledger"
+      ],
+      "acceptance_oracles": [
+        "RPO/RTO 达标否则 NO-GO",
+        "无真实双主操作",
+        "隔离恢复写入后验证完整性/RPO/RTO/回滚；不是“只读观察”"
+      ],
+      "required_artifacts": [
+        "dr-metrics.json",
+        "restore-audit.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-02",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "故障注入与恢复/幂等/不确定效果",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W3-09",
+        "W5-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "STAGING_TEST",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "测试断电/网络短断/Worker失联/重复派发/模型拒绝/磁盘满（模拟）",
+        "核 OMO 状态、备份完整、补偿与STOP流程"
+      ],
+      "acceptance_oracles": [
+        "不能判定的外部效果停在 OUTCOME_UNKNOWN",
+        "无重复外部写入"
+      ],
+      "required_artifacts": [
+        "fault-injection-report.md",
+        "idempotency-evidence.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-03",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "72小时真实观测窗口",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W3-10",
+        "W4-05",
+        "W5-01"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "连续采 CPU/热/交换/日志/队列/模型/PG/WAL/云费用",
+        "验证 source freshness 和外部探针正常",
+        "故障与报警均具时间线"
+      ],
+      "acceptance_oracles": [
+        "不能凭三日旧日志判定现在健康",
+        "如任何 P0 复发则 NO-GO"
+      ],
+      "required_artifacts": [
+        "72h-observability-report.md",
+        "slo-source-metrics.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-04",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "四条Golden Slice 验收与分级",
+      "owner_role": "IndependentVerifier",
+      "depends_on": [
+        "W5-02",
+        "W4-03",
+        "W4-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "评审 GS1研究、GS2工程、GS3只读运维、GS4家庭自治",
+        "用真实批准样本/合成负例，逐条记录实际部署达成范围"
+      ],
+      "acceptance_oracles": [
+        "没有对应许可不能跑ORG场景，用BLOCKED而非失败补完",
+        "无自动人类采纳"
+      ],
+      "required_artifacts": [
+        "golden-slices-matrix.json",
+        "evidence-pack.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-05",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "安全基线与秘密轮换/越权负例",
+      "owner_role": "SecurityReviewer",
+      "depends_on": [
+        "W5-02",
+        "W4-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "审细粒度网络ACL、进程权限、Secrets引用、日志脱敏、数据出云边界",
+        "异常行为模拟与安全审计",
+        "提出整改并复测"
+      ],
+      "acceptance_oracles": [
+        "高危越权为零；不能解密/读取限制数据",
+        "漏项对应NO-GO"
+      ],
+      "required_artifacts": [
+        "security-assessment.md",
+        "policy-negative-receipts.json"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-06",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "成本/功耗/VVD基础价值分析",
+      "owner_role": "FinOps",
+      "depends_on": [
+        "W5-03",
+        "W5-04"
+      ],
+      "status": "PROPOSED",
+      "risk": "P1",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "整合真实模型/云/电力/人工审查成本",
+        "核 VVD 只计 HumanVerdict+Evidence 的 root Episode",
+        "提出资源合并/开机策略建议"
+      ],
+      "acceptance_oracles": [
+        "所有估计/实测分离；未验证输出不计VVD",
+        "有模型供需与新增采购阈值"
+      ],
+      "required_artifacts": [
+        "economics-report.md",
+        "verified-value-ledger.csv"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-07",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "Principal 人类价值裁决与生产扩大建议（不自动扩大）",
+      "owner_role": "ProgramCoordinator",
+      "depends_on": [
+        "W5-04",
+        "W5-05",
+        "W5-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "汇总全部 Gate、风险、未完成项和回滚准备",
+        "让 Principal 选择批准/拒绝/延期/缩减扩容、专家晋升",
+        "只发布已签的 decision"
+      ],
+      "acceptance_oracles": [
+        "无HumanVerdict不能宣称项目达成",
+        "Principal可撤销/停机",
+        "人类 Verdict 仅产出扩大生产的受管审批提案，不自动部署或提高权限"
+      ],
+      "required_artifacts": [
+        "principal-verdict.md",
+        "release-decision.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W5-08",
+      "native_task_id": null,
+      "wave": "W5",
+      "title": "90天运行复盘与V6下一轮规划",
+      "owner_role": "ArchitectureSteward",
+      "depends_on": [
+        "W5-07"
+      ],
+      "status": "PROPOSED",
+      "risk": "P2",
+      "domain": "LAB",
+      "write_scope": "GOVERNED_REPO_DOCS",
+      "approval": "principal_change",
+      "max_duration_minutes": 120,
+      "steps": [
+        "对照需求/故障/容量/人机成本、清理无真实消费者服务",
+        "提出下一批 ADR/任务，退役必须有消费者迁移/回滚",
+        "更新正式 roadmap 的受管 PR 候选"
+      ],
+      "acceptance_oracles": [
+        "新方案不产生第二权威",
+        "有真实运行数据和用户价值证据"
+      ],
+      "required_artifacts": [
+        "90day-review.md",
+        "v6-next-wave-proposal.md"
+      ],
+      "rollback": "Stop; restore documented baseline",
+      "negative_tests": [],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-11",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "OMO BET台账 CLI 分叉与Cron按主机作用域专项审计",
+      "owner_role": "AuthorityAuditor",
+      "depends_on": [
+        "W0-01",
+        "W0-03"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "读取 OMO 11-09 两项治理债与当前 accepted ADR、roots/registry，不改任务 ledger",
+        "只读比较两工作树的状态命令输出及状态权威来源；对照主机实际 crontab/launchd 和跨机配置"
+      ],
+      "acceptance_oracles": [
+        "输出同一 BET 在不同工作树结果及差异来源；UNKNOWN 时明确 HOLD",
+        "给出不新增第二调度器的修复与负例计划"
+      ],
+      "required_artifacts": [
+        "bet-ledger-auth-split.md",
+        "cron-host-scope-matrix.csv"
+      ],
+      "rollback": "No writes authorized; stop and preserve evidence",
+      "negative_tests": [
+        "source stale/UNKNOWN cannot be upgraded to healthy"
+      ],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-12",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "两台Studio监管者/鉴权/凭据边界只读专项审计",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W0-06"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "依据 Work-Agent 已记录的 2026-11-09 PR / Runbook 核对两台 Studio active 进程、启动器、端口和服务身份",
+        "只审凭据存在性/权限/副本消费者，不得输出原始密钥；区分尚待放行与已部署整改"
+      ],
+      "acceptance_oracles": [
+        "双监管重试风暴/无头登录/自愈曾失败均显式呈现；不能把脚本存在当成功",
+        "端口/鉴权与授权表不一致的情况形成单项人工审批清单"
+      ],
+      "required_artifacts": [
+        "studio-supervisor-truth.md",
+        "studio-secret-scope-review.md"
+      ],
+      "rollback": "No writes authorized; stop and preserve evidence",
+      "negative_tests": [
+        "source stale/UNKNOWN cannot be upgraded to healthy"
+      ],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W0-13",
+      "native_task_id": null,
+      "wave": "W0",
+      "title": "三通道网络、网关单点与5G CPE失效域评审",
+      "owner_role": "NetworkEngineer",
+      "depends_on": [
+        "W0-02",
+        "W0-05"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "READ_ONLY",
+      "approval": "none_readonly",
+      "max_duration_minutes": 120,
+      "steps": [
+        "只读现存 Fleet 三通道/DERP/ProxyJump 拓扑、bot-01 网关、单位业务网接口与失败探针",
+        "对新 5G CPE 仅提出 A/B、路由优先级及可回退方案；不直接改路由"
+      ],
+      "acceptance_oracles": [
+        "有真连接路径与已知断联爆炸半径、可用带外恢复说明",
+        "不把已有局部修复当全面高可用；CPE 切换前阻断清单明确"
+      ],
+      "required_artifacts": [
+        "network-channel-gates.md",
+        "cpe-route-risk-matrix.md"
+      ],
+      "rollback": "No writes authorized; stop and preserve evidence",
+      "negative_tests": [
+        "source stale/UNKNOWN cannot be upgraded to healthy"
+      ],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-11",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "两Studio服务监管与权限暴露分批收敛",
+      "owner_role": "SRE",
+      "depends_on": [
+        "W1-01",
+        "W0-12"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "STUDIO_APPROVED_SUPERVISOR_AND_SECURITY",
+      "approval": "principal_change",
+      "max_duration_minutes": 180,
+      "steps": [
+        "按现有 Work-Agent T-A28→T-A29→T-A30 审核每项可回退变更，并先补观测",
+        "人工授权的 Studio 维护窗口，处理重试风暴/启动恢复/凭据副本/本地配置权限/不必要可达端口",
+        "对两台单独做认证模型 API 真推理与受控重启恢复测试，确认 no unapproved changes"
+      ],
+      "acceptance_oracles": [
+        "每台服务单一有效监管、无隐性重启风暴、重启后恢复可测",
+        "密钥不跨机复用、无不必要公开端口；消费者迁移后才撤旧凭据"
+      ],
+      "required_artifacts": [
+        "studio-remediation-approvals.md",
+        "supervisor-recovery-receipts.json",
+        "security-scope-evidence.md"
+      ],
+      "rollback": "Stop; restore signed prior version via native runbook only; protect current production writers",
+      "negative_tests": [
+        "duplicate writer / false-green / missing host scope must fail closed"
+      ],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    },
+    {
+      "candidate_id": "W1-12",
+      "native_task_id": null,
+      "wave": "W1",
+      "title": "OMO跨工作树台账与cron主机作用域治理修复",
+      "owner_role": "PlatformEngineer",
+      "depends_on": [
+        "W1-01",
+        "W0-11"
+      ],
+      "status": "PROPOSED",
+      "risk": "P0",
+      "domain": "LAB",
+      "write_scope": "OMO_SCHEDULER_GOVERNED_REPO_ONLY",
+      "approval": "principal_change",
+      "max_duration_minutes": 180,
+      "steps": [
+        "先在独立 worktree 以原生 OMO 工作流 claim，修 host-scoped cron compiler/check_drift 的唯一真源",
+        "修 BET ledger status 的工作树/commit 事实源错位，并给出明确的 root/SHA 提示",
+        "独立 Verifier 跑跨主机/跨工作树负例，禁止直接修改生产 crontab 或 ledger"
+      ],
+      "acceptance_oracles": [
+        "相同 live ledger 在不同工作树的权威读数可解释一致或明确拒绝",
+        "仅在相应 host 安装/审计正确 job；跨机误报与双安装负例通过"
+      ],
+      "required_artifacts": [
+        "governed-pr-and-gate-output.md",
+        "two-tree-two-host-negative-tests.json",
+        "rollback-plan.md"
+      ],
+      "rollback": "Stop; restore signed prior version via native runbook only; protect current production writers",
+      "negative_tests": [
+        "duplicate writer / false-green / missing host scope must fail closed"
+      ],
+      "governance": "OMO_NATIVE_ADMISSION_REQUIRED_FOR_WRITES"
+    }
+  ],
+  "change_note": "W0 urgency and cutover dependency repair; restore drill is an approved isolated write; not native OMO tasks"
+}

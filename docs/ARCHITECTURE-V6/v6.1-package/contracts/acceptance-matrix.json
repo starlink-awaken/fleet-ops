@@ -1,0 +1,88 @@
+{
+  "schema_version": "v6.0",
+  "gates": [
+    {
+      "id": "G0",
+      "task": "W0-10",
+      "proof": [
+        "source-install-runtime map",
+        "writer map",
+        "network/data classification"
+      ],
+      "negative": [
+        "missing host stays UNKNOWN"
+      ]
+    },
+    {
+      "id": "G1",
+      "task": "W1-08",
+      "proof": [
+        "native task lease event",
+        "correct fencing"
+      ],
+      "negative": [
+        "late ACK",
+        "wrong worker",
+        "double writer"
+      ]
+    },
+    {
+      "id": "G2",
+      "task": "W1-10",
+      "proof": [
+        "database restoration",
+        "app health and unique writer"
+      ],
+      "negative": [
+        "broken backup",
+        "PVE failure"
+      ]
+    },
+    {
+      "id": "G3",
+      "task": "W2-08",
+      "proof": [
+        "source to answer provenance",
+        "memory delete and ACL"
+      ],
+      "negative": [
+        "stale source",
+        "wrong scope"
+      ]
+    },
+    {
+      "id": "G4",
+      "task": "W3-09",
+      "proof": [
+        "true Golden Slice + human verdict"
+      ],
+      "negative": [
+        "cloud fallback denied",
+        "duplicate dispatch denied"
+      ]
+    },
+    {
+      "id": "G5",
+      "task": "W4-03",
+      "proof": [
+        "HOME automation when LAB offline"
+      ],
+      "negative": [
+        "LAB cable disconnected"
+      ]
+    },
+    {
+      "id": "G6",
+      "task": "W5-07",
+      "proof": [
+        "72h observations",
+        "RPO/RTO",
+        "Principal release approval"
+      ],
+      "negative": [
+        "fake green",
+        "duplicate external effects"
+      ]
+    }
+  ]
+}

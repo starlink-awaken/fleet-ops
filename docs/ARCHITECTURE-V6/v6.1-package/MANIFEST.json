@@ -1,0 +1,24 @@
+{
+  "package": "OMOStation_V6_1_Refinement_Package",
+  "version": "6.1.0",
+  "created_on": "2026-11-09",
+  "status": "PROPOSED_REVIEW_ONLY",
+  "previous_reference_plans": [
+    "strategic-v3",
+    "infrastructure-v5",
+    "home-office-final-2026-11-06"
+  ],
+  "facts_verified_in_current_host": false,
+  "changes_executed": false,
+  "native_omo_tasks_created": false,
+  "contents_count_excluding_manifest": 169,
+  "task_candidates": 58,
+  "host_candidates": 26,
+  "agent_roles": 20,
+  "safety": "Initial wave W0 is read-only; all subsequent writes need native OMO admission/Principal/organization as applicable.",
+  "previous_version": "6.0.0",
+  "production_changed": false,
+  "delta_gates": "contracts/v61-readiness-gates.json",
+  "delta_review": "docs/30-V61-DELTA-REVIEW.md",
+  "new_source_register": "references/CURRENT-STATE-SOURCES-20261109.md"
+}

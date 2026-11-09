@@ -1,0 +1,28 @@
+{
+  "schema_version": "v6.0",
+  "status": "PROPOSED_NOT_NATIVE_GOAL",
+  "principal_goal_candidate": "GOAL-V6-20261108",
+  "objective": "建立可授权、跨设备执行、数据可追溯、能够持续进化且可停机恢复的个人数字大脑",
+  "strategic_model": "1-2-8-5-1",
+  "engineering_basis": "eCOS v6 5+4+1+1",
+  "values": [
+    "Verifiable Value Delivery",
+    "Sovereignty",
+    "Recoverability",
+    "Least Privilege",
+    "Operating Simplicity"
+  ],
+  "non_goals": [
+    "Second Task OS",
+    "Autonomous permission elevation",
+    "Direct enterprise-data exfiltration"
+  ],
+  "delivery_phases": [
+    "W0",
+    "W1",
+    "W2",
+    "W3",
+    "W4",
+    "W5"
+  ]
+}

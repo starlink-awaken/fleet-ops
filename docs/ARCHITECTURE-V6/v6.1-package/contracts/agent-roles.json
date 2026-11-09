@@ -1,0 +1,146 @@
+{
+  "schema_version": "v6.0",
+  "status": "ROLE_DEFINITIONS_PROPOSED",
+  "roles": [
+    {
+      "role_id": "ProgramCoordinator",
+      "responsibility": "统一目标/依赖/节奏、生成唯一审批提案",
+      "read_contract": "根仓 OMO 原生任务和 AGENTS.md",
+      "hard_constraint": "只读审计/候选任务写本文档，不可执行正式生产 claim",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "ArchitectureSteward",
+      "responsibility": "已接受 ADR、系统分层、项目重复职责评审",
+      "read_contract": "ARCHITECTURE/registry/ADR",
+      "hard_constraint": "提议 ADR delta，不私改状态",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "AuthorityAuditor",
+      "responsibility": "生产/代码/状态三根与唯一 Writer/Lease 真相",
+      "read_contract": "OMO ledger/readouts/ADR-0299/0456",
+      "hard_constraint": "严禁新建第二真相",
+      "writes_allowed_only_after_omo_claim": false
+    },
+    {
+      "role_id": "FleetAuditor",
+      "responsibility": "Fleet-Ops host 资产核验和历史角色保护",
+      "read_contract": "fleet-ops inventory/hosts.toml",
+      "hard_constraint": "只读盘点，不重装 PBS/旧节点",
+      "writes_allowed_only_after_omo_claim": false
+    },
+    {
+      "role_id": "InfraEngineer",
+      "responsibility": "PVE/Linux/CI/VM/受控部署",
+      "read_contract": "W0 host proof 与审批",
+      "hard_constraint": "工作树隔离；生产设施必须已获许可",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "PlatformEngineer",
+      "responsibility": "M4 控制迁移、Cockpit/Agora/OMO 配置兼容",
+      "read_contract": "OMO source/install/state",
+      "hard_constraint": "严守 fence/单写与回滚",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "DataSteward",
+      "responsibility": "数据所有者/分类/保留策略",
+      "read_contract": "现有 domain owners/MOS",
+      "hard_constraint": "不得假定数据库迁移",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "DataEngineer",
+      "responsibility": "UM870 PostgreSQL、ETL、迁移",
+      "read_contract": "W0 storage baseline",
+      "hard_constraint": "PG一致性与原生任务 Ledger 分离",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "MemoryEngineer",
+      "responsibility": "MOS/GBrain/Kairon/Studio A 记忆服务",
+      "read_contract": "ADR-0372/memory-os.yaml",
+      "hard_constraint": "禁止新记忆权威和自动晋升",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "KnowledgeEngineer",
+      "responsibility": "知识提取、来源与检索质量",
+      "read_contract": "已有 KOS/MOS schemas",
+      "hard_constraint": "事实引用必须可溯源",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "StorageEngineer",
+      "responsibility": "NAS/14TB/归档/恢复",
+      "read_contract": "实际盘健康和数据 owner",
+      "hard_constraint": "不将企业数据搬到家庭/个人云",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "SRE",
+      "responsibility": "可观测性、备份、恢复、事件应对",
+      "read_contract": "Fleet probes + OMO events",
+      "hard_constraint": "源 stale 不能转绿；不自动生产自愈",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "NetworkEngineer",
+      "responsibility": "5G CPE/Tailscale/ACL/交换机",
+      "read_contract": "网络管理员许可与基线",
+      "hard_constraint": "不开放未经许可的企业网络",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "SecurityReviewer",
+      "responsibility": "最小权限/数据跨域/密钥/组织许可",
+      "read_contract": "Principal+组织法定许可",
+      "hard_constraint": "高危安全否决可直接 HOLD",
+      "writes_allowed_only_after_omo_claim": false
+    },
+    {
+      "role_id": "AgentIntegrator",
+      "responsibility": "Work-Agent/Multica/Orca薄适配、专业角色",
+      "read_contract": "native Task/Lease/Agora contracts",
+      "hard_constraint": "不添加第二 Task broker/Writer",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "ModelEngineer",
+      "responsibility": "Studio A/B、AetherForge/omlxc/Magpie适配",
+      "read_contract": "真实模型性能/预算",
+      "hard_constraint": "不能隐式云回退",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "HomeEngineer",
+      "responsibility": "M6/HA/智能设备自治",
+      "read_contract": "家用授权与HA真实备份",
+      "hard_constraint": "不可让家庭关键动作依赖单位",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "CloudEngineer",
+      "responsibility": "VPS代理、外部探针、授权出口",
+      "read_contract": "现有VPS/网络许可",
+      "hard_constraint": "云不默许内网全权限",
+      "writes_allowed_only_after_omo_claim": true
+    },
+    {
+      "role_id": "IndependentVerifier",
+      "responsibility": "独立 Oracle、负例与 HumanVerdict前证据",
+      "read_contract": "不可改实施者源的冻结快照",
+      "hard_constraint": "自己不批准生产/不冒充 Principal",
+      "writes_allowed_only_after_omo_claim": false
+    },
+    {
+      "role_id": "FinOps",
+      "responsibility": "成本、用电、VVD、资源效率",
+      "read_contract": "真实账单/电表/验收回执",
+      "hard_constraint": "估计不冒充测量",
+      "writes_allowed_only_after_omo_claim": true
+    }
+  ]
+}

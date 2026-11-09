@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Candidate WorkPacket; NOT native OMO schema",
+  "type": "object",
+  "required": [
+    "candidate_id",
+    "risk",
+    "domain",
+    "owner_role",
+    "scope",
+    "approval_required",
+    "acceptance_oracles",
+    "rollback_ref"
+  ],
+  "properties": {
+    "candidate_id": {
+      "type": "string"
+    },
+    "native_task_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk": {
+      "enum": [
+        "P0",
+        "P1",
+        "P2"
+      ]
+    },
+    "domain": {
+      "type": "string"
+    },
+    "owner_role": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "approval_required": {
+      "type": "boolean"
+    },
+    "approved_by_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "acceptance_oracles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rollback_ref": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

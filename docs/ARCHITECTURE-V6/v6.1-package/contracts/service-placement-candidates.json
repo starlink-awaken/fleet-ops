@@ -1,0 +1,111 @@
+{
+  "schema_version": "v6.1",
+  "status": "PROPOSAL_ONLY",
+  "services": [
+    {
+      "id": "omo-control",
+      "candidate_node": "control-m4pro",
+      "service_role": "OMO Workflow Mesh/Cockpit",
+      "guardrail": "Existing native ledger location must be verified, not automatically UM870",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "agora",
+      "candidate_node": "control-m4pro",
+      "service_role": "Agora BOS capability gateway",
+      "guardrail": "Actual service placement requires W0",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "domain-pg",
+      "candidate_node": "um870",
+      "service_role": "Structured domain PostgreSQL",
+      "guardrail": "Do not replace OMO native event ledger",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "memory-mos",
+      "candidate_node": "studio-knowledge",
+      "service_role": "MOS control/recall compute",
+      "guardrail": "Current MOS data authority remains existing source/registries",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "knowledge-etl",
+      "candidate_node": "mini-285h-02",
+      "service_role": "Document ingest and data pipelines",
+      "guardrail": "No cross-domain ingestion without approval",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "model-local",
+      "candidate_node": "studio-inference",
+      "service_role": "AetherForge/omlxc model service",
+      "guardrail": "Magpie retains provider account management",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "app-production",
+      "candidate_node": "mini-285h-01",
+      "service_role": "Business apps and API",
+      "guardrail": "PVE VM count based on measured capacity",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "staging",
+      "candidate_node": "mini-285h-03",
+      "service_role": "Staging sandbox + restore landing",
+      "guardrail": "Cannot become writer concurrently with production",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "fleet-probe",
+      "candidate_node": "mini-235h",
+      "service_role": "Fleet-Ops/metrics/alerts",
+      "guardrail": "No second fleet inventory",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "ci-runner",
+      "candidate_node": "build-i9",
+      "service_role": "Build and CI worker",
+      "guardrail": "Isolation and BIOS checks",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "bot-worker",
+      "candidate_node": "bot-02",
+      "service_role": "Work-Agent first canary",
+      "guardrail": "Only after verifying normal worker, excluding bot-01 gateway and bot-05 PBS; capability independent of host",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "home-gateway",
+      "candidate_node": "home-m6",
+      "service_role": "Home gateway and apps",
+      "guardrail": "Offline autonomy",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "home-automation",
+      "candidate_node": "home-ha",
+      "service_role": "HA appliance",
+      "guardrail": "Diagnose before migration",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "lab-gateway",
+      "candidate_node": "bot-01",
+      "service_role": "Fleet accepted experimental-network gateway/jump host",
+      "guardrail": "Not a generic Agent Worker; retain current network/health capability; no reinstall",
+      "runtime_state": "NOT_VERIFIED"
+    },
+    {
+      "id": "pbs-backup",
+      "candidate_node": "bot-05",
+      "service_role": "Existing backup/PBS host to preserve",
+      "guardrail": "Do not overwrite/convert without explicit backup-owner approval and proven restore",
+      "runtime_state": "NOT_VERIFIED"
+    }
+  ]
+}

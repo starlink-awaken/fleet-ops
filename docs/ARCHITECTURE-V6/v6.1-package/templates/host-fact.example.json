@@ -1,0 +1,17 @@
+{
+  "candidate_id": "mini-285h-01",
+  "actual_host_id": null,
+  "hostname": null,
+  "observed_at": null,
+  "observer": null,
+  "evidence_level": "UNKNOWN",
+  "os_version": null,
+  "cpu_model": null,
+  "ram_gb": null,
+  "disks": [],
+  "network_inventory_ref": null,
+  "fleet_ops_inventory_sha": null,
+  "running_services": [],
+  "actual_purpose": null,
+  "sensitive_fields_redacted": true
+}

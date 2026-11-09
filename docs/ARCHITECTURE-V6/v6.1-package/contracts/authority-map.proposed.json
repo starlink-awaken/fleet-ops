@@ -1,0 +1,72 @@
+{
+  "schema_version": "v6.0",
+  "status": "READ_ONLY_REFERENCE",
+  "rows": [
+    {
+      "domain": "HumanGoalApprovalValue",
+      "authority": "Principal via governed OMO",
+      "consumers": "Cockpit",
+      "source_hint": "ADR, approval ledger"
+    },
+    {
+      "domain": "TaskRunLeaseVerify",
+      "authority": "OMO Workflow Mesh native events",
+      "consumers": "Multica, Orca, Runtime",
+      "source_hint": "Native task/ledger path verified at runtime"
+    },
+    {
+      "domain": "HumanUI",
+      "authority": "Cockpit",
+      "consumers": "M6, MBP projections",
+      "source_hint": "Existing entry registry"
+    },
+    {
+      "domain": "CapabilityRoute",
+      "authority": "Agora BOS",
+      "consumers": "Work-Agent",
+      "source_hint": "bos-services.yaml"
+    },
+    {
+      "domain": "ModelPolicy",
+      "authority": "AetherForge + omlxc",
+      "consumers": "Magpie metadata",
+      "source_hint": "model registry; do not copy secrets"
+    },
+    {
+      "domain": "ProviderAccountBudget",
+      "authority": "Magpie/credential owner",
+      "consumers": "AetherForge",
+      "source_hint": "Magpie auth boundaries"
+    },
+    {
+      "domain": "MemoryControl",
+      "authority": "MOS existing registry and source owners",
+      "consumers": "Studio A",
+      "source_hint": "memory-os.yaml/ADR-0372"
+    },
+    {
+      "domain": "FleetInventory",
+      "authority": "fleet-ops/inventory/hosts.toml",
+      "consumers": "SSH/Ansible/Dashboards",
+      "source_hint": "generated files only"
+    },
+    {
+      "domain": "Ports",
+      "authority": "protocols/port-registry.yaml",
+      "consumers": "Service deployment",
+      "source_hint": "No hardcode"
+    },
+    {
+      "domain": "CodeInstallStateRoots",
+      "authority": "bin/lib/repo_root.py",
+      "consumers": "Dev/runtime",
+      "source_hint": "0456-dev-runtime-profile-root.md"
+    },
+    {
+      "domain": "DataFiles",
+      "authority": "per-domain authorized source owners",
+      "consumers": "NAS/Knowledge",
+      "source_hint": "No cross-domain default sharing"
+    }
+  ]
+}

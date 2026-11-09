@@ -1,0 +1,76 @@
+{
+  "schema_version": "v6.0",
+  "status": "CANDIDATE",
+  "kpis": [
+    {
+      "metric": "verified_value_delivery",
+      "units": "count/root episode/week",
+      "proof": "HumanVerdict+evidence+independent verify",
+      "target_or_note": "North Star; baseline unknown",
+      "measured_current": null
+    },
+    {
+      "metric": "unauthorized_side_effects",
+      "units": "count",
+      "proof": "OMO audit + external receipts",
+      "target_or_note": "target 0 hard gate",
+      "measured_current": null
+    },
+    {
+      "metric": "duplicate_external_side_effects",
+      "units": "count",
+      "proof": "Idempotency negative tests",
+      "target_or_note": "target 0 hard gate",
+      "measured_current": null
+    },
+    {
+      "metric": "rpo_core_hours",
+      "units": "h",
+      "proof": "actual restore source sequence",
+      "target_or_note": "candidate <=1h not proven",
+      "measured_current": null
+    },
+    {
+      "metric": "rto_core_hours",
+      "units": "h",
+      "proof": "actual recovery duration",
+      "target_or_note": "candidate <=4h not proven",
+      "measured_current": null
+    },
+    {
+      "metric": "home_offline_critical_pass",
+      "units": "bool",
+      "proof": "HOME disconnected LAB test",
+      "target_or_note": "must pass before launch",
+      "measured_current": null
+    },
+    {
+      "metric": "knowledge_citation_coverage",
+      "units": "fraction",
+      "proof": "source doc references and rights",
+      "target_or_note": "target to set from W0",
+      "measured_current": null
+    },
+    {
+      "metric": "model_cost_per_verified_outcome",
+      "units": "currency/episode",
+      "proof": "Magpie/AetherForge+VVD",
+      "target_or_note": "monitor trend",
+      "measured_current": null
+    },
+    {
+      "metric": "task_p95_end_to_end_latency",
+      "units": "time",
+      "proof": "OMO event timestamps",
+      "target_or_note": "target from W0",
+      "measured_current": null
+    },
+    {
+      "metric": "host_freshness",
+      "units": "time",
+      "proof": "Fleet-Ops probes observed_at",
+      "target_or_note": "no UNKNOWN→green",
+      "measured_current": null
+    }
+  ]
+}

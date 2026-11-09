@@ -143,6 +143,21 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "235h",
+        "infra-ops"
+      ],
+      "id": "infra-ops-01",
+      "lan_ip": "192.168.77.31",
+      "os": "linux",
+      "reach": "lan",
+      "role": "infra-ops",
+      "ssh_alias": "infra-ops-01",
+      "status": "proposed",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
       "aliases": [],
       "id": "bot-02",
       "lan_ip": "192.168.77.22",

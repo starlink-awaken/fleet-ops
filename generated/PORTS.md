@@ -33,7 +33,7 @@
 | `control-01-magpie-plugin-host` | `control-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-magpie-bun` | `infer-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `studio-01-magpie-plugin-host` | `studio-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
-| `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | active |
+| `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | planned |
 | `nas-admin-api` | `nas` | 5000 | nas-admin-api | `192.168.31.180` | 同网段 | none | planned |
 | `nas-web` | `nas` | 80 | nas-web | `192.168.31.180` | 同网段 | none | planned |
 | `control-01-ollama` | `control-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
@@ -56,7 +56,7 @@
 - **`control-01-clash-mixed`** —— ClashX Meta 内核 mixed-port。2026-11-08 实测 nc 通、curl 经代理到 github 200(6.7s; 同刻直连 1.0s ⇒ 代理反而更慢, 但海外站点仍需它)。
 - **`control-01-clash-api`** —— ClashX Meta external-controller(secret 在 ~/.config/clash.meta/secret, 不进仓)。
 - **`control-01-magpie`** —— magpie 网关, 绑全部接口(家里与单位同用)。
-- **`control-01-magpie-webdav`** —— rclone serve webdav, 只绑 tailnet 地址 ⇒ 【不要用 127.0.0.1 测, 会得 000】。2026-11-08 已交回 launchd(com.local.magpie-webdav, gui 域), PROPFIND 401 = 鉴权正常。
+- **`control-01-magpie-webdav`** —— rclone serve webdav, 只绑 tailnet 地址 ⇒ 【不要用 127.0.0.1 测, 会得 000】。⚠⚠⚥ 2026-11-09 20:2x~20:5x 实测【订正】: 原记 status=active 是【过期登记】—— 【服务当前没在跑】: ① mini 本机 PROPFIND http://100.64.110.118:8090 = http=000(⚠ 是【真绑定口】, 不是 127.0.0.1 ⇒ ⇒ 排除『地址写错』); ② 无 rclone 进程; ③ launchctl list 里【无 com.local.magpie-webdav 作业】; ④ ~/Library/LaunchAgents/ 里【无该 plist】(⚠ 注意: 该 plist 的【源】在 local-ops/launchd/mini/com.local.magpie-webdav.plist, ⚠ install.sh 只做【软链】⇒ ⇒ 软链没了 ＝ 没装); ⑤ ~/.local/log/magpie-webdav.log 【最后一行 2026-11-08 10:54:54】(⚠ 此前 11-08 01:0x 有每 30 秒一次的 'address already in use' ⇒ ⇒ 那正是本 plist 的 KeepAlive+ThrottleInterval=30 重试 ⇒ ⇒ 【11-08 它确实在跑, 之后停了】)。⚠ 依赖件【都还在】: rclone 已装(/opt/homebrew/bin/rclone)· htpasswd 在 ~/.config/magpie-webdav/htpasswd(600)· 数据目录 ~/.local/share/magpie-webdav 在 ⇒ ⇒ 【只是没装 plist / 没加载作业】⇒ ⇒ 【重建成本极低】(⚠ 装 plist + launchctl bootstrap gui/501)。⚠⚠⚥ 连带影响: work-agent 的 config/runtime-snapshot.json 仍把 com.local.magpie-webdav 列入 Mac-mini 的『已声明 LaunchAgent』名单 ⇒ ⇒ 【声明 ≠ 在跑】⇒ ⇒ 这正是工作台账治理要治的那类漂移(⚠ 快照只登记名字, 不登记在跑面)。⚠ 消费面: dotfiles/sharedconf/ClashConfig/scripts/clash-publish-webdav.sh 把 Clash 配置推到本端点(⚠ 推不上去 ⇒ ⇒ SSOT 分发链在 mini 这一环是断的)· menubar/nightly-patrol.sh 用 curl -u magpie:*** 读本端点(⚠ 读不到)。⚠ 另: magpie webdav 自报最后同步 = 2026-10-31 21:58 ⇒ ⇒ 与『11-08 在跑、之后停』不冲突(⚠ 那是【客户端侧】的同步记录, 不是服务端存活)。⚠ 处置待裁决(⚠ 归批次 4; ⚠ 重建 = 装 launchd 作业 ⇒ 属写动作 ⇒ 需放行)。
 - **`control-01-lm-studio`** —— LM Studio 本机服务面。
 - **`control-01-ollama`** —— Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。
 - **`control-01-zg-server`** —— zg server(0.3.0); 2026-11-08 --check-ready rc=0。

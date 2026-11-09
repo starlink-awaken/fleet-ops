@@ -1,5 +1,7 @@
 # 架构
 
+> 本文管**采集监控面**(数据流/组件/告警/调度)。网络面全景(传输三通道/DERP/DNS/证书/故障推演矩阵)见 [NETWORK-ARCHITECTURE.md](NETWORK-ARCHITECTURE.md)(2026-11-09); 实验网专题见 [NETWORK.md](NETWORK.md); v6 策略见 [IPV6.md](IPV6.md)。
+
 ## 为什么有这个仓库
 
 事故复盘(`local-ops/maintenance/`)里反复出现同一类根因:**漂移、双写、静默失败**。机器增多后这些问题只会变多。症结不是缺工具,而是:

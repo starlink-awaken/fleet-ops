@@ -158,6 +158,48 @@
       "zone": "lab"
     },
     {
+      "aliases": [
+        "285H-01"
+      ],
+      "id": "285h-01",
+      "lan_ip": "192.168.77.33",
+      "os": "linux",
+      "reach": "lan",
+      "role": "hypervisor",
+      "ssh_alias": "285h-01",
+      "status": "proposed",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "aliases": [
+        "285H-02"
+      ],
+      "id": "285h-02",
+      "lan_ip": "192.168.77.34",
+      "os": "linux",
+      "reach": "lan",
+      "role": "compute",
+      "ssh_alias": "285h-02",
+      "status": "proposed",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "aliases": [
+        "285H-03"
+      ],
+      "id": "285h-03",
+      "lan_ip": "192.168.77.35",
+      "os": "linux",
+      "reach": "lan",
+      "role": "hypervisor",
+      "ssh_alias": "285h-03",
+      "status": "proposed",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
       "aliases": [],
       "id": "bot-02",
       "lan_ip": "192.168.77.22",

@@ -3,7 +3,7 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 要改机器请改清单再 `make gen`；本文件是清单的**可读投影**，不是第二个事实源。
 
-共 **31** 台。
+共 **34** 台。
 
 | id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |
 |---|---|---|---|---|---|---|---|---|---|
@@ -11,6 +11,9 @@
 | `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | T2 | macos | 可选/可离线 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
 | `nas` | — | 家庭 | nas | T2 | unknown | 在役 | 同网段直连 | 192.168.31.180 | `?@nas` |
 | `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
+| `285h-01` | 285H-01 | 单位/实验 | hypervisor | T1 | linux | 设计中 | 同网段直连 | 192.168.77.33 | `?@285h-01` |
+| `285h-02` | 285H-02 | 单位/实验 | compute | T1 | linux | 设计中 | 同网段直连 | 192.168.77.34 | `?@285h-02` |
+| `285h-03` | 285H-03 | 单位/实验 | hypervisor | T1 | linux | 设计中 | 同网段直连 | 192.168.77.35 | `?@285h-03` |
 | `bot-01` | — | 单位/实验 | worker | T2 | linux | 在役 | tailnet 直连 + 同网段直连(bot-01-lan) | 100.99.63.14 | `root@bot-01` |
 | `bot-02` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.22 (经 bot-01) | `root@bot-02` |
 | `bot-03` | — | 单位/实验 | worker | T2 | linux | 在役 | 经跳板 | 192.168.77.23 (经 bot-01) | `root@bot-03` |
@@ -46,7 +49,7 @@
 | 家庭 | 在役 | 2 |
 | 家庭 | 可选/可离线 | 2 |
 | 单位/实验 | 在役 | 14 |
-| 单位/实验 | 设计中 | 2 |
+| 单位/实验 | 设计中 | 5 |
 | 随身 | 在役 | 1 |
 | 云 | 在役 | 8 |
 | 云 | 可选/可离线 | 1 |
@@ -64,6 +67,9 @@
 - **`bot-01`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。
 - **`lab-gw-01`** —— 拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器)。建议形态:um870 上一个专用 LXC(Debian 13,1 vCPU/512MB,只跑 tailscale 与采集器)。lan_ip 为占位,创建时按实际分配改;proposed 状态不进 ssh/ansible/采集,上线后改 active 并填 tailnet_ip、role_deployed=true。
 - **`infra-ops-01`** —— Intel Core Ultra 5 235H(Arrow Lake-H 14C/14T)/12GB LPDDR5/512GB NVMe 双网口小主机 —— 单位基础设施运营节点(设备观测/健康检查/服务目录/告警诊断/配置审计/备份协调), 规划见 docs/ARCHITECTURE-V6.md(Fleet-Ops 独立观测节点)与 work-agent 2026-11-06 COMPUTE-FABRIC 计划。2026-11-09 前期启动: Ubuntu Server 26.04.1 LTS 裸机(新内核配新平台, 手头 24.04.5 ISO 留作他用), 安装清单 work-agent/docs/2026-11-09-235H-INFRA-OPS-BOOTSTRAP.md。约束: 不装 PVE/不当 Bot/不做推理; 先独立观测接入再评估接管 Hub(单写者原则, 不与 mini 双告警权威); 不抢 bot-01 网关/bot-05 PBS/实验网默认路由。装机前 lscpu 验明 235H vs 155U(商品页多 SKU 混图)。proposed 状态不进 ssh/ansible/采集, 上线后改 active 并填 tailnet_ip(lan_ip .31 为占位, 接入时按实际分配改)。
+- **`285h-01`** —— Intel Core Ultra 9 285H(16C/16T)/24GB/1TB NVMe —— 生产应用宿主(PVE 9.2, 与 um870(exec-host-01)同管理平面)。2026-11-09 预登记; Ready-to-Install 方案 work-agent/docs/2026-11-09-285H-TRIAD-BOOTSTRAP.md。lan_ip .33 占位。proposed 不进采集, 上线转 active。
+- **`285h-02`** —— 同 285h-01 硬件 —— 数据处理与 AI Worker(Ubuntu Server 26.04.1 裸机, 与 infra-ops-01 共用 ISO 介质)。lan_ip .34 占位。
+- **`285h-03`** —— 同 285h-01 硬件 —— Staging/隔离测试/恢复演练宿主(PVE 9.2)。首职候选: 重建 PBS 服务端(2026-11-08 audit 实锤 bot-05 PBS 为空壳, 备份体系真空——与 V6.0 五层存储统一设计衔接)。lan_ip .35 占位。
 - **`bot-02`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
 - **`bot-03`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。
 - **`bot-04`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。

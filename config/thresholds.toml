@@ -40,9 +40,11 @@ mobile = "warn"
 noaccess = "warn"
 confirm = 2
 
-# 外网出口(TCP 223.5.5.5:53)。只对这些角色告警,其余仅展示——实验网共享同一个上游。
+# 外网出口(TCP 223.5.5.5:53)。只对这些机器告警,其余仅展示——实验网共享同一个上游。
+# alert_roles 按角色、alert_hosts 按机器(2026-11-09 加: bot-01 role=worker, 按 role 放行会殃及全 bot 队列)。
 [egress]
 alert_roles = ["lab-gw"]
+alert_hosts = ["bot-01"]
 
 # DERP 中继 TLS 拨测故障计数(0=健康, 1=故障; probes.d/derp_tls.sh)。2026-11-05 unit 端口漂移事故后加。
 # 两台同挂才会断 relay 流量, 但单台故障也要立刻知道(避免再出现"坏了 4.5 小时无感知")。
@@ -62,5 +64,11 @@ crit = 0.5
 # 2026-11-09 google.com→Twitter IP 案后加: 此前 fleet 全是基础设施面探针, DNS 真实性无人盯,
 # 用户是人肉探测器。只对装了 Clash(本地 6053)的机器有值, 其余天然豁免。
 [dns_poison_fail]
+warn = 0.5
+crit = 0.5
+
+# 单位业务段可达哨兵(0=通, 1=网关断/服务挂; probes.d/intranet_reach.sh)。
+# 2026-11-09 内网失联案(服务顺序抢路由)后加。只对"插着 17 网段业务有线"的机器有值。
+[intranet_fail]
 warn = 0.5
 crit = 0.5

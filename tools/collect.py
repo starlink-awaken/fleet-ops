@@ -153,14 +153,16 @@ def parse_probe(text: str) -> dict:
     return m
 
 
-def breaches(metrics: dict, thr: dict, role: str | None = None) -> dict[str, tuple[str, str] | None]:
+def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None = None) -> dict[str, tuple[str, str] | None]:
     """check -> (severity, 说明) 或 None(正常)。只评估探针里拿得到的指标。
 
-    egress 只对 thresholds.toml 里 egress.alert_roles 列出的角色判定:实验网共用同一个上游,
-    让每台都报警只会在断网时同时炸出一排;其余机器只在菜单里展示。
+    egress 只对 thresholds.toml 里 egress.alert_roles(按角色)/alert_hosts(按机器,2026-11-09 加:
+    bot-01 是实验网事实网关但 role=worker, 按 role 放行会殃及全 bot 队列同时推送) 列出的机器判定:
+    实验网共用同一个上游, 让每台都报警只会在断网时同时炸出一排;其余机器只在菜单里展示。
     """
     out: dict[str, tuple[str, str] | None] = {}
-    if "egress" in metrics and role in thr.get("egress", {}).get("alert_roles", []):
+    eg = thr.get("egress", {})
+    if "egress" in metrics and (role in eg.get("alert_roles", []) or host in eg.get("alert_hosts", [])):
         out["egress"] = None if metrics["egress"] else ("crit", "外网出口不通(上游随身 WiFi 掉线?)")
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
                              ("load", "load_per_core", "x"),
@@ -324,7 +326,7 @@ def main() -> int:
                     and res.get("uptime_s", 0) >= p.get("uptime_s", 0)):
                 res["net_rx_kbps"] = round(max(0, res["net_rx_bytes"] - p["net_rx_bytes"]) * 8 / dt / 1000)
                 res["net_tx_kbps"] = round(max(0, res["net_tx_bytes"] - p["net_tx_bytes"]) * 8 / dt / 1000)
-            res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr, h['role']).items()}
+            res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr, h['role'], h['id']).items()}
         state["hosts"][h["id"]] = res
 
         if not a.notify:
@@ -336,7 +338,7 @@ def main() -> int:
                 notify.send(h["id"], "reach", sev, f"{what}(连续 {res['fails']} 次): {res['reason']}")
         elif res["state"] == "up":
             notify.resolve(h["id"], "reach")
-            for check, br in breaches(res, thr, h['role']).items():
+            for check, br in breaches(res, thr, h['role'], h['id']).items():
                 if br:
                     notify.send(h["id"], check, br[0], br[1])
                 else:

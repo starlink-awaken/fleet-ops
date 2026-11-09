@@ -71,7 +71,7 @@
 - **`infer-01-magpie`** —— magpie 网关(绑全部接口)。
 - **`infer-01-clash-mixed`** —— ★ 2026-11-08 修复前这里是 CLOSED: ClashX Meta 核心跑着一份 196 字节的空配置(无 mixed-port), 真正的配置在 ~/.config/clash.meta/config.yaml 却没被加载 ⇒ 凡是走 127.0.0.1:7890 的(git/curl/ssh github)全部失败。修法: PUT /configs?force=true {path: ~/.config/clash.meta/config.yaml}(仓内 sync-mac.sh 同款机制)。
 - **`infer-01-clash-api`** —— ClashX Meta external-controller(secret 见 ssot/settings.yaml)。
-- **`infer-01-clash-dist-serve`** —— Clash 配置的网内只读分发服务(/s/<TOKEN>/<name>.yaml, token 在 ~/.config/clash.meta/dist-token 不进仓)。⚠ 脚本里 HOST 硬编码 100.68.80.44(=MBP 自己), 所以 mini 上那个同名实例绑不了这个地址 ⇒ mini 的分发服务形同虚设。
+- **`infer-01-clash-dist-serve`** —— Clash 配置的网内只读分发服务(/s/<TOKEN>/<name>.yaml, token 在 ~/.config/clash.meta/dist-token 不进仓)。2026-11-09 修: HOST 动态化(tailscale ip -4) ⇒ MBP(100.68.80.44)与 mini(100.64.110.118)双实例真冗余, MBP 拉 mini 实测 200/62ms; ~/.local/bin 曾有含明文 token 的实体副本(双源+泄密面)已灭, 现为 dotfiles 软链。mini 侧 launchd gui/501 bootstrap 顽固 125(本机怪癖, studio 同款), 分发面由 cron */5 保活兜底(已验证)。
 - **`infer-01-code-server`** —— code-server。
 - **`infer-01-ollama`** —— Ollama。
 - **`infer-01-zg-server`** —— zg server。

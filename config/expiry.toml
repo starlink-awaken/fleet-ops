@@ -34,9 +34,10 @@ note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)�
 [[event]]
 id = "domain-fshwjw"
 type = "date"
-date = "UNKNOWN"
+date = "2033-12-28"
+days_warn = 60
 title = "fshwjw.top 域名注册到期"
-action = "待补(W0): 注册商处查到期日, 补后自动进日报"
+action = "续费即可。2026-11-09 whois 实查: 注册商阿里云, 到期 2033-12-28(原 UNKNOWN 待补项清账)。域名是三 DERP 的共同单点, NETWORK-ARCHITECTURE.md §7 红①"
 
 [[event]]
 id = "vps-instance-expiry"

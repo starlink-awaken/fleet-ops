@@ -357,7 +357,7 @@
       "host": "infer-01",
       "id": "infer-01-clash-dist-serve",
       "kind": null,
-      "note": "Clash 配置的网内只读分发服务(/s/<TOKEN>/<name>.yaml, token 在 ~/.config/clash.meta/dist-token 不进仓)。⚠ 脚本里 HOST 硬编码 100.68.80.44(=MBP 自己), 所以 mini 上那个同名实例绑不了这个地址 ⇒ mini 的分发服务形同虚设。",
+      "note": "Clash 配置的网内只读分发服务(/s/<TOKEN>/<name>.yaml, token 在 ~/.config/clash.meta/dist-token 不进仓)。2026-11-09 修: HOST 动态化(tailscale ip -4) ⇒ MBP(100.68.80.44)与 mini(100.64.110.118)双实例真冗余, MBP 拉 mini 实测 200/62ms; ~/.local/bin 曾有含明文 token 的实体副本(双源+泄密面)已灭, 现为 dotfiles 软链。mini 侧 launchd gui/501 bootstrap 顽固 125(本机怪癖, studio 同款), 分发面由 cron */5 保活兜底(已验证)。",
       "port": 9843,
       "reach": "tailnet",
       "service": "clash-dist-serve",

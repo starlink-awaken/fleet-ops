@@ -42,6 +42,7 @@ action = "续费即可。2026-11-09 whois 实查: 注册商阿里云, 到期 203
 [[event]]
 id = "vps-instance-expiry"
 type = "date"
-date = "UNKNOWN"
+date = "2027-09-22"
+days_warn = 30
 title = "tencent-sv / tencent-sh 实例到期"
-action = "待补(W0): 云控制台查, 补后自动进日报"
+action = "续费或迁移。2026-11-09 用户控制台口报 2027-09-22(两台同批; 若控制台显示不同日请纠正)。sv 是四职机器(代理主力+跳板+看门狗+v6点), 到期前按 NETWORK-ARCHITECTURE §6 #5 预案分流。"

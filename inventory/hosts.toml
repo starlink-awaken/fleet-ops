@@ -80,7 +80,7 @@ lan_ips = ["192.168.77.2"]
 ssh_alias = "mbp-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-notes = "⚠ 2026-11-08 实测补登 LAN 地址: 本机在单位网有两块地址 —— en0=192.168.77.100(主)、en10=192.168.77.2; 两者同段 192.168.77.0/24。此前清单里 infer-01 竟没有 lan_ip ⇒ 同网段入口无处登记。⚠ 另: ClashX Meta 在本机的 7890 曾长期 CLOSED(核心跑空配置), 且它的 Clash 订阅节点全站不通 ⇒ 详见端点台账 infer-01-clash-mixed 的 note。主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。"
+notes = "⚠ 2026-11-08 实测补登 LAN 地址: 本机在单位网有多块地址 —— en0=192.168.77.100(WiFi)、en10=192.168.77.2(AX88179A 有线), 两者同段 192.168.77.0/24。⚠⚠ 2026-11-09 内网失联案补登漏网之鱼: en11=USB 2.5G LAN 192.168.17.248/16 —— 单位业务段 10.x(如 10.117.242.2:8080) 的【唯一正确入口】(绑源实测 en11=200/4ms, en0/en10=000)。案情: dock 三口并发(77段×2 + 17段×1), macOS 服务顺序错时默认路由被 en10 抢走 ⇒ 10.x 流量进死路(ping 全丢); 用户调服务顺序把 en11 提到第一位后恢复(route get 10.117.242.2 → en11)。教训: 多网卡并发 = 多默认路由竞争, 插 dock 后若内网失联先查 networksetup -listnetworkserviceorder 顺序; 与 DNS 污染案同族(多通道并发, 错误通道抢答赢, 修法都是定优先级而非加通道)。此前清单里 infer-01 竟没有 lan_ip ⇒ 同网段入口无处登记。⚠ 另: ClashX Meta 在本机的 7890 曾长期 CLOSED(核心跑空配置), 且它的 Clash 订阅节点全站不通 ⇒ 详见端点台账 infer-01-clash-mixed 的 note。主力笔记本,会休眠/移动;目前兼做实验网的桥(待撤销,见 docs/NETWORK.md)。 2026-11-07 v6_exposure 探实 :3425(magpie) 对公网 v6 开放——magpie 绑定 *: 全接口, MAGPIE_ADDR 变量不生效(绑定键在 app 内部设置, 待界面改 localhost); pf 挡板脚本已备(需 sudo): 追加 block return-rst ... port=3425 到 /etc/pf.anchors/fleet-v6ssh。"
 
 [[host]]
 id = "embp2014"

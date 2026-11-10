@@ -105,7 +105,10 @@ def send(host: str, check: str, severity: str, msg: str, *, now: float | None = 
     note = ""
     if severity == "crit":
         tier = tier_of(host, hosts)
-        if tier is not None and tier not in routes["policy"]["push_tiers"]:
+        # push_checks 白名单(2026-11-10 出口冗余方案阶段0): 检查级特例直推, 不随 tier 降级
+        # (bot-01=T2 的 egress crit 是全队级事件——出口断=实验网失联, 不降级)
+        push_checks = routes.get("policy", {}).get("push_checks", [])
+        if check not in push_checks and tier is not None and tier not in routes["policy"]["push_tiers"]:
             eff, note = "warn", f"tier {tier} 不推送,crit 降级为 warn"
 
     prev = alerts.get(key)

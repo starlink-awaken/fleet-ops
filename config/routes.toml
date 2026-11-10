@@ -24,3 +24,5 @@ crit = 600
 # 只有这些 tier 的机器才会触发 crit 推送;其余自动降级为 warn(只进菜单栏和日报)
 [policy]
 push_tiers = ["T0", "T1"]
+# 检查级特例(2026-11-10): 这些 check 的 crit 不随 tier 降级直推手机 —— 出口断=全队级事件
+push_checks = ["egress"]

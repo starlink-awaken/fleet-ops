@@ -45,6 +45,8 @@ confirm = 2
 [egress]
 alert_roles = ["lab-gw"]
 alert_hosts = ["bot-01"]
+primary_gw = "192.168.77.1"
+# egress_via ≠ primary_gw 且非空 → "backup-active" warn(运行在备路, 出口冗余方案 2026-11-10)
 
 # DERP 中继 TLS 拨测故障计数(0=健康, 1=故障; probes.d/derp_tls.sh)。2026-11-05 unit 端口漂移事故后加。
 # 两台同挂才会断 relay 流量, 但单台故障也要立刻知道(避免再出现"坏了 4.5 小时无感知")。

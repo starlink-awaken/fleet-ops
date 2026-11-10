@@ -90,7 +90,9 @@ for a in "$@"; do
     v6)
       if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi ;;
     egress)  # 实验网出口:TCP 连国内公共 DNS 的 53 端口(不依赖 DNS 解析,也不依赖 ICMP)
-      if timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi ;;
+      if timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi
+      # 当前出口路径(2026-11-10 出口冗余方案): 主路 77.1 / 备路 overlay 77.31 —— 路径变化可见
+      _via=$(ip route get 223.5.5.5 2>/dev/null | sed -n 's/.* via \([0-9.]*\) .*/\1/p' | head -1); echo "egress_via=${_via:-direct}" ;;
   esac
 done
 """
@@ -164,6 +166,11 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
     eg = thr.get("egress", {})
     if "egress" in metrics and (role in eg.get("alert_roles", []) or host in eg.get("alert_hosts", [])):
         out["egress"] = None if metrics["egress"] else ("crit", "外网出口不通(上游随身 WiFi 掉线?)")
+    # 出口冗余方案(2026-11-10): egress_via 报告非主路网关 = 正在备路运行 —— 路径变化要有人知道
+    via = metrics.get("egress_via")
+    pgw = eg.get("primary_gw")
+    if via and pgw and via not in (pgw, "direct"):
+        out["egress_backup_active"] = ("warn", f"运行在备路(egress via {via}, 主路 {pgw} 故障或演练中)")
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
                              ("load", "load_per_core", "x"),
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),

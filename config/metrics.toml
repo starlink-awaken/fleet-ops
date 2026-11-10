@@ -115,3 +115,8 @@ history = true
 type = "int"
 render = ""           # 单位业务段(10.x)可达哨兵(0=通; probes.d/intranet_reach.sh)。出口不在 17 网段的机器无值(豁免)
 history = true
+
+[metrics.egress_via]
+type = "text"
+render = ""           # 当前出口路径网关(77.1主/77.31备 overlay; 2026-11-10 出口冗余方案)。不进主行
+history = true

@@ -33,4 +33,4 @@ bot×8/um870/vm×2: 双默认路由(主 100/备 200) + lab-egress-guard 守护
 纯 networkd 双路由裸奔(无DGD黑洞) / ECMP 权重(常态漏流量进单位网违隔离) / 235H GARP 冒名 77.1(CPE活上行死不敢接管+竞态) / VRRP/CPE 不参与协议 / 235H 当唯一网关(违边界④)。
 
 ## 落地进度
-阶段0: 单位网矩阵✓(TCP53/UDP53/DERP通) 12台普查✓ 告警链✓(push_checks+egress_via+backup-active, 122测试绿) | 阶段1: 235H软件面✓(双口/NAT持久化/guard v2) | 阶段2-5: CPE到货后推进。
+阶段0: 单位网矩阵✓(TCP53/UDP53/DERP通) 12台普查✓(bot×7=networkd/um870=ifupdown2[DNS指77.1单点待治]/vm×2+235H=netplan, 三管理器并存——阶段2 task 三分支) 告警链✓(push_checks+egress_via+backup-active, 122测试绿) | 阶段1: 235H软件面✓(双口/NAT持久化/guard v2) | 阶段2-5: CPE到货后推进。

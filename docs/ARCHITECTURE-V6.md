@@ -2,7 +2,7 @@
 
 > **地位**：本仓（fleet-ops）及 work-agent 过渡期运维路线图的上游基准。
 > 运维路线图见 work-agent `Plans/partitioned-pondering-parasol.md`（审计+路线图合体，2026-11-08 grilling 共识）。
-> ⚠ 本文档 2026-11-08 由 Principal 提供（对话转档）；**§三之后细则待 Principal 补全原文**（标注 TODO 处）。
+> ⚠ 本文档 2026-11-08 由 Principal 提供（对话转档）；**2026-11-09 V6.1 精炼包全量归档后，原 TODO 细则已由包内文档补全**（见 §七 与各节指针）。
 
 ## 一、总体判断：保留原有战略架构，重新设计基础设施
 
@@ -50,13 +50,22 @@ OMOStation / Cockpit / Workflow Mesh
 | UM870 | 结构化数据主节点 | PG/pgvector ×3 VM；WAL/异机副本防新单点 |
 | i9 | 编译池 | Intel 13/14 代需 BIOS/微码稳定性检查 |
 | Bot ×8 | Agent 池 | 能力与节点解耦 |
-| 家庭 M6 / Y7000P | 轻自治 / CUDA 专项 | （TODO 补原表） |
+| 家庭 M6 / Y7000P | 轻自治 / CUDA 专项 | 全表见 `v6.1-package/docs/03-HARDWARE-PLACEMENT.md` |
 
-## 四~六、W0-W5 阶段与 P0 风险（摘要，TODO 待补原文细则）
+## 四~六、W0-W5 阶段与 P0 风险（摘要）
 
 - **W0 = 只读审计**：资产与权威基线冻结——机器配置/系统/网络/硬盘健康/已部署服务/Task/Writer/Lease 权威映射/Cron/LaunchAgent/端口/数据所有权，输出 VERIFIED / UNKNOWN / CONFLICT 清单。（work-agent `Plans/partitioned-pondering-parasol.md` 卷一为其先导基线，2026-11-08 已产出）
 - **P0 风险**：M4 Pro 控制面单点（须可恢复）、双 Studio 防封闭孤岛、UM870 防新单点（WAL/异机副本）
-- 五层存储/RPO-RTO/证书域名治理等细则：**TODO——Principal 补全原文后落此节**
+- 五层存储/RPO-RTO 细则 → `v6.1-package/docs/10-DATA-MEMORY-STORAGE.md` + `12-BACKUP-DR.md`；阶段路线 → `15-ROADMAP-W0-W5.md` + `workpacks/`（58 个）；风险全表 → `16-RISKS-AND-BLOCKERS.md`
+
+## 七、V6.1 精炼包归档（2026-11-09）
+
+**`v6.1-package/`** = Principal 的 `OMOStation_V6_1_Refinement_Package_2026-11-09.zip` 全量（171 文件，SHA256SUMS 校验零失败）。定位：**完整 V6.0 包的安全迭代版，不替换现有 OMOStation 根仓状态**。
+
+- 入口：`START_HERE.md`（硬门禁）→ `docs/INDEX.md`；V6.1 增量必读 `docs/30-V61-DELTA-REVIEW.md`、`31-CONTROL-CUTOVER-GATE.md`、`34-CRITICAL-PATH-AND-SWARM.md`
+- 结构：docs×35（决策/架构/网络/SSOT/安全/路线…）+ workpacks×58（W0-W5）+ contracts/runbooks/schemas/templates/prompts/references
+- **硬门禁摘要**：候选 Task 禁止批量导入 OMO；W0 现含 11/12/13 三项只读审计，M4 主控切换依赖 `G0-CONTROL-READY`；受管改动 W1-11（Studio）/W1-12（cron/BET）须对应准确授权；禁止对 PVE 宿主有损操作、主工作区 commit、私开任务真相/端口注册表
+- 用户批准项（不可自动假设）：M4 迁单位与服务切换、UM870 数据归属与 RPO/RTO、实验设备常驻许可、TS grant/5G CPE/云端出口、Golden Slice 全链路参数——全表 `docs/26-PRINCIPAL-APPROVALS.md`
 
 ## 维护约定
 

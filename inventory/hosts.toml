@@ -169,13 +169,17 @@ role = "infra-ops"
 tier = "T1"
 zone = "lab"
 os = "linux"
-status = "proposed"
+status = "active"
 role_deployed = false
-reach = "lan"
+reach = "via"
+via = "bot-01"
 lan_ip = "192.168.77.31"
+lan_alias = "infra-ops-lan"
 planned_reach = "tailnet"
 ssh_alias = "infra-ops-01"
-notes = "Intel Core Ultra 5 235H(Arrow Lake-H 14C/14T)/12GB LPDDR5/512GB NVMe 双网口小主机 —— 单位基础设施运营节点(设备观测/健康检查/服务目录/告警诊断/配置审计/备份协调), 规划见 docs/ARCHITECTURE-V6.md(Fleet-Ops 独立观测节点)与 work-agent 2026-11-06 COMPUTE-FABRIC 计划。2026-11-09 前期启动: Ubuntu Server 26.04.1 LTS 裸机(新内核配新平台, 手头 24.04.5 ISO 留作他用), 安装清单 work-agent/docs/2026-11-09-235H-INFRA-OPS-BOOTSTRAP.md。约束: 不装 PVE/不当 Bot/不做推理; 先独立观测接入再评估接管 Hub(单写者原则, 不与 mini 双告警权威); 不抢 bot-01 网关/bot-05 PBS/实验网默认路由。装机前 lscpu 验明 235H vs 155U(商品页多 SKU 混图)。proposed 状态不进 ssh/ansible/采集, 上线后改 active 并填 tailnet_ip(lan_ip .31 为占位, 接入时按实际分配改)。"
+ssh_user = "ops"
+ssh_keys = ["id_ed25519"]
+notes = "235H 小主机(2026-11-10 装机完成: Ubuntu 26.04.1 minimized, ops 用户+免密sudo+公钥)。验机: CPU Genuine Intel 0000 = ES/QS 工程样板片(非正式零售 235H, 14C/14T 核数符合), 内存标称12G实显10Gi待核, 双网口 enp170s0(在用 .31)/enp171s0(备用, 出口冗余阶段1物料), accept-ra=false 已治随身WiFi的v6 RA。静态 .31/netplan 99-infra-ops(法定地址), DNS 223+119, 装机残留 00-installer 已 bak。规划: 出口冗余方案(Plans/zazzy-painting-zephyr.md)阶段1=口1接单位网做备出口 NAT; 约束不变(不抢bot-01网关/单写者)。"
 
 [[host]]
 id = "285h-01"

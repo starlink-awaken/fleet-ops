@@ -90,6 +90,29 @@ Host bot-01-lan
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host infra-ops-01 235h infra-ops
+    HostName 192.168.77.31
+    User ops
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    ProxyJump bot-01
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Host infra-ops-lan
+    HostName 192.168.77.31
+    User ops
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    ConnectTimeout 6
+    # LAN 直连别名: 同网段内的更短路径(仅同网段可达)
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host bot-02
     HostName 192.168.77.22
     User root

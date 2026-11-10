@@ -150,11 +150,12 @@
       "id": "infra-ops-01",
       "lan_ip": "192.168.77.31",
       "os": "linux",
-      "reach": "lan",
+      "reach": "via",
       "role": "infra-ops",
       "ssh_alias": "infra-ops-01",
-      "status": "proposed",
+      "status": "active",
       "tier": "T1",
+      "via": "bot-01",
       "zone": "lab"
     },
     {

@@ -24,7 +24,7 @@
 | `bot-08` | — | 单位/实验 | backup | T0 | linux | 在役 | 经跳板 | 192.168.77.28 (经 bot-01) | `root@bot-08` |
 | `compute-i9-01` | compute-i9, compute-i9-ts | 单位/实验 | compute | T2 | linux | 在役 | tailnet 直连 + 同网段直连(compute-i9-lan) | 100.99.19.109 | `root@compute-i9` |
 | `exec-host-01` | um870 | 单位/实验 | hypervisor | T0 | linux | 在役 | 经跳板 + 同网段直连(um870-lan) | 192.168.77.10 (经 bot-01) | `root@um870` |
-| `infra-ops-01` | 235h, infra-ops | 单位/实验 | infra-ops | T1 | linux | 设计中 | 同网段直连 | 192.168.77.31 | `?@infra-ops-01` |
+| `infra-ops-01` | 235h, infra-ops | 单位/实验 | infra-ops | T1 | linux | 在役 | 经跳板 + 同网段直连(infra-ops-lan) | 192.168.77.31 (经 bot-01) | `ops@infra-ops-01` |
 | `lab-gw-01` | — | 单位/实验 | lab-gw | T0 | linux | 设计中 | 同网段直连 | 192.168.77.30 | `?@lab-gw-01` |
 | `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01 | 单位/实验 | infer | T1 | macos | 在役 | tailnet 直连 + 同网段直连(studio-lan, studio-home-lan) | 100.74.244.58 | `xiamingxing@studio-ts` |
 | `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts | 单位/实验 | inference | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-studio-lan) | 100.124.50.75 | `xiamingxing@unit-studio` |
@@ -48,8 +48,8 @@
 |---|---|---|
 | 家庭 | 在役 | 2 |
 | 家庭 | 可选/可离线 | 2 |
-| 单位/实验 | 在役 | 14 |
-| 单位/实验 | 设计中 | 5 |
+| 单位/实验 | 在役 | 15 |
+| 单位/实验 | 设计中 | 4 |
 | 随身 | 在役 | 1 |
 | 云 | 在役 | 8 |
 | 云 | 可选/可离线 | 1 |
@@ -66,7 +66,7 @@
 - **`muse`** —— 用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。✅ 2026-11-08 10:2x 地址形态已核实: mini 上 tailscale status 实测 peer 名『muse』的地址正是 100.90.203.0 ⇒ 主机位全 0 是【这台设备的分配地址】, 不是网段广播地址(此前『疑为网段地址』的怀疑不成立, 该值可以直接引用)。但同一行显示该 peer 当前 offline(last seen 20h 前)⇒ 地址正确 ≠ 设备在线, 仍无 SSH 通道。未纳管 ⇒ 不进 ssh/ansible/采集段; 要启用需在该机上开启 ssh 或 tailscale ssh。
 - **`bot-01`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB; lab 网关+采集跳板(tailnet 100.99.63.14)。2026-10-24 用户决定:bot 机器专心干活,不再兼任 lab-gw(见 ADR-0005)。断电后需到场开机。
 - **`lab-gw-01`** —— 拟作实验网唯一出口(tailscale 节点+堡垒+本地采集器)。建议形态:um870 上一个专用 LXC(Debian 13,1 vCPU/512MB,只跑 tailscale 与采集器)。lan_ip 为占位,创建时按实际分配改;proposed 状态不进 ssh/ansible/采集,上线后改 active 并填 tailnet_ip、role_deployed=true。
-- **`infra-ops-01`** —— Intel Core Ultra 5 235H(Arrow Lake-H 14C/14T)/12GB LPDDR5/512GB NVMe 双网口小主机 —— 单位基础设施运营节点(设备观测/健康检查/服务目录/告警诊断/配置审计/备份协调), 规划见 docs/ARCHITECTURE-V6.md(Fleet-Ops 独立观测节点)与 work-agent 2026-11-06 COMPUTE-FABRIC 计划。2026-11-09 前期启动: Ubuntu Server 26.04.1 LTS 裸机(新内核配新平台, 手头 24.04.5 ISO 留作他用), 安装清单 work-agent/docs/2026-11-09-235H-INFRA-OPS-BOOTSTRAP.md。约束: 不装 PVE/不当 Bot/不做推理; 先独立观测接入再评估接管 Hub(单写者原则, 不与 mini 双告警权威); 不抢 bot-01 网关/bot-05 PBS/实验网默认路由。装机前 lscpu 验明 235H vs 155U(商品页多 SKU 混图)。proposed 状态不进 ssh/ansible/采集, 上线后改 active 并填 tailnet_ip(lan_ip .31 为占位, 接入时按实际分配改)。
+- **`infra-ops-01`** —— 235H 小主机(2026-11-10 装机完成: Ubuntu 26.04.1 minimized, ops 用户+免密sudo+公钥)。验机: CPU Genuine Intel 0000 = ES/QS 工程样板片(非正式零售 235H, 14C/14T 核数符合), 内存标称12G实显10Gi待核, 双网口 enp170s0(在用 .31)/enp171s0(备用, 出口冗余阶段1物料), accept-ra=false 已治随身WiFi的v6 RA。静态 .31/netplan 99-infra-ops(法定地址), DNS 223+119, 装机残留 00-installer 已 bak。规划: 出口冗余方案(Plans/zazzy-painting-zephyr.md)阶段1=口1接单位网做备出口 NAT; 约束不变(不抢bot-01网关/单写者)。
 - **`285h-01`** —— Intel Core Ultra 9 285H(16C/16T)/24GB/1TB NVMe —— 生产应用宿主(PVE 9.2, 与 um870(exec-host-01)同管理平面)。2026-11-09 预登记; Ready-to-Install 方案 work-agent/docs/2026-11-09-285H-TRIAD-BOOTSTRAP.md。lan_ip .33 占位。proposed 不进采集, 上线转 active。
 - **`285h-02`** —— 同 285h-01 硬件 —— 数据处理与 AI Worker(Ubuntu Server 26.04.1 裸机, 与 infra-ops-01 共用 ISO 介质)。lan_ip .34 占位。
 - **`285h-03`** —— 同 285h-01 硬件 —— Staging/隔离测试/恢复演练宿主(PVE 9.2)。首职候选: 重建 PBS 服务端(2026-11-08 audit 实锤 bot-05 PBS 为空壳, 备份体系真空——与 V6.0 五层存储统一设计衔接)。lan_ip .35 占位。

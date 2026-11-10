@@ -179,9 +179,7 @@ planned_reach = "tailnet"
 ssh_alias = "infra-ops-01"
 ssh_user = "ops"
 ssh_keys = ["id_ed25519"]
-notes = "235H 小主机(2026-11-10 装机完成: Ubuntu 26.04.1 minimized, ops 用户+免密sudo+公钥)。验机: CPU Genuine Intel 0000 = ES/QS 工程样板片(非正式零售 235H, 14C/14T 核数符合), 内存标称12G实显10Gi待核, 双网口 enp170s0(在用 .31)/enp171s0(备用, 出口冗余阶段1物料), accept-ra=false 已治随身WiFi的v6 RA。静态 .31/netplan 99-infra-ops(法定地址), DNS 223+119, 装机残留 00-installer 已 bak。规划: 出口冗余方案(Plans/zazzy-painting-zephyr.md)阶段1=口1接单位网做备出口 NAT; 约束不变(不抢bot-01网关/单写者)。
-约束不变(不抢bot-01网关/单写者)。
-2026-11-10 出口冗余阶段1软件面就绪: netplan双口(口1=enp171s0 DHCP metric200 待插单位网线)/ip_forward持久化/NAT MASQUERADE(netfilter-persistent重启存活)/lab-egress-guard v2守护(10s timer, TCP探针+双败阻尼——随身WiFi禁ICMP且间歇抖动均实证)。硬件补记: NVMe=ShiJi世纪512G 41°C。
+notes = "235H 小主机(2026-11-10 装机完成: Ubuntu 26.04.1 minimized, ops 用户+免密sudo+公钥)。验机: CPU Genuine Intel 0000 = ES/QS 工程样板片(非正式零售 235H, 14C/14T 核数符合), 内存标称12G实显10Gi待核, 双网口 enp170s0(在用 .31)/enp171s0(备用, 出口冗余阶段1物料), accept-ra=false 已治随身WiFi的v6 RA。静态 .31/netplan 99-infra-ops(法定地址), DNS 223+119, 装机残留 00-installer 已 bak。规划: 出口冗余方案(Plans/zazzy-painting-zephyr.md)阶段1=口1接单位网做备出口 NAT; 约束不变(不抢bot-01网关/单写者)。2026-11-10 出口冗余阶段1软件面就绪: netplan双口(口1=enp171s0 DHCP metric200 待插单位网线)/ip_forward持久化/NAT MASQUERADE(netfilter-persistent重启存活)/lab-egress-guard v2守护(10s timer, TCP探针+双败阻尼——随身WiFi禁ICMP且间歇抖动均实证)。硬件补记: NVMe=ShiJi世纪512G 41°C。"
 
 [[host]]
 id = "285h-01"

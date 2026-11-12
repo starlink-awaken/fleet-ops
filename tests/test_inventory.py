@@ -182,8 +182,10 @@ class EndpointLedger(unittest.TestCase):
         self.assertNotIn("ssh_alias", h)
 
     def test_control_01_lan_ip_registered(self):
+        # ⚠ 2026-11-11 硬件换代为 Mac mini M6/16G ⇒ DHCP 租约变更
+        # ⇒ ⚠ 2026-11-12 21:3x 实测 en0 = 192.168.31.184（⚠ 台账已同步）
         by_id = {h["id"]: h for h in load_inventory()}
-        self.assertEqual(by_id["control-01"]["lan_ip"], "192.168.31.237")
+        self.assertEqual(by_id["control-01"]["lan_ip"], "192.168.31.184")
 
     def test_infer_01_lan_ips_registered(self):
         by_id = {h["id"]: h for h in load_inventory()}

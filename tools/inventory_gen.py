@@ -14,7 +14,9 @@ import argparse
 import json
 import sys
 
-from fleetlib import GENERATED, active, endpoint_reach, lan_aliases, load_endpoints, load_inventory, validate, validate_endpoints
+from fleetlib import (GENERATED, active, endpoint_reach, lan_aliases, load_endpoints,
+                      load_inventory, load_volumes, validate, validate_endpoints,
+                      validate_volumes)
 
 HEADER = "# 由 tools/inventory_gen.py 从 inventory/hosts.toml 生成,请勿手改。\n"
 
@@ -266,8 +268,89 @@ def omlxc_backends_toml(hosts: list[dict], endpoints: list[dict]) -> str:
     return header + "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
-def render(hosts: list[dict], endpoints: list[dict] | None = None) -> dict[str, str]:
+def volumes_json(hosts: list[dict], volumes: list[dict]) -> str:
+    """⚠ 卷角色台账的机器可读投影 —— **各机脚本按角色解析时读的就是这份**。
+
+    ⚠⚠⚥ **⚠ 身份是 uuid，卷名(mount)只是它现在长什么样** ⇒ ⇒ 投影里两样都给，
+    ⚠ 但**解析口 `tools/volume_resolve.py` 以台账为准**（⚠ 真源优先，投影兜底）。
+    ⚠ `deps`（依赖面）也一并投影 ⇒ ⇒ **依赖面里不许写死卷名**（⚠ `{mount}` 占位）。
+    """
+    by_id = {h["id"]: h for h in hosts}
+    rows = []
+    for vol in volumes:
+        host = by_id.get(vol.get("host"), {})
+        rows.append({
+            "id": vol.get("id"),
+            "host": vol.get("host"),
+            "host_aliases": [str(a) for a in host.get("aliases", [])],
+            "role": vol.get("role"),
+            "uuid": vol.get("uuid"),
+            "mount": vol.get("mount"),
+            "former_mount": vol.get("former_mount"),
+            "protocol": vol.get("protocol"),
+            "size_bytes": vol.get("size_bytes"),
+            "state": vol.get("state"),
+            "purpose": vol.get("purpose", ""),
+            "note": vol.get("note", ""),
+            "deps": vol.get("deps", []) or [],
+        })
+    rows.sort(key=lambda r: (r["host"] or "", r["role"] or ""))
+    return json.dumps({
+        "generated_from": "inventory/hosts.toml",
+        "scope_note": "外置卷角色台账的投影：角色 ↔ UUID ↔ 挂载点 ↔ 依赖面。"
+                      "⚠ 卷名不是身份，UUID 才是；⚠ 挂载点会随卷改名而漂 ⇒ ⇒ "
+                      "各机脚本一律按【角色】解析（tools/volume_resolve.py），不许写死卷名。",
+        "volumes": rows,
+    }, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def volumes_md(hosts: list[dict], volumes: list[dict]) -> str:
+    """⚠ 卷角色台账的人读视图：一眼看清「哪台机的哪个角色是哪块盘、挂在哪」。"""
+    by_id = {h["id"]: h for h in hosts}
+    lines = [
+        "# 外置卷角色台账（自动生成）",
+        "",
+        "> 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。",
+        "> ⚠ **卷名不是身份，UUID 才是**；⚠ 挂载点会随卷改名而漂 ⇒ ⇒ "
+        "各机脚本按**角色**解析（`tools/volume_resolve.py`），不许写死 `/Volumes/<卷名>/`。",
+        "",
+        f"共 **{len(volumes)}** 条卷登记。",
+        "",
+        "| 卷 | 机器 | 角色 | UUID | 挂载点 | 协议 | 容量 | 状态 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for vol in sorted(volumes, key=lambda v: (v.get("host") or "", v.get("role") or "")):
+        host = by_id.get(vol.get("host"), {})
+        alias = host.get("tailnet_name") or host.get("ssh_alias") or vol.get("host")
+        size = vol.get("size_bytes") or 0
+        size_s = ("%.1f TB" % (size / 1e12)) if size >= 1e12 else (
+            ("%.1f GB" % (size / 1e9)) if size else "—")
+        lines.append(
+            f"| `{vol.get('id')}` | `{vol.get('host')}` ({alias}) | `{vol.get('role')}` | "
+            f"`{vol.get('uuid') or '—'}` | `{vol.get('mount')}` | {vol.get('protocol') or '—'} | "
+            f"{size_s} | {vol.get('state') or '—'} |"
+        )
+    noted = [(v.get("id"), (v.get("note") or "").strip()) for v in volumes]
+    noted = [(i, n) for i, n in noted if n]
+    if noted:
+        lines += ["", "## 每条卷的备注（含命名陷阱）", ""]
+        for i, n in noted:
+            lines.append(f"- **`{i}`** —— {n}")
+    deps = [(v.get("id"), d) for v in volumes for d in (v.get("deps") or [])]
+    if deps:
+        lines += ["", "## 依赖面（挂在卷上的活依赖）", "",
+                  "| 卷 | 类型 | 路径 | 期望 | 为什么 |", "|---|---|---|---|---|"]
+        for vid, d in deps:
+            path = d.get("path") or ("<挂载点>/" + str(d.get("rel") or ""))
+            expect = d.get("expect_target") or d.get("expect_contains") or "—"
+            lines.append(f"| `{vid}` | {d.get('kind')} | `{path}` | `{expect}` | {d.get('why') or ''} |")
+    return "\n".join(lines) + "\n"
+
+
+def render(hosts: list[dict], endpoints: list[dict] | None = None,
+           volumes: list[dict] | None = None) -> dict[str, str]:
     endpoints = endpoints if endpoints is not None else []
+    volumes = volumes if volumes is not None else []
     return {
         "ssh_config.fleet": ssh_config(hosts),
         "nodes.json": nodes_json(hosts),
@@ -276,6 +359,8 @@ def render(hosts: list[dict], endpoints: list[dict] | None = None) -> dict[str, 
         "ports.json": ports_json(hosts, endpoints),
         "PORTS.md": ports_md(hosts, endpoints),
         "omlxc_backends.toml": omlxc_backends_toml(hosts, endpoints),
+        "volumes.json": volumes_json(hosts, volumes),
+        "VOLUMES.md": volumes_md(hosts, volumes),
     }
 
 
@@ -287,14 +372,15 @@ def main() -> int:
 
     hosts = load_inventory()
     endpoints = load_endpoints()
-    errors = validate(hosts) + validate_endpoints(hosts, endpoints)
+    volumes = load_volumes()
+    errors = validate(hosts) + validate_endpoints(hosts, endpoints) + validate_volumes(hosts, volumes)
     if errors:
         print("清单校验失败:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 2
 
-    files = render(hosts, endpoints)
+    files = render(hosts, endpoints, volumes)
     if args.write:
         GENERATED.mkdir(exist_ok=True)
         for name, text in files.items():
@@ -311,7 +397,8 @@ def main() -> int:
         zones: dict[str, int] = {}
         for h in hosts:
             zones[h["zone"]] = zones.get(h["zone"], 0) + 1
-        print(f"清单通过校验: {len(hosts)} 台 {zones};已纳管 {len(active(hosts))} 台")
+        print(f"清单通过校验: {len(hosts)} 台 {zones};已纳管 {len(active(hosts))} 台;"
+              f"外置卷登记 {len(volumes)} 条")
     return 0
 
 

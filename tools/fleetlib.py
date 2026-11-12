@@ -58,6 +58,17 @@ def load_endpoints(path: Path = INVENTORY) -> list[dict]:
     return load_toml(path).get("endpoint", [])
 
 
+def load_volumes(path: Path = INVENTORY) -> list[dict]:
+    """⚠ 外置卷角色台账(同文件的顶层 [[volume]] 数组);空则返回 []。
+
+    ⚠⚠⚥ **⚠ 身份是 uuid,卷名(mount)只是它现在长什么样** —— ⚠ 2026-11-10 实测:
+    ⚠ `/Volumes/Model` 在 mini 是 1.0 TB USB SSD、在 MBP 是 2 TB PCIe ⇒ 【同名不同物同时存在】;
+    ⚠ 而 `/Volumes/Lex` 于 2026-11-10 14:47 原地改名为 `/Volumes/Data` ⇒ ⇒ **改卷名 = 改路径 = 断软链**
+    ⇒ ⇒ 各机脚本必须【按 role 解析】,不许写死卷名(⚠ 派生口: tools/volume_resolve.py)。
+    """
+    return load_toml(path).get("volume", [])
+
+
 def endpoint_reach(ep: dict, host: dict) -> str:
     """端点的可达面: 推导, 不手写 —— 避免「地址改了、reach 没改」的漂移。
 
@@ -176,6 +187,64 @@ def validate(hosts: list[dict]) -> list[str]:
     gws = [h["id"] for h in hosts if h.get("role") == "lab-gw" and h.get("status") in ("active", "proposed")]
     if len(gws) > 1:
         errors.append(f"实验网只允许一个 lab-gw,当前有: {gws}")
+    return errors
+
+
+def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
+    """⚠ 卷角色台账的校验。返回错误列表;空列表表示通过。
+
+    ⚠⚠⚥ **重点拦住「同名不同物」与「同 UUID 记成两个角色」**:
+    ⚠ ① 同一台机上【两个角色指向同一个 mount】⇒ ⇒ 那不是两个角色,是一个卷两个角色(须显式登记)
+    ⚠ ② 同一个 uuid 出现在两台机上 ⇒ ⇒ 那不是两台机的盘,是同一块盘(须显式登记 former_host)
+    ⚠ ③ mount 必须在 /Volumes/ 下(⚠ 内置盘不算外置卷)
+    ⚠ ④ role + host 必须唯一(⚠ 同一台机一个角色只能有一个挂载点)
+    """
+    errors: list[str] = []
+    by_id = {h["id"]: h for h in hosts if "id" in h}
+    seen_ids: set[str] = set()
+    seen_uuid: dict[str, str] = {}
+    seen_role_host: set[tuple[str, str]] = set()
+    seen_mount: dict[tuple[str, str], str] = {}
+
+    for vol in volumes:
+        vid = vol.get("id")
+        if not vid:
+            errors.append(f"卷缺少 id: {vol}")
+            continue
+        if vid in seen_ids:
+            errors.append(f"卷 id 重复: {vid}")
+        seen_ids.add(vid)
+
+        hid = vol.get("host")
+        if hid not in by_id:
+            errors.append(f"{vid}: host={hid!r} 不在机器清单里")
+
+        role = vol.get("role")
+        if not role:
+            errors.append(f"{vid}: 缺少 role")
+        elif (hid, role) in seen_role_host:
+            errors.append(f"{vid}: 同一台机的角色 {role!r} 登记了两次")
+        else:
+            seen_role_host.add((hid, role))
+
+        mount = vol.get("mount", "")
+        if not mount.startswith("/Volumes/"):
+            errors.append(f"{vid}: mount={mount!r} 不在 /Volumes/ 下(⚠ 内置盘不算外置卷)")
+        elif (hid, mount) in seen_mount:
+            errors.append(f"{vid}: 同一台机两个角色指向同一个 mount {mount!r}"
+                          f"(⚠ 那是一个卷两个角色,须显式登记而不是拆成两条)")
+        else:
+            seen_mount[(hid, mount)] = vid
+
+        uuid = (vol.get("uuid") or "").strip().upper()
+        if not uuid:
+            errors.append(f"{vid}: 缺少 uuid(⚠ 身份就是 uuid)")
+        elif uuid in seen_uuid:
+            errors.append(f"{vid}: uuid {uuid} 已在 {seen_uuid[uuid]} 登记"
+                          f"(⚠ 同一块盘登记两次 ⇒ 须显式登记 former_host)")
+        else:
+            seen_uuid[uuid] = vid
+
     return errors
 
 

@@ -27,12 +27,12 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "mini-home-01"
 tailnet_ip = "100.64.110.118"
-lan_ip = "192.168.31.237"
+lan_ip = "192.168.31.184"
 ssh_alias = "mini-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
 writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
-notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。2026-11-08 实测 en0 = 192.168.31.237(家庭 LAN)⇒ 补登 lan_ip(此前本机没有任何 LAN 地址登记 ⇒ 同网段入口无处登记)。"
+notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。2026-11-08 实测 en0 = 192.168.31.237(家庭 LAN)⇒ 补登 lan_ip(此前本机没有任何 LAN 地址登记 ⇒ 同网段入口无处登记)。2026-11-11 硬件换代为 Mac mini M6/16G(角色转工作站), DHCP 租约变更 ⇒ en0 实测 192.168.31.184(lan_ip 同步)。"
 
 [[host]]
 id = "nas"
@@ -1046,3 +1046,89 @@ api = "none"
 bind = "192.168.31.180"
 status = "planned"
 note = "2026-10-22 盘点: 有管理 API(HTTP 容量接口曾返回 451)。⚠ 2026-11-08 从同 LAN 的 mini 实测 5000 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。"
+
+# ── 外置卷角色台账（2026-11-10 新增 · 批次 3 卷角色收敛）─────────────────
+# ⚠⚠⚥ **⚠ 为什么要有这一段** ——
+# ⚠ 舰队此前靠【卷名】互相指认，而名字已经不是身份：
+#   ⚠ `/Volumes/Model`：mini 是 1.0 TB USB SSD · MBP 是 2 TB PCIe ⇒ 【同名不同物同时存在】
+#   ⚠ `/Volumes/DockerDesktop`：mini 是 9.9 M 空壳 · MBP 是 125 G 真镜像盘
+#   ⚠ 2026-11-10：`/Volumes/Lex` 原地改名为 `/Volumes/Data` ⇒ ⇒ 【改卷名 = 改路径 = 断软链】
+# ⇒ ⇒ **身份是 UUID，卷名只是它现在长什么样** ⇒ ⇒ **角色表记「角色 ↔ UUID ↔ 各机挂载点」**
+# ⚠⚠⚥ **⚠ 各机脚本一律【按角色解析】**（⚠ 派生口：tools/volume_resolve.py）
+#    ⇒ ⇒ **不许再写死 `/Volumes/<卷名>/...`**（⚠ 改卷名就断）
+# ⚠ 投影：generated/volumes.json ＋ generated/VOLUMES.md（⚠ 由 tools/inventory_gen.py 生成）
+# ⚠ 依赖面（deps）：⚠ **挂在卷上的活依赖**（⚠ 软链 / 配置里写死的路径 / 目录实体）
+#    ⇒ ⚠ `{mount}` 会被替换成本卷【声明的】挂载点 ⇒ ⇒ **依赖面里也不许写死卷名**
+#    ⇒ ⚠ `rel` = 相对该卷挂载点的子路径（⚠ dir 类依赖用它 ⇒ ⇒ 不写死绝对路径）
+[[volume]]
+id = "control-01-models"
+host = "control-01"
+role = "models"
+uuid = "9AD4869E-03A0-4B0D-AE0E-FCFB81F5D739"
+mount = "/Volumes/Model"
+protocol = "USB"
+size_bytes = 1000170258432
+state = "mounted"
+purpose = "模型主库（Qwen3-14B-4bit · Qwen3.8-27B-Splash）· ⚠ ⚠ mini 的 Model 与 MBP 的 Model 【同名不同物】"
+note = "⚠ 2026-11-10 14:2x 实测（mini · APFS · USB · 1.0 TB · SSD）。⚠ ⚠ 同名不同物：MBP 上那块是 Lexar NM1090 PRO 2 TB PCIe（登记见 infer-01-models）。⚠ ⚠ mini-retained-20261019/ 实测 0 B（文档记的 82.6 G 不在 ⇒ 待裁决）。⚠ ⚠ 这块盘没有 LMStudio/ ⇒ ⇒ omostation-omlxc 的 30 条 git 跟踪软链在 mini 上 30/30 全断。"
+deps = [
+  {kind = "dir", rel = "models", why = "模型主库的实体"},
+]
+
+[[volume]]
+id = "control-01-weights"
+host = "control-01"
+role = "weights"
+uuid = "69B4517B-C234-404A-B774-2D693E87EB33"
+mount = "/Volumes/Data"
+former_mount = "/Volumes/Lex"
+protocol = "USB"
+size_bytes = 2048198492160
+state = "mounted"
+purpose = "推理权重（omlx-weights 116 G）＋ WebDAV 数据（19 G）＋ 杂项 —— ⚠ 一块盘两个角色"
+note = "⚠ 2026-11-10 14:47 用户拍板「原地改卷名, 内容不动」⇒ /Volumes/Lex ⇒ /Volumes/Data（⚠ UUID 不变 · ⚠ 数据指纹逐项相同：759,099 文件 / 19,540,128 KB）。⚠⚠⚥ 【⚠ 腾空前置条件不成立】：⚠ omlx-weights 116 G 是 mini 推理权重的唯一副本，而 MBP 的 MODEL-STORE/macmini-lex-backup 里【没有它】⇒ ⇒ 无备份 ⇒ ⇒ 「先删后补」会丢 116 G。⚠ ⚠ 活依赖只有一条：~/.local/share/magpie-webdav ⇒ ⇒ 改软链即可，不必改 plist。⚠ ⚠ rsrs/credentials.txt 躺在可拔卷上（⚠ 凭据纪律问题，待处置）。"
+deps = [
+  {kind = "symlink", path = "~/.local/share/magpie-webdav", expect_target = "{mount}/magpie-webdav", why = "rclone serve webdav 的数据根 ⇒ ⚠ 卷改名后它是最先断的一条"},
+  {kind = "contains", path = "~/.config/omlxc/config.toml", expect_contains = "{mount}/omlx-weights", why = "omlxc 的权重 placement（⚠ 那 116G 的地址）"},
+  {kind = "dir", rel = "omlx-weights/lmstudio", why = "mini 推理权重的实际根"},
+  {kind = "dir", rel = "magpie-webdav", why = "WebDAV 数据的实体"},
+]
+
+[[volume]]
+id = "infer-01-models"
+host = "infer-01"
+role = "models"
+uuid = "74AFF121-F175-4001-BC1B-41108B19DB9B"
+mount = "/Volumes/Model"
+protocol = "PCI-Express"
+size_bytes = 2048198492160
+state = "mounted"
+purpose = "MBP 的模型盘（Lexar NM1090 PRO 2 TB PCIe）—— ⚠ 与 mini 的同名卷【不是同一块】"
+note = "⚠⚠⚥ 2026-11-10 实测（MBP · disk7s1 · APFS · PCI-Express · 2.0 TB · SSD）：⚠ UUID 74AFF121-F175-4001-BC1B-41108B19DB9B。⚠ ⚠ 【同名不同物】：mini 那块是 1.0 TB USB SSD（UUID 9AD4869E…），这块是 2 TB PCIe ⇒ ⇒ 【别按名字判身份】。⚠ ⚠ LMStudio/ 可读（39 项）· 1.9 Ti 用了 89%。⚠ ⚠ §5.79 记过这块盘会 open() 挂死（⚠ 2026-11-07 实测）⇒ ⇒ 那批软链指向它。"
+deps = [
+  {kind = "dir", rel = "LMStudio", why = "MBP 的模型库实体（⚠ 那 30 条 git 跟踪软链指向它里面）"},
+]
+
+[[volume]]
+id = "infer-01-store"
+host = "infer-01"
+role = "store"
+uuid = "BE36F523-A385-4ABD-B469-283AD2AF05A3"
+mount = "/Volumes/MODEL-STORE"
+protocol = "USB"
+size_bytes = 2048198492160
+state = "mounted"
+purpose = "MBP 的备份仓（macmini-lex-backup 125 G · pinokio 264 G · rsrs）"
+note = "⚠ 2026-11-10 实测（MBP · disk5s1 · APFS · USB · 2.0 TB · SSD）。⚠⚠⚥ 【⚠ 它不是 mini 那块盘的备份】：⚠ macmini-lex-backup 里【没有 omlx-weights】（⇒ mini 的 116 G 权重无备份）· ⚠ 且它的 magpie-webdav 是 38 G 旧快照（mini 侧现 19 G）⇒ ⇒ 【先删后补】会丢 116 G。⚠ ⚠ §5.79 记过这块盘也 open() 挂死（2026-11-07 实测）· ⚠ 物理盘 = RTL9210B-CG（⚠ 设备号会漂 ⇒ 判身份按 UUID）。"
+
+[[volume]]
+id = "infer-01-aux"
+host = "infer-01"
+role = "aux"
+uuid = "C4FC43D7-9D3D-3BB5-BF99-02A89239B019"
+mount = "/Volumes/USBDISPLAY"
+protocol = "USB"
+size_bytes = 8323072
+state = "mounted"
+purpose = "MBP 的 USB 显示适配器小卷（8.3 MB）—— ⚠ 与两块 2 TB SSD 毫无关系"
+note = "⚠ 2026-11-10 实测（MBP · disk8 · USB · 8.3 MB）。⚠ ⚠ 它在 2026-11-07 与两块 2TB SSD 一起出现 open() 挂死（⇒ 那次故障在【物理外置介质这一层】，不是「盘坏了」）⇒ ⇒ 登记它是为了【别把它当成一块大盘】。"

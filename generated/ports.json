@@ -418,6 +418,85 @@
     },
     {
       "api": "none",
+      "bind": "100.127.82.84",
+      "health": {
+        "expected_a": "100.127.82.84",
+        "name": "ops.remote.svc.unit.internal",
+        "soa_serial": 2026112701,
+        "type": "dns",
+        "zone": "remote.svc.unit.internal"
+      },
+      "host": "infra-net-01",
+      "id": "infra-net-01-coredns",
+      "kind": null,
+      "note": "235H 试点权威 DNS 主节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。",
+      "port": 53,
+      "reach": "tailnet",
+      "service": "coredns",
+      "status": "active",
+      "transport": "tcp+udp"
+    },
+    {
+      "api": "none",
+      "bind": "*",
+      "health": {
+        "ca_sha256": "ab7ed1936b019051f5226a840fdc97e71e1189f05f2c36be90b5e03b6026b94c",
+        "expiry_warn_days": 30,
+        "gateway": {
+          "liveness_path": "/healthz",
+          "node": "unit-node-02",
+          "readiness_path": "/readyz"
+        },
+        "name": "ops.remote.svc.unit.internal",
+        "path": "/ops/summary",
+        "source": "control-01",
+        "type": "https-summary"
+      },
+      "host": "infra-net-01",
+      "id": "infra-net-01-ops-https",
+      "kind": null,
+      "note": "235H 私有运维入口。control-01 校验系统解析、登记证书、网关存活、中央采集就绪和摘要内容。",
+      "port": 9443,
+      "reach": "any",
+      "service": "ops-https",
+      "status": "active",
+      "transport": "https"
+    },
+    {
+      "api": "none",
+      "bind": "100.111.221.105",
+      "health": {
+        "expected_a": "100.127.82.84",
+        "name": "ops.remote.svc.unit.internal",
+        "soa_serial": 2026112701,
+        "type": "dns",
+        "zone": "remote.svc.unit.internal"
+      },
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-coredns",
+      "kind": null,
+      "note": "235H 试点权威 DNS 副节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。",
+      "port": 53,
+      "reach": "tailnet",
+      "service": "coredns",
+      "status": "active",
+      "transport": "tcp+udp"
+    },
+    {
+      "api": "none",
+      "bind": "100.111.221.105",
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-ops-origin",
+      "kind": null,
+      "note": "运维中枢摘要源站。网络中枢经 Tailnet 读取 /healthz 与 /summary，并在现有私有 HTTPS 上提供 /readyz 和 /ops/summary。源站按来源限制，消费端使用代理入口。",
+      "port": 18080,
+      "reach": "tailnet",
+      "service": "ops-origin",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
       "bind": "192.168.31.180",
       "host": "nas",
       "id": "nas-web",
@@ -478,6 +557,19 @@
       "port": 8000,
       "reach": "tailnet",
       "service": "omlx",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
+      "bind": "*",
+      "host": "studio-01",
+      "id": "studio-01-splash",
+      "kind": null,
+      "note": "2026-11-30 实测: TCP *.8001 在听，http://100.74.244.58:8001/v1/models HTTP 200 (incoai/Qwen3.8-27B-Splash 等)，重启后已自恢复。",
+      "port": 8001,
+      "reach": "any",
+      "service": "splash",
       "status": "active",
       "transport": "http"
     },
@@ -543,6 +635,32 @@
       "port": 9090,
       "reach": "local",
       "service": "clash-meta-controller",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.77.12",
+      "host": "vm-browser-01",
+      "id": "vm-browser-01-lb-worker",
+      "kind": null,
+      "note": "单位实验 LAN 内的浏览器工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-browser-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。",
+      "port": 8080,
+      "reach": "lan",
+      "service": "lb-worker",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.77.11",
+      "host": "vm-code-01",
+      "id": "vm-code-01-lb-worker",
+      "kind": null,
+      "note": "单位实验 LAN 内的代码工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-code-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。",
+      "port": 8080,
+      "reach": "lan",
+      "service": "lb-worker",
       "status": "active",
       "transport": "http"
     },

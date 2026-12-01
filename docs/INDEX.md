@@ -1,0 +1,98 @@
+# Fleet Ops 运维资料总索引
+
+> **单一事实源**：所有主机、端点与外置卷定义以 [`inventory/hosts.toml`](../inventory/hosts.toml) 为准，改动后运行 `make gen && make check && make test`。
+
+---
+
+## 一、日常高频入口
+
+| 文档 / 视图 | 用途 | 更新方式 |
+|---|---|---|
+| [`README.md`](../README.md) | 仓库首页、一页看懂、常用命令与目录结构 | 手工维护 |
+| [`generated/INVENTORY.md`](../generated/INVENTORY.md) | 全舰队机器清单可读视图（37 台：标准名 / ID / 别名 / 状态 / 地址） | `make gen` 自动生成 |
+| [`generated/PORTS.md`](../generated/PORTS.md) | 机器 × 端点 × 端口监听与可达面台账 | `make gen` 自动生成 |
+| [`generated/VOLUMES.md`](../generated/VOLUMES.md) | 外置磁盘卷 UUID 角色台账 | `make gen` 自动生成 |
+| [`PHYSICAL-LABELS.md`](PHYSICAL-LABELS.md) | 单位机柜物理贴标规范、实机序列号、MAC 与 `identify_node.py` 寻机指南 | 实机核对更新 |
+| [`OPERATIONS-CALENDAR.md`](OPERATIONS-CALENDAR.md) | 到期与月度维护事件人读投影（机读真源 [`config/expiry.toml`](../config/expiry.toml)） | 人工维护 |
+
+---
+
+## 二、现行架构真源（V6.2）
+
+| 文档 | 职责 |
+|---|---|
+| [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、37 节点分类与 SLA 分级、OS/无头服务基线 |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | 采集与监控架构（`collect.py`、`notify.py`、`heartbeat.py`、HawkUI、SwiftBar、外部看门狗） |
+| [`NETWORK-ARCHITECTURE.md`](NETWORK-ARCHITECTURE.md) | 全景网络架构（传输三通道、DERP 中继、DNS 链路、证书生命周期、单点与故障推演矩阵） |
+| [`SECURITY.md`](SECURITY.md) | 零密钥入仓边界、SSH 密钥平面与凭据保存规范 |
+| [`IPV6.md`](IPV6.md) | IPv6 出站/入站暴露评估策略与 `v6_exposure.py` 探测规范 |
+
+---
+
+## 三、Runbook 与排障手册
+
+| 文档 | 适用场景 |
+|---|---|
+| [`RUNBOOK-machine-maintenance.md`](RUNBOOK-machine-maintenance.md) | 逐机网络加固与性能验收闭环（`tools/maintenance_check.py`） |
+| [`RUNBOOK-linux-baseline.md`](RUNBOOK-linux-baseline.md) | Linux 机器应用 `ansible/roles/base`（`--check --diff` 先行） |
+| [`RUNBOOK-troubleshooting.md`](RUNBOOK-troubleshooting.md) | 常见故障快速分诊与根因排查卡片（SSH / 代理 / DNS / DERP / 心跳锁） |
+| [`RECOVERY-PLAYBOOK.md`](RECOVERY-PLAYBOOK.md) | 实验网停电/断网恢复操作手册 |
+| [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01`（12-15 到期）零中断撤收手册（DERP-903 / 看门狗 / 凭据清理） |
+| [`RUNBOOK-derp-bj-migrate-to-bd-bj.md`](RUNBOOK-derp-bj-migrate-to-bd-bj.md) | `derp-bj`（Region 901）从阿里云北京 `bj-aly` 零中断迁至百度云 `bd-bj` 手册 |
+| [`MACOS-BASELINE.md`](MACOS-BASELINE.md) | macOS CLI 基线与 `Brewfile.common` 对齐规范 |
+| [`runbooks/rb-001-launchagent-background-session.md`](runbooks/rb-001-launchagent-background-session.md) | macOS LaunchAgent `gui/501` vs LaunchDaemon 无头自启坑 |
+| [`runbooks/rb-002-macos-disk-df-pitfall.md`](runbooks/rb-002-macos-disk-df-pitfall.md) | macOS `df /` vs `/System/Volumes/Data` 容量口径坑 |
+| [`runbooks/rb-003-keychain-background-session.md`](runbooks/rb-003-keychain-background-session.md) | Keychain 在后台 LaunchDaemon 会话访问规范 |
+| [`runbooks/rb-004-studio-reboot-filevault.md`](runbooks/rb-004-studio-reboot-filevault.md) | Mac Studio 重启后 FileVault 锁屏阻断无头自启排查 |
+
+---
+
+## 四、配置真源、工具与看板入口
+
+### 配置文件（[`config/`](../config/)）
+
+| 文件 | 作用 |
+|---|---|
+| [`inventory/hosts.toml`](../inventory/hosts.toml) | 主机、端点（`[[endpoint]]`）、外置卷（`[[volume]]`）唯一真源 |
+| [`config/thresholds.toml`](../config/thresholds.toml) | CPU / 内存 / 磁盘 / 交换区 / 暴破 / DERP / DNS / 内网告警阈值 |
+| [`config/metrics.toml`](../config/metrics.toml) | 面板指标展示格式、顺序及 `history.jsonl` 记录字段 |
+| [`config/heartbeats.toml`](../config/heartbeats.toml) | 周期任务声明与超时 TTL |
+| [`config/schedule.toml`](../config/schedule.toml) | `fleet-ops` 域 Launchd 调度清单（`schedule_check.py` 校验） |
+| [`config/logs.toml`](../config/logs.toml) | `rotate_logs.py` 轮转与按天清理声明 |
+| [`config/routes.toml`](../config/routes.toml) | 按 Tier 裁剪推送策略与静默时段 |
+| [`config/expiry.toml`](../config/expiry.toml) | 域名、证书、VPS/月重置提醒真源 |
+| [`config/exposure.toml`](../config/exposure.toml) | 公网 IPv6 入站暴露探测配置 |
+| [`config/events.toml`](../config/events.toml) | 服务事件告警投影与去重策略 |
+
+### 常用工具与客户端（[`tools/`](../tools/) · [`hawkui/`](../hawkui/) · [`swiftbar/`](../swiftbar/)）
+
+| 入口 | 作用 | 常用命令 |
+|---|---|---|
+| `inventory_gen.py` | 校验并生成 `generated/` 全部下游产物 | `make gen && make check` |
+| `collect.py` | 并发采集全网主机指标与状态并写 `state.json` | `uv run --script tools/collect.py [--notify]` |
+| `drift_check.py` | 对账 Tailnet MagicDNS、未纳管节点与 `generated/` 新鲜度 | `make drift` |
+| `identify_node.py` | 机柜无标签寻机（风扇拉满 / 网口闪灯 / macOS 语音播报） | `uv run --script tools/identify_node.py --list` |
+| `sync_state.sh` | 从 Hub（`control-01`）拉取最新状态快照到本机 | `sh tools/sync_state.sh --sync` |
+| `omlx_smart_gateway.py` | MBP 本地推理智能路由与 Prefix-Affinity 网关（`:18080`） | `curl -s http://127.0.0.1:18080/gateway/status` |
+| `swiftbar/fleet.1m.py` | SwiftBar 全舰队运维菜单栏插件（只读状态，支持一键 SSH/寻机） | `make install-swiftbar` |
+| `hawkui/` | 本地 Web 运维总览与拓扑/服务健康面板（`http://127.0.0.1:3000`） | 见 [`hawkui/README.md`](../hawkui/README.md) |
+| iTerm2 Profiles | 将 `generated/iterm2-fleet.json` 原子同步至本机 iTerm2 | `make sync-iterm2` |
+
+---
+
+## 五、决策记录（ADR）与历史演进归档
+
+### 决策记录（[`docs/decisions/`](decisions/)）
+- [0001-single-source-of-truth.md](decisions/0001-single-source-of-truth.md) — 单一事实源约束
+- [0002-minimal-exposure-lab-gateway.md](decisions/0002-minimal-exposure-lab-gateway.md) — 最小暴露实验网网关
+- [0003-swiftbar-as-read-only-handle.md](decisions/0003-swiftbar-as-read-only-handle.md) — SwiftBar 只读交互原则
+- [0004-ipv6-outbound-only.md](decisions/0004-ipv6-outbound-only.md) — IPv6 只出不进策略
+- [0005-lab-gw-not-on-bot.md](decisions/0005-lab-gw-not-on-bot.md) — 网关与 Bot 隔离设计（已被 V6.2 全员直入 Tailnet 替代）
+- [0006-lab-gw-on-bot-01.md](decisions/0006-lab-gw-on-bot-01.md) — `bot-01` 过渡期网关状态（历史过渡）
+- [0007-lab-egress-redundancy.md](decisions/0007-lab-egress-redundancy.md) — 实验网双出口冗余方案
+
+### 历史与上游演进文档
+- [`ARCHITECTURE-V6.md`](ARCHITECTURE-V6.md) — V6.0 上游总体架构蓝图
+- [`ARCHITECTURE-V6/v6.1-package/docs/INDEX.md`](ARCHITECTURE-V6/v6.1-package/docs/INDEX.md) — V6.1 精炼包完整文档集
+- [`NETWORK.md`](NETWORK.md) — 2026-10/11 早期实验网拓扑与迁移勘察快照（现行拓扑以 `ARCHITECTURE-V6.2` 与 `NETWORK-ARCHITECTURE.md` 为准）
+- [`ROADMAP.md`](ROADMAP.md) — 2026-10/11 阶段化建设台账归档（顶部附 V6.2 收敛快照）

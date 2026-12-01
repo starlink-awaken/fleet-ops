@@ -20,7 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import heartbeat
 import notify
-from fleetlib import CONFIG, active, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
+from fleetlib import CONFIG, REPO, active, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
+
+sys.path.insert(0, str(REPO))
+from hawkui.observation import host_observed_at
 
 # ---- 2026-11-04 配置化: 指标注册表 + 采集片段目录 ----
 METRICS_CFG = load_toml(CONFIG / "metrics.toml").get("metrics", {})
@@ -74,8 +77,17 @@ else
   echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
   echo "cores=$(sysctl -n hw.ncpu)"
   echo "mem_free_pct=$(memory_pressure 2>/dev/null | awk '/free percentage/{gsub("%","",$5);print $5}')"
-  boot=$(sysctl -n kern.boottime | sed 's/.*sec = \([0-9]*\).*/\1/')
-  echo "uptime_s=$(( $(date +%s) - boot ))"
+  # kern.boottime includes sec and usec; capture only the leading epoch seconds.
+  if boot_time=$(sysctl -n kern.boottime 2>/dev/null) && now=$(date +%s); then
+    boot=$(printf '%s\n' "$boot_time" | sed -nE 's/^[{][[:blank:]]*sec[[:blank:]]*=[[:blank:]]*([1-9][0-9]{0,11})[[:blank:]]*,[[:blank:]]*usec[[:blank:]]*=[[:blank:]]*[0-9]{1,6}[[:blank:]]*[}].*$/\1/p')
+    case "$now" in
+      ''|0*|*[!0-9]*) ;;
+      *)
+        if [ -n "$boot" ] && [ "$boot" -le "$now" ] 2>/dev/null; then
+          printf 'uptime_s=%s\n' "$((now - boot))"
+        fi ;;
+    esac
+  fi
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
   # top 第一采样是开机均值,-l 2 取末行;-s 1 即差分间隔
@@ -90,7 +102,9 @@ for a in "$@"; do
     v6)
       if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi ;;
     egress)  # 实验网出口:TCP 连国内公共 DNS 的 53 端口(不依赖 DNS 解析,也不依赖 ICMP)
-      if timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi
+      if [ "$os" = Darwin ]; then
+        if /usr/bin/nc -z -G 4 223.5.5.5 53 >/dev/null 2>&1; then echo egress=1; else echo egress=0; fi
+      elif timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi
       # 当前出口路径(2026-11-10 出口冗余方案): 主路 77.1 / 备路 overlay 77.31 —— 路径变化可见
       _via=$(ip route get 223.5.5.5 2>/dev/null | sed -n 's/.* via \([0-9.]*\) .*/\1/p' | head -1); echo "egress_via=${_via:-direct}" ;;
   esac
@@ -226,11 +240,18 @@ def classify_failure(stderr_line: str) -> str:
 
 def pick_ssh_name(h: dict, resolves=ssh_name_resolves) -> str | None:
     """同一台机器在不同主机上叫法不同(mbp / mbp-ts / infer-01):依次试 ssh_alias、id、aliases。"""
-    candidates = [h.get("ssh_alias"), h["id"], *h.get("aliases", [])]
+    candidates = [h.get("ssh_alias"), h.get("access_name"), h["id"], *h.get("aliases", [])]
     for name in dict.fromkeys(c for c in candidates if c):
         if resolves(name):
             return name
     return None
+
+
+def project_names(h: dict, record: dict) -> None:
+    """名称只是状态的展示元数据；状态索引、历史与告警继续使用稳定 id。"""
+    for key in ("id", "access_name", "display_name"):
+        if key in h:
+            record[key] = h[key]
 
 
 def reach_severity(h: dict, state: str, thr: dict) -> str:
@@ -265,7 +286,7 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
         r = subprocess.run(cmd, input=PROBE + ("\n" + EXTRA_PROBES if EXTRA_PROBES else ""),
                            capture_output=True, text=True, timeout=40)
     except subprocess.TimeoutExpired:
-        return {"state": "down", "reason": f"{label}: 超时"}
+        return {"state": "down", "observation_result": "timeout", "reason": f"{label}: 超时"}
     if r.returncode != 0 and "os=" not in r.stdout:
         err = r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else f"rc={r.returncode}"
         return {"state": classify_failure(err), "reason": f"{label}: {err}"}
@@ -298,10 +319,10 @@ def main() -> int:
         results = list(pool.map(lambda h: probe_host(h, me, h["zone"] in ("home", "mobile")), probed))
 
     try:
-        _prev = json.loads((state_dir() / "state.json").read_text())
-        prev_hosts, prev_ts = _prev.get("hosts", {}), _prev.get("ts") or 0
+        prev_state = json.loads((state_dir() / "state.json").read_text())
     except (OSError, ValueError):
-        prev_hosts, prev_ts = {}, 0
+        prev_state = {}
+    prev_hosts, prev_ts = prev_state.get("hosts", {}), prev_state.get("ts") or 0
 
     # 采集 Tailnet peer 信息(用于拓扑连线)
     tailnet_peers = {}
@@ -320,7 +341,14 @@ def main() -> int:
              "_metrics": {k: {"render": c.get("render", ""), "order": c.get("order", 99)}
                           for k, c in METRICS_CFG.items() if c.get("render")}}
     for h, res in zip(probed, results):
+        project_names(h, res)
         res["tier"], res["zone"], res["role"] = h["tier"], h["zone"], h["role"]
+        res["observed_at"] = state["ts"]
+        transport = "local" if h["id"] == me else ("none" if res.get("state") == "skipped" else (h.get("reach") or "ssh"))
+        res.setdefault("observation_source", {"collector": me, "transport": transport})
+        res.setdefault("observation_result", {
+            "up": "success", "skipped": "skipped", "noaccess": "noaccess", "down": "error",
+        }.get(res.get("state"), "unknown"))
         # 连续失败计数:偶发超时不该立刻报警
         failing = res["state"] in ("down", "noaccess")
         res["fails"] = prev_hosts.get(h["id"], {}).get("fails", 0) + 1 if failing else 0
@@ -360,7 +388,10 @@ def main() -> int:
         state["collection_scope"] = "partial"
         state["selected_host_ids"] = sorted(h["id"] for h in probed)
         for hid, pdata in prev_hosts.items():
-            state["hosts"].setdefault(hid, pdata)
+            if hid not in state["hosts"]:
+                state["hosts"][hid] = {
+                    **pdata, "observed_at": host_observed_at(hid, pdata, prev_state, state["ts"]),
+                }
     tmp = d / "state.tmp"
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
     tmp.replace(d / "state.json")

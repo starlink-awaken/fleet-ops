@@ -10,7 +10,7 @@ base_url = "http://127.0.0.1:8000"
 protocol_version = "openai-v1"
 probe_timeout_seconds = 10.0
 readiness_probe = "state"
-# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-server（机器 infer-01 / mbp-master）
+# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-server（机器 infer-01 / mobile-mac-01）
 
 [[backends]]
 id = "infer-01-lm-studio"
@@ -20,7 +20,7 @@ base_url = "http://127.0.0.1:1234"
 protocol_version = "openai-v1"
 probe_timeout_seconds = 10.0
 readiness_probe = "state"
-# 投影自 inventory/hosts.toml 的端点 infer-01-lm-studio（机器 infer-01 / mbp-master）
+# 投影自 inventory/hosts.toml 的端点 infer-01-lm-studio（机器 infer-01 / mobile-mac-01）
 
 [[backends]]
 id = "infer-01-omlx-smart-gateway"
@@ -30,4 +30,4 @@ base_url = "http://127.0.0.1:18080"
 protocol_version = "openai-v1"
 probe_timeout_seconds = 10.0
 readiness_probe = "state"
-# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-smart-gateway（机器 infer-01 / mbp-master）
+# 投影自 inventory/hosts.toml 的端点 infer-01-omlx-smart-gateway（机器 infer-01 / mobile-mac-01）

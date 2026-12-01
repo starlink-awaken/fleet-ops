@@ -202,6 +202,8 @@ def build_snapshot() -> dict:
     hosts = {
         hid: {
             **project_host(hid, h, state, now),
+            "access_name": INVENTORY.get(hid, {}).get("access_name", h.get("access_name")),
+            "display_name": INVENTORY.get(hid, {}).get("display_name", h.get("display_name")),
             "ssh_alias": resolve_ssh_alias(hid),
         } for hid, h in state.get("hosts", {}).items()
     }
@@ -271,7 +273,9 @@ async def build_topology() -> dict:
         projected = project_host(hid, h, state, now)
         nodes.append({
             **projected,
-            "id": hid, "name": hid, "zone": inv.get("zone", h.get("zone", "?")),
+            "id": hid, "name": inv.get("display_name") or inv.get("access_name") or hid,
+            "access_name": inv.get("access_name"), "display_name": inv.get("display_name"),
+            "zone": inv.get("zone", h.get("zone", "?")),
             "tier": inv.get("tier", h.get("tier", "?")), "role": inv.get("role", ""),
             "status": projected["status"],
             "on_tailnet": p is not None,

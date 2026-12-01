@@ -59,7 +59,7 @@
     <section class="grid">
       <div v-for="h in filteredHosts" :key="h.id" class="hostcard" :class="h.status" @click="openHost(h)">
         <div class="hc-head">
-          <span class="hc-name">{{ h.id }}</span>
+          <span class="hc-name">{{ hostLabel(h) }}</span>
           <span class="hc-badges">
             <span class="badge tier">{{ h.tier }}</span>
             <span class="badge zone">{{ zoneName(h.zone) }}</span>
@@ -67,6 +67,7 @@
         </div>
         <div class="hc-role">{{ h.role || '—' }} · {{ h.os || '?' }} <span class="hc-state-dot" :class="h.status"></span></div>
         <div class="observation-meta">{{ statusName(h.status) }} · {{ observationText(h) }}<br>尝试 {{ fmtAge(h.attempt_age_s) }}</div>
+        <div class="observation-meta">{{ h.access_name || h.id }} · ID {{ h.id }}</div>
         <div class="meter"><label>CPU</label><div class="bar"><div class="fill cpu" :style="{width: pct(h.cpu_used_pct)}" :class="lvl(h.cpu_used_pct)"></div></div><span class="val">{{ fmt1(h.cpu_used_pct) }}%</span></div>
         <div class="meter"><label>内存</label><div class="bar"><div class="fill mem" :style="{width: pct(h.mem_used_pct)}" :class="lvl(h.mem_used_pct)"></div></div><span class="val">{{ fmt1(h.mem_used_pct) }}%</span></div>
         <div class="meter"><label>磁盘</label><div class="bar"><div class="fill disk" :style="{width: pct(h.disk_used_pct)}" :class="lvl(h.disk_used_pct)"></div></div><span class="val">{{ fmt1(h.disk_used_pct) }}%</span></div>
@@ -97,7 +98,7 @@
           <label>目标机器</label>
           <select v-model="exec.host">
             <option value="" disabled>选择机器…</option>
-            <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.id }} ({{ h.status }}{{ h.ssh_alias ? ' · ' + h.ssh_alias : '' }})</option>
+            <option v-for="h in hosts" :key="h.id" :value="h.id">{{ hostLabel(h) }} ({{ h.access_name || h.id }} · ID {{ h.id }} · {{ h.status }}{{ h.ssh_alias ? ' · ' + h.ssh_alias : '' }})</option>
           </select>
         </div>
         <div class="form-row">
@@ -164,14 +165,14 @@
   <div v-if="detail" class="modal-mask" @click.self="closeHost">
     <div class="modal">
       <div class="modal-head">
-        <h2><span class="hc-state-dot big" :class="detail.status"></span>{{ detail.id }}
+        <h2><span class="hc-state-dot big" :class="detail.status"></span>{{ hostLabel(detail) }}
           <span class="badge tier">{{ detail.tier }}</span>
           <span class="badge zone">{{ zoneName(detail.zone) }}</span>
           <span class="badge">{{ detail.role || '—' }}</span>
         </h2>
         <button class="btn" @click="closeHost">✕</button>
       </div>
-      <div class="observation-meta">{{ statusName(detail.status) }} · {{ observationText(detail) }}<br>尝试 {{ fmtAge(detail.attempt_age_s) }}<span v-if="detail.reason"> · {{ detail.reason }}</span></div>
+      <div class="observation-meta">{{ detail.access_name || detail.id }} · ID {{ detail.id }}<br>{{ statusName(detail.status) }} · {{ observationText(detail) }}<br>尝试 {{ fmtAge(detail.attempt_age_s) }}<span v-if="detail.reason"> · {{ detail.reason }}</span></div>
       <div class="detail-kpis">
         <div class="kpi"><div class="kpi-v" :class="lvl(detail.cpu_used_pct)">{{ fmt1(detail.cpu_used_pct) }}%</div><div class="kpi-l">CPU</div></div>
         <div class="kpi"><div class="kpi-v" :class="lvl(detail.mem_used_pct)">{{ fmt1(detail.mem_used_pct) }}%</div><div class="kpi-l">内存</div></div>

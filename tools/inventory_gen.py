@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from fleetlib import (GENERATED, active, endpoint_reach, lan_aliases, load_endpoints,
+from fleetlib import (GENERATED, NODE_TYPE_LABELS, active, endpoint_reach, lan_aliases, load_endpoints,
                       load_inventory, load_volumes, validate, validate_endpoints,
                       validate_volumes)
 
@@ -55,10 +55,13 @@ def ssh_config(hosts: list[dict]) -> str:
         if h["status"] in ("unregistered", "proposed") or h["os"] == "windows":
             continue
         if h["reach"] == "alias":
+            out.append(f"# {h.get('access_name', h['id'])}: 未生成 SSH 新入口；沿用本机 {h['ssh_alias']}，需逐机展开原 SSH 配置后迁移。\n")
             continue  # 沿用本机已有别名,不重复定义
         names = [h["id"]] + list(h.get("aliases", []))
         if h.get("ssh_alias"):
             names.append(h["ssh_alias"])
+        if h.get("access_name"):
+            names.append(h["access_name"])
         names = list(dict.fromkeys(names))
         if h["reach"] == "tailnet":
             target = h.get("tailnet_ip") or h["tailnet_name"]
@@ -80,16 +83,37 @@ def ssh_config(hosts: list[dict]) -> str:
 
 def nodes_json(hosts: list[dict]) -> str:
     """给采集器/看板用的节点清单(不含任何密钥信息)。"""
-    keep = ("id", "role", "tier", "zone", "os", "status", "reach", "via", "ssh_alias",
-            "tailnet_ip", "lan_ip", "writer_of")
+    keep = ("id", "access_name", "display_name", "role", "tier", "zone", "os", "status", "reach", "via", "ssh_alias",
+            "tailnet_name", "tailnet_ip", "lan_ip", "writer_of")
     nodes = []
     for h in hosts:
         node = {k: h[k] for k in keep if k in h}
         # 别名原样透传: 别仓(work-agent 端口对账等)要能把 mini/mbp/studio/um870
         # 这类叫法映射到机器 id, 只靠这份 JSON 投影, 不用回去读 TOML。
         node["aliases"] = [str(a) for a in h.get("aliases", [])]
+        node["node_types"] = h.get("node_types", [])
         nodes.append(node)
-    return json.dumps({"generated_from": "inventory/hosts.toml", "nodes": nodes},
+    return json.dumps({"generated_from": "inventory/hosts.toml", "node_type_labels": NODE_TYPE_LABELS, "nodes": nodes},
+                      ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def iterm2_fleet_json(hosts: list[dict]) -> str:
+    """iTerm 仅消费本清单投影；访问资格与新别名是否可生成分别说明。"""
+    rows = []
+    for h in hosts:
+        eligible = (h.get("status") in ("active", "optional")
+                    and ((h.get("os") in ("linux", "macos") and bool(h.get("ssh_alias") or h.get("ssh_user")))
+                         or (h.get("os") == "windows" and bool(h.get("ssh_alias")))))
+        legacy = h.get("ssh_alias") or h["id"]
+        mode = "legacy-alias" if h.get("reach") == "alias" or h.get("os") == "windows" else "generated"
+        rows.append({"id": h["id"], "access_name": h.get("access_name"),
+                     "display_name": h.get("display_name"), "os": h.get("os"),
+                     "zone": h.get("zone"), "status": h.get("status"),
+                     "aliases": list(h.get("aliases", [])), "ssh_alias": legacy,
+                     "legacy_profile_alias": h.get("legacy_profile_alias") or legacy, "ssh_eligible": eligible,
+                     "ssh_target": (legacy if mode == "legacy-alias" else h.get("access_name")) if eligible else None,
+                     "ssh_access_state": mode if eligible else "unavailable"})
+    return json.dumps({"schema": 1, "generated_from": "inventory/hosts.toml", "hosts": rows},
                       ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
 
@@ -134,8 +158,8 @@ def inventory_md(hosts: list[dict]) -> str:
         "",
         f"共 **{len(hosts)}** 台。",
         "",
-        "| id | 别名 | 域 | 角色 | 层级 | 系统 | 状态 | 可达方式 | 地址 | SSH |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| 统一访问名 / 显示名 | 稳定 id | 别名 | 域 | 角色 | 节点类型 | 层级 | 系统 | 状态 | 可达方式 | 地址 | 原 SSH 入口 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for h in sorted(hosts, key=lambda x: (order.get(x["zone"], 9), x["id"])):
         aliases = ", ".join(h.get("aliases", []))
@@ -150,9 +174,10 @@ def inventory_md(hosts: list[dict]) -> str:
             reach += "（待核）"
             addr += "（待核）"
         ssh = f"{h.get('ssh_user', '?')}@{h.get('ssh_alias') or h['id']}"
+        node_types_cn = "、".join(NODE_TYPE_LABELS[key] for key in h.get("node_types", []))
         lines.append(
-            f"| `{h['id']}` | {aliases or '—'} | {zone_cn.get(h['zone'], h['zone'])} | {h.get('role', '')} | "
-            f"{h.get('tier', '')} | {h.get('os', '')} | {status_cn.get(h['status'], h['status'])} | "
+            f"| `{h.get('access_name', h['id'])}` / {h.get('display_name', h['id'])} | `{h['id']}` | {aliases or '—'} | {zone_cn.get(h['zone'], h['zone'])} | {h.get('role', '')} | "
+            f"{node_types_cn or '待分类'} | {h.get('tier', '')} | {h.get('os', '')} | {status_cn.get(h['status'], h['status'])} | "
             f"{reach} | {addr} | `{ssh}` |"
         )
     counts: dict[tuple[str, str], int] = {}
@@ -176,7 +201,7 @@ def ports_json(hosts: list[dict], endpoints: list[dict]) -> str:
     rows = []
     for ep in endpoints:
         host = by_id.get(ep.get("host"), {})
-        rows.append({
+        row = {
             "id": ep.get("id"),
             "host": ep.get("host"),
             "port": ep.get("port"),
@@ -188,7 +213,10 @@ def ports_json(hosts: list[dict], endpoints: list[dict]) -> str:
             "kind": ep.get("kind"),
             "status": ep.get("status", "active"),
             "note": ep.get("note", ""),
-        })
+        }
+        if "health" in ep:
+            row["health"] = ep["health"]
+        rows.append(row)
     rows.sort(key=lambda r: (r["host"] or "", r["port"] or 0))
     return json.dumps({
         "generated_from": "inventory/hosts.toml",
@@ -354,6 +382,7 @@ def render(hosts: list[dict], endpoints: list[dict] | None = None,
     return {
         "ssh_config.fleet": ssh_config(hosts),
         "nodes.json": nodes_json(hosts),
+        "iterm2-fleet.json": iterm2_fleet_json(hosts),
         "ansible_inventory.ini": ansible_inventory(hosts),
         "INVENTORY.md": inventory_md(hosts),
         "ports.json": ports_json(hosts, endpoints),

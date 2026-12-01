@@ -21,33 +21,47 @@ import os
 import shutil
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import events
+from alert_lock import ALERT_EVENTS_FILENAME, state_lock
+from alert_store import recover_locked, sync_directory
 import heartbeat
 from fleetlib import CONFIG, load_toml, local_host_id
 
 
 def rotate(path: Path, max_bytes: int, keep: int) -> bool:
     """超过阈值则轮转,返回是否轮转了。.1.gz 最新,.keep.gz 最旧(被丢弃)。"""
-    try:
-        if path.stat().st_size <= max_bytes:
+    alert_log = path.name == ALERT_EVENTS_FILENAME and path.parent.is_dir()
+    with state_lock(path.parent) if alert_log else nullcontext():
+        if alert_log:
+            recover_locked(path.parent)
+        try:
+            if path.stat().st_size <= max_bytes:
+                return False
+        except OSError:
             return False
-    except OSError:
-        return False
-    oldest = path.with_name(f"{path.name}.{keep}.gz")
-    oldest.unlink(missing_ok=True)
-    for i in range(keep - 1, 0, -1):
-        src = path.with_name(f"{path.name}.{i}.gz")
-        if src.exists():
-            src.rename(path.with_name(f"{path.name}.{i + 1}.gz"))
-    tmp = path.with_name(f"{path.name}.1.gz.tmp")
-    with open(path, "rb") as fin, gzip.open(tmp, "wb") as fout:
-        shutil.copyfileobj(fin, fout)
-    tmp.replace(path.with_name(f"{path.name}.1.gz"))
-    with open(path, "r+b") as fh:  # copytruncate:持有者继续写同一个文件
-        fh.truncate(0)
-    return True
+        oldest = path.with_name(f"{path.name}.{keep}.gz")
+        oldest.unlink(missing_ok=True)
+        for i in range(keep - 1, 0, -1):
+            src = path.with_name(f"{path.name}.{i}.gz")
+            if src.exists():
+                src.rename(path.with_name(f"{path.name}.{i + 1}.gz"))
+        tmp = path.with_name(f"{path.name}.1.gz.tmp")
+        with open(path, "rb") as fin, gzip.open(tmp, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+        if alert_log:
+            with open(tmp, "rb") as archive:
+                os.fsync(archive.fileno())
+        tmp.replace(path.with_name(f"{path.name}.1.gz"))
+        if alert_log:
+            sync_directory(path.parent)
+        with open(path, "r+b") as fh:  # copytruncate:持有者继续写同一个文件
+            fh.truncate(0)
+            if alert_log:
+                os.fsync(fh.fileno())
+        return True
 
 
 def prune_targets(entries: list[dict], me: str | None, *, now: float | None = None,

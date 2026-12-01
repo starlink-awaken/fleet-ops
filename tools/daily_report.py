@@ -85,11 +85,13 @@ def build(now: float) -> str:
                 per_host[hid] = per_host.get(hid, 0) + 1
     avail = {h: c / rounds for h, c in per_host.items() if c >= max(2, rounds // 4)} if rounds else {}
 
-    # 告警事件: events.jsonl 里 action=sent 的(真正推送过的), 按 key 计数
+    # 告警事件按 key 计数。服务告警只用于本地运维，日报不读取它们的内容。
     events = [r for r in read_jsonl(d / "events.jsonl", since) if r.get("action") == "sent"]
     by_key: dict[str, dict] = {}
     for e in events:
         k = e.get("key", "?")
+        if "source_event_id" in e or (isinstance(k, str) and k.rsplit("/", 1)[-1].startswith("svc:")):
+            continue
         by_key.setdefault(k, {"n": 0, "sev": e.get("severity", "?"), "msg": e.get("msg", "")[:40]})
         by_key[k]["n"] += 1
 

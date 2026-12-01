@@ -7,12 +7,12 @@
 
 | 卷 | 机器 | 角色 | UUID | 挂载点 | 协议 | 容量 | 状态 |
 |---|---|---|---|---|---|---|---|
-| `control-01-models` | `control-01` (mini-home-01) | `models` | `9AD4869E-03A0-4B0D-AE0E-FCFB81F5D739` | `/Volumes/Model` | USB | 1.0 TB | mounted |
-| `control-01-weights` | `control-01` (mini-home-01) | `weights` | `69B4517B-C234-404A-B774-2D693E87EB33` | `/Volumes/Data` | USB | 2.0 TB | not-mounted |
-| `infer-01-aux` | `infer-01` (mbp-master) | `aux` | `C4FC43D7-9D3D-3BB5-BF99-02A89239B019` | `/Volumes/USBDISPLAY` | USB | 0.0 GB | mounted |
-| `infer-01-models` | `infer-01` (mbp-master) | `models` | `74AFF121-F175-4001-BC1B-41108B19DB9B` | `/Volumes/Model` | PCI-Express | 2.0 TB | mounted |
-| `infer-01-store` | `infer-01` (mbp-master) | `store` | `BE36F523-A385-4ABD-B469-283AD2AF05A3` | `/Volumes/MODEL-STORE` | USB | 2.0 TB | not-mounted |
-| `studio-01-models` | `studio-01` (studio-home-01) | `models` | `7B762734-0E1B-4E2B-92EA-D32641384578` | `/Volumes/SHAREDMODEL` | — | — | not-mounted |
+| `control-01-models` | `control-01` (home-mac-01) | `models` | `9AD4869E-03A0-4B0D-AE0E-FCFB81F5D739` | `/Volumes/Model` | USB | 1.0 TB | mounted |
+| `control-01-weights` | `control-01` (home-mac-01) | `weights` | `69B4517B-C234-404A-B774-2D693E87EB33` | `/Volumes/Data` | USB | 2.0 TB | not-mounted |
+| `infer-01-aux` | `infer-01` (mobile-mac-01) | `aux` | `C4FC43D7-9D3D-3BB5-BF99-02A89239B019` | `/Volumes/USBDISPLAY` | USB | 0.0 GB | mounted |
+| `infer-01-models` | `infer-01` (mobile-mac-01) | `models` | `74AFF121-F175-4001-BC1B-41108B19DB9B` | `/Volumes/Model` | PCI-Express | 2.0 TB | mounted |
+| `infer-01-store` | `infer-01` (mobile-mac-01) | `store` | `BE36F523-A385-4ABD-B469-283AD2AF05A3` | `/Volumes/MODEL-STORE` | USB | 2.0 TB | not-mounted |
+| `studio-01-models` | `studio-01` (unit-mac-01) | `models` | `7B762734-0E1B-4E2B-92EA-D32641384578` | `/Volumes/SHAREDMODEL` | — | — | not-mounted |
 
 ## 每条卷的备注（含命名陷阱）
 

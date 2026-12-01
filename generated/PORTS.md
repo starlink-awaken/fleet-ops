@@ -3,7 +3,7 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 
-共 **43** 条端点。
+共 **50** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -18,8 +18,12 @@
 | `unit-studio-01-mihomo-controller` | `unit-studio-01` | 9090 | clash-meta-controller | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-code-server` | `infer-01` | 3000 | code-server | `127.0.0.1` | 仅本机 | dash | active |
 | `unit-studio-01-code-server` | `unit-studio-01` | 3000 | code-server | `100.124.50.75` | 跨网(tailnet) | none | active |
+| `infra-net-01-coredns` | `infra-net-01` | 53 | coredns | `100.127.82.84` | 跨网(tailnet) | none | active |
+| `infra-ops-01-coredns` | `infra-ops-01` | 53 | coredns | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `infer-01-decision-svc` | `infer-01` | 8890 | decision-svc | `127.0.0.1` | 仅本机 | dash | active |
 | `compute-i9-01-lb-worker` | `compute-i9-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `vm-code-01-lb-worker` | `vm-code-01` | 8080 | lb-worker | `192.168.77.11` | 同网段 | none | active |
+| `vm-browser-01-lb-worker` | `vm-browser-01` | 8080 | lb-worker | `192.168.77.12` | 同网段 | none | active |
 | `control-01-llm-gateway` | `control-01` | 9290 | llm-gateway | `100.64.110.118` | 跨网(tailnet) | openai-v1 | active |
 | `infer-01-llm-gateway` | `infer-01` | 9290 | llm-gateway | `100.68.80.44` | 跨网(tailnet) | openai-v1 | active |
 | `control-01-lm-studio` | `control-01` | 1234 | lm-studio | `*` | 全部接口 | lm-studio-native | active |
@@ -44,8 +48,11 @@
 | `control-01-omlx-embed` | `control-01` | 18700 | omlx-embed | `*` | 全部接口 | none | active |
 | `infer-01-omlx-smart-gateway` | `infer-01` | 18080 | omlx-smart-gateway | `127.0.0.1` | 仅本机 | lm-studio-native | active |
 | `infer-01-omlx-tunnel-unit` | `infer-01` | 18081 | omlx-tunnel-unit | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-ops-https` | `infra-net-01` | 9443 | ops-https | `*` | 全部接口 | none | active |
+| `infra-ops-01-ops-origin` | `infra-ops-01` | 18080 | ops-origin | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `infer-01-preseed-http` | `infer-01` | 8088 | preseed-http | `192.168.77.2` | 同网段 | none | active |
 | `exec-host-01-pve-web-ui` | `exec-host-01` | 8006 | pve-web-ui | `192.168.77.10` | 同网段 | none | active |
+| `studio-01-splash` | `studio-01` | 8001 | splash | `*` | 全部接口 | openai-v1 | active |
 | `unit-studio-01-splash` | `unit-studio-01` | 8001 | splash | `100.124.50.75` | 跨网(tailnet) | openai-v1 | active |
 | `bot-01-ssh` | `bot-01` | 22 | ssh | `100.99.63.14` | 跨网(tailnet) | none | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
@@ -84,6 +91,7 @@
 - **`studio-01-omlx`** —— 2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠⚠⚥ 2026-11-09 订正: 【该服务只绑 tailnet 地址】这句是【从路由层症状推出的结论】、不是绑定层的实测 —— ⚠ 2026-11-08/09 mini 侧实测 netstat 显示 *.8000 ⇒ 绑的是 0.0.0.0 全接口(lsof 实测 python3.1 PID 19702 TCP *:8000 LISTEN)⇒ ⇒ 【只绑 tailnet】不成立; ⚠ 当时从 MBP 侧看到的 No route to host 是路由/防火墙层现象, 不是绑定层 ⇒ ⇒ 智能网关里的 *-lan 变体探不通的真正原因在网络层, 不在绑定。⚠ 绑定参数: LaunchDaemon 与 cron 哨兵都用 --host 0.0.0.0。⚠ 另: 该机有【两个监管者抢同一个端口】(cron 哨兵 ＋ root 级 LaunchDaemon KeepAlive)⇒ 每 30 秒一次 EADDRINUSE(详见 hosts 表 studio-01 的 notes 与 work-agent docs/2026-11-08-STUDIO-OMLX-SUPERVISOR-DIAGNOSIS.md)。⚠⚠⚥ 2026-11-10 06:2x 订正(实测): 【上面那句「绑 0.0.0.0 全接口」已腐】—— ⚠ 2026-11-09 13:53 有人改写了 root 那个 daemon plist(mtime=Nov 9 13:53)⇒ ⇒ --host 从 0.0.0.0 收窄成 100.74.244.58 ⇒ ⇒ 现在的绑定面【真的只绑 tailnet 了】(lsof 实测 python3.1 PID 14116 TCP 100.74.244.58:8000 LISTEN)⇒ ⇒ mini 与 MBP 双向 curl 100.74.244.58:8000/v1/models = 401(要 key ⇒ 服务在应答)。⚠⚠⚥ 风暴【已自愈】: mlx.error.log 里 Errno 48 共 2066 条, 窗口 2026-11-08 20:24:05 → 2026-11-09 13:53:40 ⇒ ⇒ 结束点正是 daemon 改写 plist 后独占端口那一刻 ⇒ ⇒ daemon runs 从 277 变成 1(last exit = never exited)。⚠ 2026-11-10 P-5 裁决(用户拍板): 留 system LaunchDaemon, cron 哨兵【不再起 omlx】(零 sudo ⇒ 只摘掉哨兵对 8000 的管辖; 哨兵退成观测者, 仍管挂载外置阵列+保 Tailscale)⇒ ⇒ 观测面: ~/Library/Logs/WorkAgent/sentinel.log 每分钟一条。⚠ 遗留(需人工到场+sudo): daemon plist 里 HTTP(S)_PROXY=http://127.0.0.1:7890 而该机【无代理】(7890 不在听)⇒ omlx 出网走死代理; 且 KeepAlive{SuccessfulExit=false} ⇒ omlx 干净退出(exit 0)不再有人拉起(哨兵已不再兜底)。
 - **`studio-01-magpie-plugin-host`** —— ⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.3437 在听 ⇒ magpie 插件宿主(bun) ⇒ ⚠ 只绑本机 ⇒ 不跨机可达。
 - **`studio-01-magpie`** —— 2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。
+- **`studio-01-splash`** —— 2026-11-30 实测: TCP *.8001 在听，http://100.74.244.58:8001/v1/models HTTP 200 (incoai/Qwen3.8-27B-Splash 等)，重启后已自恢复。
 - **`unit-studio-01-splash`** —— ★ 2026-11-08 实测: tailnet 口 100.124.50.75:8001 → /v1/models 200(模型 incoai/Qwen3.8-27B-Splash); 而 LAN 口 192.168.77.112:8001 → tcp closed ⇒ 【同一台机器两个地址, 只有 tailnet 口在服务】。omlxc 原来登记的是 LAN 口 ⇒ 探活永远失败 ⇒ 已改指 tailnet 口。⚠ 实测边界: 该端点只能走 tailnet 口 —— 同机 LAN 192.168.77.112:8001 实测 closed, 不可用。
 - **`unit-studio-01-mihomo-mixed`** —— ⚠ 2026-11-08/09 mini 侧实测(netstat): *.7890 与 127.0.0.1.7890 都在听 ⇒ mihomo 内核在役; ⚠ 该机同时是【Tailscale 出口/代理跳板】(有 gui 域 ⇒ 有人在用)⇒ ⇒ 它是单位实验网里唯一有代理出口的机器; ⚠ 凭据面: ~/.config/mihomo/config.yaml 644 且含 secret: ⇒ 权限待订正(批次 2)。
 - **`unit-studio-01-mihomo-controller`** —— ⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.9090 在听 ⇒ mihomo 外部控制器; ⚠ 只绑本机 ⇒ 不跨机可达。
@@ -94,5 +102,11 @@
 - **`y7000p-lm-studio`** —— 2026-11-08 实测 /v1/models 200 ⇒ 推理可用(ollxc 的 y7000p 后端正是它)。
 - **`bot-01-ssh`** —— 2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。
 - **`exec-host-01-pve-web-ui`** —— ⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。
+- **`vm-code-01-lb-worker`** —— 单位实验 LAN 内的代码工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-code-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
+- **`vm-browser-01-lb-worker`** —— 单位实验 LAN 内的浏览器工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-browser-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
 - **`nas-web`** —— 2026-10-22 盘点: nginx 1.24.0 在听(web 管理面, 曾 HTTP_VERIFIED)。⚠ 2026-11-08 从同 LAN 的 mini 实测 80 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。
 - **`nas-admin-api`** —— 2026-10-22 盘点: 有管理 API(HTTP 容量接口曾返回 451)。⚠ 2026-11-08 从同 LAN 的 mini 实测 5000 端口 closed ⇒ 登记为 planned; 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。
+- **`infra-net-01-coredns`** —— 235H 试点权威 DNS 主节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。
+- **`infra-ops-01-coredns`** —— 235H 试点权威 DNS 副节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。
+- **`infra-ops-01-ops-origin`** —— 运维中枢摘要源站。网络中枢经 Tailnet 读取 /healthz 与 /summary，并在现有私有 HTTPS 上提供 /readyz 和 /ops/summary。源站按来源限制，消费端使用代理入口。
+- **`infra-net-01-ops-https`** —— 235H 私有运维入口。control-01 校验系统解析、登记证书、网关存活、中央采集就绪和摘要内容。

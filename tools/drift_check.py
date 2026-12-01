@@ -47,7 +47,7 @@ def tailscale_json() -> dict | None:
 
 def _names(h: dict) -> set[str]:
     out = {h["id"], *h.get("aliases", [])}
-    for k in ("tailnet_name", "tailnet_ip", "ssh_alias"):
+    for k in ("tailnet_name", "tailnet_ip", "ssh_alias", "access_name"):
         if h.get(k):
             out.add(h[k])
     return {x.lower() for x in out}
@@ -68,6 +68,35 @@ def _age_days(ts: str | None, now: float) -> float | None:
         return (now - datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()) / 86400
     except ValueError:
         return None
+
+
+def tailnet_name_readings(peers: list[dict] | None, hosts: list[dict]) -> list[dict]:
+    """独立核 MagicDNS 名称，IP 只用来定位节点，不能替名称判定绿。
+
+    DNSName 是机器名的实测面；HostName 可仍是旧 OS 名。缺 CLI/节点/DNS 或
+    多个节点同时匹配均为 UNKNOWN，避免把身份歧义说成成功。
+    """
+    rows = []
+    for h in hosts:
+        expected = h.get("tailnet_name")
+        if not expected:
+            continue
+        row = {"id": h["id"], "expected": expected, "actual": None, "state": "UNKNOWN"}
+        if peers is None:
+            row["reason"] = "tailscale-unavailable"
+        else:
+            matches = [p for p in peers if _names(h) & _peer_names(p)]
+            if len(matches) != 1:
+                row["reason"] = "peer-missing" if not matches else "ambiguous-peer"
+            else:
+                dns = str(matches[0].get("DNSName") or "").rstrip(".").casefold()
+                if not dns or "." not in dns or not dns.split(".")[0]:
+                    row["reason"] = "dns-name-missing"
+                else:
+                    row["actual"] = dns.split(".")[0]
+                    row["state"] = "MATCH" if row["actual"] == expected.rstrip(".").casefold() else "DRIFT"
+        rows.append(row)
+    return rows
 
 
 def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -> list[dict]:
@@ -93,6 +122,13 @@ def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -
         if h.get("status") == "active" and h.get("reach") == "tailnet" and not (_names(h) & seen):
             findings.append({"kind": "missing", "key": h["id"], "severity": "info",
                              "msg": f"清单里的 {h['id']} 在 tailnet 里找不到对应节点"})
+    for reading in tailnet_name_readings(peers, hosts):
+        if reading["state"] == "DRIFT":
+            findings.append({"kind": "tailnet-name", "key": reading["id"], "severity": "warn",
+                             "msg": f"{reading['id']} MagicDNS 名称漂移: 登记 {reading['expected']}，实测 {reading['actual']}"})
+        elif reading["state"] == "UNKNOWN":
+            findings.append({"kind": "tailnet-name-unknown", "key": reading["id"], "severity": "info",
+                             "msg": f"{reading['id']} MagicDNS 名称未能核实: {reading['reason']}"})
     return findings
 
 
@@ -123,6 +159,7 @@ def reset_suspicion(hosts: list[dict], state: dict) -> dict:
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
+    peers = None
     findings: list[dict] = []
     if ts is None:
         findings.append({"kind": "tailscale-unavailable", "key": "cli", "severity": "info",
@@ -142,7 +179,8 @@ def run(*, notify_on: bool = False) -> dict:
         state = {}
     for hid, msg in reset_suspicion(hosts, state).items():
         findings.append({"kind": "reset-suspect", "key": hid, "severity": "warn", "msg": msg})
-    out = {"ts": time.time(), "findings": findings}
+    out = {"ts": time.time(), "findings": findings,
+           "tailnet_names": tailnet_name_readings(peers, hosts)}
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)

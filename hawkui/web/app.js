@@ -29,6 +29,11 @@ const observationText = h => {
   return `样本 ${when} · 来源 ${source.collector || "?"}/${source.transport || "unknown"} · 结果 ${h.observation_result || "unknown"}${h.carried_forward ? " · 沿用" : ""}`;
 };
 const zoneColor = z => ZONE_COLORS[z] || "#94a3b8";
+const hostLabel = h => h.display_name || h.access_name || h.id;
+// ECharts HTML tooltip 不经过 Vue 的文本转义；所有元数据统一转义后插入。
+const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[ch]);
 
 createApp({
   setup() {
@@ -83,7 +88,8 @@ createApp({
       (!filter.tier || h.tier === filter.tier) &&
       (!filter.zone || h.zone === filter.zone) &&
       (!filter.status || h.status === filter.status) &&
-      (!filter.q || h.id.toLowerCase().includes(filter.q.toLowerCase()))
+      (!filter.q || [h.id, h.access_name, h.display_name].some(name =>
+        String(name || "").toLowerCase().includes(filter.q.toLowerCase())))
     ));
     const detailBreaches = computed(() => {
       const b = detail.value?.breaches || {};
@@ -176,9 +182,10 @@ createApp({
           formatter: p => {
             if (p.dataType !== "node") return "";
             const n = p.data.meta;
-            return `<b>${n.name}</b><br>${n.zone} · ${n.tier} · ${n.role}` +
-              `<br>状态: ${statusName(n.status)}${n.on_tailnet ? " · tailnet" : ""}` +
-              `<br>${observationText(n)}<br>尝试: ${fmtAge(n.attempt_age_s)}` +
+            return `<b>${escapeHtml(n.name)}</b><br>${escapeHtml(n.access_name || n.id)} · ID ${escapeHtml(n.id)}` +
+              `<br>${escapeHtml(n.zone)} · ${escapeHtml(n.tier)} · ${escapeHtml(n.role)}` +
+              `<br>状态: ${escapeHtml(statusName(n.status))}${n.on_tailnet ? " · tailnet" : ""}` +
+              `<br>${escapeHtml(observationText(n))}<br>尝试: ${fmtAge(n.attempt_age_s)}` +
               `<br>流量: ↓${fmtK(n.peer_rx / 1024)} ↑${fmtK(n.peer_tx / 1024)} KB`;
           },
         },
@@ -271,7 +278,7 @@ createApp({
       tab, wsOk, stale, age, hosts, customAlerts, fleetAlerts, detail, filter, exec, execPreview,
       firingAlerts, actAlert, alertOpMsg,
       thEdit, thBusy, thMsg, thMetrics, chartEls, tiers, zones, topoZones,
-      countBy, alertHosts, filteredHosts, detailBreaches,
+      countBy, alertHosts, filteredHosts, detailBreaches, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds,
       fmt1, fmt0, pct, lvl, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor, observationText,
     };

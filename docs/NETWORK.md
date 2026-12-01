@@ -1,5 +1,8 @@
 # 网络拓扑与暴露面
 
+> [!NOTE]
+> **2026-12-01 导读**：本文主体为 2026-10/11 实验网早期勘察与 `lab-gw-01` 跳板时代档案。自 **V6.2 All-Tailscale** 落地后，单位机器已全面直接接入 Tailscale 并废除 MBP 桥接与 `bot-01` 单点中转（仅 `unit-vm-01`/`02` 保持沙箱 `--shields-up` 与 `unit-nas-01` 暂经 `bot-01` 跳板）。现行网络拓扑与架构请查阅 [ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) 与 [NETWORK-ARCHITECTURE.md](NETWORK-ARCHITECTURE.md)。
+
 > **全景架构文档已独立**: 分层拓扑/传输三通道/故障推演矩阵/单点清单见 [NETWORK-ARCHITECTURE.md](NETWORK-ARCHITECTURE.md)(2026-11-09)。本文聚焦**实验网**(192.168.77.0/24)的现状/目标/ACL 草案。
 > ⚠ 下方"现状"图为 2026-10 快照, 与 11 月现状的漂移见文末"2026-11-09 状态对账"。
 

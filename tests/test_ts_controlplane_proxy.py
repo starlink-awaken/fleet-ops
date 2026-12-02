@@ -1,0 +1,294 @@
+"""ts_controlplane_proxy 单元测试: 白名单校验、CONNECT 解析、SOCKS5 转发与故障切换。"""
+import asyncio
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+import ts_controlplane_proxy as proxy  # noqa: E402
+
+
+async def _start_mock_socks5(reply_payload: bytes) -> tuple[asyncio.AbstractServer, int, list[tuple[str, int]]]:
+    seen_targets: list[tuple[str, int]] = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            greeting = await reader.readexactly(3)
+            if greeting[:2] != b"\x05\x01":
+                writer.close()
+                return
+            writer.write(b"\x05\x00")
+            await writer.drain()
+
+            hdr = await reader.readexactly(4)
+            _ver, _cmd, _rsv, atyp = hdr
+            if atyp != 3:
+                writer.write(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+                await writer.drain()
+                writer.close()
+                return
+            dlen = (await reader.readexactly(1))[0]
+            host = (await reader.readexactly(dlen)).decode("ascii")
+            port = struct.unpack("!H", await reader.readexactly(2))[0]
+            seen_targets.append((host, port))
+
+            writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await writer.drain()
+
+            payload = await reader.read(1024)
+            writer.write(reply_payload + payload)
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    srv = await asyncio.start_server(handle, host="127.0.0.1", port=0)
+    port = srv.sockets[0].getsockname()[1]
+    return srv, port, seen_targets
+
+
+async def _start_echo_server(banner: bytes) -> tuple[asyncio.AbstractServer, int]:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            data = await reader.read(1024)
+            writer.write(banner + data)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    srv = await asyncio.start_server(handle, host="127.0.0.1", port=0)
+    return srv, srv.sockets[0].getsockname()[1]
+
+
+def _unused_loopback_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class AllowlistAndParseTests(unittest.TestCase):
+    def test_allowlist_accepts_only_exact_tailscale_domains_and_ports(self):
+        self.assertTrue(proxy.is_allowed("controlplane.tailscale.com", 443))
+        self.assertTrue(proxy.is_allowed("ControlPlane.Tailscale.COM.", 443))
+        self.assertTrue(proxy.is_allowed("login.tailscale.com", 443))
+        self.assertTrue(proxy.is_allowed("log.tailscale.io", 443))
+        self.assertTrue(proxy.is_allowed("controlplane.tailscale.com", 80))
+
+        self.assertFalse(proxy.is_allowed("example.com", 443))
+        self.assertFalse(proxy.is_allowed("127.0.0.1", 443))
+        self.assertFalse(proxy.is_allowed("controlplane.tailscale.com", 22))
+        self.assertFalse(proxy.is_allowed("evil-tailscale.com", 443))
+        self.assertFalse(proxy.is_allowed("sub.evil-controlplane.tailscale.com", 443))
+
+    def test_direct_allowlist_accepts_only_exact_derp_domains_and_ports(self):
+        for host in ("derp.fshwjw.top", "derp-bj.fshwjw.top", "derp-light.fshwjw.top"):
+            self.assertTrue(proxy.is_allowed(host, 443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+            self.assertTrue(proxy.is_allowed(host, 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+        self.assertFalse(proxy.is_allowed("derp-light.fshwjw.top", 22, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+        self.assertFalse(proxy.is_allowed("evil.fshwjw.top", 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+
+    def test_parse_connect_request_handles_valid_and_invalid_lines(self):
+        self.assertEqual(
+            proxy.parse_connect_request(b"CONNECT controlplane.tailscale.com:443 HTTP/1.1\r\nHost: x\r\n\r\n"),
+            ("controlplane.tailscale.com", 443),
+        )
+        self.assertIsNone(proxy.parse_connect_request(b"GET http://controlplane.tailscale.com/ HTTP/1.1\r\n\r\n"))
+        self.assertIsNone(proxy.parse_connect_request(b"CONNECT controlplane.tailscale.com HTTP/1.1\r\n\r\n"))
+        self.assertIsNone(proxy.parse_connect_request(b"CONNECT user@controlplane.tailscale.com:443 HTTP/1.1\r\n\r\n"))
+
+
+class ProxyForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_connect_allowed_uses_socks5_atyp3_and_denies_other_hosts(self):
+        socks_srv, socks_port, seen = await _start_mock_socks5(b"MOCK_S5:")
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", socks_port, 2.0)],
+                direct_fallback=False,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(b"CONNECT controlplane.tailscale.com:443 HTTP/1.1\r\nHost: controlplane.tailscale.com:443\r\n\r\n")
+            await w.drain()
+            status = await r.readuntil(b"\r\n\r\n")
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            w.write(b"HELLO")
+            w.write_eof()
+            await w.drain()
+            echoed = await r.read()
+            self.assertEqual(echoed, b"MOCK_S5:HELLO")
+            w.close()
+            await w.wait_closed()
+            self.assertEqual(seen, [("controlplane.tailscale.com", 443)])
+
+            r2, w2 = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w2.write(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            await w2.drain()
+            deny_resp = await r2.read()
+            self.assertTrue(deny_resp.startswith(b"HTTP/1.1 403 Forbidden"))
+            w2.close()
+            await w2.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            socks_srv.close()
+            await socks_srv.wait_closed()
+
+    async def test_failover_between_primary_backup_socks5_and_direct_fallback(self):
+        dead_port = _unused_loopback_port()
+        backup_srv, backup_port, seen_backup = await _start_mock_socks5(b"BACKUP:")
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", dead_port, 1.0), ("127.0.0.1", backup_port, 1.0)],
+                direct_fallback=False,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(b"CONNECT login.tailscale.com:443 HTTP/1.1\r\nHost: login.tailscale.com:443\r\n\r\n")
+            await w.drain()
+            status = await r.readuntil(b"\r\n\r\n")
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            w.write(b"PING")
+            w.write_eof()
+            await w.drain()
+            self.assertEqual(await r.read(), b"BACKUP:PING")
+            self.assertEqual(seen_backup, [("login.tailscale.com", 443)])
+            w.close()
+            await w.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            backup_srv.close()
+            await backup_srv.wait_closed()
+
+        echo_srv, echo_port = await _start_echo_server(b"DIRECT:")
+        proxy2_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", dead_port, 1.0)],
+                allow_hosts={"127.0.0.1"},
+                allow_ports={echo_port},
+                direct_fallback=True,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy2_port = proxy2_srv.sockets[0].getsockname()[1]
+
+        try:
+            r3, w3 = await asyncio.open_connection("127.0.0.1", proxy2_port)
+            w3.write(f"CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\n\r\n".encode())
+            await w3.drain()
+            status3 = await r3.readuntil(b"\r\n\r\n")
+            self.assertTrue(status3.startswith(b"HTTP/1.1 200"))
+            w3.write(b"OK")
+            w3.write_eof()
+            await w3.drain()
+            self.assertEqual(await r3.read(), b"DIRECT:OK")
+            w3.close()
+            await w3.wait_closed()
+        finally:
+            proxy2_srv.close()
+            await proxy2_srv.wait_closed()
+            echo_srv.close()
+            await echo_srv.wait_closed()
+
+    async def test_all_upstreams_down_without_fallback_returns_502(self):
+        dead_port = _unused_loopback_port()
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", dead_port, 1.0)],
+                direct_fallback=False,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(b"CONNECT controlplane.tailscale.com:443 HTTP/1.1\r\n\r\n")
+            await w.drain()
+            resp = await r.read()
+            self.assertTrue(resp.startswith(b"HTTP/1.1 502 Bad Gateway"))
+            w.close()
+            await w.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+
+    async def test_direct_allowlist_bypasses_socks5_and_denies_wrong_port_or_subdomain(self):
+        socks_srv, socks_port, seen_socks = await _start_mock_socks5(b"SOCKS:")
+        direct_srv, direct_port = await _start_echo_server(b"DIRECT_DERP:")
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", socks_port, 1.0)],
+                direct_hosts={"127.0.0.1"},
+                direct_ports={direct_port},
+                direct_fallback=False,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(f"CONNECT 127.0.0.1:{direct_port} HTTP/1.1\r\nHost: 127.0.0.1:{direct_port}\r\n\r\n".encode())
+            await w.drain()
+            status = await r.readuntil(b"\r\n\r\n")
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            w.write(b"DERP")
+            w.write_eof()
+            await w.drain()
+            self.assertEqual(await r.read(), b"DIRECT_DERP:DERP")
+            self.assertEqual(seen_socks, [])
+            w.close()
+            await w.wait_closed()
+
+            for blocked in (b"CONNECT derp-light.fshwjw.top:22 HTTP/1.1\r\n\r\n", b"CONNECT evil.fshwjw.top:8443 HTTP/1.1\r\n\r\n"):
+                rb, wb = await asyncio.open_connection("127.0.0.1", proxy_port)
+                wb.write(blocked)
+                await wb.drain()
+                resp = await rb.read()
+                self.assertTrue(resp.startswith(b"HTTP/1.1 403 Forbidden"))
+                wb.close()
+                await wb.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            socks_srv.close()
+            await socks_srv.wait_closed()
+            direct_srv.close()
+            await direct_srv.wait_closed()
+
+
+if __name__ == "__main__":
+    unittest.main()

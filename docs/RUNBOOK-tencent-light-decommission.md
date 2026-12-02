@@ -1,0 +1,84 @@
+# `tencent-light-01`（2026-12-15 到期）零中断撤收 Runbook
+
+> **目标**：在 2026-12-15 实例到期前，安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `902` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。
+
+---
+
+## Step 0：前置双活验收（动手前必查）
+
+> **⚠️ 阻断门槛（2026-12-01 实测追加）**：`derp-bj.fshwjw.top:8443`（`bj-aly` / Region `901`）当前在所有外部链路（家宽、MBP、腾讯云上海）携带域名 SNI 时均触发 20ms TCP RST，**现已由 `tools/derp_tls_check.py` 每 5 分钟拨测告警**。在 `901` 修复或迁离阿里云北京、确认 `derp-bj` TLS/SNI 恢复健康之前，**禁止提前撤收 `tencent-light-01`（Region `903`）**，避免全网退化为 `derp.fshwjw.top`（`900`）单点中继。
+
+在 MBP 或 `control-01` 验证保留的冗余链路均健康：
+
+```bash
+# 1. 验证其余两台外部看门狗 (tencent-sv & bd-bj) 心跳新鲜 (< 600s) 且 cron 在跑
+ssh control-01 '
+  for w in tencent-sv bd-bj; do
+    echo "=== $w ==="
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "$w" "crontab -l | grep fleet-ops; ls -l ~/.fleet-ops/hb/fleet-collect.json"
+  done
+'
+
+# 2. 验证 901 / 902 两座保留 DERP 中继健康 (probes.d/derp_tcp.sh)
+curl -I --max-time 4 https://derp.fshwjw.top:8443/
+curl -I --max-time 4 https://derp-bj.fshwjw.top:8443/
+```
+
+---
+
+## Step 1：Tailscale 控制面摘除 DERP-903
+
+1. 登录 [Tailscale Admin Console → Access Controls (ACL)](https://login.tailscale.com/admin/acls)。
+2. 删除 `derpMap.Regions."903"`（`derp-light.fshwjw.top`）整段并保存。
+3. 在客户端运行验证，确认不再选中 Region `903` 且 `901`/`902` 延迟正常：
+   ```bash
+   tailscale netcheck
+   ```
+
+---
+
+## Step 2：停用 `control-01` 心跳推送并停服 `tencent-light-01`
+
+1. 修改 `control-01` 本地看门狗列表（移出 `tencent-light-01`，保留双宿主冗余）：
+   ```bash
+   ssh control-01 'printf "%s\n" "tencent-sv,bd-bj" > ~/.config/fleet-ops/watchdog && cat ~/.config/fleet-ops/watchdog'
+   ```
+2. 登录 `tencent-light-01` 停用 `derper` 并移除 `fleet-ops` / `acme.sh` / `derp-watchdog` 三条 cron（保留腾讯云原生 `stargate` 行直至到期销毁）：
+   ```bash
+   ssh control-01 'ssh tencent-light-01 "
+     systemctl disable --now derper || true
+     crontab -l | grep -vE \"fleet-ops|acme\.sh|derp-watchdog\" | crontab -
+     crontab -l
+   "'
+   ```
+
+---
+
+## Step 3：擦除本机凭据与清理 DNS / Token
+
+1. 清理 `tencent-light-01` 上存放的通知与证书凭据：
+   ```bash
+   ssh control-01 'ssh tencent-light-01 "
+     rm -f ~/.fleet-ops/push-url ~/.fleet-ops/ntfy-topic ~/.acme.sh/account.conf
+   "'
+   ```
+2. 在域名解析控制台删除 **`derp-light.fshwjw.top`** DNS 记录。
+3. **凭据轮换（按需）**：若需完全作废 `tencent-light-01` 曾持有过的 Cloudflare `dns_cf` API Token，在 Cloudflare 轮换新 Token 后，同步更新其余 3 处保留副本（`bj-aly`、`tencent-sh`、`aly`）。
+
+---
+
+## Step 4：仓内台账退场与校验
+
+确认远端彻底停用后，按顺序更新 [`fleet-ops`](../README.md) 仓库：
+
+1. [`probes.d/derp_tcp.sh`](../probes.d/derp_tcp.sh)：移除 `derp_light_fail=$(probe derp-light.fshwjw.top)`。
+2. [`config/metrics.toml`](../config/metrics.toml) & [`config/thresholds.toml`](../config/thresholds.toml)：移除 `[metrics.derp_light_fail]` 与 `[derp_light_fail]`。
+3. [`config/schedule.toml`](../config/schedule.toml)：移除注释中对 `tencent-light-01` 的引用。
+4. [`config/expiry.toml`](../config/expiry.toml)：移除或归档 `tencent-light-expiry` 条目并更新 `derp-le-certs` 备注。
+5. [`inventory/hosts.toml`](../inventory/hosts.toml) (`tencent-light-01`) 与 [`tests/test_naming.py`](../tests/test_naming.py)：移除下线主机或标为退役。
+6. 更新同步两机仓库后运行全量校验：
+   ```bash
+   make gen && make check && make test
+   uv run --script tools/notify.py resolve --host tencent-light-01 --check reach
+   uv run --script tools/collect.py
+   ```

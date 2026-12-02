@@ -1,5 +1,14 @@
 # 路线图与状态
 
+> [!NOTE]
+> **2026-12-01 V6.2 收敛快照**：下文主体为 2026-10 阶段化建设历史记录。随着 V6.2 All-Tailscale 统一落地，**37 台在册设备（含单位 19 台 Tailnet 节点、`unit-mac-03` M4 Pro、`unit-nas-01` 绿联 NAS）已完成命名与管理面收敛**；现行架构与实测入口请以 [DOCS INDEX](INDEX.md)、[ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) 和 [`generated/INVENTORY.md`](../generated/INVENTORY.md) 为准。
+>
+> **当前仅剩 4 项实际待办**：
+> 1. `unit-bot-05`（`bot-05` / `.25`）：单位唯一仍离线物理机，通电/接网线后补入 Tailnet 与采集序列号。
+> 2. `tencent-light-01`（`2026-12-15` 到期）：按 [`config/expiry.toml`](../config/expiry.toml) 清单有序撤收 DERP/ACL/看门狗。
+> 3. `unit-mac-02`（`unit-studio-01`）：当前 oMLX `:8000` 正常服务，Splash `:8001/:8002` 待迁为系统 LaunchDaemon 无头自启。
+> 4. `unit-mac-03`（M4 Pro）：确认单位新定位后，清理原家庭中枢遗留用户级 `crontab` 与旧 `LaunchAgents`。
+
 图例:✅ 已完成并验证 · 🟡 已写好未部署 · ⬜ 未开始 · 👤 需要你操作(我无法代办)
 
 ## 阶段 0 — 止血

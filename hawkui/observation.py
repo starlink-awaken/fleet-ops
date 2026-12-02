@@ -8,8 +8,9 @@ import math
 
 
 def valid_epoch(value, now):
+    # Python 整数有限，超大 JSON 整数不能先转成浮点数。
     return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and 0 < value <= now)
+            and 0 < value <= now and (isinstance(value, int) or math.isfinite(value)))
 
 
 STALE_AFTER_S = 15 * 60  # 与 fleet-ops 采集周期对齐: 超过 15 分钟视为过期(HawkUI 与 SwiftBar 共用)
@@ -41,15 +42,29 @@ def host_status(host):
     return 'up'
 
 
+def host_observed_at(hid, host, state, now):
+    """旧记录只有本轮确实采过时才能借用快照时间。null 表示时间未知。"""
+    if not host:
+        return None
+    snapshot_ts = state.get('ts')
+    if 'observed_at' in host:
+        observed = host['observed_at']
+        latest = snapshot_ts if valid_epoch(snapshot_ts, now) else now
+        return observed if valid_epoch(observed, latest) else None
+    scope = state.get('collection_scope')
+    selected = state.get('selected_host_ids')
+    sampled = (scope in (None, 'full') or
+               (scope == 'partial' and isinstance(selected, list) and hid in selected))
+    return snapshot_ts if sampled and valid_epoch(snapshot_ts, now) else None
+
+
 def project_host(hid, host, state, now):
-    observed = host.get('observed_at')
-    # 老采集器(collect.py)不写 observed_at: 回退本轮 state.ts(整轮原子写, 顶层时间即样本时间)
-    if not valid_epoch(observed, now):
-        observed = state.get('ts') if valid_epoch(state.get('ts'), now) else None
-    known = valid_epoch(observed, now)
+    observed = host_observed_at(hid, host, state, now)
+    known = observed is not None
     source = host.get('observation_source')
     if not isinstance(source, dict):
-        source = {'collector': None, 'transport': 'unknown'}
+        collector = state.get('collector') if isinstance(state, dict) and isinstance(state.get('collector'), str) and state.get('collector') else None
+        source = {'collector': collector, 'transport': 'unknown'}
     selected = state.get('selected_host_ids')
     carried = (state.get('collection_scope') == 'partial'
                and isinstance(selected, list) and hid not in selected)

@@ -7,6 +7,7 @@
   - ~/.local/state/fleet-ops/alerts.json    fleet-ops 自带告警状态
   - tailscale status --json                 网络拓扑
   - ~/Project/fleet-ops/inventory/hosts.toml  机器清单 SSOT(ssh 别名/tailnet 名)
+  - generated/nodes.json                  机器清单生成的节点类型和标签
 
 自身状态只写 hawkui/ 目录(config.json),绝不污染 fleet-ops 的状态文件。
 
@@ -31,8 +32,10 @@ from aiohttp import web, WSMsgType
 
 try:
     from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
+    from .service_health import fetch_service_health
 except ImportError:  # python server.py
     from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
+    from service_health import fetch_service_health
 
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
@@ -46,6 +49,7 @@ CONFIG_PATH = HAWKUI_DIR / "config.json"
 
 DEFAULT_CONFIG = {
     "port": 3000,
+    "service_health": {"cert_path": ""},
     "exec": {
         # 远程命令执行开关 + 授权 token + 白名单(前缀 glob)。三层防护缺一不可。
         "enabled": False,
@@ -155,6 +159,39 @@ def load_inventory() -> dict:
 INVENTORY = load_inventory()
 
 
+def load_node_types(path: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """加载同一次生成的类型表和逐机配置，兼容旧版投影。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    labels = data.get("node_type_labels")
+    nodes = data.get("nodes")
+    if not isinstance(labels, dict) or not isinstance(nodes, list):
+        return {}, {}
+    labels = {
+        key: label for key, label in labels.items()
+        if re.fullmatch(r"[a-z][a-z0-9-]*", key) and key not in ("all", "unclassified")
+        and isinstance(label, str) and label.strip()
+    }
+    by_host = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        host_id = node.get("id")
+        types = node.get("node_types")
+        if isinstance(host_id, str) and isinstance(types, list):
+            by_host[host_id] = list(dict.fromkeys(
+                key for key in types if isinstance(key, str) and key in labels
+            ))
+    return labels, by_host
+
+
+NODE_TYPE_LABELS, NODE_TYPES_BY_HOST = load_node_types(HAWKUI_DIR.parent / "generated/nodes.json")
+
+
 def _load_ssh_config_hosts() -> set:
     """解析本机 ~/.ssh/config 的 Host 条目,用于别名回退(inventory 的 ssh_alias 以 hub 为约定)。"""
     hosts: set = set()
@@ -202,7 +239,10 @@ def build_snapshot() -> dict:
     hosts = {
         hid: {
             **project_host(hid, h, state, now),
+            "access_name": INVENTORY.get(hid, {}).get("access_name", h.get("access_name")),
+            "display_name": INVENTORY.get(hid, {}).get("display_name", h.get("display_name")),
             "ssh_alias": resolve_ssh_alias(hid),
+            "node_types": NODE_TYPES_BY_HOST.get(hid, []),
         } for hid, h in state.get("hosts", {}).items()
     }
     return {
@@ -213,6 +253,7 @@ def build_snapshot() -> dict:
         "stale": is_stale(state, now),
         "collection_scope": state.get("collection_scope", "unknown"),
         "selected_host_ids": state.get("selected_host_ids", []),
+        "node_type_labels": NODE_TYPE_LABELS,
         "hosts": hosts,
         "fleet_alerts": read_fleet_alerts(),
         "custom_alerts": evaluate_thresholds(),
@@ -271,7 +312,9 @@ async def build_topology() -> dict:
         projected = project_host(hid, h, state, now)
         nodes.append({
             **projected,
-            "id": hid, "name": hid, "zone": inv.get("zone", h.get("zone", "?")),
+            "id": hid, "name": inv.get("display_name") or inv.get("access_name") or hid,
+            "access_name": inv.get("access_name"), "display_name": inv.get("display_name"),
+            "zone": inv.get("zone", h.get("zone", "?")),
             "tier": inv.get("tier", h.get("tier", "?")), "role": inv.get("role", ""),
             "status": projected["status"],
             "on_tailnet": p is not None,
@@ -373,6 +416,14 @@ async def h_history(request):
 
 async def h_topology(request):
     return web.json_response(await build_topology())
+
+
+async def h_service_health(request):
+    hosts = request.headers.getall("Host", ())
+    if len(hosts) != 1 or not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?", hosts[0], re.IGNORECASE):
+        raise web.HTTPForbidden()
+    reading = await fetch_service_health(CONFIG["service_health"])
+    return web.json_response(reading, headers={"Cache-Control": "no-store"})
 
 
 async def h_alerts_config_get(request):
@@ -528,6 +579,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/api/overview", h_overview)
     app.router.add_get("/api/history", h_history)
     app.router.add_get("/api/topology", h_topology)
+    app.router.add_get("/api/service-health", h_service_health, allow_head=False)
     app.router.add_get("/api/alerts-config", h_alerts_config_get)
     app.router.add_put("/api/alerts-config", h_alerts_config_put)
     app.router.add_post("/api/exec/preview", h_exec_preview)

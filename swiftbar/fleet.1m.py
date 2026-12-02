@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
 import time
+from collections import Counter
+from collections.abc import Iterable
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.request import urlopen
 
 REPO = Path(os.path.realpath(__file__)).parent.parent  # 经软链也能找到仓库
 sys.path.insert(0, str(REPO))
-from hawkui.observation import is_stale, project_host, state_age
+from hawkui.observation import STALE_AFTER_S, is_stale, project_host, state_age
 
 STATE = Path(os.environ.get("FLEET_OPS_STATE", Path.home() / ".local/state/fleet-ops"))
 # 过期阈值已在 hawkui.observation.STALE_AFTER_S 统一(HawkUI/SwiftBar 共享, 与采集周期对齐)
@@ -41,6 +46,13 @@ HUB = _read("hub")  # hub 的 ssh 别名;本机不是 hub 时,动作都转到 hu
 
 ZONE_ORDER = ("home", "mobile", "lab", "cloud")
 ZONE_TITLE = {"home": "家庭", "mobile": "移动", "lab": "实验网", "cloud": "公网 VPS"}
+
+CENTERS = (
+    ("infra-ops-01", "运维中枢"),
+    ("infra-net-01", "网络中枢"),
+    ("exec-host-01", "数据中枢 · UM870"),
+)
+HEALTH_RESPONSE_LIMIT = 64 * 1024
 
 # 旧 state 无 _metrics 投影时的内置兜底(与 config/metrics.toml 保持一致)
 DEFAULT_METRICS = {
@@ -100,14 +112,29 @@ def bar8(v: float, vmax: float = 100.0) -> str:
         return "·"
 
 
+def host_summary(hosts: Iterable[dict]) -> tuple[int, str]:
+    """展示采集器状态。无法连接和无权限都计入探测失败。"""
+    counts = Counter()
+    for host in hosts:
+        state = host.get("state")
+        counts[state if isinstance(state, str) else "unknown"] += 1
+    total = sum(counts.values())
+    online = counts["up"]
+    failed = counts["down"] + counts["noaccess"]
+    skipped = counts["skipped"]
+    unknown = total - online - failed - skipped
+    parts = [f"在线 {online}/{total}", f"探测失败 {failed}", f"跳过 {skipped}"]
+    if unknown:
+        parts.append(f"未知 {unknown}")
+    return online, " · ".join(parts)
+
+
 def zone_head(zone_rows: list) -> str:
-    """组头摘要: 组健康比 + up 机器的 CPU 均值(正常的安静, 异常的突出)。"""
-    up_rows = [h for _, h in zone_rows if h.get("state") == "up"]
-    bad = len(zone_rows) - len(up_rows)
-    cpus = [h["cpu_used_pct"] for h in up_rows if "cpu_used_pct" in h]
-    parts = [f"{len(up_rows)}/{len(zone_rows)}"]
-    if bad:
-        parts.append(f"⚠️{bad}")
+    """分区标题使用与总览相同的状态，并显示在线机器的平均 CPU。"""
+    _, summary = host_summary(h for _, h in zone_rows)
+    cpus = [h["cpu_used_pct"] for _, h in zone_rows
+            if h.get("state") == "up" and "cpu_used_pct" in h]
+    parts = [summary]
     if cpus:
         parts.append(f"cpu均值{sum(cpus)/len(cpus):.0f}%")
     return " · ".join(parts)
@@ -162,6 +189,156 @@ def hawkui_custom_alerts() -> list:
         return []
 
 
+def hawkui_service_health() -> dict:
+    """从本机 HawkUI 读取已投影的服务数据。"""
+    try:
+        with closing(HTTPConnection("127.0.0.1", 3000, timeout=1)) as connection:
+            connection.request("GET", "/api/service-health")
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    return {}
+                data = response.read(HEALTH_RESPONSE_LIMIT + 1)
+        if len(data) <= HEALTH_RESPONSE_LIMIT:
+            reading = json.loads(data)
+            if isinstance(reading, dict):
+                return reading
+    except (OSError, HTTPException, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def field(record, key):
+    return record.get(key) if isinstance(record, dict) else None
+
+
+def center_service_status(section, verdict, labels, *, fresh_states=("FRESH",)):
+    state = field(section, "state")
+    if state == "STALE":
+        return "数据已过期"
+    age = field(section, "age_seconds")
+    label = labels.get(verdict) if isinstance(verdict, str) else None
+    if state not in fresh_states or label is None or type(age) is not int or not 0 <= age <= STALE_AFTER_S:
+        return "数据不可用"
+    return f"{label}（{fmt_age(age)}前）"
+
+
+def endpoint_verdict(endpoint, *required_checks):
+    checks = field(endpoint, "checks")
+    results = [field(checks, name) for name in required_checks]
+    if not all(isinstance(result, str) and result for result in results):
+        return None
+    status = field(endpoint, "status")
+    if status == "PASS" and any(result != "PASS" for result in results):
+        return None
+    return status
+
+
+def center_services(hid: str, health: dict) -> str:
+    if hid == "infra-ops-01":
+        shadow = field(health, "shadow_coverage")
+        row = field(field(shadow, "hosts"), hid)
+        status = center_service_status(shadow, field(row, "pair_state"), {
+            "PAIRED": "已配对", "UNPAIRED": "未配对",
+        }, fresh_states=("FRESH", "DEGRADED"))
+        return f"采集比对 {status}"
+    if hid == "infra-net-01":
+        endpoints = field(health, "endpoints")
+        labels = {"PASS": "正常", "DEGRADED": "异常"}
+        dns = field(endpoints, "infra-net-01-coredns")
+        https = field(endpoints, "infra-net-01-ops-https")
+        dns_status = center_service_status(health, endpoint_verdict(dns, "udp", "tcp"), labels)
+        https_status = center_service_status(health, endpoint_verdict(https, "https"), labels)
+        summary = [f"DNS {dns_status}", f"HTTPS {https_status}"]
+        if field(health, "state") == "FRESH":
+            readiness = field(field(https, "gateway_checks"), "readiness")
+            if isinstance(readiness, str) and readiness:
+                verdict = "PASS" if readiness == "PASS" else "DEGRADED"
+                status = center_service_status(health, verdict, labels)
+                summary.append(f"就绪检查 {status}")
+            if field(health, "summary_available") is False:
+                summary.append("总览摘要不可用")
+        return " · ".join(summary)
+    unit = field(health, "unit_service_health")
+    row = field(field(unit, "hosts"), hid)
+    status = center_service_status(unit, field(row, "state"), {
+        "UP": "可达", "HTTP_ERROR": "响应异常", "UNREACHABLE": "不可达",
+    })
+    return f"PVE 管理 {status}"
+
+
+def ssh_menu(hid: str) -> str:
+    return (f"--⌨️ ssh 连接 | bash=/usr/bin/python3 param1={REPO}/tools/open_ssh.py "
+            f"param2={hid} terminal=false refresh=false")
+
+
+def _safe_token(v: object) -> str:
+    if not isinstance(v, str):
+        return ""
+    s = v.strip()
+    return s if s and re.fullmatch(r"[A-Za-z0-9._:-]+", s) else ""
+
+
+def address_line(meta: dict) -> str:
+    """从 generated/nodes.json 投影渲染安全地址行(过滤控制符与 | 注入)。"""
+    ts_ip = _safe_token(meta.get("tailnet_ip"))
+    lan_ip = _safe_token(meta.get("lan_ip"))
+    parts = []
+    if ts_ip:
+        parts.append(f"TS {ts_ip}")
+    if lan_ip:
+        parts.append(f"LAN {lan_ip}")
+    if not parts:
+        return ""
+    return f"--🌐 {' · '.join(parts)} | size=11 color=gray"
+
+
+def identify_menu(hid: str, meta: dict, st: str) -> str:
+    """在役单位物理机在线时提供一键声光/语音寻机入口(自动排除 VM/NAS/离线机)。"""
+    if st != "up" or meta.get("zone") != "lab" or meta.get("status") != "active":
+        return ""
+    if meta.get("role") == "nas":
+        return ""
+    host_os = meta.get("os")
+    if host_os not in ("macos", "linux"):
+        return ""
+    access = str(meta.get("access_name") or "")
+    if hid.startswith("vm-") or access.startswith("unit-vm-"):
+        return ""
+    target = _safe_token(access) or _safe_token(hid)
+    if not target:
+        return ""
+    label = f"🔊 语音寻机 ({target})" if host_os == "macos" else f"📍 声光寻机 ({target})"
+    return (f"--{label} | bash={uv()} param1=run param2=--script "
+            f"param3={REPO}/tools/identify_node.py param4={target} terminal=false refresh=false")
+
+
+def print_centers(hosts: dict, state: dict, now: float, stale: bool) -> None:
+    centers = [(hid, name) for hid, name in CENTERS if hid in hosts]
+    if not centers:
+        return
+    health = hawkui_service_health()
+    print("三中枢 | size=11 color=gray")
+    for hid, name in centers:
+        sample = project_host(hid, hosts[hid], state, now)
+        age = sample["observation_age_s"]
+        if age is None:
+            summary = "样本时间未知"
+        elif stale or age > STALE_AFTER_S:
+            summary = f"样本已过期（{fmt_age(age)}前）"
+        else:
+            status = {
+                "up": "主机在线", "warn": "主机指标告警", "crit": "主机指标严重告警",
+                "down": "主机不可达", "noaccess": "主机无法采集",
+                "timeout": "主机采集超时", "skipped": "主机已跳过",
+            }.get(sample["status"], "主机状态未知")
+            carried = "（沿用）" if sample["carried_forward"] else ""
+            summary = f"{status} · 样本 {fmt_age(age)}前{carried}"
+        print(f"{name} · {summary} · {center_services(hid, health)} | size=11")
+        print(ssh_menu(hid))
+    print("🦅 打开 HawkUI | href=http://127.0.0.1:3000")
+    print("---")
+
+
 def wol_table() -> dict[str, str]:
     """hosts.toml 的 id→wol_mac 粗解析(py3.9 无 tomllib; 与 tools/wol.py 同口径)。"""
     out: dict[str, str] = {}
@@ -176,6 +353,23 @@ def wol_table() -> dict[str, str]:
     except OSError:
         pass
     return out
+
+
+def node_type_names(meta: dict, taxonomy: object) -> list[str]:
+    node_types = meta.get("node_types")
+    if not isinstance(node_types, list) or not isinstance(taxonomy, dict):
+        return []
+
+    labels = []
+    for node_type in node_types:
+        if not isinstance(node_type, str):
+            continue
+        label = taxonomy.get(node_type)
+        # 管道和控制字符会被 SwiftBar 解析成菜单属性或新行。
+        if (isinstance(label, str) and label.isprintable() and label.strip()
+                and "|" not in label and label not in labels):
+            labels.append(label)
+    return labels
 
 
 def main() -> None:
@@ -193,8 +387,17 @@ def main() -> None:
     stale = is_stale(state, now)
 
     hosts = state.get("hosts", {})
-    n_up = sum(1 for h in hosts.values() if h.get("state") == "up")
-    n_bad = len(hosts) - n_up
+    # hub 同步来的旧样本可能尚无名称字段；本机生成投影只补展示，不改样本与动作身份。
+    inventory = load(REPO / "generated" / "nodes.json")
+    if not isinstance(inventory, dict):
+        inventory = {}
+    name_nodes = inventory.get("nodes")
+    if not isinstance(name_nodes, list):
+        name_nodes = []
+    names = {n["id"]: n for n in name_nodes
+             if isinstance(n, dict) and isinstance(n.get("id"), str) and n["id"]}
+    node_type_labels = inventory.get("node_type_labels")
+    n_up, summary = host_summary(hosts.values())
 
     # 菜单栏: 资产可见性 + 异常突出(健康时安静地显示舰队规模)
     if stale:
@@ -211,10 +414,12 @@ def main() -> None:
     # 摘要头条(下拉第一屏): 总览 + 数据新鲜度
     if not stale:
         fresh = f"{fmt_age(age)}前" if age is not None else "?"
-        print(f"📊 {n_up} up · {n_bad} 未成功 · 文件更新 {fresh} | size=11 color=gray")
+        print(f"📊 {summary} · 文件更新 {fresh} | size=11 color=gray")
     else:
         print(f"⚠️ 状态文件{'缺失' if age is None else '已过期 ' + fmt_age(age)}(采集器是否在跑?) | color=orange")
         print("---")
+
+    print_centers(hosts, state, now, stale)
 
     if live or silenced:
         print(f"告警 ({len(live)}) | size=11 color=gray")
@@ -244,8 +449,15 @@ def main() -> None:
         rows = [(hid, h) for hid, h in hosts.items() if h.get("zone") == zone]
         if not rows:
             continue
-        print(f"{ZONE_TITLE[zone]}  {zone_head(rows)} | size=11 color=gray")
+        context = "上次状态 · " if stale else ""
+        print(f"{ZONE_TITLE[zone]}  {context}{zone_head(rows)} | size=11 color=gray")
         for hid, h in sorted(rows):
+            meta = names.get(hid, {})
+            access_name = meta.get("access_name") or h.get("access_name")
+            display_name = meta.get("display_name") or h.get("display_name")
+            title = display_name or access_name or hid
+            if access_name and access_name != title:
+                title += f" · {access_name}"
             projected = project_host(hid, h, state, now)
             sample_age = projected["observation_age_s"]
             sample_when = fmt_age(sample_age) + "前" if sample_age is not None else "未知"
@@ -274,7 +486,7 @@ def main() -> None:
                 if h.get("egress") is False:
                     bits.append("⛔无外网")
                 color = {"crit": "red", "warn": "orange"}.get(worst, "")
-                print(f"{dot} {hid:<14} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
+                print(f"{dot} {title} {h['tier']}  {' '.join(bits)} | font=Menlo size=12 {('color=' + color) if color else ''}")
                 # 子菜单: 网速/swap/探针延迟 + CPU 趋势(2026-11-04)
                 sub = []
                 if "net_rx_kbps" in h:
@@ -289,18 +501,33 @@ def main() -> None:
                 if spark:
                     print(f"--CPU {spark} | size=11 font=Menlo")
             elif st == "noaccess":
-                print(f"🟠 {hid:<14} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
+                print(f"🟠 {title} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             elif st == "down":
                 label = "采集超时" if h.get("observation_result") == "timeout" else "不可达"
-                print(f"🔴 {hid:<14} {h['tier']}  {label} | font=Menlo size=12 color=red")
+                print(f"🔴 {title} {h['tier']}  {label} | font=Menlo size=12 color=red")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             else:
-                print(f"⚪ {hid:<14} {h['tier']}  未采集 | font=Menlo size=12 color=gray")
+                label = "已跳过" if st == "skipped" else "状态未知"
+                print(f"⚪ {title} {h['tier']}  {label} | font=Menlo size=12 color=gray")
+                reason = h.get("reason")
+                if isinstance(reason, str):
+                    detail = " ".join(reason.replace("|", " ").split())[:100]
+                    if detail:
+                        print(f"--{detail} | size=11")
+            print(f"--资产 ID: {hid} | size=11 color=gray")
+            labels = node_type_names(meta, node_type_labels)
+            if labels:
+                print(f"--节点类型 {' · '.join(labels)} | size=11 color=gray")
             print(observation_line + " | size=11 color=gray")
+            addr = address_line(meta)
+            if addr:
+                print(addr)
             # ssh 一键直达: 本机 iTerm 开窗连过去(必须本机执行, 不走 action() 的 hub 转发)
-            print(f"--⌨️ ssh 连接 | bash=/usr/bin/python3 param1={REPO}/tools/open_ssh.py "
-                  f"param2={hid} terminal=false refresh=false")
+            print(ssh_menu(hid))
+            ident = identify_menu(hid, meta, st)
+            if ident:
+                print(ident)
             # WOL 一键唤醒: 有 wol_mac 的物理机在 down/noaccess 时显示(lab 网段机器经 bot-01 中继广播)
             if st in ("down", "noaccess") and hid in WOL:
                 print(action(f"🔔 WOL 唤醒 {hid}", "wol.py", "--relay", "bot-01", "--host", hid, indent="--"))
@@ -356,7 +583,11 @@ def main() -> None:
 
     print(action("立即采集并告警", "collect.py", "--notify"))
     print(action("重新检查心跳", "heartbeat.py", "check", "--notify"))
-    print("🦅 打开 HawkUI 面板 | bash=/usr/bin/open param1=http://localhost:3000 terminal=false")
+    print("🦅 打开 HawkUI 面板 | bash=/usr/bin/open param1=http://127.0.0.1:3000 terminal=false")
+    print(f"🏷️ 打开物理标签手册 | bash=/usr/bin/open param1={REPO / 'docs' / 'PHYSICAL-LABELS.md'} terminal=false")
+    print(f"📋 打开舰队总清单 | bash=/usr/bin/open param1={REPO / 'generated' / 'INVENTORY.md'} terminal=false")
+    print(f"🧭 打开 OPS 文档索引 | bash=/usr/bin/open param1={REPO / 'docs' / 'INDEX.md'} terminal=false")
+    print("🔄 立即刷新 SwiftBar | bash=/usr/bin/open param1=swiftbar://refreshallplugins terminal=false")
     print(f"打开仓库目录 | bash=/usr/bin/open param1={REPO} terminal=false")
     print(f"打开告警历史 | bash=/usr/bin/open param1={STATE / 'events.jsonl'} terminal=false")
     print(f"打开任务事件 | bash=/usr/bin/open param1={STATE / 'jobs.jsonl'} terminal=false")

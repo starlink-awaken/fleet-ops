@@ -138,9 +138,10 @@ class DriftTests(unittest.TestCase):
 
     def test_match_by_alias_and_ip(self):
         hosts = [self.host(id="control-01", aliases=["mac-mini-brew"], tailnet_name="x")]
-        self.assertEqual(self.kinds([self.peer("mac-mini-brew")], hosts), [])
+        # 别名/IP 可定位资产，但不能掩盖实际 MagicDNS 名称与登记值不同。
+        self.assertEqual(self.kinds([self.peer("mac-mini-brew")], hosts), [("tailnet-name", "control-01")])
         hosts = [self.host(id="a", tailnet_name="zzz", tailnet_ip="100.9.9.9")]
-        self.assertEqual(self.kinds([self.peer("whatever", ips=("100.9.9.9",))], hosts), [])
+        self.assertEqual(self.kinds([self.peer("whatever", ips=("100.9.9.9",))], hosts), [("tailnet-name", "a")])
 
     def test_unregistered_online_peer_warns(self):
         got = self.dc.compare([self.peer("muse")], [self.host()], now=self.now)
@@ -149,12 +150,14 @@ class DriftTests(unittest.TestCase):
     def test_old_offline_unknown_peer_is_info_recent_is_silent(self):
         old = "2026-01-01T00:00:00Z"   # 距 now 远超 30 天
         recent = "2027-01-14T00:00:00Z"  # now≈2027-01-15
-        self.assertEqual([k for k, _ in self.kinds([self.peer("old", False, old)], [self.host()]) if k != "missing"],
+        self.assertEqual([k for k, _ in self.kinds([self.peer("old", False, old)], [])],
                          ["stale-offline"])
-        self.assertEqual([k for k, _ in self.kinds([self.peer("new", False, recent)], [self.host()]) if k != "missing"], [])
+        self.assertEqual(self.kinds([self.peer("new", False, recent)], []), [])
 
     def test_missing_only_for_active_tailnet_hosts(self):
         h = self.host(id="gone", tailnet_name="gone")
         self.assertIn(("missing", "gone"), self.kinds([], [h]))
-        self.assertEqual(self.kinds([], [self.host(id="p", tailnet_name="p", status="proposed")]), [])
+        # proposed 不触发 active 节点 missing，但已登记的名称缺实测仍须诚实报未知。
+        self.assertEqual(self.kinds([], [self.host(id="p", tailnet_name="p", status="proposed")]),
+                         [("tailnet-name-unknown", "p")])
         self.assertEqual(self.kinds([], [self.host(id="l", reach="lan", tailnet_name="")]), [])

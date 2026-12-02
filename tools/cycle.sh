@@ -31,13 +31,19 @@ if [ -n "$HUB" ] && [ "$ME" != "$HUB" ]; then
   exit 0
 fi
 
+# 先补记已持久化的告警事件，采集本身仍保留独立回执。
+step alert_recover uv run --script tools/notify.py recover || echo "$(stamp) alert_recover rc=$?"
+
 echo "$(stamp) == collect"
 step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
 
 echo "$(stamp) == heartbeat"
 step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
 
-# 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj。
+echo "$(stamp) == derp_tls"
+step derp_tls uv run --script tools/derp_tls_check.py --notify || echo "$(stamp) derp_tls rc=$?"
+
+# 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj.
 # mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。
 step snapshot_push sh -c "ssh -o BatchMode=yes -o ConnectTimeout=8 bd-bj 'mkdir -p ~/.fleet-ops/snapshot' && scp -o BatchMode=yes -o ConnectTimeout=8 -q '$STATE/state.json' bd-bj:.fleet-ops/snapshot/state.json" || echo "$(stamp) snapshot_push rc=$? (bd-bj 不可达? 失败不阻主环)"
 
@@ -50,7 +56,18 @@ if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
   echo "$(stamp) == schedule_check"
   step schedule_check uv run --script tools/schedule_check.py --notify || echo "$(stamp) schedule_check rc=$?"
+  echo "$(stamp) == maintenance_check"
+  step maintenance_check uv run --script tools/maintenance_check.py --summary || echo "$(stamp) maintenance_check rc=$?"
   echo "$(stamp) == events_pull"
   step events_pull uv run --script tools/events.py pull || echo "$(stamp) events_pull rc=$?"
   touch "$marker"
+fi
+
+# 既有 hub 调度末尾接收服务事件；只有配置了专用读取身份才启用。
+incident_feed="$CONF/service-incidents.json"
+if [ -f "$incident_feed" ]; then
+  step service_incidents uv run --script tools/service_alert_feed.py --config "$incident_feed" || {
+    incident_rc=$?
+    echo "$(stamp) service_incidents rc=$incident_rc"
+  }
 fi

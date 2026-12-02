@@ -1,5 +1,8 @@
 {
   "port": 3000,
+  "service_health": {
+    "cert_path": "/Users/xiamingxing/.local/state/work-agent/closeouts/20261127-dns-pilot.llZasI/pilot-public.pem"
+  },
   "exec": {
     "enabled": false,
     "token": "100082b87288b64ef1d11946c1e4c306",

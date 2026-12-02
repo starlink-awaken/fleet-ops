@@ -98,3 +98,35 @@
     - name: 终止本机后续任务
       ansible.builtin.fail:
         msg: "sshd 配置校验失败,已回滚"
+
+- name: 对齐 OS 主机名与四码合一访问名(base_set_hostname=true 时)
+  when:
+    - base_set_hostname | bool
+    - base_target_hostname | length > 0
+  ansible.builtin.hostname:
+    name: "{{ base_target_hostname }}"
+
+- name: 安装并启用 Debian 官方 Tailscale(base_install_tailscale=true 时)
+  when:
+    - base_install_tailscale | bool
+    - ansible_facts['os_family'] == 'Debian'
+  block:
+    - name: 准备 Tailscale APT 仓库公钥与源
+      ansible.builtin.shell: |
+        set -euo pipefail
+        CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-trixie}")"
+        curl -fsSL "https://pkgs.tailscale.com/stable/debian/${CODENAME}.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+        curl -fsSL "https://pkgs.tailscale.com/stable/debian/${CODENAME}.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+      args:
+        creates: /etc/apt/sources.list.d/tailscale.list
+        executable: /bin/bash
+    - name: 安装 tailscale 包
+      ansible.builtin.apt:
+        name: tailscale
+        state: present
+        update_cache: true
+    - name: 启用并启动 tailscaled
+      ansible.builtin.systemd:
+        name: tailscaled
+        enabled: true
+        state: started

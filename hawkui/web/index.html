@@ -43,6 +43,194 @@
       </div>
     </section>
 
+    <section v-if="serviceHealth && serviceHealth.state !== 'DISABLED'" class="service-health" aria-labelledby="service-health-title">
+      <div class="service-health-head">
+        <h2 id="service-health-title">服务健康</h2>
+        <span v-if="serviceHealth.state === 'FRESH'">最新样本 <template v-if="serviceHealth.age_seconds != null">{{ fmtAge(serviceHealth.age_seconds) }}</template></span>
+        <span v-else-if="serviceHealth.state === 'STALE'" class="service-health-stale">样本已过期 <template v-if="serviceHealth.age_seconds != null">{{ fmtAge(serviceHealth.age_seconds) }}</template></span>
+        <span v-else>暂无法读取检查结果</span>
+        <span v-if="serviceHealth.access_path === 'a-ssh'" class="service-health-stale">主入口不可用 · 运维中枢直读</span>
+        <span v-else-if="serviceHealth.access_path === 'm6-ssh'" class="service-health-stale">主入口不可用 · M6 服务探针</span>
+        <span v-if="serviceHealth.summary_available === false" class="service-health-stale">中央摘要不可用</span>
+      </div>
+      <template v-if="serviceHealth.state !== 'UNAVAILABLE'">
+        <ul v-if="Object.keys(serviceHealth.endpoints || {}).length" class="service-health-list" :class="{ 'service-health-current': serviceHealth.state === 'FRESH' }">
+          <li v-for="(endpoint, id) in serviceHealth.endpoints" :key="id" class="service-health-row">
+            <strong>{{ id }}</strong>
+            <span class="badge" :class="endpoint.status === 'PASS' ? 'service-health-pass' : 'service-health-degraded'">{{ endpoint.status === 'PASS' ? '正常' : '异常' }}</span>
+            <span v-for="(result, name) in endpoint.checks" :key="name" class="badge" :class="result === 'PASS' ? 'service-health-pass' : 'service-health-fail'">{{ serviceCheckName(name) }} {{ serviceCheckResult(result) }}</span>
+            <span v-for="(result, name) in endpoint.gateway_checks" :key="name" class="badge" :class="result === 'PASS' ? 'service-health-pass' : 'service-health-fail'">{{ serviceCheckName(name) }} {{ serviceCheckResult(result) }}</span>
+          </li>
+        </ul>
+        <div v-else-if="serviceHealth.retired_count" class="service-health-empty">全部 {{ serviceHealth.retired_count }} 条探针已退役</div>
+        <div v-else class="service-health-empty">暂无服务检查结果</div>
+      </template>
+    </section>
+
+    <section v-if="roleHealth" class="service-health" aria-labelledby="role-health-title">
+      <div class="service-health-head">
+        <h2 id="role-health-title">235H 中枢</h2>
+        <span :class="{ 'service-health-stale': roleHealth.state !== 'FRESH' }">快照 {{ roleStateText(roleHealth.state, roleHealth.age_seconds) }}</span>
+      </div>
+      <div v-if="opsRole || networkRole" class="role-health-grid">
+        <div v-if="opsRole" class="role-health-card">
+          <strong>运维 A</strong>
+          <p>本机样本 {{ roleStateText(opsRole.state, opsRole.age_seconds) }}</p>
+          <p v-if="opsRole.metrics" class="role-health-facts">
+            <span>CPU {{ fmt1(opsRole.metrics.cpu_used_pct) }}%</span>
+            <span>内存 {{ fmt1(opsRole.metrics.mem_used_pct) }}%</span>
+            <span>磁盘 {{ fmt1(opsRole.metrics.disk_used_pct) }}%</span>
+          </p>
+        </div>
+        <div v-if="networkRole" class="role-health-card">
+          <strong>网络 B</strong>
+          <p :class="{ 'service-health-fail': networkRole.latest_attempt.result === 'FAILED' }">
+            最近尝试 {{ roleAttemptText(networkRole.latest_attempt) }}
+          </p>
+          <p>最近成功样本 {{ roleStateText(networkRole.last_successful_sample.state, networkRole.last_successful_sample.age_seconds) }}</p>
+          <p v-if="networkRole.current_path" class="role-health-facts">
+            <span>路径 {{ ROLE_PATHS[networkRole.current_path] }}</span>
+            <span v-if="Object.hasOwn(networkRole, 'clock_synchronized')">
+              时钟 {{ networkRole.clock_synchronized === null ? '未知' : networkRole.clock_synchronized ? '已同步' : '未同步' }}
+            </span>
+          </p>
+          <p v-if="networkRole.units" class="role-health-facts service-health-current">
+            <span v-for="(status, unit) in networkRole.units" :key="unit" class="badge"
+              :class="{ 'service-health-pass': status === 'active', 'service-health-fail': status === 'failed' }">
+              {{ ROLE_UNIT_NAMES[unit] }} {{ ROLE_UNIT_STATES[status] }}
+            </span>
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="configBackup" class="service-health" aria-labelledby="config-backup-title">
+      <div class="service-health-head">
+        <h2 id="config-backup-title">配置备份</h2>
+        <span v-if="configBackup.state === 'FRESH'">
+          来源 M6<template v-if="configBackup.attempted_at != null"> · 最近尝试 {{ fmtBackupTs(configBackup.attempted_at) }}</template>
+        </span>
+        <span v-else class="service-health-stale">
+          {{ configBackup.state === 'STALE' ? '样本已过期' : '暂无法读取备份状态' }}
+        </span>
+      </div>
+      <ul v-if="configBackup.state === 'FRESH'" class="service-health-list service-health-current">
+        <li v-for="(backup, id) in configBackup.hosts" :key="id" class="service-health-row">
+          <strong>{{ CONFIG_BACKUP_HOSTS[id] }}</strong>
+          <span class="badge" :class="{ 'service-health-fail': backup.attempt === 'FAILED' }">
+            最近尝试 {{ CONFIG_BACKUP_ATTEMPTS[backup.attempt] }}
+          </span>
+          <span class="badge" :class="backup.archive === 'VERIFIED' ? 'service-health-pass' : 'service-health-degraded'">
+            {{ CONFIG_BACKUP_ARCHIVES[backup.archive] }}
+          </span>
+          <span v-if="backup.last_good_at != null">
+            最近通过校验 {{ fmtBackupTs(backup.last_good_at) }} · {{ backup.file_count }} 件
+          </span>
+          <span v-if="backup.late" class="badge service-health-degraded">已超期</span>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="listenerInventory" class="service-health" aria-labelledby="listener-inventory-title">
+      <div class="service-health-head">
+        <h2 id="listener-inventory-title">监听对账</h2>
+        <span v-if="listenerInventory.state === 'FRESH'">
+          {{ LISTENER_INVENTORY_STATES[listenerInventory.verdict] }} · 来源 M6 · {{ fmtAge(listenerInventory.age_seconds) }}
+        </span>
+        <span v-else class="service-health-stale">
+          {{ listenerInventory.state === 'STALE' ? '样本已过期' : '暂无法读取对账结果' }}
+        </span>
+      </div>
+      <ul v-if="listenerNodes.length" class="service-health-list service-health-current">
+        <li v-for="node in listenerNodes" :key="node.id" class="service-health-row">
+          <strong :title="node.id">{{ node.name }}</strong>
+          <span class="badge" :class="node.status === 'PASS' ? 'service-health-pass' : 'service-health-degraded'">
+            {{ LISTENER_INVENTORY_STATES[node.status] }}
+          </span>
+          <span>配置登记 {{ node.registered }} 项</span>
+          <span>待登记 {{ node.candidates == null ? '未知' : node.candidates + ' 项' }}</span>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="shadowCoverage" class="service-health" aria-labelledby="shadow-coverage-title">
+      <div class="service-health-head">
+        <h2 id="shadow-coverage-title">站点采样</h2>
+        <span>运维中枢局部采样 · 正式来源 M6</span>
+        <span :class="{ 'service-health-stale': shadowCoverage.state !== 'FRESH' }">
+          {{ SHADOW_STATES[shadowCoverage.state] || '不可用' }}
+          <template v-if="shadowCoverage.age_seconds != null"> · {{ fmtAge(shadowCoverage.age_seconds) }}</template>
+        </span>
+      </div>
+      <template v-if="currentShadowCoverage">
+        <div v-if="currentShadowCoverage.counts" class="service-health-empty role-health-facts">
+          <span>已采样 {{ currentShadowCoverage.counts.sampled_hosts }} 台</span>
+          <span>已配对 {{ currentShadowCoverage.counts.paired_hosts }} 台</span>
+          <span v-if="currentShadowCoverage.coverage?.totals?.matched_pairs != null">
+            近 7 天样本对 {{ currentShadowCoverage.coverage.totals.matched_pairs }}
+          </span>
+        </div>
+        <ul v-if="shadowHosts.length" class="service-health-list service-health-current">
+          <li v-for="row in shadowHosts" :key="row.id" class="service-health-row">
+            <strong :title="row.id">{{ row.name }}</strong>
+            <span class="badge" :class="row.state === 'SAMPLED' ? 'service-health-pass' : 'service-health-degraded'">
+              {{ SHADOW_SAMPLE_STATES[row.state] }}
+            </span>
+            <span v-if="SHADOW_ROUTES[row.route]" class="badge">{{ SHADOW_ROUTES[row.route] }}</span>
+            <span class="badge" :class="row.pair_state === 'PAIRED' ? 'service-health-pass' : 'service-health-degraded'">
+              {{ SHADOW_PAIR_STATES[row.pair_state] }}
+            </span>
+            <span v-if="row.reasonText">{{ row.reasonText }}</span>
+          </li>
+        </ul>
+      </template>
+    </section>
+
+    <section v-if="unitServiceHealth" class="service-health" aria-labelledby="unit-service-health-title">
+      <div class="service-health-head">
+        <h2 id="unit-service-health-title">单位应用健康 <small>运维 A · 单位 LAN</small></h2>
+        <span :class="{ 'service-health-stale': unitServiceHealth.state !== 'FRESH' }">
+          {{ roleStateText(unitServiceHealth.state, unitServiceHealth.age_seconds) }}
+        </span>
+      </div>
+      <ul v-if="unitServiceHealth.hosts" class="service-health-list service-health-current">
+        <li v-for="(row, id) in unitServiceHealth.hosts" :key="id" class="service-health-row">
+          <strong>{{ UNIT_SERVICE_NAMES[id] }}</strong>
+          <span class="badge" :class="row.state === 'UP' ? 'service-health-pass' : 'service-health-degraded'">
+            {{ UNIT_SERVICE_STATES[row.state] }}
+          </span>
+          <span v-if="row.http_code" class="badge">HTTP {{ row.http_code }}</span>
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="serviceIncidents" class="service-health" aria-labelledby="service-incidents-title">
+      <div class="service-health-head">
+        <h2 id="service-incidents-title">服务事件 <small>影子记录</small></h2>
+        <span :class="{ 'service-health-stale': serviceIncidents.ledger_status !== 'FRESH' }">
+          事件账本 {{ incidentLedgerText(serviceIncidents) }}
+        </span>
+      </div>
+      <div class="role-health-card">
+        <p :class="{ 'service-health-stale': serviceIncidents.source?.status !== 'FRESH' }">
+          采集源 {{ incidentSourceText(serviceIncidents.source) }}
+        </p>
+        <template v-if="serviceIncidents.counts">
+          <p class="role-health-facts">
+            <span>未恢复服务事件 {{ serviceIncidents.counts.open_service }}</span>
+            <span v-if="serviceIncidents.counts.open_source">采集源事件待恢复</span>
+          </p>
+          <p v-if="latestServiceIncident" class="role-health-facts">
+            <span>最近事件 {{ latestServiceIncident.reason === 'RETIRED' ? '退役关闭' : latestServiceIncident.action === 'OPEN' ? '触发' : '恢复' }}</span>
+            <span v-if="latestServiceIncident.kind === 'SOURCE'">采集源 {{ incidentSourceText({ status: latestServiceIncident.reason }) }}</span>
+            <span v-else>{{ incidentEndpointText(latestServiceIncident) }} · {{ serviceCheckName(latestServiceIncident.check) }} · {{ serviceCheckResult(latestServiceIncident.reason) }}</span>
+            <time :datetime="new Date(latestServiceIncident.at * 1000).toISOString()">{{ incidentEventTime(latestServiceIncident.at) }}</time>
+          </p>
+          <p v-else>暂无事件转换</p>
+        </template>
+      </div>
+    </section>
+
     <section class="filters">
       <div class="filter-group"><span class="filter-label">Tier</span>
         <button v-for="t in tiers" :key="t" :class="{on: filter.tier===t}" @click="filter.tier = filter.tier===t ? '' : t">{{ t || '全部' }}</button>
@@ -53,20 +241,30 @@
       <div class="filter-group"><span class="filter-label">状态</span>
         <button v-for="s in ['','up','down','timeout','noaccess','skipped','unknown','warn','crit']" :key="s" :class="{on: filter.status===s}" @click="filter.status = filter.status===s ? '' : s">{{ s ? statusName(s) : '全部' }}</button>
       </div>
+      <div class="filter-group" role="group" aria-label="节点类型"><span class="filter-label">节点类型</span>
+        <button v-for="type in nodeTypeOptions" :key="type.id" type="button" :data-node-type="type.id"
+          :class="{on: filter.nodeType === type.id}" :aria-pressed="filter.nodeType === type.id"
+          @click="filter.nodeType = filter.nodeType === type.id ? 'all' : type.id">{{ type.label }}</button>
+      </div>
       <input class="search" v-model="filter.q" placeholder="搜索机器名…">
     </section>
 
     <section class="grid">
-      <div v-for="h in filteredHosts" :key="h.id" class="hostcard" :class="h.status" @click="openHost(h)">
+      <div v-for="h in filteredHosts" :key="h.id" :data-host-id="h.id" class="hostcard" :class="h.status" @click="openHost(h)">
         <div class="hc-head">
-          <span class="hc-name">{{ h.id }}</span>
+          <span class="hc-name">{{ hostLabel(h) }}</span>
           <span class="hc-badges">
             <span class="badge tier">{{ h.tier }}</span>
             <span class="badge zone">{{ zoneName(h.zone) }}</span>
           </span>
         </div>
         <div class="hc-role">{{ h.role || '—' }} · {{ h.os || '?' }} <span class="hc-state-dot" :class="h.status"></span></div>
+        <div class="hc-badges" aria-label="节点类型">
+          <span v-if="!hostNodeTypes(h).length" class="badge">待分类</span>
+          <span v-for="type in hostNodeTypes(h)" :key="type" class="badge">{{ nodeTypeLabels[type] }}</span>
+        </div>
         <div class="observation-meta">{{ statusName(h.status) }} · {{ observationText(h) }}<br>尝试 {{ fmtAge(h.attempt_age_s) }}</div>
+        <div class="observation-meta">{{ h.access_name || h.id }} · ID {{ h.id }}</div>
         <div class="meter"><label>CPU</label><div class="bar"><div class="fill cpu" :style="{width: pct(h.cpu_used_pct)}" :class="lvl(h.cpu_used_pct)"></div></div><span class="val">{{ fmt1(h.cpu_used_pct) }}%</span></div>
         <div class="meter"><label>内存</label><div class="bar"><div class="fill mem" :style="{width: pct(h.mem_used_pct)}" :class="lvl(h.mem_used_pct)"></div></div><span class="val">{{ fmt1(h.mem_used_pct) }}%</span></div>
         <div class="meter"><label>磁盘</label><div class="bar"><div class="fill disk" :style="{width: pct(h.disk_used_pct)}" :class="lvl(h.disk_used_pct)"></div></div><span class="val">{{ fmt1(h.disk_used_pct) }}%</span></div>
@@ -97,7 +295,7 @@
           <label>目标机器</label>
           <select v-model="exec.host">
             <option value="" disabled>选择机器…</option>
-            <option v-for="h in hosts" :key="h.id" :value="h.id">{{ h.id }} ({{ h.status }}{{ h.ssh_alias ? ' · ' + h.ssh_alias : '' }})</option>
+            <option v-for="h in hosts" :key="h.id" :value="h.id">{{ hostLabel(h) }} ({{ h.access_name || h.id }} · ID {{ h.id }} · {{ h.status }}{{ h.ssh_alias ? ' · ' + h.ssh_alias : '' }})</option>
           </select>
         </div>
         <div class="form-row">
@@ -164,14 +362,14 @@
   <div v-if="detail" class="modal-mask" @click.self="closeHost">
     <div class="modal">
       <div class="modal-head">
-        <h2><span class="hc-state-dot big" :class="detail.status"></span>{{ detail.id }}
+        <h2><span class="hc-state-dot big" :class="detail.status"></span>{{ hostLabel(detail) }}
           <span class="badge tier">{{ detail.tier }}</span>
           <span class="badge zone">{{ zoneName(detail.zone) }}</span>
           <span class="badge">{{ detail.role || '—' }}</span>
         </h2>
         <button class="btn" @click="closeHost">✕</button>
       </div>
-      <div class="observation-meta">{{ statusName(detail.status) }} · {{ observationText(detail) }}<br>尝试 {{ fmtAge(detail.attempt_age_s) }}<span v-if="detail.reason"> · {{ detail.reason }}</span></div>
+      <div class="observation-meta">{{ detail.access_name || detail.id }} · ID {{ detail.id }}<br>{{ statusName(detail.status) }} · {{ observationText(detail) }}<br>尝试 {{ fmtAge(detail.attempt_age_s) }}<span v-if="detail.reason"> · {{ detail.reason }}</span></div>
       <div class="detail-kpis">
         <div class="kpi"><div class="kpi-v" :class="lvl(detail.cpu_used_pct)">{{ fmt1(detail.cpu_used_pct) }}%</div><div class="kpi-l">CPU</div></div>
         <div class="kpi"><div class="kpi-v" :class="lvl(detail.mem_used_pct)">{{ fmt1(detail.mem_used_pct) }}%</div><div class="kpi-l">内存</div></div>

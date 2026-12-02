@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import inventory_gen  # noqa: E402
 from fleetlib import (  # noqa: E402
+    CANONICAL_ROLES,
     endpoint_reach,
     load_endpoints,
     load_inventory,
@@ -18,7 +19,7 @@ from fleetlib import (  # noqa: E402
 
 
 def host(**kw):
-    base = dict(id="a-01", aliases=[], role="worker", tier="T2", zone="lab", os="linux",
+    base = dict(id="a-01", access_name="unit-node-01", display_name="测试节点", aliases=[], role="worker", tier="T2", zone="lab", os="linux",
                 status="active", reach="lan", lan_ip="192.168.77.9")
     base.update(kw)
     return base
@@ -29,6 +30,23 @@ def endpoint(**kw):
                 api="openai-v1", bind="192.168.77.9", status="active")
     base.update(kw)
     return base
+
+
+DNS_HEALTH = {
+    "type": "dns",
+    "name": "ops.remote.svc.unit.internal",
+    "expected_a": "100.127.82.84",
+    "zone": "remote.svc.unit.internal",
+    "soa_serial": 2026112701,
+}
+
+HTTPS_HEALTH = {
+    "type": "https-summary",
+    "name": DNS_HEALTH["name"],
+    "path": "/ops/summary",
+    "source": "control-01",
+    "ca_sha256": "ab7ed1936b019051f5226a840fdc97e71e1189f05f2c36be90b5e03b6026b94c",
+}
 
 
 class RealInventory(unittest.TestCase):
@@ -51,8 +69,33 @@ class RealInventory(unittest.TestCase):
                 continue
             self.assertNotRegex(line, r"\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}\b", line)
 
+    def test_every_active_host_has_node_types_and_canonical_role(self):
+        hosts = load_inventory()
+        by_id = {h["id"]: h for h in hosts}
+        for h in hosts:
+            with self.subTest(host_id=h["id"]):
+                self.assertNotIn("note", h, f"{h['id']}: 应统一使用 notes 而非 note")
+                self.assertIn(h.get("role"), CANONICAL_ROLES, f"{h['id']}: role 非规范枚举")
+                if h.get("status") in ("active", "optional"):
+                    self.assertTrue(h.get("node_types"), f"{h['id']}: 缺少 node_types 分类")
+        self.assertEqual((by_id["studio-01"]["access_name"], by_id["studio-01"]["role"]), ("unit-mac-01", "inference"))
+        self.assertEqual((by_id["unit-studio-01"]["access_name"], by_id["unit-studio-01"]["role"]), ("unit-mac-02", "inference"))
+        self.assertEqual((by_id["infra-net-01"]["access_name"], by_id["infra-net-01"]["tier"]), ("unit-net-01", "T0"))
+
 
 class ValidationRules(unittest.TestCase):
+    def test_node_types_allow_multiple_labels_and_legacy_rows(self):
+        for fields in ({}, {"node_types": []}, {"node_types": ["compute", "storage"]}):
+            with self.subTest(fields=fields):
+                self.assertEqual(validate([host(**fields)]), [])
+
+    def test_node_types_reject_invalid_values(self):
+        for value in ("ops", False, None, [["ops"]], ["unknown"], ["ops", "ops"]):
+            with self.subTest(value=value):
+                errors = validate([host(node_types=value)])
+                self.assertEqual(len(errors), 1)
+                self.assertIn("node_types", errors[0])
+
     def test_duplicate_id(self):
         self.assertTrue(any("重复 id" in e for e in validate([host(), host()])))
 
@@ -172,18 +215,20 @@ class EndpointLedger(unittest.TestCase):
             self.assertTrue(ep.get("note"), f"{eid} 缺 note(实测证据)")
 
     def test_new_machine_nas_is_registered(self):
-        # nas: 2026-11-08 实测全 closed ⇒ 登记为在册但不可达; SSH 关 ⇒ 无 ssh_alias。
+        # nas: 2026-11-08 实测全 closed; 2026-12-01 降级为 optional (由 unit-nas-01 接替); SSH 关 ⇒ 无 ssh_alias。
         by_id = {h["id"]: h for h in load_inventory()}
         self.assertIn("nas", by_id)
         h = by_id["nas"]
         self.assertEqual(h["lan_ip"], "192.168.31.180")
         self.assertEqual(h["zone"], "home")
-        self.assertEqual(h["status"], "active")
+        self.assertEqual(h["status"], "optional")
         self.assertNotIn("ssh_alias", h)
 
     def test_control_01_lan_ip_registered(self):
+        # ⚠ 2026-11-11 硬件换代为 Mac mini M6/16G ⇒ DHCP 租约变更
+        # ⇒ ⚠ 2026-11-12 21:3x 实测 en0 = 192.168.31.184（⚠ 台账已同步）
         by_id = {h["id"]: h for h in load_inventory()}
-        self.assertEqual(by_id["control-01"]["lan_ip"], "192.168.31.237")
+        self.assertEqual(by_id["control-01"]["lan_ip"], "192.168.31.184")
 
     def test_infer_01_lan_ips_registered(self):
         by_id = {h["id"]: h for h in load_inventory()}
@@ -197,6 +242,86 @@ class EndpointLedger(unittest.TestCase):
     def test_duplicate_socket_rejected(self):
         errs = validate_endpoints([host()], [endpoint(), endpoint(id="ep-02")])
         self.assertTrue(any("端点冲突" in e for e in errs))
+
+    def test_dual_transport_preserves_socket_uniqueness(self):
+        h = host(tailnet_ip="100.111.221.105")
+        dns = endpoint(port=53, bind=h["tailnet_ip"], transport="tcp+udp", service="coredns")
+        self.assertEqual(validate_endpoints([h], [dns]), [])
+        tcp = dict(dns, id="ep-02", transport="tcp")
+        self.assertTrue(any("端点冲突" in e for e in validate_endpoints([h], [dns, tcp])))
+
+    def test_health_validation_checks_dns_contract(self):
+        h = host(tailnet_ip="100.111.221.105")
+        dns = endpoint(port=53, bind=h["tailnet_ip"], transport="tcp+udp", service="coredns",
+                       health=dict(DNS_HEALTH))
+        self.assertEqual(validate_endpoints([h], [dns]), [])
+        for field, value in (
+            ("type", "unknown"), ("name", "outside.example"), ("name", "-wrong.remote.svc.unit.internal"),
+            ("zone", "*.unit.internal"), ("expected_a", "::1"), ("expected_a", 123),
+            ("soa_serial", True), ("soa_serial", 2**32), ("unexpected", "value"),
+        ):
+            with self.subTest(field=field, value=value):
+                bad = dict(dns, health=dict(DNS_HEALTH, **{field: value}))
+                self.assertTrue(any(f"health.{field}" in e for e in validate_endpoints([h], [bad])))
+        for field, value in (("bind", "*"), ("transport", "tcp")):
+            with self.subTest(endpoint_field=field):
+                bad = dict(dns, **{field: value})
+                self.assertTrue(any("health" in e for e in validate_endpoints([h], [bad])))
+
+    def test_health_validation_checks_https_contract(self):
+        hosts = [host(), host(id="control-01")]
+        summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
+                           health=dict(HTTPS_HEALTH))
+        self.assertEqual(validate_endpoints(hosts, [summary]), [])
+        for field, value in (
+            ("name", "https://ops.remote.svc.unit.internal"), ("path", "//ops/summary"),
+            ("path", "/ops/../admin/summary"), ("path", "/ops/summary?unsafe=true"),
+            ("source", "ghost"), ("source", ["control-01"]), ("ca_sha256", "z" * 64),
+        ):
+            with self.subTest(field=field, value=value):
+                bad = dict(summary, health=dict(HTTPS_HEALTH, **{field: value}))
+                self.assertTrue(any(f"health.{field}" in e for e in validate_endpoints(hosts, [bad])))
+        missing = dict(HTTPS_HEALTH)
+        del missing["ca_sha256"]
+        for bad in (dict(summary, health=missing), dict(summary, health=[]),
+                    dict(summary, transport="http")):
+            with self.subTest(endpoint=bad):
+                self.assertTrue(any("health" in e for e in validate_endpoints(hosts, [bad])))
+
+    def test_https_expiry_threshold_is_an_optional_bounded_integer(self):
+        hosts = [host(), host(id="control-01")]
+        for days in (1, 30, 180):
+            with self.subTest(days=days):
+                summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
+                                   health=dict(HTTPS_HEALTH, expiry_warn_days=days))
+                self.assertEqual(validate_endpoints(hosts, [summary]), [])
+        for days in (True, 0, -1, 181, "30", 30.0, None):
+            with self.subTest(days=days):
+                summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
+                                   health=dict(HTTPS_HEALTH, expiry_warn_days=days))
+                self.assertTrue(any("health.expiry_warn_days" in error for error in validate_endpoints(hosts, [summary])))
+        hosts[0]["tailnet_ip"] = "100.127.82.84"
+        dns = endpoint(port=53, bind=hosts[0]["tailnet_ip"], transport="tcp+udp", service="coredns",
+                       health=dict(DNS_HEALTH, expiry_warn_days=30))
+        self.assertTrue(any("health.expiry_warn_days" in error for error in validate_endpoints(hosts, [dns])))
+
+    def test_https_gateway_requires_two_safe_distinct_paths_and_node_label(self):
+        hosts = [host(), host(id="control-01")]
+        gateway = {"liveness_path": "/healthz", "readiness_path": "/readyz", "node": "unit-node-02"}
+        summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
+                           health=dict(HTTPS_HEALTH, gateway=gateway))
+        self.assertEqual(validate_endpoints(hosts, [summary]), [])
+        for bad in (
+            None, [], {}, dict(gateway, extra="unexpected"), dict(gateway, node=2),
+            dict(gateway, node="-invalid"), dict(gateway, node="multi.label"),
+            dict(gateway, node="a" * 64), dict(gateway, liveness_path=2),
+            dict(gateway, liveness_path="//other"), dict(gateway, liveness_path="/../readyz"),
+            dict(gateway, readiness_path="/readyz?check=1"), dict(gateway, readiness_path="/healthz"),
+            dict(gateway, readiness_path=HTTPS_HEALTH["path"]),
+        ):
+            with self.subTest(gateway=bad):
+                summary["health"]["gateway"] = bad
+                self.assertTrue(any("health.gateway" in error for error in validate_endpoints(hosts, [summary])))
 
     def test_bad_port_rejected(self):
         errs = validate_endpoints([host()], [endpoint(port=70000)])
@@ -224,6 +349,34 @@ class EndpointLedger(unittest.TestCase):
         self.assertIn('"endpoints"', data)
         for ep in eps:
             self.assertIn(ep["id"], data)
+
+    def test_ports_projection_emits_health_only_when_defined(self):
+        data = inventory_gen.ports_json([host()], [endpoint(), endpoint(id="ep-02", port=8001,
+                                                                         health=HTTPS_HEALTH)])
+        rows = {e["id"]: e for e in json.loads(data)["endpoints"]}
+        self.assertNotIn("health", rows["ep-01"])
+        self.assertEqual(rows["ep-02"].get("health"), HTTPS_HEALTH)
+
+    def test_pilot_endpoints_use_registered_bindings_and_health(self):
+        hosts = load_inventory()
+        host_by_id = {h["id"]: h for h in hosts}
+        data = json.loads(inventory_gen.ports_json(hosts, load_endpoints()))
+        rows = {e["id"]: e for e in data["endpoints"]}
+        for hid in ("infra-net-01", "infra-ops-01"):
+            with self.subTest(host=hid):
+                dns = rows.get(f"{hid}-coredns", {})
+                self.assertEqual(dns.get("host"), hid)
+                self.assertEqual(dns["bind"], host_by_id[hid]["tailnet_ip"])
+                self.assertEqual((dns["port"], dns["transport"], dns["status"], dns["reach"]),
+                                 (53, "tcp+udp", "active", "tailnet"))
+                self.assertEqual(dns["health"], DNS_HEALTH)
+        summary = rows.get("infra-net-01-ops-https", {})
+        self.assertEqual(summary.get("host"), "infra-net-01")
+        self.assertEqual((summary["bind"], summary["port"], summary["transport"], summary["status"]),
+                         ("*", 9443, "https", "active"))
+        self.assertEqual(summary["health"], dict(HTTPS_HEALTH, expiry_warn_days=30, gateway={
+            "liveness_path": "/healthz", "readiness_path": "/readyz", "node": "unit-node-02",
+        }))
 
     def test_omlxc_backends_projection_matches_endpoints(self):
         # omlxc 后端由端点台账生成 ⇒ 端口/kind 不会再各写一份。
@@ -262,6 +415,29 @@ class NodeProjection(unittest.TestCase):
         hosts = load_inventory()
         data = json.loads(inventory_gen.nodes_json(hosts))
         self.assertEqual(len(data["nodes"]), len(hosts))
+
+    def test_node_types_project_taxonomy_and_labels(self):
+        hosts = [host(node_types=["storage", "compute"]), host(id="legacy")]
+        data = json.loads(inventory_gen.nodes_json(hosts))
+        self.assertEqual(data["node_type_labels"], {
+            "compute": "算力", "storage": "存储", "memory": "记忆", "bot": "Bot",
+            "app": "应用", "ops": "管理", "network": "网络",
+        })
+        self.assertEqual([node["node_types"] for node in data["nodes"]], [["storage", "compute"], []])
+        markdown = inventory_gen.inventory_md(hosts)
+        self.assertIn("| 节点类型 |", markdown)
+        self.assertIn("| 存储、算力 |", markdown)
+        self.assertIn("| 待分类 |", markdown)
+
+    def test_node_types_include_verified_roles_in_real_inventory(self):
+        labels = {h["id"]: h["node_types"] for h in load_inventory() if h.get("node_types")}
+        expected = {
+            "infra-ops-01": ["ops"], "infra-net-01": ["network"],
+            "exec-host-01": ["compute", "storage"], "studio-01": ["compute", "app"],
+        }
+        for host_id, types in expected.items():
+            with self.subTest(host_id=host_id):
+                self.assertTrue(set(types).issubset(labels.get(host_id, [])))
 
     def test_ports_md_unaffected_by_aliases(self):
         # aliases 只进 nodes.json; 端点台账视图(PORTS.md)不应因此变形。
@@ -309,7 +485,7 @@ class Rendering(unittest.TestCase):
     def test_unmanaged_entries_are_marked_unverified(self):
         # 未纳管 = 未经核实: 投影里必须带「（待核）」限定, 别把登记值当事实。
         md = inventory_gen.inventory_md(load_inventory())
-        row = [ln for ln in md.splitlines() if ln.startswith("| `muse`")]
+        row = [ln for ln in md.splitlines() if "| `muse` |" in ln]
         self.assertTrue(row, "muse 行缺失")
         self.assertIn("（待核）", row[0])
 

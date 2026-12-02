@@ -1,4 +1,4 @@
-.PHONY: test gen check lint install-swiftbar brew-check skills-sync
+.PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
 
 test:
 	uv run --python 3.12 python -m unittest discover -s tests -v
@@ -8,6 +8,24 @@ gen:
 
 check:
 	uv run --script tools/inventory_gen.py --check
+
+drift:
+	uv run --script tools/drift_check.py
+
+sync-iterm2:
+	@DP="$(HOME)/Library/Application Support/iTerm2/DynamicProfiles"; \
+	TMP="$(HOME)/Library/Application Support/iTerm2/.ssh-fleet.json.tmp"; \
+	if [ -d "$$DP" ] && [ -f "$(HOME)/dotfiles/bin/iterm2-fleet-profiles.ts" ]; then \
+		if [ -f "$$DP/ssh-fleet.json" ]; then \
+			bun "$(HOME)/dotfiles/bin/iterm2-fleet-profiles.ts" --inventory "$(CURDIR)/generated/iterm2-fleet.json" --existing "$$DP/ssh-fleet.json" --out "$$TMP"; \
+		else \
+			bun "$(HOME)/dotfiles/bin/iterm2-fleet-profiles.ts" --inventory "$(CURDIR)/generated/iterm2-fleet.json" --out "$$TMP"; \
+		fi; \
+		/bin/mv -f "$$TMP" "$$DP/ssh-fleet.json"; \
+		bun "$(HOME)/dotfiles/bin/iterm2-fleet-profiles.ts" --inventory "$(CURDIR)/generated/iterm2-fleet.json" --check "$$DP/ssh-fleet.json"; \
+	else \
+		echo "跳过 iTerm2 同步（未检测到 DynamicProfiles 或 ~/dotfiles/bin/iterm2-fleet-profiles.ts）"; \
+	fi
 
 lint:
 	shellcheck tools/watchdog.sh tools/sync_skills.sh

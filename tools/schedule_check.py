@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import plistlib
+import re
+import shlex
+import subprocess
 import sys
 import time
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fleetlib import REPO, load_toml, local_host_id  # noqa: E402
@@ -25,6 +30,8 @@ from fleetlib import REPO, load_toml, local_host_id  # noqa: E402
 import notify  # noqa: E402
 
 AGENT_DIR = Path.home() / "Library/LaunchAgents"
+DAEMON_DIR = Path("/Library/LaunchDaemons")
+RECOVERABLE_FILE_FINDINGS = ("schedule-missing", "schedule-unreadable")
 
 
 def parse_kind(kind: str) -> dict:
@@ -42,32 +49,138 @@ def expected_label(name: str) -> str:
     return f"com.fleetops.{name}"
 
 
-def check_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR,
-               plist_loader=None) -> list[dict]:
-    """核对一台机器: 返回 findings[{kind, key, severity, msg}]。plist_loader 注入用于测试。"""
+def _finding(kind: str, name: str, message: str) -> dict:
+    return {"kind": kind, "key": name, "severity": "warn", "msg": message}
+
+
+def load_plist(path: Path) -> dict | None:
+    try:
+        value = plistlib.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    if not isinstance(value, dict):
+        raise plistlib.InvalidFileException
+    return value
+
+
+def system_job_finding(label: str, expected_path: Path, *, runner=None) -> tuple[dict | None, bool]:
+    """返回注册/运行发现和明确成功退出证据，二者各自用于告警恢复。"""
+    name = label.removeprefix("com.fleetops.")
+    target = f"system/{label}"
+    unreadable = _finding("schedule-unreadable", name, f"无法读取 {target} 的运行状态")
+    runner = runner or subprocess.run
+    try:
+        result = runner(["/bin/launchctl", "print", target], capture_output=True, text=True,
+                        timeout=3, env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return unreadable, False
+
+    if result.returncode:
+        missing = f'Could not find service "{label}" in domain for system'
+        if missing in result.stderr.splitlines():
+            return _finding("schedule-unregistered", name, f"{target} 未注册"), False
+        return unreadable, False
+    if not result.stdout.startswith(f"{target} = {{\n"):
+        return unreadable, False
+
+    # launchctl print 的子段会重复 state/path 等字段。只接受顶层服务字段。
+    fields = dict(re.findall(r"^\t([^\s][^=\n]*?) = ([^\n]+)$", result.stdout, re.MULTILINE))
+    reported_path = fields.get("path")
+    if reported_path is None:
+        return unreadable, False
+    if Path(reported_path) != expected_path:
+        return _finding("schedule-drift", name, f"{target} 注册的 plist 路径与声明不一致"), False
+
+    exit_code = re.fullmatch(r"(-?\d+)(?:[: ].*)?", fields.get("last exit code", ""))
+    if exit_code is not None:
+        code = int(exit_code.group(1))
+        if code != 0:
+            return _finding("schedule-exit", name, f"{target} 上次退出码为 {code}"), False
+        return None, True
+    if fields.get("state") == "running" or fields.get("runs") == "0":
+        return None, False
+    return unreadable, False
+
+
+def _script_index(tokens: list[str]) -> int | None:
+    return next((i for i, token in enumerate(tokens)
+                 if not token.startswith("-") and Path(token).suffix in {".py", ".sh"}), None)
+
+
+def tool_matches(command: str, plist: dict, *, system: bool) -> bool:
+    tokens = shlex.split(command)
+    args = plist.get("ProgramArguments", [])
+    if not tokens or not isinstance(args, list) or not all(isinstance(token, str) for token in args):
+        return False
+    declared = _script_index(tokens)
+    if not system:
+        # sqlite-backup 的旧用户任务声明只写了参数标记。
+        tool = Path(tokens[declared if declared is not None else -1]).name
+        return any(isinstance(token, str) and Path(token).name == tool
+                   for token in [plist.get("Program"), *args])
+
+    actual = _script_index(args)
+    if declared is None or actual is None:
+        return False
+    declared_parts = Path(tokens[declared]).parts
+    actual_parts = Path(args[actual]).parts
+    return (actual_parts[-len(declared_parts):] == declared_parts
+            and args[actual + 1:] == tokens[declared + 1:])
+
+
+def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
+                  *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None) -> tuple[list[dict], dict[str, tuple[str, bool]]]:
+    """返回调度发现和已实际核验的本机任务，供告警精准恢复。"""
     findings = []
-    mine = [j for j in jobs if j["host"] == host_id and j["name"] != "sqlite-backup"]
-    # sqlite-backup 是 release 沙盒 runner(CentOS 域外产物), 只在有 plist 时核对
-    mine += [j for j in jobs if j["host"] == host_id and j["name"] == "sqlite-backup"
-             and (agent_dir / f"com.fleetops.sqlite-backup.plist").exists()]
-    plist_loader = plist_loader or (lambda p: plistlib.loads(p.read_bytes()) if p.exists() else None)
-    for j in mine:
-        p = agent_dir / f"com.fleetops.{j['name']}.plist"
-        d = plist_loader(p)
-        if d is None:
-            findings.append({"kind": "schedule-missing", "key": j["name"], "severity": "warn",
-                             "msg": f"{j['name']} 已声明但 {p.name} 不存在(任务停了?)"})
+    healthy = {}
+    plist_loader = plist_loader or load_plist
+    runtime_checker = runtime_checker or system_job_finding
+    for job in jobs:
+        if job["host"] != host_id:
             continue
-        want = parse_kind(j["kind"])
-        # 逐字段直比(StartCalendarInterval 可能是 dict 或 list[dict], 都按相等口径)
-        ok_sched = all(d.get(k) == v for k, v in want.items())
-        # 参数核对: plist 的 ProgramArguments 应包含 cmd 里的工具名
-        args = " ".join(d.get("ProgramArguments", []))
-        tool = j["cmd"].split(" ")[-1].split("/")[-1]
-        if not ok_sched or tool not in args:
-            findings.append({"kind": "schedule-drift", "key": j["name"], "severity": "warn",
-                             "msg": f"{j['name']} plist 与 schedule.toml 漂移(声明 {j['kind']}/{tool}, "
-                                    f"实机 {d.get('StartCalendarInterval') or d.get('StartInterval')}/args含{tool}:{tool in args})"})
+        name = job["name"]
+        domain = job.get("domain", "user")
+        if domain not in ("system", "user"):
+            findings.append(_finding("schedule-unreadable", name, f"{name} 的 launchd 域声明无效"))
+            continue
+        label = expected_label(name)
+        directory = daemon_dir if domain == "system" else agent_dir
+        path = directory / f"{label}.plist"
+        try:
+            plist = plist_loader(path)
+        except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+            findings.append(_finding("schedule-unreadable", name, f"无法读取 {path}"))
+            continue
+        if plist is None:
+            # sqlite-backup 是可选的 release 沙盒 runner，只在装有 plist 时核对。
+            if name != "sqlite-backup":
+                findings.append(_finding("schedule-missing", name, f"{name} 已声明但 {path} 不存在"))
+            continue
+
+        expected = parse_kind(job["kind"])
+        same_schedule = all(plist.get(key) == value for key, value in expected.items())
+        default_label = label if domain == "user" else None
+        same_tool = tool_matches(job["cmd"], plist, system=domain == "system")
+        if plist.get("Label", default_label) != label or not same_schedule or not same_tool:
+            findings.append(_finding("schedule-drift", name, f"{path} 的标签、调度或命令与 schedule.toml 不一致"))
+            continue
+        successful_exit = False
+        if domain == "system":
+            finding, successful_exit = runtime_checker(label, path)
+            if finding is not None:
+                findings.append(finding)
+                continue
+        healthy[name] = (domain, successful_exit)
+    for finding in findings:
+        healthy.pop(finding["key"], None)
+    return findings, healthy
+
+
+def check_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
+               *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None) -> list[dict]:
+    """保留只读对账接口，测试可注入 plist 和 launchctl 读法。"""
+    findings, _ = evaluate_host(jobs, host_id, agent_dir, plist_loader,
+                                daemon_dir=daemon_dir, runtime_checker=runtime_checker)
     return findings
 
 
@@ -86,7 +199,7 @@ def main() -> int:
     if host_id is None:
         print("本机身份未知(FLEET_OPS_HOST / ~/.config/fleet-ops/host)", file=sys.stderr)
         return 2
-    findings = check_host(jobs, host_id)
+    findings, healthy = evaluate_host(jobs, host_id)
     out = {"ts": time.time(), "host": host_id, "findings": findings}
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -98,6 +211,14 @@ def main() -> int:
     if a.notify:
         for f in findings:
             notify.send("fleet", f"schedule-{f['kind']}-{f['key']}", f["severity"], f["msg"])
+        for name, (domain, successful_exit) in healthy.items():
+            kinds = RECOVERABLE_FILE_FINDINGS
+            if domain == "system":
+                kinds += ("schedule-unregistered",)
+            if successful_exit:
+                kinds += ("schedule-exit",)
+            for kind in kinds:
+                notify.resolve("fleet", f"schedule-{kind}-{name}")
     return 1 if findings else 0
 
 

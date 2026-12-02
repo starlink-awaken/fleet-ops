@@ -8,6 +8,11 @@ base_node_exporter_listen: "127.0.0.1:9100"
 # sshd 加固(禁密码登录)。默认关闭:确认所有机器都已配好密钥登录后再逐台打开,否则会把自己锁在门外。
 base_ssh_harden: false
 
+# V6.2 统一纳管可选项（默认关闭，保持已有保守契约；批量纳管时通过 -e 打开）
+base_set_hostname: false
+base_target_hostname: ""
+base_install_tailscale: false
+
 # T0 关键设备(PVE/PBS)的升级节奏由人掌控,不交给 unattended-upgrades;apt 源也可能含
 # 订阅源(企业源无订阅会 401),这类机器在 group_vars 里关掉下面两项并裁剪 base_packages。
 base_manage_auto_upgrades: true

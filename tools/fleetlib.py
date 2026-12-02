@@ -1,7 +1,9 @@
 """fleet-ops 共享库:路径、清单加载与校验。仅标准库,需要 Python >= 3.11(tomllib)。"""
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import tomllib
 from pathlib import Path
 
@@ -15,9 +17,23 @@ ZONES = ("home", "lab", "cloud", "mobile")
 REACHES = ("tailnet", "lan", "via", "alias")
 STATUSES = ("active", "proposed", "optional", "unregistered")
 OSES = ("macos", "linux", "windows", "unknown")
+CANONICAL_ROLES = (
+    "hub", "workstation", "nas", "compute", "inference", "hypervisor",
+    "worker", "backup", "infra-ops", "infra-net", "lab-gw", "bot", "vps",
+)
+NODE_TYPE_LABELS = {
+    "compute": "算力",
+    "storage": "存储",
+    "memory": "记忆",
+    "bot": "Bot",
+    "app": "应用",
+    "ops": "管理",
+    "network": "网络",
+}
+ACCESS_NAME = re.compile(r"(?:home|unit|mobile|cloud)-(?:mac|pc|phone|node|hv|ops|net|bot|vm|nas|vps|router|switch|ap|cpe|mifi)-(?:0[1-9]|[1-9][0-9])")
 
 # 端点台账(机器 × 端点 × 端口)——与 hosts.toml 同文件, 由它投影到各处
-ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh")
+ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh", "tcp+udp")
 ENDPOINT_APIS = ("openai-v1", "lm-studio-native", "omlx-app", "dash", "none")
 ENDPOINT_STATUSES = ("active", "planned", "retired")
 ENDPOINT_KINDS = ("omlx_app", "lm_studio", "ollama", "lm_link")
@@ -56,6 +72,17 @@ def load_inventory(path: Path = INVENTORY) -> list[dict]:
 def load_endpoints(path: Path = INVENTORY) -> list[dict]:
     """端点台账(同文件的顶层 [[endpoint]] 数组);空则返回 []。"""
     return load_toml(path).get("endpoint", [])
+
+
+def load_volumes(path: Path = INVENTORY) -> list[dict]:
+    """⚠ 外置卷角色台账(同文件的顶层 [[volume]] 数组);空则返回 []。
+
+    ⚠⚠⚥ **⚠ 身份是 uuid,卷名(mount)只是它现在长什么样** —— ⚠ 2026-11-10 实测:
+    ⚠ `/Volumes/Model` 在 mini 是 1.0 TB USB SSD、在 MBP 是 2 TB PCIe ⇒ 【同名不同物同时存在】;
+    ⚠ 而 `/Volumes/Lex` 于 2026-11-10 14:47 原地改名为 `/Volumes/Data` ⇒ ⇒ **改卷名 = 改路径 = 断软链**
+    ⇒ ⇒ 各机脚本必须【按 role 解析】,不许写死卷名(⚠ 派生口: tools/volume_resolve.py)。
+    """
+    return load_toml(path).get("volume", [])
 
 
 def endpoint_reach(ep: dict, host: dict) -> str:
@@ -107,6 +134,13 @@ def lan_ips(h: dict) -> list[str]:
     return [str(x) for x in raw]
 
 
+def valid_node_types(value: object) -> bool:
+    """接受由已知节点类型组成的无重复列表。"""
+    return (isinstance(value, list)
+            and all(isinstance(key, str) and key in NODE_TYPE_LABELS for key in value)
+            and len(value) == len(set(value)))
+
+
 def validate(hosts: list[dict]) -> list[str]:
     """返回错误列表;空列表表示通过。"""
     errors: list[str] = []
@@ -114,10 +148,14 @@ def validate(hosts: list[dict]) -> list[str]:
     names: dict[str, str] = {}  # id/别名/ssh_alias -> 所属 id,防止同名指向两台机器
 
     def claim(name: str, owner: str, what: str) -> None:
-        prev = names.get(name)
+        if not isinstance(name, str) or not name.strip() or any(c.isspace() for c in name):
+            errors.append(f"{owner}: {what} 必须是非空且不含空白的名称")
+            return
+        normalized = name.casefold()
+        prev = names.get(normalized)
         if prev is not None and prev != owner:
             errors.append(f"名称冲突: {what} '{name}' 同时属于 {prev} 和 {owner}")
-        names[name] = owner
+        names[normalized] = owner
 
     for h in hosts:
         hid = h.get("id")
@@ -127,6 +165,19 @@ def validate(hosts: list[dict]) -> list[str]:
         if hid in ids:
             errors.append(f"重复 id: {hid}")
         ids[hid] = hid
+        access = h.get("access_name")
+        if not isinstance(access, str) or not ACCESS_NAME.fullmatch(access):
+            errors.append(f"{hid}: access_name={access!r} 必须为小写 <site>-<kind>-NN（01..99）")
+        elif access.split("-", 1)[0] != {"lab": "unit"}.get(h.get("zone"), h.get("zone")):
+            errors.append(f"{hid}: access_name 的站点与 zone 不一致")
+        if isinstance(access, str):
+            claim(access, hid, "access_name")
+        label = h.get("display_name")
+        if (not isinstance(label, str) or not label.strip()
+                or any(ord(c) < 32 or ord(c) == 127 or c == "|" for c in label)):
+            errors.append(f"{hid}: display_name 必须是非空、不含控制字符或菜单分隔符的显示名")
+        if not valid_node_types(h.get("node_types", [])):
+            errors.append(f"{hid}: node_types 必须是无重复的列表，可用标签为 {', '.join(NODE_TYPE_LABELS)}")
         for key, allowed in (("tier", TIERS), ("zone", ZONES), ("reach", REACHES),
                              ("status", STATUSES), ("os", OSES)):
             if h.get(key) not in allowed:
@@ -136,10 +187,12 @@ def validate(hosts: list[dict]) -> list[str]:
             claim(a, hid, "别名")
         if h.get("ssh_alias"):
             claim(h["ssh_alias"], hid, "ssh_alias")
-        own_names = {hid, *h.get("aliases", []), h.get("ssh_alias")}
+        if h.get("tailnet_name"):
+            claim(h["tailnet_name"], hid, "tailnet_name")
+        own_names = {str(n).casefold() for n in (hid, *h.get("aliases", []), h.get("ssh_alias"), access) if n}
         for a in lan_aliases(h):
             claim(a, hid, "lan_alias")
-            if a in own_names:
+            if a.casefold() in own_names:
                 # 同一个名字出现两次 ⇒ 生成器会出两个 Host 块, ssh 取先匹配的那个,
                 # 行为取决于清单顺序 ⇒ 别让它悄悄成立。
                 errors.append(f"{hid}: lan_alias '{a}' 与本机其它别名重复")
@@ -176,6 +229,152 @@ def validate(hosts: list[dict]) -> list[str]:
     gws = [h["id"] for h in hosts if h.get("role") == "lab-gw" and h.get("status") in ("active", "proposed")]
     if len(gws) > 1:
         errors.append(f"实验网只允许一个 lab-gw,当前有: {gws}")
+    return errors
+
+
+def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
+    """⚠ 卷角色台账的校验。返回错误列表;空列表表示通过。
+
+    ⚠⚠⚥ **重点拦住「同名不同物」与「同 UUID 记成两个角色」**:
+    ⚠ ① 同一台机上【两个角色指向同一个 mount】⇒ ⇒ 那不是两个角色,是一个卷两个角色(须显式登记)
+    ⚠ ② 同一个 uuid 出现在两台机上 ⇒ ⇒ 那不是两台机的盘,是同一块盘(须显式登记 former_host)
+    ⚠ ③ mount 必须在 /Volumes/ 下(⚠ 内置盘不算外置卷)
+    ⚠ ④ role + host 必须唯一(⚠ 同一台机一个角色只能有一个挂载点)
+    """
+    errors: list[str] = []
+    by_id = {h["id"]: h for h in hosts if "id" in h}
+    seen_ids: set[str] = set()
+    seen_uuid: dict[str, str] = {}
+    seen_role_host: set[tuple[str, str]] = set()
+    seen_mount: dict[tuple[str, str], str] = {}
+
+    for vol in volumes:
+        vid = vol.get("id")
+        if not vid:
+            errors.append(f"卷缺少 id: {vol}")
+            continue
+        if vid in seen_ids:
+            errors.append(f"卷 id 重复: {vid}")
+        seen_ids.add(vid)
+
+        hid = vol.get("host")
+        if hid not in by_id:
+            errors.append(f"{vid}: host={hid!r} 不在机器清单里")
+
+        role = vol.get("role")
+        if not role:
+            errors.append(f"{vid}: 缺少 role")
+        elif (hid, role) in seen_role_host:
+            errors.append(f"{vid}: 同一台机的角色 {role!r} 登记了两次")
+        else:
+            seen_role_host.add((hid, role))
+
+        mount = vol.get("mount", "")
+        if not mount.startswith("/Volumes/"):
+            errors.append(f"{vid}: mount={mount!r} 不在 /Volumes/ 下(⚠ 内置盘不算外置卷)")
+        elif (hid, mount) in seen_mount:
+            errors.append(f"{vid}: 同一台机两个角色指向同一个 mount {mount!r}"
+                          f"(⚠ 那是一个卷两个角色,须显式登记而不是拆成两条)")
+        else:
+            seen_mount[(hid, mount)] = vid
+
+        uuid = (vol.get("uuid") or "").strip().upper()
+        if not uuid:
+            errors.append(f"{vid}: 缺少 uuid(⚠ 身份就是 uuid)")
+        elif uuid in seen_uuid:
+            errors.append(f"{vid}: uuid {uuid} 已在 {seen_uuid[uuid]} 登记"
+                          f"(⚠ 同一块盘登记两次 ⇒ 须显式登记 former_host)")
+        else:
+            seen_uuid[uuid] = vid
+
+    return errors
+
+
+def _dns_name(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = value.removesuffix(".")
+    if len(name) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in name.split(".")
+    ):
+        return name.lower()
+    return None
+
+
+def _valid_health_path(path: object) -> bool:
+    return (isinstance(path, str) and re.fullmatch(r"/(?:[A-Za-z0-9._~-]+/)*[A-Za-z0-9._~-]+", path) is not None
+            and not {".", ".."}.intersection(path.split("/")))
+
+
+def _validate_endpoint_health(ep: dict, host: dict, by_id: dict) -> list[str]:
+    prefix = f"{ep['id']}: health"
+    health = ep["health"]
+    if not isinstance(health, dict):
+        return [f"{prefix} 必须是表"]
+
+    kind = health.get("type")
+    if kind == "dns":
+        fields = {"type", "name", "zone", "expected_a", "soa_serial"}
+    elif kind == "https-summary":
+        fields = {"type", "name", "path", "source", "ca_sha256", "expiry_warn_days", "gateway"}
+    else:
+        return [f"{prefix}.type 必须为 dns 或 https-summary"]
+
+    errors = [f"{prefix}.{key} 不是 {kind} 健康检查字段" for key in sorted(health.keys() - fields)]
+    name = _dns_name(health.get("name"))
+    if name is None:
+        errors.append(f"{prefix}.name 必须是 DNS 名称")
+
+    if kind == "dns":
+        if ep.get("transport") != "tcp+udp" or endpoint_reach(ep, host) != "tailnet":
+            errors.append(f"{prefix}.type=dns 要求 tcp+udp 并绑定该机 Tailnet 地址")
+        zone = _dns_name(health.get("zone"))
+        if zone is None:
+            errors.append(f"{prefix}.zone 必须是 DNS 区域名")
+        elif name and name != zone and not name.endswith(f".{zone}"):
+            errors.append(f"{prefix}.name 必须位于 health.zone 内")
+        expected_a = health.get("expected_a")
+        try:
+            if not isinstance(expected_a, str):
+                raise ValueError
+            ipaddress.IPv4Address(expected_a)
+        except ValueError:
+            errors.append(f"{prefix}.expected_a 必须是 IPv4 地址")
+        serial = health.get("soa_serial")
+        if type(serial) is not int or not 0 <= serial < 2**32:
+            errors.append(f"{prefix}.soa_serial 必须是 32 位无符号整数")
+    else:
+        if ep.get("transport") != "https":
+            errors.append(f"{prefix}.type=https-summary 要求 https")
+        path = health.get("path")
+        if not _valid_health_path(path):
+            errors.append(f"{prefix}.path 必须是有效的绝对 URL 路径")
+        source = health.get("source")
+        if not isinstance(source, str) or source not in by_id:
+            errors.append(f"{prefix}.source 必须是清单里的采集主机 id")
+        fingerprint = health.get("ca_sha256")
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", fingerprint):
+            errors.append(f"{prefix}.ca_sha256 必须是 64 位十六进制 SHA-256 指纹")
+        if "expiry_warn_days" in health:
+            days = health["expiry_warn_days"]
+            if type(days) is not int or not 1 <= days <= 180:
+                errors.append(f"{prefix}.expiry_warn_days 必须是 1–180 的整数")
+        if "gateway" in health:
+            gateway = health["gateway"]
+            gateway_prefix = f"{prefix}.gateway"
+            if not isinstance(gateway, dict) or gateway.keys() != {"liveness_path", "readiness_path", "node"}:
+                errors.append(f"{gateway_prefix} 必须包含 liveness_path、readiness_path 和 node")
+            else:
+                paths = (gateway["liveness_path"], gateway["readiness_path"])
+                if not all(_valid_health_path(value) for value in paths):
+                    errors.append(f"{gateway_prefix} 需要两个有效的绝对 URL 路径")
+                elif paths[0] == paths[1] or path in paths:
+                    errors.append(f"{gateway_prefix} 的两个路径和摘要路径必须互不相同")
+                node = gateway["node"]
+                if (not isinstance(node, str)
+                        or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", node)):
+                    errors.append(f"{gateway_prefix}.node 必须是单个 DNS 标签")
     return errors
 
 
@@ -237,6 +436,8 @@ def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
 
         if bind.count(":") >= 3:
             errors.append(f"{eid}: bind 看起来像 IPv6 地址, 清单里不要写")
+        if "health" in ep:
+            errors.extend(_validate_endpoint_health(ep, host, by_id))
     return errors
 
 

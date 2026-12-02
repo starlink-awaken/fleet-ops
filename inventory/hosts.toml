@@ -486,7 +486,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "tencent-sh"
-notes = "有 v6 路由(出站未测)。"
+notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一套旧二进制)。2026-12-02 已加固: 新增 /etc/ssh/sshd_config.d/00-work-agent-keyonly.conf(PermitRootLogin prohibit-password + PasswordAuthentication no + KbdInteractiveAuthentication no, 前像在 /var/backups/work-agent-sshd-20261202/), /usr/sbin/sshd -T 与 MBP/M6 双端新公钥会话及 root/lighthouse 反向拒连全部实测通过。"
 
 [[host]]
 id = "bj-aly"
@@ -550,7 +550,7 @@ reach = "alias"
 lan_ip = "74.211.101.240"
 ssh_alias = "bwg2"
 reset_day = 23   # KiwiVM 每月重置日: 重置后 HostKey 变 → noaccess/卡住的"重置怀疑"哨兵用
-notes = "2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐断(bwg2本机iptables/nft/sshd日志全清白, 流量未达VM)——采集改经 tencent-sv 跳板绕过; 上游信誉解封不可控, 观察项。2026-11-07 深挖: 主路已改 v6 直连(2607:8700:5501:b294::2, 不被墙), v4+Clash 降级 bwg2-relay 备份路; mini probe 7258→2367ms。reset_day=23: KiwiVM 每月 23 日自动重置(主机名/HostKey/配置全变), 重置后须重种 known_hosts+同步 ssh config, drift_check 会提示。 2026-12-02 降级为 optional：MBP/tencent-sv/mini-ts 三路 TCP:22 超时，用户确认疑已欠费到期，先留档止噪，待决定是否续费。"
+notes = "2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐断(bwg2本机iptables/nft/sshd日志全清白, 流量未达VM)——采集改经 tencent-sv 跳板绕过; 上游信誉解封不可控, 观察项。2026-11-07 深挖: 主路已改 v6 直连(2607:8700:5501:b294::2, 不被墙), v4+Clash 降级 bwg2-relay 备份路; mini probe 7258→2367ms。reset_day=23: KiwiVM 每月 23 日自动重置(主机名/HostKey/配置全变), 重置后须重种 known_hosts+同步 ssh config, drift_check 会提示。 2026-12-02 降级为 optional：MBP/tencent-sv/mini-ts 三路 TCP:22 超时，用户确认疑已欠费到期且暂不续费，先留档止噪。"
 
 [[host]]
 id = "bwg3"

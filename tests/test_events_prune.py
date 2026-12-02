@@ -161,3 +161,19 @@ class DriftTests(unittest.TestCase):
         self.assertEqual(self.kinds([], [self.host(id="p", tailnet_name="p", status="proposed")]),
                          [("tailnet-name-unknown", "p")])
         self.assertEqual(self.kinds([], [self.host(id="l", reach="lan", tailnet_name="")]), [])
+
+    def test_key_expiry_warns_at_30d_crits_at_7d_and_skips_tagged(self):
+        # now = 2027-01-15T00:00:00Z
+        p_ok = {**self.peer("ok"), "KeyExpiry": "2027-04-01T00:00:00Z"}
+        p_warn = {**self.peer("warn"), "KeyExpiry": "2027-02-05T00:00:00Z"}   # +21d -> warn
+        p_crit = {**self.peer("crit"), "KeyExpiry": "2027-01-20T00:00:00Z"}   # +5d -> crit
+        p_exp = {**self.peer("exp"), "KeyExpiry": "2027-01-10T00:00:00Z"}     # -5d -> crit
+        p_tag = {**self.peer("tagged"), "KeyExpiry": "2027-01-16T00:00:00Z", "Tags": ["tag:ops"]}
+        hosts = [self.host(id=k, tailnet_name=k) for k in ("ok", "warn", "crit", "exp", "tagged")]
+        got = self.dc.compare([p_ok, p_warn, p_crit, p_exp, p_tag], hosts, now=self.now)
+        by_key = {(f["kind"], f["key"]): f["severity"] for f in got}
+        self.assertNotIn(("key-expiry", "ok"), by_key)
+        self.assertNotIn(("key-expiry", "tagged"), by_key)
+        self.assertEqual(by_key.get(("key-expiry", "warn")), "warn")
+        self.assertEqual(by_key.get(("key-expiry", "crit")), "crit")
+        self.assertEqual(by_key.get(("key-expiry", "exp")), "crit")

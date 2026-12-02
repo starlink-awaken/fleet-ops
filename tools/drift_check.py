@@ -10,6 +10,7 @@
   unregistered   tailnet 里在线、但清单里找不到的机器(muse 就是这样被发现的)
   stale-offline  tailnet 里离线超过 30 天、清单里却没有 —— 多半是遗留设备,提示清理
   missing        清单里 active 且 reach=tailnet 的机器,tailnet 里没有对应节点
+  key-expiry     清单里在册节点(未打 Tag)的 Tailnet 密钥将在 30/7 天内过期或已过期
   generated      generated/ 与清单不一致(忘了 make gen)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
@@ -30,6 +31,8 @@ import notify
 from fleetlib import REPO, load_inventory, state_dir
 
 STALE_DAYS = 30
+KEY_EXPIRY_WARN_DAYS = 30
+KEY_EXPIRY_CRIT_DAYS = 7
 CLI_CANDIDATES = (Path.home() / ".local/bin/tailscale", Path("/opt/homebrew/bin/tailscale"),
                   Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"))
 
@@ -68,6 +71,39 @@ def _age_days(ts: str | None, now: float) -> float | None:
         return (now - datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()) / 86400
     except ValueError:
         return None
+
+
+def _days_until(ts: str | None, now: float) -> float | None:
+    age = _age_days(ts, now)
+    return None if age is None else -age
+
+
+def key_expiry_findings(peers: list[dict], hosts: list[dict], now: float) -> list[dict]:
+    """检测在册 Tailnet 节点（未打 Tag）的密钥临期或已过期，防止 180 天集中掉网。"""
+    out: list[dict] = []
+    for h in hosts:
+        if h.get("status") not in ("active", "optional") or h.get("reach") != "tailnet":
+            continue
+        matches = [p for p in peers if _names(h) & _peer_names(p)]
+        if len(matches) != 1:
+            continue
+        p = matches[0]
+        if p.get("Tags"):
+            continue
+        days_left = _days_until(p.get("KeyExpiry"), now)
+        if days_left is None or days_left > KEY_EXPIRY_WARN_DAYS:
+            continue
+        exp_date = str(p.get("KeyExpiry"))[:10]
+        if days_left <= 0:
+            out.append({"kind": "key-expiry", "key": h["id"], "severity": "crit",
+                        "msg": f"{h['id']} Tailnet 密钥已于 {exp_date} 过期，需重新认证或改用 Tag/关闭过期"})
+        elif days_left <= KEY_EXPIRY_CRIT_DAYS:
+            out.append({"kind": "key-expiry", "key": h["id"], "severity": "crit",
+                        "msg": f"{h['id']} Tailnet 密钥将于 {exp_date} 过期（仅剩 {days_left:.0f} 天），请尽快续期或改用 Tag"})
+        else:
+            out.append({"kind": "key-expiry", "key": h["id"], "severity": "warn",
+                        "msg": f"{h['id']} Tailnet 密钥将于 {exp_date} 过期（剩 {days_left:.0f} 天），建议关闭过期或打 Tag"})
+    return out
 
 
 def tailnet_name_readings(peers: list[dict] | None, hosts: list[dict]) -> list[dict]:
@@ -129,6 +165,7 @@ def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -
         elif reading["state"] == "UNKNOWN":
             findings.append({"kind": "tailnet-name-unknown", "key": reading["id"], "severity": "info",
                              "msg": f"{reading['id']} MagicDNS 名称未能核实: {reading['reason']}"})
+    findings += key_expiry_findings(peers, hosts, now)
     return findings
 
 

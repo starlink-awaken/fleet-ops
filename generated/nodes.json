@@ -89,6 +89,23 @@
       "zone": "lab"
     },
     {
+      "access_name": "mobile-mac-02",
+      "aliases": [],
+      "display_name": "MBP 5 (rex)",
+      "id": "mbp-5-rex",
+      "node_types": [
+        "compute"
+      ],
+      "os": "macos",
+      "reach": "tailnet",
+      "role": "workstation",
+      "status": "active",
+      "tailnet_ip": "100.67.160.30",
+      "tailnet_name": "mobile-mac-02",
+      "tier": "T2",
+      "zone": "mobile"
+    },
+    {
       "access_name": "mobile-mac-01",
       "aliases": [
         "mbp",

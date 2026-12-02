@@ -59,6 +59,20 @@
       "zone": "lab"
     },
     {
+      "access_name": "mobile-mac-02",
+      "aliases": [],
+      "display_name": "MBP 5 (rex)",
+      "id": "mbp-5-rex",
+      "legacy_profile_alias": "mbp-5-rex",
+      "os": "macos",
+      "ssh_access_state": "unavailable",
+      "ssh_alias": "mbp-5-rex",
+      "ssh_eligible": false,
+      "ssh_target": null,
+      "status": "active",
+      "zone": "mobile"
+    },
+    {
       "access_name": "mobile-mac-01",
       "aliases": [
         "mbp",

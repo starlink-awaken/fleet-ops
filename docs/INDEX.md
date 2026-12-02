@@ -9,7 +9,7 @@
 | 文档 / 视图 | 用途 | 更新方式 |
 |---|---|---|
 | [`README.md`](../README.md) | 仓库首页、一页看懂、常用命令与目录结构 | 手工维护 |
-| [`generated/INVENTORY.md`](../generated/INVENTORY.md) | 全舰队机器清单可读视图（37 台：标准名 / ID / 别名 / 状态 / 地址） | `make gen` 自动生成 |
+| [`generated/INVENTORY.md`](../generated/INVENTORY.md) | 全舰队机器清单可读视图（38 台：标准名 / ID / 别名 / 状态 / 地址） | `make gen` 自动生成 |
 | [`generated/PORTS.md`](../generated/PORTS.md) | 机器 × 端点 × 端口监听与可达面台账 | `make gen` 自动生成 |
 | [`generated/VOLUMES.md`](../generated/VOLUMES.md) | 外置磁盘卷 UUID 角色台账 | `make gen` 自动生成 |
 | [`PHYSICAL-LABELS.md`](PHYSICAL-LABELS.md) | 单位机柜物理贴标规范、实机序列号、MAC 与 `identify_node.py` 寻机指南 | 实机核对更新 |
@@ -21,7 +21,7 @@
 
 | 文档 | 职责 |
 |---|---|
-| [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、37 节点分类与 SLA 分级、OS/无头服务基线 |
+| [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、38 节点分类与 SLA 分级、OS/无头服务基线 |
 | [`PLAN-five-node-onboarding.md`](PLAN-five-node-onboarding.md) | **5 台待纳管设备方案**：`unit-nas-01`（Docker TS + 备份库）、X99（`unit-hv-05`）、2× Mac mini 2011（`unit-bot-09/10`）、国产化电脑（`unit-bot-11`） |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 采集与监控架构（`collect.py`、`notify.py`、`heartbeat.py`、HawkUI、SwiftBar、外部看门狗） |
 | [`NETWORK-ARCHITECTURE.md`](NETWORK-ARCHITECTURE.md) | 全景网络架构（传输三通道、DERP 中继、DNS 链路、证书生命周期、单点与故障推演矩阵） |

@@ -1,7 +1,7 @@
 # 路线图与状态
 
 > [!NOTE]
-> **2026-12-01 V6.2 收敛快照**：下文主体为 2026-10 阶段化建设历史记录。随着 V6.2 All-Tailscale 统一落地，**37 台在册设备（含单位 19 台 Tailnet 节点、`unit-mac-03` M4 Pro、`unit-nas-01` 绿联 NAS）已完成命名与管理面收敛**；现行架构与实测入口请以 [DOCS INDEX](INDEX.md)、[ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) 和 [`generated/INVENTORY.md`](../generated/INVENTORY.md) 为准。
+> **2026-12-01 V6.2 收敛快照**：下文主体为 2026-10 阶段化建设历史记录。随着 V6.2 All-Tailscale 统一落地，**38 台在册设备（⚠ 2026-12-02 订正：+`unit-nas-01` 单位 NAS、+`mbp-5-rex` 移动 MacBook、−`muse` 退役移除；含单位 19 台 Tailnet 节点、`unit-mac-03` M4 Pro、`unit-nas-01` 绿联 NAS）已完成命名与管理面收敛**；现行架构与实测入口请以 [DOCS INDEX](INDEX.md)、[ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) 和 [`generated/INVENTORY.md`](../generated/INVENTORY.md) 为准。
 >
 > **当前仅剩 3 项实际待办**：
 > 1. `unit-bot-05`（`bot-05` / `.25`）：单位唯一仍离线物理机，通电/接网线后补入 Tailnet 与采集序列号。

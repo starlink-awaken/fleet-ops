@@ -30,7 +30,7 @@
 
 ---
 
-## 三、37 节点全量分类 (`node_types`) 与 Tier / SLA 分级标准
+## 三、38 节点全量分类 (`node_types`) 与 Tier / SLA 分级标准
 
 ### 3.1 分级 SLA 与告警路由
 
@@ -105,7 +105,7 @@
 
 | 类别 | 当前状态 | 说明 |
 |---|---|---|
-| 在册资产总数 | **37 台** | 家庭 4 · 单位 22 · 移动 1 · 云 10 |
+| 在册资产总数 | **38 台** | 家庭 4 · 单位 23 · 移动 2 · 云 9 |
 | 单位 Tailnet 节点 | **22 台已接入** | `unit-mac-01..04`、`unit-nas-01` (`100.78.228.91`)、`unit-bot-01..08`（全 8 台配 AC 掉电自启）、`unit-hv-01..04`、`unit-ops-01`、`unit-net-01`、`unit-node-04`、`unit-vm-01/02` |
 | 控制面代理与无头自启 | 已全面落地 | `exec-host-01` 部署 `ts-controlplane-proxy`（支持控制面 SOCKS5 容灾 + 3 座自建 DERP 直连放行）；`unit-mac-01/02` oMLX/Splash 迁入 `/Library/LaunchDaemons/`，`unit-mac-02/03` 接入 `tailscaled` 代理 |
 | 沙箱与跳板例外 | `unit-vm-01/02` | 沙箱 VM 保留 `--shields-up` 与 `ProxyJump unit-hv-02` + PVE `sandboxvms` 隔离（`unit-nas-01` 已完成 Docker TS 与 `UG_SSH_INPUT` 放行并解除跳板依赖） |

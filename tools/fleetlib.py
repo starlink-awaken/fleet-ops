@@ -32,6 +32,10 @@ NODE_TYPE_LABELS = {
 }
 ACCESS_NAME = re.compile(r"(?:home|unit|mobile|cloud)-(?:mac|pc|phone|node|hv|ops|net|bot|vm|nas|vps|router|switch|ap|cpe|mifi)-(?:0[1-9]|[1-9][0-9])")
 
+# 移动终端豁免:iPhone 等个人设备在 tailnet 里,但按命名计划(§57)【不入服务器 inventory】
+# ⇒ 台账/漂移检查不得把它们报成"未登记"或"离线遗留"(⚠ 那是假阳性噪音)。
+MOBILE_ENDPOINT_NAME = re.compile(r"^mobile-phone-(?:0[1-9]|[1-9][0-9])$")
+
 # 端点台账(机器 × 端点 × 端口)——与 hosts.toml 同文件, 由它投影到各处
 ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh", "tcp+udp")
 ENDPOINT_APIS = ("openai-v1", "lm-studio-native", "omlx-app", "dash", "none")

@@ -143,6 +143,14 @@ class DriftTests(unittest.TestCase):
         hosts = [self.host(id="a", tailnet_name="zzz", tailnet_ip="100.9.9.9")]
         self.assertEqual(self.kinds([self.peer("whatever", ips=("100.9.9.9",))], hosts), [("tailnet-name", "a")])
 
+    def test_mobile_phone_endpoint_is_exempt(self):
+        """iPhone 等移动终端按命名计划(§57)不入 inventory ⇒ 不得报 unregistered/stale-offline。"""
+        self.assertEqual(self.kinds([self.peer("mobile-phone-01")], []), [])
+        old = "2026-01-01T00:00:00Z"
+        self.assertEqual(self.kinds([self.peer("mobile-phone-01", False, old)], []), [])
+        # ⚠ 豁免只认 mobile-phone-* ⇒ 别的移动端(且不在册)仍要报,不许放宽
+        self.assertIn("unregistered", [k for k, _ in self.kinds([self.peer("mobile-mac-09")], [])])
+
     def test_unregistered_online_peer_warns(self):
         got = self.dc.compare([self.peer("muse")], [self.host()], now=self.now)
         self.assertIn(("unregistered", "warn"), [(f["kind"], f["severity"]) for f in got])

@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import REPO, load_inventory, state_dir
+from fleetlib import MOBILE_ENDPOINT_NAME, REPO, load_inventory, state_dir
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -135,6 +135,11 @@ def tailnet_name_readings(peers: list[dict] | None, hosts: list[dict]) -> list[d
     return rows
 
 
+def _is_mobile_endpoint(names: set[str]) -> bool:
+    """移动终端(iPhone 等)按命名计划不入服务器 inventory ⇒ 不算"未登记"漂移。"""
+    return any(MOBILE_ENDPOINT_NAME.match(n) for n in names)
+
+
 def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -> list[dict]:
     """纯函数:返回问题列表 [{kind, key, severity, msg}]。"""
     now = time.time() if now is None else now
@@ -143,6 +148,8 @@ def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -
     for p in peers:
         pn = _peer_names(p)
         if pn & known:
+            continue
+        if _is_mobile_endpoint(pn):
             continue
         name = p.get("HostName") or sorted(pn)[0]
         if p.get("Online"):

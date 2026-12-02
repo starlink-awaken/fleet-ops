@@ -24,11 +24,12 @@ from fleetlib import INVENTORY, load_toml, local_config_dir, state_dir
 
 HUB = "control-01"
 CHECKPOINT_DIR = "service-incidents-accepted"
-PROTOCOL_SHA = "ad7482ec549be308cc4d03c4e73a0639990637bd8057ea51ce0a9582810cd40c"
+PROTOCOL_SHA = "babdcf128d538e7c777cdc48d5eabee9194bfeade5f35329bc01697b470df730"
 READER_HOST = "ops@100.111.221.105"
 ROUTES = {"dns": {"udp", "tcp", "address"}, "https-summary": {"https", "tls_expiry", "address"}}
 SOURCE_FIELDS = {"seq", "sha256", "host", "check"}
-SERVICE_CHECK = re.compile(r"svc:(?:feed-source|[a-z0-9][a-z0-9-]{0,79}:[a-z_]{1,24})")
+LISTENER_ALERT_CHECK = "svc:listener-registration"
+SERVICE_CHECK = re.compile(r"svc:(?:feed-source|listener-registration|[a-z0-9][a-z0-9-]{0,79}:[a-z_]{1,24})")
 ACKNOWLEDGED = {"OPEN": {"sent", "silenced", "cooldown", "duplicate"},
                 "RESOLVE": {"resolved", "no_change", "duplicate"}}
 
@@ -163,6 +164,7 @@ def _checkpoint(protocol, directory_fd: int) -> dict | None:
         or not protocol.matches(protocol.DIGEST, pending["sha256"])
         or not protocol.matches(protocol.ENDPOINT, pending["host"])
         or not protocol.matches(SERVICE_CHECK, pending["check"])
+        or (pending["check"] == LISTENER_ALERT_CHECK and pending["host"] not in protocol.LISTENER_HOSTS)
     ):
         raise protocol.Rejected("INVALID_CHECKPOINT")
     return previous
@@ -171,12 +173,18 @@ def _checkpoint(protocol, directory_fd: int) -> dict | None:
 def _target(protocol, inventory: dict, event: dict) -> tuple[str, str]:
     if event["kind"] == "SOURCE":
         host, check = protocol.PRODUCER, "svc:feed-source"
+    elif event["check"] == protocol.LISTENER_CHECK:
+        host, check = event["endpoint"], LISTENER_ALERT_CHECK
+        if host not in protocol.LISTENER_HOSTS:
+            raise protocol.Rejected("UNKNOWN_ENDPOINT")
     else:
         name = event["endpoint"]
         matching = [ep for ep in inventory.get("endpoint", []) if ep.get("id") == name]
-        if len(matching) != 1 or matching[0].get("status") != "active":
+        if len(matching) != 1 or matching[0].get("status") not in ("active", "retired"):
             raise protocol.Rejected("UNKNOWN_ENDPOINT")
         endpoint = matching[0]
+        if event["reason"] == protocol.RETIRED_REASON and endpoint["status"] != "retired":
+            raise protocol.Rejected("ENDPOINT_NOT_RETIRED")
         if event["check"] not in ROUTES.get(endpoint.get("health", {}).get("type"), ()):
             raise protocol.Rejected("CHECK_NOT_REGISTERED")
         host = endpoint.get("host")
@@ -210,7 +218,9 @@ def accept_feed(protocol, handle, directory: Path, inventory: dict, apply_event,
                 raise protocol.Rejected("PENDING_CHANGED")
             event_id = f"{protocol.PRODUCER}:{feed['stream_id']}:{event['seq']}"
             try:
-                answer = apply_event(host, check, event["action"], f"服务检查 {event['reason']}", event_id, now=now)
+                reason = event["reason"]
+                message = "服务已退役" if reason == protocol.RETIRED_REASON else f"服务检查 {reason}"
+                answer = apply_event(host, check, event["action"], message, event_id, now=now)
                 if answer.get("action") not in ACKNOWLEDGED[event["action"]]:
                     raise ValueError("event was not accepted")
             except (OSError, ValueError, TypeError, AttributeError) as error:

@@ -115,23 +115,6 @@
       "zone": "mobile"
     },
     {
-      "access_name": "mobile-mac-02",
-      "aliases": [],
-      "display_name": "Rex 接入端 MBP",
-      "id": "mbp-5-rex",
-      "node_types": [
-        "app"
-      ],
-      "os": "macos",
-      "reach": "tailnet",
-      "role": "workstation",
-      "status": "unregistered",
-      "tailnet_ip": "100.67.160.30",
-      "tailnet_name": "mbp-5-rex",
-      "tier": "T2",
-      "zone": "mobile"
-    },
-    {
       "access_name": "home-mac-02",
       "aliases": [
         "embp2014-ts",

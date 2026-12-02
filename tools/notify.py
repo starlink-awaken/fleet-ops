@@ -27,6 +27,7 @@ from fleetlib import CONFIG, load_inventory, load_toml, local_config_dir, state_
 SEVERITIES = ("info", "warn", "crit")
 SERVICE_SOURCE = "infra-ops-01"
 SERVICE_HOST = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+SERVICE_LISTENER_HOSTS = frozenset({"infra-ops-01", "infra-net-01"})
 SERVICE_CHECK = re.compile(r"svc:[a-z0-9][a-z0-9-]{0,79}:(?:tcp|udp|https|tls_expiry|address)")
 SERVICE_EVENT_ID = re.compile(r"infra-ops-01:([0-9a-f]{32}):([1-9][0-9]{0,18})")
 LOCAL_SERVICE_CHANNELS = ("log", "swiftbar")
@@ -72,7 +73,9 @@ def apply_service_event(host: str, check: str, action: str, message: str, event_
     """Apply one validated incident transition using local channels only."""
     if (not isinstance(host, str) or not SERVICE_HOST.fullmatch(host)
             or not isinstance(check, str)
-            or not (SERVICE_CHECK.fullmatch(check) or (host == SERVICE_SOURCE and check == "svc:feed-source"))
+            or not (SERVICE_CHECK.fullmatch(check)
+                    or (host == SERVICE_SOURCE and check == "svc:feed-source")
+                    or (host in SERVICE_LISTENER_HOSTS and check == "svc:listener-registration"))
             or action not in ("OPEN", "RESOLVE") or not isinstance(message, str)):
         raise ValueError("Invalid service event")
     _service_event_position(event_id)

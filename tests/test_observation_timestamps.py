@@ -125,11 +125,13 @@ class ObservationTimestampsTests(unittest.TestCase):
             patch.object(collect, "load_toml", return_value={}),
             patch.object(collect, "local_host_id", return_value="test-collector"),
             patch.object(collect, "state_dir", return_value=self.state_dir),
-            patch.object(collect, "probe_host", side_effect=[
-                {"state": "up"},
-                {"state": "down", "observation_result": "timeout", "reason": "超时"},
-                {"state": "skipped", "reason": "windows/active"},
-            ]),
+            # ⚠ probe_host 在 ThreadPoolExecutor 里并发调用 ⇒ 列表式 side_effect 的
+            # 消费顺序 = 线程调度顺序 ⇒ 错位(测试天生 flaky) ⇒ 按主机的 id 分派。
+            patch.object(collect, "probe_host", side_effect=lambda h, me, v6: {
+                "test-collector": {"state": "up"},
+                "peer": {"state": "down", "observation_result": "timeout", "reason": "超时"},
+                "win": {"state": "skipped", "reason": "windows/active"},
+            }[h["id"]]),
             patch.object(collect, "time", SimpleNamespace(time=lambda: 2000)),
             patch.object(collect, "subprocess", SimpleNamespace(run=lambda *_a, **_kw: SimpleNamespace(stdout=""))),
             contextlib.redirect_stdout(io.StringIO()),

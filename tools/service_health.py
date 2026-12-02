@@ -16,7 +16,11 @@ import tempfile
 import time
 from pathlib import Path
 
-from fleetlib import INVENTORY, load_endpoints, load_inventory, validate_endpoints
+from fleetlib import INVENTORY, load_toml, validate_endpoints
+
+
+LIFECYCLE_ENDPOINT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
+LIFECYCLE_MAX_ENDPOINTS = 256
 
 
 def run_probe(args: list[str]) -> subprocess.CompletedProcess:
@@ -267,18 +271,47 @@ def observe(hosts: list[dict], endpoints: list[dict], trust_dir: Path) -> dict:
     return {"schema": 1, "observer": socket.gethostname(), "observed_at": time.time(), "endpoints": results}
 
 
+def endpoint_lifecycle(endpoints: list[dict]) -> dict[str, list[str]]:
+    """Project approved health endpoints from the validated inventory."""
+    lifecycle = {"active": [], "retired": []}
+    for endpoint in endpoints:
+        status = endpoint.get("status", "active")
+        if status not in lifecycle or not endpoint.get("health"):
+            continue
+        endpoint_id = endpoint["id"]
+        if not isinstance(endpoint_id, str) or LIFECYCLE_ENDPOINT_ID.fullmatch(endpoint_id) is None:
+            raise ValueError(f"invalid lifecycle endpoint id: {endpoint_id!r}")
+        lifecycle[status].append(endpoint_id)
+    count = len(lifecycle["active"]) + len(lifecycle["retired"])
+    if count == 0:
+        raise ValueError("no active or retired health endpoints")
+    if count > LIFECYCLE_MAX_ENDPOINTS:
+        raise ValueError(f"at most {LIFECYCLE_MAX_ENDPOINTS} lifecycle endpoints are supported")
+    return {status: sorted(ids) for status, ids in lifecycle.items()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=INVENTORY)
     parser.add_argument("--trust-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--emit-lifecycle", action="store_true", help="include active and retired health endpoint IDs")
     args = parser.parse_args()
-    hosts = load_inventory(args.inventory)
-    endpoints = load_endpoints(args.inventory)
+    inventory = load_toml(args.inventory)
+    hosts = inventory["host"]
+    endpoints = inventory.get("endpoint", [])
     errors = validate_endpoints(hosts, endpoints)
     if errors:
         parser.error("\n".join(errors))
+    lifecycle = None
+    if args.emit_lifecycle:
+        try:
+            lifecycle = endpoint_lifecycle(endpoints)
+        except ValueError as error:
+            parser.error(str(error))
     snapshot = observe(hosts, endpoints, args.trust_dir)
+    if lifecycle is not None:
+        snapshot["lifecycle"] = lifecycle
     data = json.dumps(snapshot, indent=2) + "\n"
     if args.output is None:
         print(data, end="")

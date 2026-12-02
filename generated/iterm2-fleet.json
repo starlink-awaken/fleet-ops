@@ -415,7 +415,7 @@
       "ssh_alias": "bwg2",
       "ssh_eligible": true,
       "ssh_target": "bwg2",
-      "status": "active",
+      "status": "optional",
       "zone": "cloud"
     },
     {

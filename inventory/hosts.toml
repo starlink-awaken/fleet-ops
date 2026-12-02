@@ -89,9 +89,9 @@ zone = "mobile"
 os = "macos"
 status = "active"
 reach = "tailnet"
-tailnet_name = "mobile-mac-02"
+tailnet_name = "mbp-5-rex"
 tailnet_ip = "100.67.160.30"
-notes = "2026-12-02 补册: MAPPING(V6.2 批次 A4 后台改名)已列而台账缺, Tailnet 实测在线(bjc 中继)。SSH/LAN 未勘察 —— 无 ssh 入口 ⇒ collect 按 skipped 处理; tier/角色为保守暂记, 待实测校准。"
+notes = "2026-12-02 用户确认通过 Rex 接入 Tailnet 的合法 macOS 终端(KeyExpiry 2027-05-31)；Tailscale MagicDNS 实测为 mbp-5-rex.starling-lungfish.ts.net。无 ssh 入口 ⇒ collect 按 skipped 处理；不自动授予 SSH/管理/派工权限。"
 
 [[host]]
 id = "infer-01"
@@ -152,21 +152,6 @@ tailnet_name = "home-pc-01"  # 2026-11-24 20:32 Tailscale 后台最终回读已�
 tailnet_ip = "100.64.43.36"
 notes = "只读算力节点(Windows),不做配置同步。⚠⚠ 2026-12-01 节点密钥过期掉网(11-30 起离线)⇒ 经 LAN 192.168.31.36 SSH 进去重新认证回网(客户端 1.104.7 免升级)。⚠ key expiry 会复发 ⇒ 常驻考虑 admin console 关闭该节点 key expiry(2026-12-01 尚未关)。"
 ssh_user = "xia"
-[[host]]
-id = "muse"
-access_name = "cloud-node-01"
-display_name = "云端待核节点 01"
-aliases = []
-role = "bot"
-node_types = ["bot"]
-tier = "T2"
-zone = "cloud"
-os = "unknown"
-status = "unregistered"
-reach = "tailnet"
-tailnet_name = "muse"
-tailnet_ip = "100.90.203.0"
-notes = "用户说明:meta 的一个 bot 机器,尚未使用。2026-10-24 实测:2026-09-28 加入 tailnet,控制面显示在线但从未握手;tailscale ping 超时,22/5900/3389/8080 均不通,OS 字段为空。当前无法从任何机器登录;要启用需在该机上开启 ssh 或 tailscale ssh。位置(zone)为推测。✅ 2026-11-08 10:2x 地址形态已核实: mini 上 tailscale status 实测 peer 名『muse』的地址正是 100.90.203.0 ⇒ 主机位全 0 是【这台设备的分配地址】, 不是网段广播地址(此前『疑为网段地址』的怀疑不成立, 该值可以直接引用)。但同一行显示该 peer 当前 offline(last seen 20h 前)⇒ 地址正确 ≠ 设备在线, 仍无 SSH 通道。未纳管 ⇒ 不进 ssh/ansible/采集段; 要启用需在该机上开启 ssh 或 tailscale ssh。"
 
 # ───────────────────────── 实验网(单位) 192.168.77.0/24 ─────────────────────────
 # 目标:只有 lab-gw 一个节点入 tailnet,其余经它跳转(见 docs/NETWORK.md)。

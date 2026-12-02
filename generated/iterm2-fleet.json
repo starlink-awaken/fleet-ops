@@ -128,20 +128,6 @@
       "zone": "home"
     },
     {
-      "access_name": "cloud-node-01",
-      "aliases": [],
-      "display_name": "云端待核节点 01",
-      "id": "muse",
-      "legacy_profile_alias": "muse",
-      "os": "unknown",
-      "ssh_access_state": "unavailable",
-      "ssh_alias": "muse",
-      "ssh_eligible": false,
-      "ssh_target": null,
-      "status": "unregistered",
-      "zone": "cloud"
-    },
-    {
       "access_name": "unit-bot-01",
       "aliases": [],
       "display_name": "单位 Bot 01",

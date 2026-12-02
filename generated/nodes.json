@@ -101,7 +101,7 @@
       "role": "workstation",
       "status": "active",
       "tailnet_ip": "100.67.160.30",
-      "tailnet_name": "mobile-mac-02",
+      "tailnet_name": "mbp-5-rex",
       "tier": "T2",
       "zone": "mobile"
     },
@@ -174,23 +174,6 @@
       "tailnet_name": "home-pc-01",
       "tier": "T2",
       "zone": "home"
-    },
-    {
-      "access_name": "cloud-node-01",
-      "aliases": [],
-      "display_name": "云端待核节点 01",
-      "id": "muse",
-      "node_types": [
-        "bot"
-      ],
-      "os": "unknown",
-      "reach": "tailnet",
-      "role": "bot",
-      "status": "unregistered",
-      "tailnet_ip": "100.90.203.0",
-      "tailnet_name": "muse",
-      "tier": "T2",
-      "zone": "cloud"
     },
     {
       "access_name": "unit-bot-01",

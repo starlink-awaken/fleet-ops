@@ -484,9 +484,13 @@ class Rendering(unittest.TestCase):
 
     def test_unmanaged_entries_are_marked_unverified(self):
         # 未纳管 = 未经核实: 投影里必须带「（待核）」限定, 别把登记值当事实。
-        md = inventory_gen.inventory_md(load_inventory())
-        row = [ln for ln in md.splitlines() if "| `muse` |" in ln]
-        self.assertTrue(row, "muse 行缺失")
+        unmanaged = host(id="pending-peer", access_name="cloud-node-99",
+                         display_name="待核节点", status="unregistered",
+                         reach="tailnet", tailnet_name="pending-peer",
+                         tailnet_ip="100.90.203.99")
+        md = inventory_gen.inventory_md([unmanaged])
+        row = [ln for ln in md.splitlines() if "| `pending-peer` |" in ln]
+        self.assertTrue(row, "unregistered 行缺失")
         self.assertIn("（待核）", row[0])
 
     def test_proxyjump_only_for_via_hosts(self):

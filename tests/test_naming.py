@@ -21,7 +21,7 @@ MAPPING = {
     'control-01': 'home-mac-01', 'nas': 'home-nas-01',
     'studio-01': 'unit-mac-01', 'infer-01': 'mobile-mac-01',
     'mbp-5-rex': 'mobile-mac-02',
-    'embp2014': 'home-mac-02', 'y7000p': 'home-pc-01', 'muse': 'cloud-node-01',
+    'embp2014': 'home-mac-02', 'y7000p': 'home-pc-01',
     'lab-gw-01': 'unit-node-05', 'infra-ops-01': 'unit-ops-01',
     '285h-01': 'unit-hv-01', '285h-02': 'unit-hv-04', '285h-03': 'unit-hv-03',
     'exec-host-01': 'unit-hv-02', 'vm-code-01': 'unit-vm-01',

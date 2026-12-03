@@ -88,13 +88,13 @@ def parse_upstream_spec(spec: str, timeout: float) -> tuple[str, int, float]:
     return host, port, timeout
 
 
-async def _close_writer(writer: asyncio.StreamWriter | None) -> None:
+async def _close_writer(writer: asyncio.StreamWriter | None, timeout: float = 1.0) -> None:
     if writer is None:
         return
     try:
         if not writer.is_closing():
             writer.close()
-        await writer.wait_closed()
+        await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
     except Exception:
         pass
 
@@ -207,6 +207,35 @@ async def _pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
             pass
 
 
+async def _relay_bidirectional(
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    up_reader: asyncio.StreamReader,
+    up_writer: asyncio.StreamWriter,
+    *,
+    half_close_timeout: float = 5.0,
+) -> None:
+    """双向转发; 上游断流时立刻终止下游防半开僵尸连接, 客户端半关闭时允许短时排空响应。"""
+    c2u = asyncio.create_task(_pipe(client_reader, up_writer))
+    u2c = asyncio.create_task(_pipe(up_reader, client_writer))
+    try:
+        done, pending = await asyncio.wait({c2u, u2c}, return_when=asyncio.FIRST_COMPLETED)
+        if u2c in done and not c2u.done():
+            c2u.cancel()
+        elif c2u in done and not u2c.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(u2c), timeout=half_close_timeout)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                u2c.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    finally:
+        for task in (c2u, u2c):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(c2u, u2c, return_exceptions=True)
+
+
 async def handle_client(
     client_reader: asyncio.StreamReader,
     client_writer: asyncio.StreamWriter,
@@ -218,7 +247,12 @@ async def handle_client(
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
     direct_timeout: float = 4.5,
+    half_close_timeout: float = 5.0,
+    active_tasks: set[asyncio.Task[object]] | None = None,
 ) -> None:
+    current = asyncio.current_task()
+    if active_tasks is not None and current is not None:
+        active_tasks.add(current)
     peer_info = client_writer.get_extra_info("peername")
     peer = f"{peer_info[0]}:{peer_info[1]}" if isinstance(peer_info, tuple) and len(peer_info) >= 2 else str(peer_info)
     up_writer: asyncio.StreamWriter | None = None
@@ -282,16 +316,20 @@ async def handle_client(
         client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         await client_writer.drain()
 
-        await asyncio.gather(
-            _pipe(client_reader, up_writer),
-            _pipe(up_reader, client_writer),
-            return_exceptions=True,
+        await _relay_bidirectional(
+            client_reader,
+            client_writer,
+            up_reader,
+            up_writer,
+            half_close_timeout=half_close_timeout,
         )
     except (OSError, asyncio.CancelledError):
         pass
     finally:
         await _close_writer(up_writer)
         await _close_writer(client_writer)
+        if active_tasks is not None and current is not None:
+            active_tasks.discard(current)
 
 
 async def run_server(
@@ -304,6 +342,7 @@ async def run_server(
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
+    active_tasks: set[asyncio.Task[object]] | None = None,
 ) -> list[asyncio.AbstractServer]:
     """在所有指定的显式 IP 上启动 TCP 监听 (绝不允许 0.0.0.0)。"""
     servers: list[asyncio.AbstractServer] = []
@@ -320,6 +359,7 @@ async def run_server(
                 direct_hosts=direct_hosts,
                 direct_ports=direct_ports,
                 direct_fallback=direct_fallback,
+                active_tasks=active_tasks,
             ),
             host=addr,
             port=port,
@@ -327,6 +367,33 @@ async def run_server(
         servers.append(srv)
         LOG.info("listening on %s:%d (upstreams=%s direct_fallback=%s)", addr, port, upstreams, direct_fallback)
     return servers
+
+
+async def shutdown_servers(
+    servers: Sequence[asyncio.AbstractServer],
+    active_tasks: set[asyncio.Task[object]],
+    *,
+    timeout: float = 2.0,
+) -> None:
+    """快速停机: 停止监听, 取消活跃转发任务并主动关闭客户端连接, 避免 systemd 90s SIGTERM 挂死。"""
+    for srv in servers:
+        srv.close()
+    pending = [t for t in list(active_tasks) if not t.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        try:
+            await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+    for srv in servers:
+        if hasattr(srv, "close_clients"):
+            srv.close_clients()
+        try:
+            await asyncio.wait_for(srv.wait_closed(), timeout=timeout)
+        except asyncio.TimeoutError:
+            if hasattr(srv, "abort_clients"):
+                srv.abort_clients()
 
 
 def main() -> int:
@@ -351,11 +418,13 @@ def main() -> int:
     ]
 
     async def _serve() -> None:
+        active_tasks: set[asyncio.Task[object]] = set()
         servers = await run_server(
             binds,
             args.port,
             upstreams,
             direct_fallback=not args.no_direct_fallback,
+            active_tasks=active_tasks,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -365,9 +434,7 @@ def main() -> int:
             except NotImplementedError:
                 pass
         await stop.wait()
-        for srv in servers:
-            srv.close()
-            await srv.wait_closed()
+        await shutdown_servers(servers, active_tasks)
 
     try:
         asyncio.run(_serve())

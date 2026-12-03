@@ -289,6 +289,87 @@ class ProxyForwardingTests(unittest.IsolatedAsyncioTestCase):
             direct_srv.close()
             await direct_srv.wait_closed()
 
+    async def test_upstream_eof_closes_idle_client_immediately(self):
+        async def drop_immediately(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            writer.write(b"BYE")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        up_srv = await asyncio.start_server(drop_immediately, host="127.0.0.1", port=0)
+        up_port = up_srv.sockets[0].getsockname()[1]
+        active: set[asyncio.Task[object]] = set()
+        servers = await proxy.run_server(
+            ["127.0.0.1"],
+            0,
+            upstreams=[],
+            direct_hosts={"127.0.0.1"},
+            direct_ports={up_port},
+            direct_fallback=False,
+            active_tasks=active,
+        )
+        proxy_port = servers[0].sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(f"CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\n\r\n".encode())
+            await w.drain()
+            status = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), timeout=1.0)
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            # 客户端不关闭写端(模拟长轮询空闲), 上游断开后应立刻收到 EOF
+            data = await asyncio.wait_for(r.read(), timeout=1.5)
+            self.assertEqual(data, b"BYE")
+            w.close()
+            await w.wait_closed()
+        finally:
+            await proxy.shutdown_servers(servers, active, timeout=1.0)
+            up_srv.close()
+            await up_srv.wait_closed()
+
+    async def test_shutdown_servers_closes_active_connections_fast(self):
+        hold_evt = asyncio.Event()
+
+        async def hold_open(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                await hold_evt.wait()
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        up_srv = await asyncio.start_server(hold_open, host="127.0.0.1", port=0)
+        up_port = up_srv.sockets[0].getsockname()[1]
+        active: set[asyncio.Task[object]] = set()
+        servers = await proxy.run_server(
+            ["127.0.0.1"],
+            0,
+            upstreams=[],
+            direct_hosts={"127.0.0.1"},
+            direct_ports={up_port},
+            direct_fallback=False,
+            active_tasks=active,
+        )
+        proxy_port = servers[0].sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(f"CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\n\r\n".encode())
+            await w.drain()
+            status = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), timeout=1.0)
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            self.assertGreaterEqual(len(active), 1)
+            await asyncio.wait_for(proxy.shutdown_servers(servers, active, timeout=1.5), timeout=2.0)
+            eof = await asyncio.wait_for(r.read(), timeout=1.0)
+            self.assertEqual(eof, b"")
+            w.close()
+            await w.wait_closed()
+        finally:
+            hold_evt.set()
+            up_srv.close()
+            await up_srv.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,11 +25,45 @@ launchctl load ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 
 | Tab | 功能 |
 |---|---|
-| **总览** | 在线/离线/告警统计,Tier/Zone/状态/关键字筛选,机器卡片墙;点击卡片 → 单机详情(9 项实时 KPI + CPU/内存/负载/网络 4 张 24h 历史趋势图 + fleet 自带 breaches) |
-| **拓扑** | Tailscale 网络拓扑力导向图:zone 着色、hub 居中、relay 虚线、未纳管 peer 灰色;60s 自动刷新 |
-| **管理** | 远程命令执行(三层授权);**告警操作(静音1h/标记已处理, 转发 hub notify.py, 需 exec.enabled=true + Token)**;告警阈值 CRUD(保存即生效并实时广播) |
+| **总览** | 舰队摘要条(在线/不可达/越阈值/采集新鲜度/T0/站点) → **需要关注**(异常机器优先,严重度排序,默认只铺最严重 6 台,可展开) → 舰队 24h 趋势(p50/p95 + 采样台数) → **观测链路状态带**(8 段 chip,点开右侧抽屉看明细) → 工具条(状态/分组/搜索/更多筛选) → 机器墙(可按站点或层级分组,卡片带阈值刻度与新鲜度);点击卡片 → 单机详情(9 项 KPI + 阈值上下文 + CPU/内存/负载/网络 4 张历史趋势图 + 区间切换 6h/24h/48h + ←/→ 换机) |
+| **拓扑** | Tailnet 可用时为力导向连线图(hub 居中、直连实线/中继虚线);**Tailnet 未接入时自动降级为站点分布树图**(瓦片填充=状态、描边=站点),上方站点分布条给出每站点在线/异常计数并可点击筛选;点击节点 → 右侧 inspector |
+| **管理** | 三段式:① 危险操作(远程命令执行,独立红标 + 三层授权状态条)② 告警处置(按严重度分组,host 为主、check 为次)③ 告警阈值配置(保存即生效并广播) |
 
-自定义阈值告警触发时,总览页顶部横幅高亮。
+### 深链
+
+`?tab=overview|topology|admin` · `?host=<稳定ID>`(直接打开单机详情)· `?range=6|24|48`(历史区间)· `?focus=attention`(仅看异常)· `?group=zone|tier`。切页/开机器会回写 query,刷新后位置不丢。
+
+### 颜色语义
+
+**状态色**(ok/warn/crit/idle)只表达状态;**维度色**(站点/图表系列)只表达分组;**指标条按阈值状态着色**并画出配置阈值刻度线。越线判定复用服务端 `custom_alerts`(含 `for_minutes` 持续语义)与主机 `breaches`,前端不二次推断。
+
+自定义阈值告警触发时,总览页「需要关注」区会列出对应主机。
+
+### 故障分层
+
+服务端按**告警引擎同一口径**(`config/thresholds.toml [reach].confirm`,当前 2)把每台机器归入一层,快照字段 `fault_layer`,前端只消费不二次推断:
+
+| 层 | 判据 | 呈现 |
+|---|---|---|
+| `fault` | 连续失败达 `confirm`,或指标越线(crit/warn) | 红色/琥珀实线卡片,进「需要关注」,计入「持续故障」 |
+| `transient` | 本轮失败但连续轮数未达 `confirm` | 弱化琥珀虚线卡片 + 「瞬时抖动」徽章,**不进关注区**,单列「抖动」筛选档 |
+| `expected` | 清单显式 `expected_offline = true`(长期关机/端口未开放) | 灰色虚线卡片 + 「预期离线」徽章,不计入故障 |
+| `not_collected` | 清单未声明 SSH 入口(`ssh_alias`/`ssh_user` 皆无) | 灰色点线卡片 + 「按清单不采集」徽章,并入「未采集」档 |
+| `ok` | 其余 | 正常呈现 |
+
+「未声明 SSH 入口」的判据与 `tools/inventory_gen.py` 生成 `ssh_config.fleet` 的准入判据一致 —— 清单没给入口的机器按契约就不该被 SSH 采集;采集器若仍去连它,那是采集侧偏差,不是机器故障。
+
+### 告警处置区与陈旧记录
+
+「告警处置」区读的是 hub 的 `alerts.json`(真源在 hub,本机副本会被 rsync 覆盖),按 `severity` 分「严重 / 警告」两组,清单声明预期离线或未声明 SSH 入口的主机,其告警归入「不作为故障」组(仍可见、仍可静音/标记已处理,不占严重/警告位)。
+
+**注意**:`drift_check.py` 的自动恢复靠 `drift.json` 里**上一轮 findings 集合**做差集来 resolve 陈旧告警。若有人**不带 `--notify` 手工跑过一次** `drift_check`,`drift.json` 会被覆盖成当轮结果,自动恢复路径随之失效 —— 表现为「检查已清零,面板仍在报」,需在 hub 上显式恢复:
+
+```bash
+uv run --script tools/notify.py resolve --host fleet --check drift-<kind>-<key>
+```
+
+2026-12-03 清单基线收敛后据此恢复了 19 条陈旧记录,面板「警告」由 23 条降到 5 条。
 
 ## 实时性
 
@@ -81,15 +115,38 @@ Base URL: `http://localhost:3000` — 全部 JSON;WS 与 HTTP 并存。
       "load_per_core": 0.21, "swap_used_pct": 95.6, "cores": 12,
       "net_rx_kbps": 522, "net_tx_kbps": 479, "probe_ms": 10294,
       "breaches": {"disk": null, "mem": null, "load": null, "cpu": null, "swap": "crit"},
-      "ssh_alias": "mini"
+      "ssh_alias": "mini",
+      "fails": 0,                       // 连续失败轮数(采集器写入,达标才叫故障)
+      "fault_layer": "ok",             // ok / fault / transient / expected / not_collected
+      "expected_offline": false,       // 清单显式声明预期离线
+      "ssh_provisioned": true          // 清单是否声明了 SSH 入口
     }, ...
   },
   "fleet_alerts": { "host/check": { ... alerts.json 原样 ... } },
   "custom_alerts": [ {"host": "...", "metric": "...", "value": 85, "op": ">", "threshold": 80,
                       "for_minutes": 5, "severity": "warn", "ts": ...} ],
-  "thresholds": [ ... 当前阈值配置 ... ]
+  "thresholds": [ ... 当前阈值配置 ... ],
+  "reach_confirm": 2                 // 判定持续故障所需的连续失败轮数(取自 fleet-ops config/thresholds.toml)
 }
 ```
+
+### `GET /api/fleet/trend?hours=<1..48>`
+全舰队历史聚合(只读,复用 `read_history()`;60s 服务端内存缓存)。
+```jsonc
+{
+  "type": "fleet_trend", "hours": 24, "sample_count": 148,
+  "ts": [1796240611, ...],
+  "sampled": [32, 31, ...],                       // 每个采样时刻有样本的台数
+  "cpu_used_pct": { "p50": [...], "p95": [...], "max": [...] },
+  "mem_used_pct": { "p50": [...], "p95": [...], "max": [...] },
+  "load_per_core": { "p50": [...], "p95": [...], "max": [...] },
+  "net_rx_kbps":   { "p50": [...], "p95": [...], "max": [...] },
+  "worst": { "cpu_used_pct": {"id": "bd-bj", "value": 84.9, "ts": 1796278567}, ... },
+  "unavailable_metrics": ["disk_used_pct", "net_tx_kbps"]   // history.jsonl 确实没有这两项
+}
+```
+> `history.jsonl` 只采集 CPU/内存/负载/下载四项 —— 磁盘与上传**没有历史样本**,端点用
+> `unavailable_metrics` 显式声明,前端据此显示"磁盘与上传历史未采集",不画空曲线。
 
 ### `GET /api/history?host=<id>&hours=<n>`
 历史序列(上限 48h,来自 history.jsonl)。

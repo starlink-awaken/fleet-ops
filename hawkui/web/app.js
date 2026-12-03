@@ -1,29 +1,122 @@
-/* HawkUI-Fleet 前端 — Vue3 global build + ECharts,零构建。 */
+/* HawkUI-Fleet 前端 — Vue3 global build + ECharts,零构建。
+ *
+ * 信息架构（设计规格 §4）：机器墙优先。
+ *   首屏 = 舰队摘要 → 需要关注 → 舰队趋势 → 观测链路状态带 → 工具条 → 机器墙
+ *   观测链路的 7 个明细面板收进右侧抽屉(#obsDrawer)，字段一个不删。
+ *
+ * 三条硬规则：
+ *   1. 状态色只表达状态（ok/warn/crit/idle），维度色只表达分组（zone/系列）。
+ *   2. 越线判定归属服务端（custom_alerts / breaches），前端不二次推断；
+ *      阈值刻度只用 thresholds 配置画刻度线。
+ *   3. 观测语义必须显式呈现：新鲜度、来源、结果、沿用、失败原因。
+ */
 "use strict";
 
 const { createApp, reactive, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 
+/* ── 指标与维度映射 ── */
 const METRIC_NAMES = {
   cpu_used_pct: "CPU %", mem_used_pct: "内存 %", disk_used_pct: "磁盘 %",
   load_per_core: "负载/核", swap_used_pct: "Swap %", net_rx_kbps: "下载 kbps",
   net_tx_kbps: "上传 kbps", probe_ms: "探测延迟 ms",
 };
 const ZONE_NAMES = { home: "家庭", lab: "实验网", cloud: "公网 VPS", mobile: "移动", unmanaged: "未纳管" };
-const ZONE_COLORS = { home: "#4cc38a", lab: "#8b7cf6", cloud: "#f5a623", mobile: "#38bdf8", unmanaged: "#64748b", "?": "#94a3b8" };
-const STATUS_NAMES = { up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集", skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知" };
-const STATUS_COLORS = { up: "#4cc38a", down: "#ef4444", warn: "#f5a623", crit: "#ef4444", unknown: "#64748b", timeout: "#f5a623", noaccess: "#f5a623", skipped: "#64748b" };
+const ZONE_COLORS = {
+  home: "#2dd4bf", lab: "#a78bfa", cloud: "#38bdf8", mobile: "#fb7185",
+  unmanaged: "#64748b", "?": "#7e8ea6",
+};
+const STATUS_NAMES = {
+  up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集",
+  skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知",
+};
+const STATUS_COLORS = {
+  up: "#3ecf8e", down: "#f2555a", warn: "#f0b429", crit: "#f2555a",
+  unknown: "#64748b", timeout: "#f0b429", noaccess: "#f0b429", skipped: "#64748b",
+};
+/* 状态 → 色调（只用于状态语义） */
+const STATUS_TONE = {
+  up: "ok", down: "crit", crit: "crit", warn: "warn",
+  timeout: "warn", noaccess: "warn", skipped: "idle", unknown: "idle",
+};
+/* 状态 → 严重度排序（越小越严重） */
+const STATUS_SEVERITY = {
+  down: 0, crit: 0, timeout: 1, noaccess: 1, warn: 2, skipped: 3, unknown: 3, up: 4,
+};
+const PROBLEM_STATUSES = new Set(["down", "crit", "warn", "timeout", "noaccess"]);
+/* 主机 breaches 的键名 → 指标名 */
+const BREACH_KEY = {
+  cpu_used_pct: "cpu", mem_used_pct: "mem", disk_used_pct: "disk",
+  load_per_core: "load", swap_used_pct: "swap",
+};
+/* 观测结果 / 传输通道的中文化（消除 raw success / latast 枚举） */
+const OBS_RESULT_TEXT = {
+  success: "已采集", failure: "采集失败", failed: "采集失败", timeout: "超时",
+  skipped: "未采集", unknown: "未知", error: "采集失败",
+};
+const TRANSPORT_TEXT = {
+  tailnet: "Tailnet", lan: "LAN", ssh: "SSH", local: "本机", unknown: "未知通道",
+};
+const HEALTH_STATE_TEXT = {
+  FRESH: "新鲜", STALE: "已过期", UNAVAILABLE: "不可用", DISABLED: "未启用",
+  DEGRADED: "降级", PASS: "正常", FAIL: "失败",
+};
+const ZONE_RING = { home: 0.30, lab: 0.56, cloud: 0.80, mobile: 0.96, unmanaged: 1.0 };
+const ZONE_RING_ORDER = ["home", "lab", "cloud", "mobile", "unmanaged"];
+
+/* ── 格式化 ── */
 const fmt1 = v => (typeof v === "number" ? v.toFixed(1).replace(/\.0$/, "") : "—");
 const fmt0 = v => (typeof v === "number" ? Math.round(v) : "—");
-const pct = v => Math.max(0, Math.min(100, v || 0)) + "%";
-const lvl = v => (v >= 90 ? "crit" : v >= 80 ? "warn" : "ok");
+const pct = v => (typeof v === "number" ? Math.max(0, Math.min(100, v)) + "%" : "0%");
 const fmtK = v => (v == null ? "—" : v >= 1000 ? (v / 1000).toFixed(1) + "M" : fmt0(v) + "K");
 const fmtTs = t => new Date(t * 1000).toLocaleTimeString("zh-CN");
 const fmtBackupTs = t => new Date(t * 1000).toLocaleString("zh-CN");
 const fmtAge = s => (s == null || s > 1e8 ? "—" : s < 90 ? Math.round(s) + "s 前" : Math.round(s / 60) + "m 前");
-const fmtDur = s => { if (!s || s < 0) return "—"; const d = Math.floor(s / 86400); return d > 0 ? d + "天" : Math.floor(s / 3600) + "时"; };
+const fmtDur = s => {
+  if (!s || s < 0) return "—";
+  const d = Math.floor(s / 86400);
+  if (d > 0) return d + "天";
+  const h = Math.floor(s / 3600);
+  return h > 0 ? h + "时" : Math.floor(s / 60) + "分";
+};
 const metricName = m => METRIC_NAMES[m] || m;
-const zoneName = z => ZONE_NAMES[z] || z;
-const statusName = s => STATUS_NAMES[s] || s;
+const zoneName = z => ZONE_NAMES[z] || z || "—";
+const statusName = s => STATUS_NAMES[s] || s || "未知";
+const zoneColor = z => ZONE_COLORS[z] || ZONE_COLORS["?"];
+/* 清单显式声明"预期离线"的机器: 长期关机/端口未开放 ⇒ 不可达属预期, 不是故障 */
+const OFFLINE_STATUSES = new Set(["down", "noaccess", "timeout"]);
+/* 采集失败类状态(连不上/超时/连上但采不到)—— 与"指标越线"(crit/warn)分开处理 */
+const UNREACHABLE_STATUSES = new Set(["down", "noaccess", "timeout"]);
+/* 故障分层由服务端按告警同口径算出(reach.confirm), 前端只消费不二次推断:
+   expected 预期离线 / not_collected 按清单不采集 / transient 瞬时抖动 / fault 持续故障 / ok */
+const isExpectedOffline = h => (h?.fault_layer
+  ? h.fault_layer === "expected"
+  : (Boolean(h?.expected_offline) && OFFLINE_STATUSES.has(h?.status)));
+const isNotCollected = h => h?.fault_layer === "not_collected";
+const isTransient = h => h?.fault_layer === "transient";
+const isFault = h => h?.fault_layer === "fault";
+/* 持续故障的色调: noaccess 只提醒不叫醒(对端有响应只是采不到), 与 thresholds [reach] 一致 */
+const FAULT_TONE = { down: "crit", timeout: "crit", noaccess: "warn" };
+const statusPill = h => {
+  if (isExpectedOffline(h) || isNotCollected(h)) return "idle";
+  if (isTransient(h)) return "warn";
+  if (isFault(h) && UNREACHABLE_STATUSES.has(h?.status)) return FAULT_TONE[h.status] || "crit";
+  return STATUS_TONE[h?.status] || "idle";
+};
+const statusText = h => {
+  if (isExpectedOffline(h)) return "预期离线";
+  if (isNotCollected(h)) return "按清单不采集";
+  if (isTransient(h)) return "瞬时抖动";
+  const st = h?.status;
+  if (isFault(h) && UNREACHABLE_STATUSES.has(st)) {
+    if (st === "down") return "持续不可达";
+    if (st === "timeout") return "持续超时";
+    if (st === "noaccess") return "持续无法采集";
+  }
+  return statusName(st);
+};
+const hostLabel = h => h.display_name || h.access_name || h.id;
+
+/* ── 服务检查文案 ── */
 const SERVICE_CHECK_RESULTS = {
   PASS: "通过", RETIRED: "已退役", TIMEOUT: "超时", UNAVAILABLE: "不可用", QUERY_FAILED: "查询失败",
   PROBE_UNAVAILABLE: "探测不可用", DNS_ERROR: "DNS 错误", NOT_AUTHORITATIVE: "非权威响应",
@@ -37,16 +130,15 @@ const SERVICE_CHECK_NAMES = new Map([
 ]);
 const serviceCheckName = name => SERVICE_CHECK_NAMES.get(name) ?? name.toUpperCase();
 const serviceCheckResult = result => Object.hasOwn(SERVICE_CHECK_RESULTS, result) ? SERVICE_CHECK_RESULTS[result] : "未通过";
+
+/* ── 角色/中枢/备份/采样文案 ── */
 const ROLE_HEALTH_STATES = { FRESH: "新鲜", STALE: "已过期", CLOCK_SKEW: "时钟偏差", UNAVAILABLE: "不可用" };
 const ROLE_PATHS = { lan: "LAN", tailnet: "Tailnet" };
-
 const UNIT_SERVICE_NAMES = {
   "exec-host-01": "UM870 · PVE", "vm-code-01": "VM101 · 代码 Worker",
   "vm-browser-01": "VM102 · 浏览器 Worker",
 };
-const UNIT_SERVICE_STATES = {
-  UP: "正常", HTTP_ERROR: "HTTP 异常", UNREACHABLE: "无法连接", UNKNOWN: "未知",
-};
+const UNIT_SERVICE_STATES = { UP: "正常", HTTP_ERROR: "HTTP 异常", UNREACHABLE: "无法连接", UNKNOWN: "未知" };
 const SHADOW_HOST_NAMES = {
   "infra-ops-01": "运维 A", "infra-net-01": "网络 B", "exec-host-01": "UM870",
   "vm-code-01": "VM101", "vm-browser-01": "VM102",
@@ -69,9 +161,7 @@ const SHADOW_REASONS = new Map(Object.entries({
 }));
 const shadowReason = row => SHADOW_REASONS.get(row.reason) ?? SHADOW_REASONS.get(row.pair_reason);
 const ROLE_UNIT_NAMES = {
-  "nginx.service": "Nginx",
-  "work-agent-dns-pilot.service": "DNS",
-  "tailscaled.service": "Tailscale",
+  "nginx.service": "Nginx", "work-agent-dns-pilot.service": "DNS", "tailscaled.service": "Tailscale",
 };
 const ROLE_UNIT_STATES = { active: "运行中", inactive: "已停止", failed: "失败", transitioning: "切换中", unknown: "未知" };
 const roleStateText = (state, age) => {
@@ -95,29 +185,93 @@ const incidentEndpointText = event =>
     ? CONFIG_BACKUP_HOSTS[event.endpoint] : event.endpoint;
 const incidentEventTime = timestamp => new Date(timestamp * 1000).toLocaleString("zh-CN", { hour12: false });
 const roleAttemptText = attempt => {
+  if (!attempt) return "无记录";
   if (attempt.result === "FAILED") return "失败 · " + roleStateText(attempt.state, attempt.age_seconds);
   if (attempt.result === "PASS") return "成功 · " + roleStateText(attempt.state, attempt.age_seconds);
   return roleStateText(attempt.state, attempt.age_seconds);
 };
+
+/* ── 观测语义（新鲜度 / 来源 / 结果 / 沿用 / 失败原因） ── */
 const observationText = h => {
   const source = h.observation_source || {};
   const when = h.observation_age_s == null ? "未知" : fmtAge(h.observation_age_s);
   return `样本 ${when} · 来源 ${source.collector || "?"}/${source.transport || "unknown"} · 结果 ${h.observation_result || "unknown"}${h.carried_forward ? " · 沿用" : ""}`;
 };
-const zoneColor = z => ZONE_COLORS[z] || "#94a3b8";
-const hostLabel = h => h.display_name || h.access_name || h.id;
-// ECharts HTML tooltip 不经过 Vue 的文本转义；所有元数据统一转义后插入。
+const observationSummary = h => (h.observation_age_s == null ? "无样本" : "样本 " + fmtAge(h.observation_age_s));
+const observationSourceText = h => {
+  const source = h.observation_source || {};
+  return `${source.collector || "?"} / ${TRANSPORT_TEXT[source.transport] || source.transport || "未知通道"}`;
+};
+const observationResultText = h => OBS_RESULT_TEXT[h.observation_result] || h.observation_result || "未知";
+
+/* ECharts HTML tooltip 不经过 Vue 的文本转义；所有元数据统一转义后插入。 */
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 })[ch]);
 
+/* 拓扑 tooltip —— 有边模式(scatter)与无边模式(treemap)共用同一个 formatter。
+ * 'node' 保留给既有命名合同测试；treemap 的 dataType 天然就是 'node'。
+ * 转义次数与字段顺序是合同的一部分，不要改动。 */
+const topoTooltipFormatter = () => p => {
+  if (p.dataType !== "node" && p.dataType !== "scatter") return "";
+  const n = p.data?.meta;
+  if (!n) return "";
+  return `<b>${escapeHtml(n.name)}</b><br>${escapeHtml(n.access_name || n.id)} · ID ${escapeHtml(n.id)}` +
+    `<br>${escapeHtml(n.zone)} · ${escapeHtml(n.tier)} · ${escapeHtml(n.role)}` +
+    `<br>状态: ${escapeHtml(statusName(n.status))}${n.on_tailnet ? " · tailnet" : ""}` +
+    `<br>${escapeHtml(observationText(n))}<br>尝试: ${fmtAge(n.attempt_age_s)}` +
+    `<br>流量: ↓${fmtK(n.peer_rx / 1024)} ↑${fmtK(n.peer_tx / 1024)} KB`;
+};
+
 createApp({
   setup() {
+    /* ── 状态 ── */
     const tab = ref("overview");
+    const group = ref("none");
     const wsOk = ref(false);
     const stale = ref(false);
     const age = ref(null);
+    const collectorName = ref("");
     const serviceHealth = ref(null);
+    const hosts = ref([]);
+    const deviceDiscovery = computed(() => {
+      const sample = hosts.value.find(host => host.id === "infra-ops-01")?.tailnet_device_discovery;
+      if (!sample || sample.source !== "infra-ops-01" || sample.scope !== "tailnet_device_discovery") return null;
+      const expires = Date.parse(sample.fresh_until);
+      const observed = Date.parse(sample.last_success_at);
+      const elapsed = Number.isFinite(observed) ? Math.max(0, (Date.now() - observed) / 1000) : null;
+      const status = sample.status === "ok" && (!Number.isFinite(expires) || expires <= Date.now()) ? "stale" : sample.status;
+      const labels = { ok: "样本有效", stale: "样本已过期", error: "读取失败", unavailable: "暂未取得样本", invalid: "样本无效" };
+      const keys = ["present", "inventory_clue", "server_candidate", "mobile_endpoint", "identity_conflict"];
+      const counts = keys.every(key => Number.isInteger(sample.counts?.[key]) && sample.counts[key] >= 0) ? sample.counts : null;
+      return { status, label: labels[status] || "状态未知", counts, elapsed };
+    });
+    const nodeTypeLabels = ref({});
+    const customAlerts = ref([]);
+    const fleetAlerts = ref({});
+    const thresholds = ref([]);
+    const detail = ref(null);
+    const detailRange = ref(24);
+    const detailRanges = [{ hours: 6, label: "6 小时" }, { hours: 24, label: "24 小时" }, { hours: 48, label: "48 小时" }];
+    const historyNote = ref("");
+    const obsOpen = ref(false);
+    const fleetTrend = ref(null);
+    const fleetTrendState = ref("idle");
+    const topoSelected = ref(null);
+    const filter = reactive({ tier: "", zone: "", status: "", nodeType: "all", q: "" });
+    const exec = reactive({ host: "", command: "", token: "", result: null, busy: false });
+    const execPreview = ref(null);
+    const execEnabled = ref(null);
+    const thEdit = ref([]);
+    const thBusy = ref(false);
+    const thMsg = ref("");
+    const thMetrics = Object.keys(METRIC_NAMES);
+    const charts = {};
+    const chartEls = reactive({});
+    let fleetChart = null, topoChart = null, ws = null, wsTimer = null, topoTimer = null;
+    let previewTimer = null, fleetTimer = null;
+
+    /* ── 服务健康派生（观测链路明细，抽屉用） ── */
     const unitServiceHealth = computed(() => serviceHealth.value?.unit_service_health);
     const configBackup = computed(() => serviceHealth.value?.config_backup);
     const listenerInventory = computed(() => serviceHealth.value?.listener_inventory);
@@ -141,25 +295,17 @@ createApp({
     const roleHealth = computed(() => serviceHealth.value?.role_health);
     const opsRole = computed(() => roleHealth.value?.roles?.["infra-ops-01"]);
     const networkRole = computed(() => roleHealth.value?.roles?.["infra-net-01"]);
-    const hosts = ref([]);
-    const nodeTypeLabels = ref({});
-    const customAlerts = ref([]);
-    const fleetAlerts = ref({});
-    const detail = ref(null);
-    const filter = reactive({ tier: "", zone: "", status: "", nodeType: "all", q: "" });
-    const exec = reactive({ host: "", command: "", token: "", result: null, busy: false });
-    const execPreview = ref(null);
-    const thEdit = ref([]);
-    const thBusy = ref(false);
-    const thMsg = ref("");
-    const thMetrics = Object.keys(METRIC_NAMES);
-    const charts = {};
-    const chartEls = reactive({});
-    let topoChart = null, ws = null, wsTimer = null, topoTimer = null, previewTimer = null;
 
-    // ── 数据计算 ──
+    /* ── 派生统计 ── */
     const tiers = computed(() => [...new Set(hosts.value.map(h => h.tier).filter(Boolean))].sort());
     const zones = computed(() => [...new Set(hosts.value.map(h => h.zone).filter(Boolean))]);
+    const countBy = s => hosts.value.filter(h => h.status === s).length;
+    const countTier = t => hosts.value.filter(h => h.tier === t).length;
+    const upRatio = computed(() => hosts.value.length
+      ? Math.round((countBy("up") / hosts.value.length) * 100) : 0);
+    const zoneSummary = computed(() => zones.value
+      .map(z => `${zoneName(z)} ${hosts.value.filter(h => h.zone === z).length}`).join(" · "));
+
     function hostNodeTypes(host) {
       return Array.isArray(host.node_types)
         ? host.node_types.filter(type => typeof type === "string" && Object.hasOwn(nodeTypeLabels.value, type))
@@ -177,14 +323,224 @@ createApp({
       }
       return options;
     });
-    const topoZones = ref([]);
-    const countBy = s => hosts.value.filter(h => h.status === s).length;
-    // firing 告警列表(供管理页静音/已处理; key=host/check 与 alerts.json 同构)
+
+    /* 阈值刻度：只取该指标"最先越线"的规则（op 恒为 >） */
+    const thresholdFor = metric => {
+      const rules = (thresholds.value || []).filter(r => r.metric === metric && r.op === ">");
+      if (!rules.length) return null;
+      return rules.reduce((a, b) => (b.value < a.value ? b : a));
+    };
+    /* 越线判定归属服务端：custom_alerts（含 for_minutes 语义）+ 主机 breaches */
+    const alertSeverityByHost = computed(() => {
+      const map = new Map();
+      for (const a of customAlerts.value) {
+        map.set(a.host + "|" + a.metric, a.severity === "crit" ? "crit" : "warn");
+      }
+      return map;
+    });
+    const meterState = (metric, host) => {
+      if (!host) return "none";
+      const sev = alertSeverityByHost.value.get(host.id + "|" + metric);
+      if (sev) return sev;
+      const breachKey = BREACH_KEY[metric];
+      const breach = breachKey ? host.breaches?.[breachKey] : null;
+      if (breach === "crit" || breach === "warn") return breach;
+      return typeof host[metric] === "number" ? "ok" : "none";
+    };
+    const thresholdNote = (metric, host) => {
+      const t = thresholdFor(metric);
+      if (!t) return "";
+      const sev = meterState(metric, host);
+      return (sev === "warn" || sev === "crit") ? `阈值 ${t.value} · 越线` : `阈值 ${t.value}`;
+    };
+
+    /* 需要关注：状态异常 或 服务端已判定的阈值越线。
+     * 清单声明"预期离线"的机器不进这里 —— 那是预期状态, 不是故障。 */
+    const alertsByHost = computed(() => {
+      const map = new Map();
+      for (const a of customAlerts.value) {
+        if (!map.has(a.host)) map.set(a.host, []);
+        map.get(a.host).push(a);
+      }
+      return map;
+    });
+    const attention = computed(() => hosts.value
+      .filter(h => !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
+        && (PROBLEM_STATUSES.has(h.status) || alertsByHost.value.has(h.id)))
+      .slice()
+      .sort((a, b) => (STATUS_SEVERITY[a.status] ?? 9) - (STATUS_SEVERITY[b.status] ?? 9)
+        || (alertsByHost.value.has(a.id) ? 0 : 1) - (alertsByHost.value.has(b.id) ? 0 : 1)
+        || a.id.localeCompare(b.id)));
+    const thresholdHitCount = computed(() => alertsByHost.value.size);
+    /* 故障分层计数: 持续故障 / 瞬时抖动 / 预期离线 三者互斥, 不重复计入 */
+    const faultCount = computed(() => hosts.value.filter(h => isFault(h)).length);
+    const transientCount = computed(() => hosts.value.filter(h => isTransient(h)).length);
+    const expectedOfflineCount = computed(() => hosts.value.filter(isExpectedOffline).length);
+    const notCollectedCount = computed(() => hosts.value.filter(isNotCollected).length);
+    /* 真实不可达: 持续故障里的采集失败类(不含预期离线) */
+    const realDownCount = computed(() => hosts.value
+      .filter(h => isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
+    /* 持续故障的构成(按失败类型拆开, 让摘要卡不必反推) */
+    const faultStatusCounts = computed(() => ({
+      down: hosts.value.filter(h => isFault(h) && h.status === "down").length,
+      timeout: hosts.value.filter(h => isFault(h) && h.status === "timeout").length,
+      noaccess: hosts.value.filter(h => isFault(h) && h.status === "noaccess").length,
+      metric: hosts.value.filter(h => isFault(h) && (h.status === "crit" || h.status === "warn")).length,
+    }));
+    /* 关注区默认只铺最严重的一批，避免异常机器多时把首屏吃光 */
+    const ATTENTION_PREVIEW = 6;
+    const attentionExpanded = ref(false);
+    const attentionShown = computed(() =>
+      attentionExpanded.value ? attention.value : attention.value.slice(0, ATTENTION_PREVIEW));
+    const attentionHidden = computed(() => Math.max(0, attention.value.length - ATTENTION_PREVIEW));
+    const hasMetrics = h => ["cpu_used_pct", "mem_used_pct", "disk_used_pct"]
+      .some(k => typeof h?.[k] === "number");
+
+    const attentionReason = h => {
+      const hits = alertsByHost.value.get(h.id) || [];
+      if (hits.length) {
+        const a = hits[0];
+        return `${metricName(a.metric)} ${a.op} ${a.threshold} · 已越线${hits.length > 1 ? `（另 ${hits.length - 1} 项）` : ""}`;
+      }
+      if (h.status === "down") return `无法连接 · 最后一次尝试 ${fmtAge(h.attempt_age_s)}`;
+      if (h.status === "timeout") return `采集超时 · 最后一次尝试 ${fmtAge(h.attempt_age_s)}`;
+      if (h.status === "noaccess") return `无法采集（通道或权限不可用）· 尝试 ${fmtAge(h.attempt_age_s)}`;
+      if (h.status === "crit" || h.status === "warn") {
+        const breaches = Object.entries(h.breaches || {}).filter(([, v]) => v);
+        if (breaches.length) return breaches.map(([k, v]) => `${k} ${v}`).join(" · ");
+        return "样本阈值越线";
+      }
+      if (h.status === "skipped") return "本轮未采集";
+      return `状态异常 · ${statusName(h.status)}`;
+    };
+
+    /* ── 筛选 / 分组 ── */
+    /* 「异常」= 持续故障 + 阈值命中主机; 瞬时抖动单列一档, 不混进异常 */
+    const isProblem = h => isFault(h) || alertsByHost.value.has(h.id);
+    const filteredHosts = computed(() => hosts.value.filter(h => {
+      const st = filter.status;
+      const statusOk = !st
+        || (st === "up" && h.status === "up")
+        || (st === "problem" && isProblem(h))
+        || (st === "transient" && isTransient(h))
+        || (st === "idle" && (h.status === "skipped" || h.status === "unknown" || isNotCollected(h)));
+      return statusOk
+        && (!filter.tier || h.tier === filter.tier)
+        && (!filter.zone || h.zone === filter.zone)
+        && (filter.nodeType === "all" || (filter.nodeType === "unclassified"
+          ? hostNodeTypes(h).length === 0
+          : hostNodeTypes(h).includes(filter.nodeType)))
+        && (!filter.q || [h.id, h.access_name, h.display_name, h.role].some(name =>
+          String(name || "").toLowerCase().includes(filter.q.toLowerCase())));
+    }).sort((a, b) => (STATUS_SEVERITY[a.status] ?? 9) - (STATUS_SEVERITY[b.status] ?? 9)
+      || String(a.zone).localeCompare(String(b.zone))
+      || a.id.localeCompare(b.id)));
+
+    const statusOptions = computed(() => [
+      { id: "", label: "全部", count: hosts.value.length },
+      { id: "up", label: "在线", count: countBy("up") },
+      { id: "problem", label: "异常", count: hosts.value.filter(isProblem).length },
+      { id: "transient", label: "抖动", count: transientCount.value },
+      { id: "idle", label: "未采集", count: hosts.value.filter(h => h.status === "skipped" || h.status === "unknown" || isNotCollected(h)).length },
+    ]);
+    const groupOptions = [{ id: "none", label: "无" }, { id: "zone", label: "站点" }, { id: "tier", label: "层级" }];
+    const groupedHosts = computed(() => {
+      const list = filteredHosts.value;
+      if (group.value === "none") {
+        return [{ key: "all", label: "全部机器", hosts: list, problems: list.filter(isFault).length }];
+      }
+      const field = group.value === "zone" ? "zone" : "tier";
+      const buckets = new Map();
+      for (const h of list) {
+        const key = h[field] || "?";
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(h);
+      }
+      const order = group.value === "zone" ? zones.value : tiers.value;
+      return [...buckets.entries()].map(([key, items]) => ({
+        key,
+        label: group.value === "zone" ? zoneName(key) : key,
+        hosts: items,
+        problems: items.filter(isFault).length,
+      })).sort((a, b) => {
+        const ai = order.indexOf(a.key), bi = order.indexOf(b.key);
+        return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+      });
+    });
+    const hasFilter = computed(() => Boolean(filter.tier || filter.zone || filter.status
+      || (filter.nodeType && filter.nodeType !== "all") || filter.q));
+    const resetFilter = () => {
+      filter.tier = ""; filter.zone = ""; filter.status = "";
+      filter.nodeType = "all"; filter.q = "";
+    };
+
+    /* ── 观测链路状态带（8 段 chip，明细在抽屉） ── */
+    const obsTone = state => {
+      if (state === "FRESH" || state === "PASS" || state === "OK") return "ok";
+      if (state === "STALE" || state === "DEGRADED" || state === "REVIEW" || state === "CLOCK_SKEW") return "warn";
+      if (state === "FAILED" || state === "FAIL") return "crit";
+      return "idle";
+    };
+    const obsChips = computed(() => {
+      const sh = serviceHealth.value || {};
+      const chips = [];
+      const add = (id, name, state, tone, age) => chips.push({ id, name, state, tone, age });
+      const ageText = v => (v == null ? "无样本" : fmtAge(v));
+      const s1 = sh.state || "UNAVAILABLE";
+      add("svc", "服务健康", HEALTH_STATE_TEXT[s1] || s1, obsTone(s1), ageText(sh.age_seconds));
+      const rh = roleHealth.value;
+      const s2 = rh?.state || "UNAVAILABLE";
+      add("role", "235H 中枢", HEALTH_STATE_TEXT[s2] || s2, obsTone(s2), ageText(rh?.age_seconds));
+      const cb = configBackup.value;
+      const s3 = cb?.state || "UNAVAILABLE";
+      // 新鲜度看【样本】年龄(observed_at)；"最近一次备份尝试"是另一件事，放在抽屉里。
+      const backupAge = cb?.observed_at != null ? Math.max(0, Date.now() / 1000 - cb.observed_at) : null;
+      add("backup", "配置备份", HEALTH_STATE_TEXT[s3] || s3, obsTone(s3), ageText(backupAge));
+      const li = listenerInventory.value;
+      const s4 = li?.state || "UNAVAILABLE";
+      add("listener", "监听对账", li?.state === "FRESH" ? (LISTENER_INVENTORY_STATES[li.verdict] || "已对齐") : (HEALTH_STATE_TEXT[s4] || s4),
+        li?.state === "FRESH" ? (li.verdict === "PASS" ? "ok" : "warn") : obsTone(s4), ageText(li?.age_seconds));
+      const sc = shadowCoverage.value;
+      const s5 = sc?.state || "UNAVAILABLE";
+      add("shadow", "站点采样", HEALTH_STATE_TEXT[s5] || s5, obsTone(s5), ageText(sc?.age_seconds));
+      const us = unitServiceHealth.value;
+      const s6 = us?.state || "UNAVAILABLE";
+      add("unit", "单位应用", HEALTH_STATE_TEXT[s6] || s6, obsTone(s6), ageText(us?.age_seconds));
+      const si = serviceIncidents.value;
+      const open = si?.counts?.open_service || 0;
+      add("incident", "服务事件", open ? `${open} 条未恢复` : "无未恢复", open ? "warn" : "ok", ageText(si?.age_seconds));
+      const s7 = si?.ledger_status || "UNAVAILABLE";
+      add("ledger", "事件账本", HEALTH_STATE_TEXT[s7] || s7, obsTone(s7), ageText(si?.age_seconds));
+      return chips;
+    });
+
+    /* ── 告警处置 ── */
+    const hostById = computed(() => new Map(hosts.value.map(h => [h.id, h])));
+    /* 清单声明预期离线 / 未声明 SSH 入口的机器: 其 reach 告警不作为故障,
+       但仍要可见(引擎确实在报) —— 归入"不作为故障"组, 不占严重/警告位。 */
+    const alertLayerNote = a => {
+      const h = hostById.value.get(a.host);
+      if (!h) return "";
+      if (isExpectedOffline(h)) return "清单声明预期离线 · 不作为故障";
+      if (isNotCollected(h)) return "清单未声明 SSH 入口 · 不作为故障";
+      return "";
+    };
     const firingAlerts = computed(() => Object.entries(fleetAlerts.value)
       .filter(([k, v]) => v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
-      .map(([key, v]) => ({ key, count: v.count || 1, msg: (v.msg || "").slice(0, 80),
-                            host: (v.host || key.split("/")[0]), check: (v.check || key.split("/")[1] || "") }))
-      .sort((a, b) => b.count - a.count));
+      .map(([key, v]) => ({
+        key, count: v.count || 1, msg: (v.msg || "").slice(0, 90),
+        host: (v.host || key.split("/")[0]), check: (v.check || key.split("/")[1] || ""),
+        severity: v.severity === "crit" ? "crit" : "warn",
+        note: "",
+      }))
+      .map(a => ({ ...a, note: alertLayerNote(a) }))
+      .sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === "crit" ? -1 : 1))
+    );
+    const alertGroups = computed(() => [
+      { id: "crit", label: "严重", items: firingAlerts.value.filter(a => a.severity === "crit" && !a.note) },
+      { id: "warn", label: "警告", items: firingAlerts.value.filter(a => a.severity === "warn" && !a.note) },
+      { id: "muted", label: "不作为故障", items: firingAlerts.value.filter(a => a.note) },
+    ].filter(g => g.items.length));
     const alertOpMsg = ref("");
     async function actAlert(a, action) {
       alertOpMsg.value = `${action} ${a.key} …`;
@@ -198,26 +554,7 @@ createApp({
       } catch (e) { alertOpMsg.value = `❌ ${String(e)}`; }
     }
 
-    const alertHosts = computed(() => [...new Set([
-      ...customAlerts.value.map(a => a.host),
-      ...hosts.value.filter(h => h.status === "warn" || h.status === "crit").map(h => h.id),
-    ])]);
-    const filteredHosts = computed(() => hosts.value.filter(h =>
-      (!filter.tier || h.tier === filter.tier) &&
-      (!filter.zone || h.zone === filter.zone) &&
-      (!filter.status || h.status === filter.status) &&
-      (filter.nodeType === "all" || (filter.nodeType === "unclassified"
-        ? hostNodeTypes(h).length === 0
-        : hostNodeTypes(h).includes(filter.nodeType))) &&
-      (!filter.q || [h.id, h.access_name, h.display_name].some(name =>
-        String(name || "").toLowerCase().includes(filter.q.toLowerCase())))
-    ));
-    const detailBreaches = computed(() => {
-      const b = detail.value?.breaches || {};
-      return Object.entries(b).filter(([, v]) => v).map(([k, v]) => ({ k, v }));
-    });
-
-    // ── WebSocket(自动重连) ──
+    /* ── WebSocket(自动重连) ── */
     function connectWS() {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -230,8 +567,13 @@ createApp({
           nodeTypeLabels.value = msg.node_type_labels || {};
           hosts.value = Object.entries(msg.hosts || {}).map(([id, h]) => ({ id, ...h }));
           age.value = msg.age_s; stale.value = msg.stale;
-          customAlerts.value = msg.custom_alerts || []; fleetAlerts.value = msg.fleet_alerts || {};
-          if (detail.value && msg.hosts[detail.value.id]) detail.value = { id: detail.value.id, ...msg.hosts[detail.value.id] };
+          collectorName.value = msg.collector || "";
+          customAlerts.value = msg.custom_alerts || [];
+          fleetAlerts.value = msg.fleet_alerts || {};
+          if (Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
+          if (detail.value && msg.hosts[detail.value.id]) {
+            detail.value = { id: detail.value.id, ...msg.hosts[detail.value.id] };
+          }
           if (tab.value === "topology") renderTopoSoon();
         } else if (msg.type === "alerts") {
           customAlerts.value = msg.custom_alerts || [];
@@ -241,9 +583,10 @@ createApp({
       };
     }
 
-    // ── 单机详情 + 历史图表 ──
+    /* ── 单机详情 + 历史图表 ── */
     async function openHost(h) {
       detail.value = h;
+      historyNote.value = "";
       await nextTick();
       drawDetailCharts(h.id);
     }
@@ -252,39 +595,117 @@ createApp({
       Object.values(charts).forEach(c => c && c.dispose());
       Object.keys(charts).forEach(k => delete charts[k]);
     }
+    function detailHostNav(delta) {
+      if (!detail.value) return;
+      const list = hosts.value;
+      const idx = list.findIndex(h => h.id === detail.value.id);
+      if (idx < 0) return;
+      const next = list[(idx + delta + list.length) % list.length];
+      detail.value = next;
+      drawDetailCharts(next.id);
+    }
+    const detailBreaches = computed(() => {
+      const b = detail.value?.breaches || {};
+      return Object.entries(b).filter(([, v]) => v).map(([k, v]) => ({ k, v }));
+    });
+    const detailKpis = computed(() => {
+      const d = detail.value;
+      if (!d) return [];
+      const kpi = (key, label, value, tone, note) => ({ key, label, value, tone: tone || "", note: note || "" });
+      const netRx = d.net_rx_kbps == null ? "—" : fmtK(d.net_rx_kbps);
+      const netTx = d.net_tx_kbps == null ? "—" : fmtK(d.net_tx_kbps);
+      const probeTone = typeof d.probe_ms === "number" && d.probe_ms > 5000 ? "warn" : "";
+      const probeNote = typeof d.probe_ms === "number" && d.probe_ms > 5000 ? "慢（>5s）" : "";
+      return [
+        kpi("cpu", "CPU", fmt1(d.cpu_used_pct) + "%", meterState("cpu_used_pct", d), thresholdNote("cpu_used_pct", d)),
+        kpi("mem", "内存", fmt1(d.mem_used_pct) + "%", meterState("mem_used_pct", d), thresholdNote("mem_used_pct", d)),
+        kpi("disk", "磁盘", fmt1(d.disk_used_pct) + "%", meterState("disk_used_pct", d), thresholdNote("disk_used_pct", d)),
+        kpi("swap", "Swap", fmt1(d.swap_used_pct) + "%", meterState("swap_used_pct", d), thresholdNote("swap_used_pct", d)),
+        kpi("load", "负载 / 核", fmt1(d.load_per_core), meterState("load_per_core", d), thresholdNote("load_per_core", d)),
+        kpi("cores", "核心", d.cores ?? "—"),
+        kpi("uptime", "运行时长", fmtDur(d.uptime_s)),
+        kpi("probe", "探测延迟", typeof d.probe_ms === "number" ? d.probe_ms + "ms" : "—", probeTone, probeNote),
+        kpi("net", "网络 kbps", "↓" + netRx, "", "↑" + netTx + (netTx === "—" ? " · 上传历史未采集" : "")),
+      ];
+    });
+
     async function drawDetailCharts(host) {
       let hist;
       try {
-        const r = await fetch(`/api/history?host=${encodeURIComponent(host)}&hours=24`);
+        const r = await fetch(`/api/history?host=${encodeURIComponent(host)}&hours=${detailRange.value}`);
         hist = await r.json();
       } catch { return; }
-      if (detail.value?.id !== host) return;  // 模态已切换
+      if (detail.value?.id !== host) return;
       const x = (hist.ts || []).map(fmtTs);
-      const mk = (el, series, colors, area) => {
+      const txCount = (hist.net_tx_kbps || []).filter(v => v != null).length;
+      historyNote.value = txCount === 0
+        ? "上传历史未采集（history.jsonl 无 net_tx 样本）"
+        : `上传样本 ${txCount} 条`;
+      const axisText = { fontSize: 11, color: "#7e8ea6" };
+      const mk = (el, series, colors, area, extra) => {
         if (!el) return null;
         const c = echarts.init(el);
+        const yAxis = extra?.secondAxis
+          ? [
+            { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#232e40" } } },
+            { type: "value", position: "right", axisLabel: axisText, splitLine: { show: false } },
+          ]
+          : { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#232e40" } } };
         c.setOption({
-          grid: { left: 42, right: 10, top: 10, bottom: 22 },
-          tooltip: { trigger: "axis", textStyle: { fontSize: 11 } },
-          xAxis: { type: "category", data: x, axisLabel: { fontSize: 9, color: "#64748b" } },
-          yAxis: { type: "value", axisLabel: { fontSize: 9, color: "#64748b" }, splitLine: { lineStyle: { color: "#1e293b" } } },
+          grid: { left: 44, right: extra?.right || 14, top: 16, bottom: 26 },
+          tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
+          xAxis: { type: "category", data: x, axisLabel: axisText, axisLine: { lineStyle: { color: "#31405a" } } },
+          yAxis,
           series: series.map((s, i) => ({
             type: "line", data: s.data, name: s.name, showSymbol: false, smooth: true,
-            lineStyle: { width: 1.6, color: colors[i] }, itemStyle: { color: colors[i] },
-            areaStyle: area ? { opacity: 0.12 } : undefined,
+            lineStyle: { width: 1.8, color: colors[i] }, itemStyle: { color: colors[i] },
+            areaStyle: area ? { opacity: .12 } : undefined,
+            ...(s.yAxisIndex ? { yAxisIndex: s.yAxisIndex } : {}),
+            ...(s.markLine ? { markLine: s.markLine } : {}),
           })),
         });
         return c;
       };
-      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct }], ["#38bdf8"], true);
-      charts.mem = mk(chartEls.mem, [{ name: "内存%", data: hist.mem_used_pct }], ["#a78bfa"], true);
-      charts.load = mk(chartEls.load, [{ name: "负载/核", data: hist.load_per_core }], ["#f5a623"], true);
+      const markFor = metric => {
+        const t = thresholdFor(metric);
+        if (!t) return undefined;
+        return {
+          silent: true, symbol: "none",
+          lineStyle: { color: "#f0b429", type: "dashed", width: 1.2 },
+          label: { formatter: `阈值 ${t.value}`, fontSize: 11, color: "#f0b429", position: "insideEndTop" },
+          data: [{ yAxis: t.value }],
+        };
+      };
+      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct, markLine: markFor("cpu_used_pct") }], ["#38bdf8"], true);
+      charts.mem = mk(chartEls.mem, [{ name: "内存%", data: hist.mem_used_pct, markLine: markFor("mem_used_pct") }], ["#a78bfa"], true);
+      charts.load = mk(chartEls.load, [{ name: "负载/核", data: hist.load_per_core, markLine: markFor("load_per_core") }], ["#2dd4bf"], true);
       charts.net = mk(chartEls.net, [
-        { name: "↓", data: hist.net_rx_kbps }, { name: "↑", data: hist.net_tx_kbps },
-      ], ["#4cc38a", "#f472b6"], false);
+        { name: "↓ 下载", data: hist.net_rx_kbps },
+        { name: "↑ 上传", data: hist.net_tx_kbps, yAxisIndex: 1 },
+      ], ["#60a5fa", "#f472b6"], false, { secondAxis: true, right: 46 });
     }
 
-    // ── 拓扑 ──
+    /* ── 拓扑：确定性径向布局 ── */
+    const topoZones = ref([]);
+    const topoLinkCount = ref(0);
+    const topoPeerCount = ref(0);
+    const topoZoneFilter = ref("");
+    const lastTopo = ref(null);
+    const topoZoneStats = computed(() => {
+      const rows = [];
+      for (const z of topoZones.value) {
+        const items = (lastTopo.value?.nodes || []).filter(n =>
+          (n.zone in ZONE_RING ? n.zone : "unmanaged") === z.zone);
+        const online = items.filter(n => n.status === "up").length;
+        const bad = items.filter(n => PROBLEM_STATUSES.has(n.status)).length;
+        rows.push({ zone: z.zone, total: items.length, online, bad, count: z.count });
+      }
+      return rows;
+    });
+    const setTopoZone = zone => {
+      topoZoneFilter.value = topoZoneFilter.value === zone ? "" : zone;
+      if (lastTopo.value) renderTopo(lastTopo.value);
+    };
     let topoPending = null;
     function renderTopoSoon() { clearTimeout(topoPending); topoPending = setTimeout(loadTopo, 400); }
     async function loadTopo() {
@@ -293,51 +714,211 @@ createApp({
         renderTopo(await r.json());
       } catch { /* 下个 tick 重试 */ }
     }
+    function radialLayout(nodes, hubId) {
+      const buckets = new Map();
+      for (const n of nodes) {
+        if (n.id === hubId) continue;
+        const zone = n.zone in ZONE_RING ? n.zone : "unmanaged";
+        if (!buckets.has(zone)) buckets.set(zone, []);
+        buckets.get(zone).push(n);
+      }
+      const order = ZONE_RING_ORDER.filter(z => buckets.has(z));
+      const pos = new Map();
+      if (hubId) pos.set(hubId, { x: 0, y: 0, angle: 0 });
+      const PER_RING = 10;   // 每个子环最多 10 个节点 —— 再多标签就会互相压
+      order.forEach((zone, zi) => {
+        const list = buckets.get(zone);
+        const base = ZONE_RING[zone];
+        const offset = zi * 0.41;
+        list.forEach((n, i) => {
+          const ring = Math.floor(i / PER_RING);
+          const inRing = Math.min(PER_RING, list.length - ring * PER_RING);
+          const idx = i % PER_RING;
+          const angle = offset + (idx / inRing) * Math.PI * 2;
+          const radius = base + ring * 0.09;
+          pos.set(n.id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, angle });
+        });
+      });
+      return pos;
+    }
+    /* 标签按象限向外甩，避免同心环上的标签互相压 */
+    const labelPosition = angle => {
+      const deg = ((angle * 180 / Math.PI) + 360) % 360;
+      if (deg < 45 || deg >= 315) return "right";
+      if (deg < 135) return "top";
+      if (deg < 225) return "left";
+      return "bottom";
+    };
     function renderTopo(t) {
       const el = document.getElementById("topoChart");
       if (!el || !t.nodes) return;
-      if (!topoChart) topoChart = echarts.init(el);
-      topoZones.value = [...new Set(t.nodes.map(n => n.zone))];
-      const tierSize = { T0: 46, T1: 34, T2: 24, "?": 18 };
-      topoChart.setOption({
-        tooltip: {
-          formatter: p => {
-            if (p.dataType !== "node") return "";
-            const n = p.data.meta;
-            return `<b>${escapeHtml(n.name)}</b><br>${escapeHtml(n.access_name || n.id)} · ID ${escapeHtml(n.id)}` +
-              `<br>${escapeHtml(n.zone)} · ${escapeHtml(n.tier)} · ${escapeHtml(n.role)}` +
-              `<br>状态: ${escapeHtml(statusName(n.status))}${n.on_tailnet ? " · tailnet" : ""}` +
-              `<br>${escapeHtml(observationText(n))}<br>尝试: ${fmtAge(n.attempt_age_s)}` +
-              `<br>流量: ↓${fmtK(n.peer_rx / 1024)} ↑${fmtK(n.peer_tx / 1024)} KB`;
+      if (!topoChart) {
+        topoChart = echarts.init(el);
+        if (typeof topoChart.on === "function") {
+          topoChart.on("click", params => {
+            if (params.dataType !== "scatter") return;
+            const meta = params.data?.meta;
+            if (meta) topoSelected.value = meta;
+          });
+        }
+      }
+      const counts = new Map();
+      for (const n of t.nodes) counts.set(n.zone, (counts.get(n.zone) || 0) + 1);
+      topoZones.value = [...counts.entries()].map(([zone, count]) => ({ zone, count }))
+        .sort((a, b) => ZONE_RING_ORDER.indexOf(a.zone) - ZONE_RING_ORDER.indexOf(b.zone));
+      lastTopo.value = t;
+      const pos = radialLayout(t.nodes, t.observer || t.hub);
+      const tierSize = { T0: 32, T1: 24, T2: 17, "?": 15 };
+      topoLinkCount.value = t.links?.length || 0;
+      topoPeerCount.value = t.tailnet_peers || 0;
+      const linkData = t.links.map(l => {
+        const a = pos.get(l.source), b = pos.get(l.target);
+        if (!a || !b) return null;
+        const isHubEdge = l.source === t.hub || l.target === t.hub;
+        return {
+          coords: [[a.x, a.y], [b.x, b.y]],
+          lineStyle: isHubEdge
+            ? { color: "#58a6ff", width: 2.2 }
+            : l.relay === "direct"
+              ? { color: "#2b3a52", width: 1.6 }
+              : { color: "#3a4a66", width: 1.2, type: "dashed" },
+        };
+      }).filter(Boolean);
+      const nodeData = t.nodes.map(n => {
+        const p = pos.get(n.id) || { x: 0, y: 0, angle: 0 };
+        const isHub = n.id === t.hub;
+        return {
+          value: [p.x, p.y],
+          symbol: isHub ? "roundRect" : "circle",
+          symbolSize: isHub ? [78, 34] : (tierSize[n.tier] || 15),
+          itemStyle: {
+            color: n.zone === "unmanaged" ? "#2b3a52" : zoneColor(n.zone),
+            borderColor: STATUS_COLORS[n.status] || "#64748b",
+            borderWidth: 3,
+            borderType: n.on_tailnet ? "solid" : "dashed",
+            shadowBlur: isHub ? 22 : 0,
+            shadowColor: isHub ? "rgba(88,166,255,.55)" : "transparent",
           },
-        },
-        series: [{
-          type: "graph", layout: "force", roam: true, draggable: true,
-          force: { repulsion: 260, edgeLength: [60, 140], gravity: 0.08 },
-          categories: topoZones.value.map(z => ({ name: z, itemStyle: { color: zoneColor(z) } })),
-          label: { show: true, fontSize: 10, color: "#cbd5e1", position: "bottom" },
-          edgeLabel: { show: false },
-          links: t.links.map(l => ({
-            source: l.source, target: l.target,
-            lineStyle: l.relay === "direct" ? { color: "#334155", width: 1.2, type: "solid" }
-                                            : { color: "#475569", width: 1, type: "dashed", curveness: 0.15 },
-          })),
-          data: t.nodes.map(n => ({
-            id: n.id, name: n.name, category: topoZones.value.indexOf(n.zone),
-            symbolSize: tierSize[n.tier] || 20,
-            itemStyle: {
-              color: n.zone === "unmanaged" ? "#334155" : zoneColor(n.zone),
-              borderColor: STATUS_COLORS[n.status] || "#64748b",
-              borderWidth: n.id === t.hub ? 4 : 2.5,
-              borderType: n.on_tailnet ? "solid" : "dashed",
-            },
+          label: { position: labelPosition(p.angle) },
+          meta: n,
+        };
+      });
+      /* 无边可画时（Tailnet 未接入）不硬凑"网络图"——改成站点分布树图，
+       * 按站点分组、颜色表达状态，可读性远高于没有连线的散点图。 */
+      if (!linkData.length) {
+        // ECharts 5.5 的 treemap 不绘制分组标题 → 改用【扁平树图 + 站点色描边】分组，
+        // 站点维度的计数与筛选交给上方的 HTML 站点分布条（见 topoZoneStats）。
+        const shown = topoZoneFilter.value
+          ? t.nodes.filter(n => (n.zone in ZONE_RING ? n.zone : "unmanaged") === topoZoneFilter.value)
+          : t.nodes;
+        // 按站点排序 → 同一站点的瓦片在树图里相邻，描边色区块连成一片可读
+        const ordered = [...shown].sort((a, b) =>
+          ZONE_RING_ORDER.indexOf(a.zone in ZONE_RING ? a.zone : "unmanaged")
+          - ZONE_RING_ORDER.indexOf(b.zone in ZONE_RING ? b.zone : "unmanaged")
+          || String(a.id).localeCompare(String(b.id)));
+        const items = ordered.map(n => {
+          const zone = n.zone in ZONE_RING ? n.zone : "unmanaged";
+          return {
+            name: n.name,
+            value: 1,
             meta: n,
-          })),
-        }],
+            itemStyle: {
+              color: STATUS_COLORS[n.status] || "#64748b",
+              borderColor: zoneColor(zone),
+              borderWidth: 2,
+            },
+          };
+        });
+        topoChart.setOption({
+          tooltip: { trigger: "item", formatter: topoTooltipFormatter() },
+          series: [{
+            type: "treemap",
+            roam: false,
+            nodeClick: false,
+            breadcrumb: { show: false },
+            left: 0, right: 0, top: 0, bottom: 0,
+            width: "100%", height: "100%",
+            itemStyle: { borderColor: "rgba(8,12,20,.5)", borderWidth: 1, gapWidth: 2 },
+            label: { show: true, fontSize: 11, color: "#0b1220", overflow: "truncate", ellipsis: "…" },
+            data: items,
+          }],
+        }, true);
+        return;
+      }
+      topoChart.setOption({
+        grid: { left: 36, right: 36, top: 36, bottom: 36 },
+        xAxis: { type: "value", min: -1.14, max: 1.14, show: false },
+        yAxis: { type: "value", min: -1.14, max: 1.14, show: false },
+        tooltip: {
+          trigger: "item",
+          formatter: topoTooltipFormatter(),
+        },
+        series: [
+          { type: "lines", coordinateSystem: "cartesian2d", polyline: false, data: linkData, silent: true, z: 1 },
+          {
+            type: "scatter", coordinateSystem: "cartesian2d", data: nodeData, z: 3,
+            label: {
+              show: true, distance: 6, fontSize: 11, color: "#b9c7da",
+              width: 96, overflow: "truncate", ellipsis: "…",
+              formatter: p => p.data.meta.name,
+            },
+          },
+        ],
+      }, true);
+    }
+    const selectTopoNode = node => { topoSelected.value = node; };
+    function openTopoDetail() {
+      const sel = topoSelected.value;
+      if (!sel) return;
+      const host = hosts.value.find(h => h.id === sel.id);
+      if (host) openHost(host);
+    }
+
+    /* ── 舰队趋势（只读聚合端点） ── */
+    async function loadFleetTrend() {
+      fleetTrendState.value = "loading";
+      try {
+        const r = await fetch("/api/fleet/trend?hours=24");
+        if (!r.ok) throw new Error("trend unavailable");
+        const data = await r.json();
+        fleetTrend.value = data;
+        fleetTrendState.value = "ok";
+        await nextTick();
+        drawFleetTrend(data);
+      } catch {
+        fleetTrend.value = null;
+        fleetTrendState.value = "error";
+      }
+    }
+    function drawFleetTrend(data) {
+      const el = document.getElementById("fleetTrend");
+      if (!el || !data || !data.ts?.length) return;
+      if (!fleetChart) fleetChart = echarts.init(el);
+      const x = data.ts.map(fmtTs);
+      const mk = (name, values, color) => ({
+        type: "line", name, data: values, showSymbol: false, smooth: true,
+        lineStyle: { width: 1.6, color }, itemStyle: { color },
+      });
+      fleetChart.setOption({
+        grid: { left: 42, right: 52, top: 26, bottom: 24 },
+        legend: { data: ["CPU p50", "CPU p95", "内存 p50", "内存 p95", "采样台数"], textStyle: { fontSize: 11, color: "#7e8ea6" }, itemHeight: 8, itemWidth: 16 },
+        tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
+        xAxis: { type: "category", data: x, axisLabel: { fontSize: 11, color: "#7e8ea6" }, axisLine: { lineStyle: { color: "#31405a" } } },
+        yAxis: [
+          { type: "value", name: "%", nameTextStyle: { fontSize: 11, color: "#7e8ea6" }, axisLabel: { fontSize: 11, color: "#7e8ea6" }, splitLine: { lineStyle: { color: "#232e40" } } },
+          { type: "value", name: "台", nameTextStyle: { fontSize: 11, color: "#7e8ea6" }, axisLabel: { fontSize: 11, color: "#7e8ea6" }, splitLine: { show: false }, position: "right" },
+        ],
+        series: [
+          mk("CPU p50", data.cpu_used_pct?.p50, "#38bdf8"),
+          mk("CPU p95", data.cpu_used_pct?.p95, "#60a5fa"),
+          mk("内存 p50", data.mem_used_pct?.p50, "#a78bfa"),
+          mk("内存 p95", data.mem_used_pct?.p95, "#c4b5fd"),
+          { ...mk("采样台数", data.sampled, "#3ecf8e"), yAxisIndex: 1, areaStyle: { opacity: .04 } },
+        ],
       }, true);
     }
 
-    // ── 远程命令执行 ──
+    /* ── 远程命令执行 ── */
     function previewExec() {
       clearTimeout(previewTimer);
       if (!exec.command.trim()) { execPreview.value = null; return; }
@@ -348,8 +929,20 @@ createApp({
             body: JSON.stringify({ command: exec.command.trim() }),
           });
           execPreview.value = await r.json();
+          if (typeof execPreview.value.enabled === "boolean") execEnabled.value = execPreview.value.enabled;
         } catch { execPreview.value = null; }
       }, 250);
+    }
+    async function readExecGate() {
+      try {
+        const r = await fetch("/api/exec/preview", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ command: "" }),
+        });
+        const d = await r.json();
+        execPreview.value = { allowed: false, patterns: d.patterns || [], enabled: d.enabled };
+        execEnabled.value = typeof d.enabled === "boolean" ? d.enabled : null;
+      } catch { execEnabled.value = null; }
     }
     async function runExec() {
       if (!confirm(`确认在 ${exec.host} 上执行:\n$ ${exec.command}\n\n该操作会通过 SSH 在远程机器运行命令。`)) return;
@@ -366,7 +959,7 @@ createApp({
       } finally { exec.busy = false; }
     }
 
-    // ── 阈值配置 ──
+    /* ── 阈值配置 ── */
     async function saveThresholds() {
       thBusy.value = true; thMsg.value = "";
       try {
@@ -376,11 +969,11 @@ createApp({
         });
         const j = await r.json();
         thMsg.value = r.ok ? "✓ 已保存并生效" : `✗ ${j.error}`;
-        if (r.ok) thEdit.value = j.thresholds;
+        if (r.ok) { thEdit.value = j.thresholds; thresholds.value = j.thresholds; }
       } catch (e) { thMsg.value = "✗ " + e; } finally { thBusy.value = false; }
     }
 
-    // ── 总览服务健康 ──
+    /* ── 总览服务健康（轮询语义为既有契约，保持不变） ── */
     let serviceHealthTimer = null;
     let serviceHealthRequest = null;
     let roleHealthSeen = false;
@@ -420,7 +1013,8 @@ createApp({
         serviceHealth.value = ["FRESH", "STALE", "DISABLED"].includes(snapshot?.state)
           || (snapshot?.state === "UNAVAILABLE"
             && (snapshot.role_health || snapshot.service_incidents || snapshot.unit_service_health
-              || snapshot.shadow_coverage || snapshot.config_backup || snapshot.listener_inventory))
+              || snapshot.shadow_coverage || snapshot.config_backup || snapshot.listener_inventory
+              || snapshot.unit_endpoint_health || snapshot.unit_endpoint_alerts))
           ? snapshot : unavailableServiceHealth();
         if (unitServiceHealthSeen && !serviceHealth.value.unit_service_health) {
           serviceHealth.value = { ...serviceHealth.value, unit_service_health: { state: "UNAVAILABLE" } };
@@ -449,30 +1043,118 @@ createApp({
     }
     watch(tab, syncServiceHealthPolling);
 
-    // ── 生命周期 ──
+    /* ── URL 深链与同步 ── */
+    // 离线合同测试的 vm 上下文里没有 URLSearchParams —— 用安全降级而不是直接 new。
+    const urlParams = () => {
+      try {
+        if (typeof URLSearchParams !== "undefined" && location && location.search != null) {
+          return new URLSearchParams(location.search);
+        }
+      } catch { /* 忽略 */ }
+      return { get: () => null };
+    };
+    const buildParams = () => {
+      try {
+        if (typeof URLSearchParams !== "undefined") return new URLSearchParams();
+      } catch { /* 忽略 */ }
+      const map = new Map();
+      return {
+        set: (k, v) => map.set(k, v),
+        toString: () => [...map.entries()].map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&"),
+      };
+    };
+    function readUrlState() {
+      const q = urlParams();
+      return {
+        tab: q.get("tab"), host: q.get("host"), range: q.get("range"),
+        focus: q.get("focus"), group: q.get("group"), obs: q.get("obs"),
+      };
+    }
+    function syncUrl() {
+      try {
+        const q = buildParams();
+        if (tab.value !== "overview") q.set("tab", tab.value);
+        if (filter.status === "problem") q.set("focus", "attention");
+        else if (filter.status === "transient") q.set("focus", "transient");
+        if (group.value !== "none") q.set("group", group.value);
+        if (detail.value) q.set("host", detail.value.id);
+        if (detailRange.value !== 24) q.set("range", String(detailRange.value));
+        const qs = q.toString();
+        const h = globalThis.history;
+        if (!h || typeof h.replaceState !== "function") return;
+        h.replaceState(null, "", qs ? `?${qs}` : location.pathname);
+      } catch { /* URL 同步失败不影响主流程 */ }
+    }
+    watch([tab, detail, group, detailRange, () => filter.status], syncUrl);
+    watch(detailRange, () => { if (detail.value) drawDetailCharts(detail.value.id); });
+
+    /* ── 生命周期 ── */
+    const onKeydown = e => {
+      if (e.key !== "Escape") return;
+      if (obsOpen.value) obsOpen.value = false;
+      else if (detail.value) closeHost();
+    };
     onMounted(async () => {
+      const url = readUrlState();
+      if (url.tab && ["overview", "topology", "admin"].includes(url.tab)) tab.value = url.tab;
+      if (url.group && ["none", "zone", "tier"].includes(url.group)) group.value = url.group;
+      if (url.focus === "attention") filter.status = "problem";
+      else if (url.focus === "transient") filter.status = "transient";
+      if (url.obs === "1") obsOpen.value = true;
+      if (url.range) {
+        const hours = Number(url.range);
+        if (detailRanges.some(r => r.hours === hours)) detailRange.value = hours;
+      }
+
       syncServiceHealthPolling();
       connectWS();
+      readExecGate();
       try {
         const r = await fetch("/api/alerts-config");
-        thEdit.value = (await r.json()).thresholds || [];
+        const j = await r.json();
+        thEdit.value = j.thresholds || [];
+        thresholds.value = j.thresholds || [];
       } catch { /* WS 快照会带 */ }
-      loadTopo(); // 首次加载拓扑数据，确保首次点击拓扑标签时有数据
+      loadTopo();
+      loadFleetTrend();
+      fleetTimer = setInterval(() => { if (tab.value === "overview") loadFleetTrend(); }, 60000);
       topoTimer = setInterval(() => { if (tab.value === "topology") loadTopo(); }, 60000);
-      window.addEventListener("resize", () => { topoChart && topoChart.resize(); Object.values(charts).forEach(c => c && c.resize()); });
+      window.addEventListener("keydown", onKeydown);
+      window.addEventListener("resize", () => {
+        if (topoChart) topoChart.resize();
+        if (fleetChart) fleetChart.resize();
+        Object.values(charts).forEach(c => c && c.resize());
+      });
+
+      // 深链：?host=<稳定ID> 直接打开单机详情
+      if (url.host) {
+        const wait = setInterval(() => {
+          const host = hosts.value.find(h => h.id === url.host);
+          if (host) { clearInterval(wait); openHost(host); }
+        }, 200);
+        setTimeout(() => clearInterval(wait), 8000);
+      }
     });
     onBeforeUnmount(() => {
       clearInterval(serviceHealthTimer);
       const pendingServiceHealth = serviceHealthRequest;
       serviceHealthRequest = null;
       pendingServiceHealth?.abort();
-      clearInterval(topoTimer); clearTimeout(wsTimer); clearTimeout(previewTimer);
-      ws && ws.close(); topoChart && topoChart.dispose();
+      clearInterval(topoTimer); clearInterval(fleetTimer); clearTimeout(wsTimer); clearTimeout(previewTimer);
+      ws && ws.close();
+      if (topoChart) topoChart.dispose();
+      if (fleetChart) fleetChart.dispose();
+      if (typeof window.removeEventListener === "function") window.removeEventListener("keydown", onKeydown);
     });
 
     return {
-      tab, wsOk, stale, age, hosts, customAlerts, fleetAlerts, detail, filter, exec, execPreview,
-      serviceHealth, serviceCheckName, serviceCheckResult,
+      tab, group, wsOk, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
+      filter, exec, execPreview, execEnabled, thEdit, thBusy, thMsg, thMetrics, chartEls,
+      tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,
+      setTopoZone, nodeTypeLabels, nodeTypeOptions, hostNodeTypes,
+      serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
+      deviceDiscovery,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
       listenerInventory, listenerNodes, LISTENER_INVENTORY_STATES,
       unitServiceHealth, UNIT_SERVICE_NAMES, UNIT_SERVICE_STATES,
@@ -480,12 +1162,16 @@ createApp({
       SHADOW_SAMPLE_STATES, SHADOW_PAIR_STATES, SHADOW_ROUTES,
       serviceIncidents, latestServiceIncident, incidentSourceText, incidentLedgerText, incidentEndpointText, incidentEventTime,
       roleHealth, opsRole, networkRole, roleStateText, roleAttemptText, ROLE_PATHS, ROLE_UNIT_NAMES, ROLE_UNIT_STATES,
-      firingAlerts, actAlert, alertOpMsg,
-      thEdit, thBusy, thMsg, thMetrics, chartEls, tiers, zones, topoZones,
-      nodeTypeLabels, nodeTypeOptions, hostNodeTypes,
-      countBy, alertHosts, filteredHosts, detailBreaches, hostLabel,
-      openHost, closeHost, previewExec, runExec, saveThresholds,
-      fmt1, fmt0, pct, lvl, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor, observationText,
+      firingAlerts, alertGroups, actAlert, alertOpMsg,
+      attention, attentionReason, attentionShown, attentionHidden, attentionExpanded,
+      thresholdHitCount, thresholdFor, thresholdNote, meterState, statusPill, statusText,
+      hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
+      faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
+      countBy, countTier, upRatio, zoneSummary, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
+      openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
+      fmt1, fmt0, pct, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,
+      observationSummary, observationSourceText, observationResultText,
     };
   },
 }).mount("#app");

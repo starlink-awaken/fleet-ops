@@ -3,7 +3,9 @@ import ast
 import asyncio
 import copy
 import json
+import shutil
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -18,7 +20,8 @@ def server_functions(*names, **bindings):
     functions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     assert len(functions) == len(names)
     env = dict(time=time, asyncio=asyncio, json=json, valid_epoch=valid_epoch,
-               is_stale=is_stale, state_age=state_age, project_host=project_host)
+               is_stale=is_stale, state_age=state_age, project_host=project_host,
+               shutil=shutil, tomllib=tomllib, HUB_ALIAS='control-01')
     env.update(bindings)
     exec(compile(ast.Module(body=functions, type_ignores=[]), 'hawkui/server.py', 'exec'), env)
     return env
@@ -36,10 +39,12 @@ class HawkNaming(unittest.TestCase):
         for node_types_by_host, expected_types in cases:
             with self.subTest(node_types_by_host=node_types_by_host):
                 env = server_functions(
-                    'build_snapshot', INVENTORY={'old-id': self.host},
+                    'build_snapshot', 'reach_confirm', 'fault_layer', 'ssh_provisioned',
+                    INVENTORY={'old-id': self.host},
                     NODE_TYPE_LABELS=labels, NODE_TYPES_BY_HOST=node_types_by_host,
                     read_state=lambda: copy.deepcopy(self.state), resolve_ssh_alias=lambda hid: 'old-ssh',
                     read_fleet_alerts=lambda: {}, evaluate_thresholds=lambda: [], CONFIG={'thresholds': []},
+                    FLEET_THRESHOLDS_PATH=ROOT / 'no-such-thresholds.toml',
                 )
                 snapshot = env['build_snapshot']()
                 self.assertEqual(set(snapshot['hosts']), {'old-id'})

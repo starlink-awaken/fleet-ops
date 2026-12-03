@@ -1,0 +1,230 @@
+"""HawkUI 前端结构与设计令牌的静态合同。
+
+防的是三类回归：
+  1. 结构锚点丢失（前端大改后某个区块找不到了）
+  2. 颜色语义混用（状态色被拿去表达分组维度）
+  3. 字号/色值回退到旧体系（10.5px 小字、遗留色板）
+"""
+import ast
+import json
+import math
+import re
+import tomllib
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WEB = ROOT / 'hawkui' / 'web'
+
+
+def html():
+    return (WEB / 'index.html').read_text()
+
+
+def css():
+    return (WEB / 'style.css').read_text()
+
+
+class UiContract(unittest.TestCase):
+    def test_required_anchors_exist(self):
+        text = html()
+        for anchor in ('data-host-id', 'data-node-type', 'id="fleetTrend"',
+                       'id="obsDrawer"', 'id="topoChart"', 'id="hostDetail"'):
+            self.assertIn(anchor, text, f'缺少结构锚点 {anchor}')
+
+    def test_naming_contract_strings_preserved(self):
+        text = html()
+        for needle in (':value="h.id">{{ hostLabel(h) }}', '{{ hostLabel(detail) }}',
+                       '{{ hostLabel(h) }}', 'ID {{ h.id }}'):
+            self.assertIn(needle, text, f'既有命名契约字符串丢失: {needle}')
+
+    def test_css_defines_token_scale(self):
+        text = css()
+        for token in ('--bg:', '--surface:', '--ink:', '--ok:', '--warn:', '--crit:', '--idle:'):
+            self.assertIn(token, text, f'缺少设计令牌 {token}')
+
+    def test_dimension_colors_do_not_reuse_status_colors(self):
+        text = css()
+        # 维度色（zone / 图表系列）不得引用状态色变量
+        self.assertNotRegex(text, r'--(?:zone|series)[a-z-]*:\s*var\(--(?:ok|warn|crit|idle)\)')
+        # 正常态机器卡不得硬编码维度色
+        self.assertNotRegex(text, r'\.hostcard\.up[^{]*\{[^}]*#(?:2dd4bf|38bdf8|a78bfa)')
+
+    def test_font_size_floor(self):
+        text = css()
+        for size in re.findall(r'font-size:\s*(\d+)px', text):
+            self.assertGreaterEqual(int(size), 11, f'字号 {size}px 低于 11px 下限')
+        # 徽章/胶囊/标签不得低于 12px
+        for match in re.finditer(r'\.(?:badge|chip|pill|label)[^{]*\{[^}]*?font-size:\s*(\d+)px', text, re.S):
+            self.assertGreaterEqual(int(match.group(1)), 12,
+                                    f'徽章类字号 {match.group(1)}px 低于 12px 下限')
+
+    def test_no_hardcoded_legacy_palette(self):
+        text = css()
+        for legacy in ('#0b1220', '#111a2c', '#1a2438', '#24304a', '#e2e8f0', '#8ea0bb'):
+            self.assertNotIn(legacy, text, f'遗留色值 {legacy} 未迁移到令牌')
+
+    def test_down_host_is_not_visually_demoted(self):
+        text = css()
+        match = re.search(r'\.hostcard\.down[^{]*\{[^}]*\}', text)
+        self.assertIsNotNone(match, '缺少 .hostcard.down 状态样式')
+        self.assertNotIn('opacity', match.group(0), '故障机器不得被 opacity 弱化')
+
+    def test_observation_detail_fields_are_preserved(self):
+        """观测链路的字段一个都不能丢（新鲜度/来源/结果/失败原因）。"""
+        text = html()
+        for needle in ('gateway_checks', 'CONFIG_BACKUP_HOSTS', 'SHADOW_PAIR_STATES',
+                       'UNIT_SERVICE_NAMES', 'listenerNodes', 'shadowHosts',
+                       'unitServiceHealth', 'serviceIncidents', 'roleHealth'):
+            self.assertIn(needle, text, f'观测明细字段丢失: {needle}')
+
+    def test_observation_semantics_tokens_present(self):
+        """来源/结果/沿用/失败原因必须在模板里有落点。
+
+        模板侧：必须绑定承载语义的 helper（来源/结果）与原始字段（沿用/失败原因）。
+        逻辑侧：app.js 必须真的读取 observation_source / observation_result，
+        否则 helper 渲染出来的是空值 —— 语义就等于丢了。
+        """
+        text = html()
+        for needle in ('observationSourceText', 'observationResultText',
+                       'carried_forward', 'reason'):
+            self.assertIn(needle, text, f'模板缺少观测语义落点: {needle}')
+        script = (WEB / 'app.js').read_text()
+        for needle in ('observation_source', 'observation_result'):
+            self.assertIn(needle, script, f'app.js 未读取观测字段: {needle}')
+
+    def test_expected_offline_is_projected_from_inventory(self):
+        """清单声明 expected_offline 的主机 ⇒ 快照带该标记(离线属预期, 不是故障)。"""
+        tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())
+        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                 and n.name in ('build_snapshot', 'reach_confirm', 'fault_layer', 'ssh_provisioned')]
+        self.assertTrue(funcs, 'build_snapshot 缺失')
+        state = {'ts': time.time(), 'hosts': {'nas-id': {'state': 'up'}, 'up-id': {'state': 'up'}}}
+        env = dict(time=time, json=json, math=math, tomllib=tomllib)
+        env.update({
+            'INVENTORY': {
+                'nas-id': {'access_name': 'home-nas-01', 'display_name': '家庭 NAS', 'expected_offline': True},
+                'up-id': {'access_name': 'unit-hv-01', 'display_name': '单位宿主'},
+            },
+            'NODE_TYPE_LABELS': {}, 'NODE_TYPES_BY_HOST': {},
+            'read_state': lambda: state,
+            'resolve_ssh_alias': lambda hid: '',
+            'read_fleet_alerts': lambda: {},
+            'evaluate_thresholds': lambda: [],
+            'CONFIG': {'thresholds': []},
+            'project_host': lambda hid, h, st, now: {'state': 'up', 'status': 'up'},
+            'state_age': lambda st, now: 1.0,
+            'valid_epoch': lambda ts, now: True,
+            'is_stale': lambda st, now: False,
+            'FLEET_THRESHOLDS_PATH': ROOT / 'no-such-thresholds.toml',
+        })
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), 'hawkui/server.py', 'exec'), env)
+        snapshot = env['build_snapshot']()
+        self.assertTrue(snapshot['hosts']['nas-id']['expected_offline'])
+        self.assertFalse(snapshot['hosts']['up-id']['expected_offline'])
+
+    def test_expected_offline_is_separated_from_real_faults(self):
+        """预期离线必须与真实故障分开呈现(治理约束:计划关机与真实故障分别呈现)。"""
+        text = html()
+        self.assertIn('expected-offline', text, '模板缺少预期离线卡片样式类')
+        self.assertIn('statusText(h)', text, '模板未按主机维度取状态文案')
+        script = (WEB / 'app.js').read_text()
+        for needle in ('isExpectedOffline', 'expected_offline', 'realDownCount'):
+            self.assertIn(needle, script, f'app.js 缺少预期离线判别: {needle}')
+
+    # ── 故障分层: 预期离线 / 瞬时抖动 / 持续故障 ──────────────────────────
+
+    def _fault_layer_func(self):
+        tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())
+        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'fault_layer']
+        self.assertTrue(funcs, 'fault_layer 缺失')
+        env = dict(tomllib=tomllib)
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), 'hawkui/server.py', 'exec'), env)
+        return env['fault_layer']
+
+    def test_fault_layer_separates_transient_from_sustained(self):
+        """单轮失败只是抖动; 连续失败达 confirm 才是故障; 预期离线不是故障。"""
+        fault_layer = self._fault_layer_func()
+        cases = (
+            # (host, expected_offline, ssh_entry, confirm, 期望层)
+            ({'status': 'down', 'fails': 1}, False, True, 2, 'transient'),
+            ({'status': 'timeout', 'fails': 0}, False, True, 2, 'transient'),
+            ({'status': 'noaccess', 'fails': 1}, False, True, 2, 'transient'),
+            ({'status': 'down', 'fails': 2}, False, True, 2, 'fault'),
+            ({'status': 'timeout', 'fails': 7}, False, True, 2, 'fault'),
+            ({'status': 'noaccess', 'fails': 88}, False, True, 2, 'fault'),
+            ({'status': 'down', 'fails': 5925}, True, True, 2, 'expected'),
+            ({'status': 'crit'}, False, True, 2, 'fault'),
+            ({'status': 'warn'}, False, True, 2, 'fault'),
+            ({'status': 'up'}, False, True, 2, 'ok'),
+            ({'status': 'skipped'}, False, True, 2, 'ok'),
+        )
+        for host, expected_offline, ssh_entry, confirm, expected in cases:
+            with self.subTest(host=host, expected_offline=expected_offline):
+                self.assertEqual(
+                    fault_layer(host, expected_offline, ssh_entry, confirm), expected)
+
+    def test_fault_layer_tolerates_missing_fails(self):
+        """老采集器不写 fails 时按 0 处理(证据不足 ⇒ 判为抖动, 不误报故障)。"""
+        fault_layer = self._fault_layer_func()
+        self.assertEqual(fault_layer({'status': 'down'}, False, True, 2), 'transient')
+        self.assertEqual(fault_layer({'status': 'down', 'fails': 'x'}, False, True, 2), 'transient')
+
+    def test_fault_layer_marks_sshless_hosts_as_not_collected(self):
+        """清单未声明 SSH 入口 ⇒ 不可达不是机器故障, 而是"按契约不采集"。"""
+        fault_layer = self._fault_layer_func()
+        self.assertEqual(
+            fault_layer({'status': 'noaccess', 'fails': 89}, False, False, 2), 'not_collected')
+        self.assertEqual(
+            fault_layer({'status': 'down', 'fails': 5926}, False, False, 2), 'not_collected')
+        # 预期离线优先于"不采集"(nas 两项都成立时按预期离线呈现)
+        self.assertEqual(
+            fault_layer({'status': 'down', 'fails': 5926}, True, False, 2), 'expected')
+        # 机器在线(采到了样本)时不因缺 SSH 入口而降级
+        self.assertEqual(fault_layer({'status': 'up'}, False, False, 2), 'ok')
+
+    def test_reach_confirm_matches_fleet_alert_threshold(self):
+        """分层口径必须与告警引擎一致: 都取 config/thresholds.toml [reach].confirm。"""
+        tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())
+        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'reach_confirm']
+        self.assertTrue(funcs, 'reach_confirm 缺失')
+        env = dict(tomllib=tomllib, FLEET_THRESHOLDS_PATH=ROOT / 'config' / 'thresholds.toml')
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), 'hawkui/server.py', 'exec'), env)
+        confirm = env['reach_confirm']()
+        fleet = tomllib.loads((ROOT / 'config' / 'thresholds.toml').read_text())
+        self.assertEqual(confirm, fleet['reach']['confirm'])
+
+    def test_frontend_consumes_fault_layer_without_second_guess(self):
+        """前端必须消费服务端给出的分层, 不得自己再推断一套。"""
+        script = (WEB / 'app.js').read_text()
+        for needle in ('fault_layer', 'isTransient', 'isFault', 'transientCount', 'faultCount',
+                       'isNotCollected'):
+            self.assertIn(needle, script, f'app.js 缺少故障分层消费: {needle}')
+        text = html()
+        self.assertIn('transient', text, '模板缺少瞬时抖动卡片样式类')
+        self.assertIn('瞬时抖动', text, '模板缺少瞬时抖动文案')
+        self.assertIn('按清单不采集', text, '模板缺少按清单不采集文案')
+        # 徽章必须按主机对象取色, 传字符串会让色调恒为 idle
+        self.assertNotIn('statusPill(h.status)', text, 'statusPill 被当作字符串调用')
+
+    def test_transient_hosts_excluded_from_attention(self):
+        """瞬时抖动不进关注区(否则一次偶发超时就会占掉首屏)。"""
+        script = (WEB / 'app.js').read_text()
+        self.assertIn('!isTransient(h)', script, '关注区未排除瞬时抖动')
+        css_text = css()
+        self.assertIn('.hostcard.transient', css_text, '缺少瞬时抖动卡片样式')
+
+    def test_alerts_of_expected_offline_hosts_are_not_faults(self):
+        """预期离线 / 按清单不采集的机器: reach 告警归入"不作为故障", 不占严重/警告位。"""
+        script = (WEB / 'app.js').read_text()
+        self.assertIn('alertLayerNote', script, 'app.js 未给告警加分层注解')
+        self.assertIn('不作为故障', script, 'app.js 缺少"不作为故障"分组')
+        text = html()
+        self.assertIn('alert-row-note', text, '模板缺少告警注解落点')
+        css_text = css()
+        self.assertIn('.alert-group.muted', css_text, '缺少"不作为故障"分组样式')
+
+
+if __name__ == '__main__':
+    unittest.main()

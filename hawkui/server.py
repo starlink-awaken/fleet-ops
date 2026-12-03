@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import json
+import math
 import os
 import re
 import secrets
@@ -43,6 +44,7 @@ FLEET_STATE = Path.home() / ".local/state/fleet-ops"
 HUB_ALIAS = ((Path.home() / ".config/fleet-ops/hub").read_text().strip()
              if (Path.home() / ".config/fleet-ops/hub").exists() else "mini")
 INVENTORY_PATH = Path.home() / "Project/fleet-ops/inventory/hosts.toml"
+FLEET_THRESHOLDS_PATH = Path.home() / "Project/fleet-ops/config/thresholds.toml"
 WEB_DIR = HAWKUI_DIR / "web"
 CONFIG_PATH = HAWKUI_DIR / "config.json"
 
@@ -135,6 +137,83 @@ def read_history(hours: float = 12) -> list[dict]:
     return out
 
 
+# ── 全舰队趋势聚合（只读） ──
+# history.jsonl 每行形如 {"ts": ..., "<host_id>": {metric: value, ...}}。
+# 注意历史文件**不含** disk_used_pct 与 net_tx_kbps —— 只报有样本的指标，
+# 缺失项通过 unavailable_metrics 显式声明，避免前端画出一条永远是空的曲线。
+FLEET_TREND_METRICS = ("cpu_used_pct", "mem_used_pct", "load_per_core", "net_rx_kbps")
+FLEET_TREND_UNAVAILABLE = ("disk_used_pct", "net_tx_kbps")
+_FLEET_TREND_CACHE = {"at": 0.0, "hours": None, "data": None}
+
+
+def _percentile(values, q):
+    """线性插值分位数；空输入返回 None。values 必须已排序。"""
+    if not values:
+        return None
+    if len(values) == 1:
+        return values[0]
+    pos = (len(values) - 1) * q
+    low = math.floor(pos)
+    high = math.ceil(pos)
+    if low == high:
+        return values[low]
+    return values[low] + (values[high] - values[low]) * (pos - low)
+
+
+def build_fleet_trend(hours: float = 24) -> dict:
+    """全舰队历史聚合（只读）。按每个采样时刻对全机群做 p50/p95/max。"""
+    records = read_history(hours=hours)
+    ts: list[float] = []
+    sampled: list[int] = []
+    series = {m: {"p50": [], "p95": [], "max": []} for m in FLEET_TREND_METRICS}
+    worst: dict[str, dict] = {}
+    for rec in records:
+        ts.append(rec.get("ts", 0))
+        hosts = {k: v for k, v in rec.items() if k != "ts" and isinstance(v, dict)}
+        sampled.append(len(hosts))
+        for metric in FLEET_TREND_METRICS:
+            values = []
+            best = None
+            for host_id, payload in hosts.items():
+                raw = payload.get(metric)
+                if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+                    continue
+                values.append(float(raw))
+                if best is None or raw > best[1]:
+                    best = (host_id, float(raw))
+            ordered = sorted(values)
+            series[metric]["p50"].append(_percentile(ordered, 0.5))
+            series[metric]["p95"].append(_percentile(ordered, 0.95))
+            series[metric]["max"].append(ordered[-1] if ordered else None)
+            if best is not None:
+                current = worst.get(metric)
+                if current is None or best[1] > current["value"]:
+                    worst[metric] = {"id": best[0], "value": best[1], "ts": rec.get("ts", 0)}
+    trend = {
+        "type": "fleet_trend",
+        "hours": hours,
+        "ts": ts,
+        "sampled": sampled,
+        "sample_count": len(records),
+        "worst": worst,
+        "unavailable_metrics": list(FLEET_TREND_UNAVAILABLE),
+    }
+    for metric in FLEET_TREND_METRICS:
+        trend[metric] = series[metric]
+    return trend
+
+
+def fleet_trend_cached(hours: float, ttl: float = 60.0) -> dict:
+    """带 TTL 的只读缓存，避免高频重算历史聚合。"""
+    now = time.time()
+    cache = _FLEET_TREND_CACHE
+    if cache["data"] is not None and cache["hours"] == hours and now - cache["at"] < ttl:
+        return cache["data"]
+    data = build_fleet_trend(hours=hours)
+    cache.update({"at": now, "hours": hours, "data": data})
+    return data
+
+
 def read_fleet_alerts() -> dict:
     try:
         return json.loads((FLEET_STATE / "alerts.json").read_text())
@@ -157,6 +236,59 @@ def load_inventory() -> dict:
 
 
 INVENTORY = load_inventory()
+
+
+# ───────────────────────── 故障分层 ─────────────────────────
+# 与采集器告警同一口径(config/thresholds.toml [reach].confirm):
+# 连续失败未达 confirm ⇒ 单轮采样失败, 只是"抖动", 不叫故障; 达 confirm ⇒ 真实故障。
+# 分层判定放在服务端, 前端不二次推断 —— 避免客户端/服务端两套标准。
+
+UNREACHABLE_STATUSES = ("down", "noaccess", "timeout")
+
+
+def reach_confirm() -> int:
+    """连续失败几轮才算故障(真源: fleet-ops config/thresholds.toml [reach].confirm)。"""
+    try:
+        data = tomllib.loads(FLEET_THRESHOLDS_PATH.read_text())
+        value = int(data.get("reach", {}).get("confirm", 2))
+    except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError):
+        return 2
+    return value if value >= 1 else 2
+
+
+def ssh_provisioned(hid: str) -> bool:
+    """清单是否声明了这台机器的 SSH 入口(ssh_alias 或 ssh_user)。
+
+    生成器生成 ssh_config.fleet 时用的是同一判据(tools/inventory_gen.py):
+    清单没给入口 ⇒ 这台机器按契约就不该被 SSH 采集。
+    采集器若仍去连它(退化到 access_name/id 或手写 ssh config), 那是采集侧偏差,
+    不是机器故障 —— 面板据此把它呈现为"按清单不采集"。
+    """
+    inv = INVENTORY.get(hid) or {}
+    return bool(inv.get("ssh_alias") or inv.get("ssh_user"))
+
+
+def fault_layer(host: dict, expected_offline: bool, ssh_entry: bool, confirm: int) -> str:
+    """把"当前状态"翻译成"这一状态值不值得叫故障"。
+
+    expected      —— 清单显式声明预期离线(长期关机/端口未开放), 不可达属预期, 不作故障
+    not_collected —— 清单未声明 SSH 入口: 机器在, 但按契约不采集, 不可达不是故障
+    transient     —— 本轮刚失败、连续失败轮数未达 confirm: 单次采样失败, 不足以判定故障
+    fault         —— 连续失败达 confirm, 或指标越线(crit/warn): 真实故障
+    ok            —— 其余
+    """
+    status = host.get("status")
+    if status in ("down", "noaccess", "timeout"):
+        if expected_offline:
+            return "expected"
+        if not ssh_entry:
+            return "not_collected"
+        fails = host.get("fails")
+        fails = fails if isinstance(fails, int) and not isinstance(fails, bool) else 0
+        return "transient" if fails < max(1, confirm) else "fault"
+    if status in ("crit", "warn"):
+        return "fault"
+    return "ok"
 
 
 def load_node_types(path: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
@@ -236,15 +368,26 @@ def build_snapshot() -> dict:
     state = read_state()
     now = time.time()
     age = state_age(state, now)
-    hosts = {
-        hid: {
-            **project_host(hid, h, state, now),
+    confirm = reach_confirm()
+    hosts = {}
+    for hid, h in state.get("hosts", {}).items():
+        projected = project_host(hid, h, state, now)
+        # 清单显式声明"预期离线"的机器(长期关机/端口未开放)——
+        # 其不可达属预期状态, 不应与真实故障混为一谈(见 inventory expected_offline)。
+        expected_offline = bool(INVENTORY.get(hid, {}).get("expected_offline"))
+        ssh_entry = ssh_provisioned(hid)
+        hosts[hid] = {
+            **projected,
             "access_name": INVENTORY.get(hid, {}).get("access_name", h.get("access_name")),
             "display_name": INVENTORY.get(hid, {}).get("display_name", h.get("display_name")),
             "ssh_alias": resolve_ssh_alias(hid),
             "node_types": NODE_TYPES_BY_HOST.get(hid, []),
-        } for hid, h in state.get("hosts", {}).items()
-    }
+            "expected_offline": expected_offline,
+            # 清单是否声明了 SSH 入口 —— 判据与 ssh_config 生成器一致
+            "ssh_provisioned": ssh_entry,
+            # 故障分层: expected / not_collected / transient / fault / ok —— 前端直接用, 不二次推断
+            "fault_layer": fault_layer(projected, expected_offline, ssh_entry, confirm),
+        }
     return {
         "type": "snapshot",
         "ts": state["ts"] if valid_epoch(state.get("ts"), now) else None,
@@ -258,6 +401,7 @@ def build_snapshot() -> dict:
         "fleet_alerts": read_fleet_alerts(),
         "custom_alerts": evaluate_thresholds(),
         "thresholds": CONFIG["thresholds"],
+        "reach_confirm": confirm,
     }
 
 
@@ -412,6 +556,16 @@ async def h_history(request):
         for k in ("cpu_used_pct", "mem_used_pct", "load_per_core", "net_rx_kbps", "net_tx_kbps"):
             series[k].append(m.get(k))
     return web.json_response({"host": host, "hours": hours, **series})
+
+
+async def h_fleet_trend(request):
+    """全舰队历史聚合（只读）。"""
+    try:
+        hours = float(request.query.get("hours", 24))
+    except (TypeError, ValueError):
+        hours = 24.0
+    hours = min(max(hours, 1.0), 48.0)
+    return web.json_response(fleet_trend_cached(hours))
 
 
 async def h_topology(request):
@@ -578,6 +732,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)
     app.router.add_get("/api/history", h_history)
+    app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)
     app.router.add_get("/api/service-health", h_service_health, allow_head=False)
     app.router.add_get("/api/alerts-config", h_alerts_config_get)

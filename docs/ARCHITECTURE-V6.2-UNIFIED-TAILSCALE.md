@@ -67,9 +67,10 @@
 | 单位 | `unit-bot-06..08` | `bot-06..08` | `backup` | `T2` | `["bot", "storage"]` |
 | 单位 | `unit-node-04` | `compute-i9-01` | `compute` | `T2` | `["compute"]` |
 | 单位 | `unit-node-05` | `lab-gw-01` | `lab-gw` | `T0` | `["network"]` |
-| 云 | `cloud-node-01` | `muse` | `bot` | `T2` | `["bot"]` |
 | 云 | `cloud-vps-01,02,06,09` | `tencent-sv,hk-vm,bd-bj,tencent-light-01` | `vps` | `T2` | `["network", "ops"]` |
 | 云 | `cloud-vps-03,04,05,07,08` | `tencent-sh,bj-aly,aly,bwg2,bwg3` | `vps` | `T2` | `["network"]` |
+
+> `muse`(规划名 `cloud-node-01`)已于 2026-12-02 退役移出在册清单(见 ROADMAP 快照注); 本表在册 38 台。
 
 ---
 

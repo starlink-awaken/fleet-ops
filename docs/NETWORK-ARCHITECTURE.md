@@ -62,7 +62,7 @@
 ### 3.1 接入矩阵(30 台)
 | 接入方式 | 台数 | 机器 |
 |---|---|---|
-| tailnet (100.x) | 9+1 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · muse(unreg, 无 SSH) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
+| tailnet (100.x) | 9 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
 | 纯公网 VPS | 8 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900) · bj-aly(原 DERP 901, 2026-12-03 停) · bd-bj(DERP 901 derp-bj2+跳板冷备+看门狗) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) · (tencent-light-01 已于 2026-12-03 退役撤收) |
 | LAN-only | 1 | nas(.180, 不可达≠不存在) |
 | via bot-01 跳板 | 11 | bot-02..08 · exec-host-01 · um870 · vm-code-01 · vm-browser-01 (全部 wol_mac 登记) |

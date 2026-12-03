@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import logging
 import signal
+import socket
 import struct
 import sys
 from collections.abc import Iterable, Sequence
@@ -88,6 +89,25 @@ def parse_upstream_spec(spec: str, timeout: float) -> tuple[str, int, float]:
     return host, port, timeout
 
 
+def _enable_tcp_keepalive(writer: asyncio.StreamWriter | None) -> None:
+    """在 TCP socket 上开启内核 Keepalive, 防止 CGNAT/直连静默黑洞造成永久 ESTAB 僵尸连接。"""
+    if writer is None:
+        return
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "TCP_KEEPIDLE"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30)
+        if hasattr(socket, "TCP_KEEPINTVL"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
+        if hasattr(socket, "TCP_KEEPCNT"):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+    except OSError:
+        pass
+
+
 async def _close_writer(writer: asyncio.StreamWriter | None, timeout: float = 1.0) -> None:
     if writer is None:
         return
@@ -154,15 +174,20 @@ async def open_upstream(
     *,
     direct_fallback: bool = True,
     direct_timeout: float = 4.5,
+    retry_delay: float = 1.2,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-    """按顺序尝试多路 SOCKS5 上行, 全部失败后按配置决定是否降级直连。"""
+    """按顺序尝试多路 SOCKS5 上行; 若禁用直连降级则短等待后重试一次吃掉隧道重启空窗。"""
     errors: list[str] = []
-    for u_host, u_port, timeout in upstreams:
-        try:
-            reader, writer = await _dial_socks5(u_host, u_port, host, port, timeout)
-            return reader, writer, f"socks5://{u_host}:{u_port}"
-        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
-            errors.append(f"socks5://{u_host}:{u_port} -> {type(exc).__name__}: {exc}")
+    attempts = 2 if (upstreams and not direct_fallback and retry_delay > 0) else 1
+    for attempt in range(attempts):
+        if attempt > 0:
+            await asyncio.sleep(retry_delay)
+        for u_host, u_port, timeout in upstreams:
+            try:
+                reader, writer = await _dial_socks5(u_host, u_port, host, port, timeout)
+                return reader, writer, f"socks5://{u_host}:{u_port}"
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
+                errors.append(f"socks5://{u_host}:{u_port} -> {type(exc).__name__}: {exc}")
 
     if direct_fallback:
         try:
@@ -313,6 +338,8 @@ async def handle_client(
 
             LOG.info("[ALLOW] peer=%s target=%s:%d via=%s", peer, host, port, via)
 
+        _enable_tcp_keepalive(client_writer)
+        _enable_tcp_keepalive(up_writer)
         client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         await client_writer.drain()
 

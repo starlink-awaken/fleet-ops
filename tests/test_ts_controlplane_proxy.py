@@ -370,6 +370,73 @@ class ProxyForwardingTests(unittest.IsolatedAsyncioTestCase):
             up_srv.close()
             await up_srv.wait_closed()
 
+    async def test_no_direct_fallback_retries_transient_upstream_window(self):
+        # 模拟双隧道瞬时不可达(第1次拨号失败), 短暂等待后上行恢复
+        socks_srv, socks_port, seen = await _start_mock_socks5(b"RECOVERED:")
+        socks_srv.close()
+        await socks_srv.wait_closed()
+
+        restarted: list[asyncio.AbstractServer] = []
+
+        async def _bring_back() -> None:
+            await asyncio.sleep(0.15)
+            srv2 = await asyncio.start_server(
+                lambda r, w: self._single_socks_reply(r, w, b"RECOVERED:", seen),
+                host="127.0.0.1",
+                port=socks_port,
+            )
+            restarted.append(srv2)
+
+        task = asyncio.create_task(_bring_back())
+        try:
+            r, w, via = await proxy.open_upstream(
+                "controlplane.tailscale.com",
+                443,
+                [("127.0.0.1", socks_port, 0.5)],
+                direct_fallback=False,
+                retry_delay=0.35,
+            )
+            self.assertEqual(via, f"socks5://127.0.0.1:{socks_port}")
+            w.write(b"OK")
+            w.write_eof()
+            await w.drain()
+            self.assertEqual(await r.read(), b"RECOVERED:OK")
+            w.close()
+            await w.wait_closed()
+        finally:
+            await task
+            for s in restarted:
+                s.close()
+                await s.wait_closed()
+
+    @staticmethod
+    async def _single_socks_reply(
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        prefix: bytes,
+        seen: list[tuple[str, int]],
+    ) -> None:
+        try:
+            await reader.readexactly(3)
+            writer.write(b"\x05\x00")
+            await writer.drain()
+            await reader.readexactly(4)
+            dlen = (await reader.readexactly(1))[0]
+            host = (await reader.readexactly(dlen)).decode("ascii")
+            port = struct.unpack("!H", await reader.readexactly(2))[0]
+            seen.append((host, port))
+            writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x00")
+            await writer.drain()
+            data = await reader.read(1024)
+            writer.write(prefix + data)
+            await writer.drain()
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

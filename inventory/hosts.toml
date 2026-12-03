@@ -50,6 +50,7 @@ tier = "T2"
 zone = "home"
 os = "unknown"
 status = "optional"
+expected_offline = true   # 2026-12-03: 家庭小米 NAS 长期关机且 22 端口从未开放(见 notes)⇒ 不可达属预期, 不作为故障呈现
 reach = "lan"
 lan_ip = "192.168.31.180"
 notes = "小米 NAS(minasc74188), 家庭 LAN 192.168.31.180。2026-10-22 盘点曾 HTTP_VERIFIED(web 管理面在听)。⚠ 2026-11-08 从同 LAN 的 mini 实测: 80/443/5000/445/22 全部 closed + ping 100% 丢包 ⇒ 【不可达 ≠ 不存在】(疑关机/离线), 待实物确认。SSH 未开放(端口 22 实测 closed)⇒ 不登记 ssh_alias; OS 未能核实 ⇒ os=unknown。 2026-12-01 降级为 optional（长期关机连续 5288 次不可达，转 info 不再常驻刷黄菜单栏）。"
@@ -127,6 +128,7 @@ tier = "T2"
 zone = "home"
 os = "macos"
 status = "optional"
+expected_offline = true   # 2026-12-03: 家人办公机常离线(见 notes)⇒ 不可达属预期, 不作为故障呈现
 reach = "tailnet"
 tailnet_name = "home-mac-02"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
 tailnet_ip = "100.65.44.118"
@@ -486,7 +488,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "tencent-sh"
-notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一套旧二进制)。2026-12-02 已加固: 新增 /etc/ssh/sshd_config.d/00-work-agent-keyonly.conf(PermitRootLogin prohibit-password + PasswordAuthentication no + KbdInteractiveAuthentication no, 前像在 /var/backups/work-agent-sshd-20261202/), /usr/sbin/sshd -T 与 MBP/M6 双端新公钥会话及 root/lighthouse 反向拒连全部实测通过。"
+notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一套旧二进制)。2026-12-02 已加固: 新增 /etc/ssh/sshd_config.d/00-work-agent-keyonly.conf(PermitRootLogin prohibit-password + PasswordAuthentication no + KbdInteractiveAuthentication no, 前像在 /var/backups/work-agent-sshd-20261202/), /usr/sbin/sshd -T 与 MBP/M6 双端新公钥会话及 root/lighthouse 反向拒连全部实测通过。 2026-12-03 复核加固: 密码认证仍 no; fail2ban sshd jail 常驻(本轮补 ignoreip, 此前为空); sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200; 30 天密码登录成功 0 次"
 
 [[host]]
 id = "bj-aly"
@@ -514,7 +516,7 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "optional"
-notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。"
+notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。 2026-12-03 加固完成(用户授权): ① fail2ban —— 此前只有空元包(rpmdb 有 fail2ban 记录, 但 fail2ban-server/firewalld 子包从未安装 ⇒ 暴破零自动封禁), 已装齐并起 sshd jail (ignoreip 豁免 127.0.0.1/8 ::1 100.64.0.0/10 192.168.31.0/24 192.168.77.0/24 10.0.0.0/8, maxretry 5 / findtime 600 / bantime 86400, banaction firewallcmd-ipset); ② 密码认证本就为 no(实测 /usr/sbin/sshd -T), 30 天内密码登录成功 0 次 ⇒ 无入侵痕迹, 暴破计数是【被拒尝试】而非可入侵面; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200 (限流+半开握手快速丢弃, 抬高并发上限以免扫描洪峰丢弃自家采集连接); 注: 本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加; ④ 待办(需云控制台权限): 安全组收口 22 端口来源段"
 reach = "alias"
 ssh_alias = "aly"
 
@@ -531,7 +533,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "bd-bj"
-notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。2026-12-03 段B已执行: light 退役、mini 心跳改双推(sv+bd-bj), 901 DERP 现役 derp-bj2 在本机(tcp_only 拨测, 详见 tools/derp_tls_check.py 注释)。"
+notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。2026-12-03 段B已执行: light 退役、mini 心跳改双推(sv+bd-bj), 901 DERP 现役 derp-bj2 在本机(tcp_only 拨测, 详见 tools/derp_tls_check.py 注释)。 2026-12-03 ssh 加固核验(用户授权): ① 密码认证已 no, 30 天密码登录成功 0 次; ② fail2ban sshd jail 常驻(本轮实测已封 22 个 IP / 累计 366), 本轮补 ignoreip —— 此前为空, 意味着自方节点连续 5 次认证失败即被封 24h, 会让 fleet 采集全线变红; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200; ④ 语义订正: sshbrute_today 统计的是 btmp 里的【被拒尝试】, 数量大≠风险高, 真正的风险指标应是「密码登录成功次数」与「被封 IP 数」; ⑤ 待办(需云控制台权限): 安全组收口 22 端口来源段"
 
 [[host]]
 id = "bwg2"

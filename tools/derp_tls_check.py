@@ -13,6 +13,7 @@ TLS 握手并核验证书有效期, 捕获中间盒 SNI 级 TCP RST 阻断与证
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import socket
 import ssl
@@ -25,17 +26,51 @@ import notify
 from fleetlib import state_dir as default_state_dir
 
 DERP_ENDPOINTS: tuple[dict[str, object], ...] = (
-    {"host_id": "bj-aly", "label": "derp-bj", "hostname": "derp-bj.fshwjw.top", "port": 8443, "region_id": 901},
+    {
+        "host_id": "bd-bj",
+        "label": "derp-bj2",
+        "hostname": "120.48.23.127",
+        "port": 8443,
+        "region_id": 901,
+        "cert_sha256": "1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+    },
     {"host_id": "tencent-sh", "label": "derp-sh", "hostname": "derp.fshwjw.top", "port": 8443, "region_id": 900},
-    {"host_id": "tencent-light-01", "label": "derp-light", "hostname": "derp-light.fshwjw.top", "port": 8443, "region_id": 903},
 )
 
 
-def probe_endpoint(host: str, port: int = 8443, timeout: float = 5.0) -> dict[str, object]:
-    """使用指定主机名作 SNI 发起 TLS 握手并计算证书剩余有效天数。"""
+def probe_endpoint(
+    host: str,
+    port: int = 8443,
+    timeout: float = 5.0,
+    *,
+    cert_sha256: str | None = None,
+) -> dict[str, object]:
+    """发起真实 TLS 握手并核验证书有效期或 SHA-256 指纹钉扎。"""
     t0 = time.monotonic()
-    ctx = ssl.create_default_context()
     try:
+        if cert_sha256:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with socket.create_connection((host, port), timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=None) as ssock:
+                    latency_ms = round((time.monotonic() - t0) * 1000, 1)
+                    der = ssock.getpeercert(binary_form=True)
+                    actual = hashlib.sha256(der).hexdigest() if der else ""
+                    if actual != cert_sha256.lower():
+                        return {
+                            "ok": False,
+                            "latency_ms": latency_ms,
+                            "cert_days_left": None,
+                            "error": f"CertPinMismatch: got {actual[:16]}",
+                        }
+                    return {
+                        "ok": True,
+                        "latency_ms": latency_ms,
+                        "cert_days_left": None,
+                        "error": None,
+                    }
+        ctx = ssl.create_default_context()
         with socket.create_connection((host, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 latency_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -65,7 +100,7 @@ def probe_endpoint(host: str, port: int = 8443, timeout: float = 5.0) -> dict[st
 def run(
     *,
     notify_on: bool = False,
-    probe_fn: Callable[[str, int, float], dict[str, object]] = probe_endpoint,
+    probe_fn: Callable[..., dict[str, object]] = probe_endpoint,
     state_dir: Path | None = None,
     cert_warn_days: float = 14.0,
     timeout: float = 5.0,
@@ -73,7 +108,11 @@ def run(
     """执行全部 DERP 节点的 TLS/SNI 拨测, 落盘状态并按需触发或恢复告警。"""
     results: list[dict[str, object]] = []
     for ep in DERP_ENDPOINTS:
-        reading = probe_fn(str(ep["hostname"]), int(ep["port"]), timeout)
+        pin = ep.get("cert_sha256")
+        if probe_fn is probe_endpoint and pin:
+            reading = probe_fn(str(ep["hostname"]), int(ep["port"]), timeout, cert_sha256=str(pin))
+        else:
+            reading = probe_fn(str(ep["hostname"]), int(ep["port"]), timeout)
         results.append({**ep, **reading})
 
     total = len(results)

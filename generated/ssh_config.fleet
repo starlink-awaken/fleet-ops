@@ -354,7 +354,7 @@ Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     ServerAliveCountMax 3
 
 Host unit-studio-lan
-    HostName 192.168.77.112
+    HostName 192.168.77.200
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes

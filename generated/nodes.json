@@ -577,7 +577,7 @@
       ],
       "display_name": "单位 Mac Studio 02",
       "id": "unit-studio-01",
-      "lan_ip": "192.168.77.112",
+      "lan_ip": "192.168.77.200",
       "node_types": [
         "compute",
         "app"

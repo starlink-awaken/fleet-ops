@@ -1,6 +1,8 @@
 # `tencent-light-01`（2026-12-15 到期）零中断撤收 Runbook
 
-> **目标**：在 2026-12-15 实例到期前，安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `902` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。
+> ✅ **2026-12-03 执行回执**: 机器侧撤收已全部完成(derper 停/cron 清/凭据证书删/mini 看门狗切双推/ACL 903 移除); ⏳ CF 侧(删 DNS derp-light + dns_cf token 轮换)待 CF 登录后补。 ⚠ 勘误: 本文原写「902 上海」, 实际 derp-map 上海=900(已订正)。
+
+> **目标**：在 2026-12-15 实例到期前，安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `900` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。
 
 ---
 
@@ -19,7 +21,7 @@ ssh control-01 '
   done
 '
 
-# 2. 验证 901 / 902 两座保留 DERP 中继健康 (probes.d/derp_tcp.sh)
+# 2. 验证 901 / 900 两座保留 DERP 中继健康 (probes.d/derp_tcp.sh)
 curl -I --max-time 4 https://derp.fshwjw.top:8443/
 curl -I --max-time 4 https://derp-bj.fshwjw.top:8443/
 ```
@@ -30,7 +32,7 @@ curl -I --max-time 4 https://derp-bj.fshwjw.top:8443/
 
 1. 登录 [Tailscale Admin Console → Access Controls (ACL)](https://login.tailscale.com/admin/acls)。
 2. 删除 `derpMap.Regions."903"`（`derp-light.fshwjw.top`）整段并保存。
-3. 在客户端运行验证，确认不再选中 Region `903` 且 `901`/`902` 延迟正常：
+3. 在客户端运行验证，确认不再选中 Region `903` 且 `901`/`900` 延迟正常：
    ```bash
    tailscale netcheck
    ```

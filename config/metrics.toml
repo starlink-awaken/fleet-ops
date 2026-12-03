@@ -93,17 +93,12 @@ history = false
 
 [metrics.derp_bj_fail]
 type = "int"
-render = ""           # DERP 北京中继 TCP 拨测故障(0=健康); 不进主行, 告警走 thresholds
+render = ""           # DERP 北京中继 TCP 拨测故障(0=健康; 2026-12-03 起探 derp-bj2/bd-bj); 不进主行, 告警走 thresholds
 history = true
 
 [metrics.derp_sh_fail]
 type = "int"
 render = ""           # DERP 上海中继; TLS 层校验由 hub 侧 derp-probe.sh 分层负责
-history = true
-
-[metrics.derp_light_fail]
-type = "int"
-render = ""           # DERP 上海轻量第三节点(903, 2026-11-06 在役; 机器 12 月到期随之退役)
 history = true
 
 [metrics.dns_poison_fail]

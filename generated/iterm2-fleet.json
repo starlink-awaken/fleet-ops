@@ -559,22 +559,6 @@
       "zone": "lab"
     },
     {
-      "access_name": "cloud-vps-09",
-      "aliases": [
-        "tencent-light"
-      ],
-      "display_name": "云端 VPS 09",
-      "id": "tencent-light-01",
-      "legacy_profile_alias": "tencent-light-01",
-      "os": "linux",
-      "ssh_access_state": "generated",
-      "ssh_alias": "tencent-light-01",
-      "ssh_eligible": true,
-      "ssh_target": "cloud-vps-09",
-      "status": "active",
-      "zone": "cloud"
-    },
-    {
       "access_name": "unit-net-01",
       "aliases": [
         "unit-node-02"

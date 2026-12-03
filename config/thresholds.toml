@@ -58,10 +58,6 @@ crit = 0.5
 warn = 0.5
 crit = 0.5
 
-[derp_light_fail]      # 第三节点(2026-11-06 在役); 同两节点口径: 单点故障也立即知道
-warn = 0.5
-crit = 0.5
-
 # DNS 污染哨兵(0=健康, 1=敏感域命中投毒特征段或解析空; probes.d/dns_poison.sh)。
 # 2026-11-09 google.com→Twitter IP 案后加: 此前 fleet 全是基础设施面探针, DNS 真实性无人盯,
 # 用户是人肉探测器。只对装了 Clash(本地 6053)的机器有值, 其余天然豁免。

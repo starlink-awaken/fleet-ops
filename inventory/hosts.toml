@@ -531,7 +531,7 @@ os = "linux"
 status = "active"
 reach = "alias"
 ssh_alias = "bd-bj"
-notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。light 12 月撤收后余双宿主(sv+bd-bj)。"
+notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。2026-12-03 段B已执行: light 退役、mini 心跳改双推(sv+bd-bj), 901 DERP 现役 derp-bj2 在本机(tcp_only 拨测, 详见 tools/derp_tls_check.py 注释)。"
 
 [[host]]
 id = "bwg2"
@@ -745,44 +745,7 @@ ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
 notes = "Mac Studio M5 Max / 128GB，序列 JCXF2YW002，平台 UUID 109326CA-E336-5114-AF2F-A23E6854A105。MBP 与 M6 已通过相同主机公钥核验 Tailnet SSH。en0 当前为飞鱼星 DHCP 租约，有线救援先核地址与主机密钥。普通节点监控。"
 
-[[host]]
-id = "tencent-light-01"
-access_name = "cloud-vps-09"
-display_name = "云端 VPS 09"
-aliases = ["tencent-light"]
-role = "vps"
-node_types = ["network", "ops"]
-tier = "T2"
-zone = "cloud"
-os = "linux"
-status = "active"
-reach = "lan"
-lan_ip = "82.156.154.76"
-ssh_alias = "tencent-light-01"
-ssh_user = "root"
-ssh_key = "id_ed25519"
-notes = "腾讯云轻量(lighthouse), CentOS 7 EOL(yum 已切 vault 源)。2026-11-06 纳管: mini+MBP 双钥匙已种。加固完成: PasswordAuthentication 已关 + PermitRootLogin prohibit-password + fail2ban(backend=systemd)。职责: 双看门狗冗余之一(mini 心跳双推实到) + derp 第三节点在役(derp-light.fshwjw.top:8443+STUN 3478, LE acme.sh dns_cf 自动续+cron+证书哨兵, ACL RegionID 903, mini netcheck 实测 14.6ms)。⚠️ 无 v6 出站(errno 113, 2026-11-07 实测), 不承担 v6 探测点。12 月到期 — 撤收清单: vantages 已摘/watchdog 移除 + ACL 903 块删 + DNS derp-light 删 + derper 停用 + acme cron 清。"
 
-# ══════════════════════════════════════════════════════════════════════════
-# 端点台账(机器 × 端点 × 端口)—— 与上面的机器清单同源, 唯一登记处
-# ══════════════════════════════════════════════════════════════════════════
-# 为什么单独列一段: 端口此前散在 5 处(fleet-ops hosts.toml、work-agent ports.json、
-# omlxc config.toml 的 [[backends]]、omlx-smart-gateway.py 的 endpoint pool、Clash fleet.yaml)
-# ⇒ 每改一次端口就有一处会漏 ⇒ 2026-11-08 现场就吃到一次: omlxc 的三条后端全指向
-#    当时没在跑的智能网关 ⇒ 探活失败 ⇒ 每分钟 ~100KB 错误日志。
-#
-# 规则:
-#   - 只登记【实测到过】的端点; 拿不准的写 status="planned" 并在 note 里写明实测结论。
-#   - bind 只能是 127.0.0.1 / "*" / 该机登记过的 tailnet_ip / lan_ip / lan_ips 里的地址
-#     ⇒ 校验器会拦「绑在没登记过的地址上」(端口搬了家的典型形态)。
-#   - api 是协议面: openai-v1 | lm-studio-native | omlx-app | dash | none
-#   - kind 是 omlxc 适配器类型(omlx_app | lm_studio | ollama), 只有推理端点需要。
-#   - health 是可选的服务健康检查表，支持 dns 和 https-summary，原样投影到 ports.json。
-#   - 投影产物: generated/ports.json · generated/PORTS.md · generated/omlxc_backends.toml
-#
-# 测量基准: 2026-11-08 现场实测(lsof 监听 + curl 协议面 + nc 可达性), 两机各一遍。
-
-# ── control-01(mini) ───────────────────────────────────────────────────
 [[endpoint]]
 id = "control-01-clash-mixed"
 host = "control-01"

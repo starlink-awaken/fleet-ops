@@ -23,7 +23,7 @@
         │三条并行传输通道(分工见 §2)
 ┌─ 传输层 ────────────────────────────────────────────────────────────────┐
 │ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 三节点中继:       │
-│    900 derp(tencent-sh) / 901 derp-bj(bj-aly) / 903 derp-light(light)   │
+│    900 derp(tencent-sh) / 901 derp-bj2(bd-bj, 2026-12-02 迁)            │
 │    ★实测(11-09): MBP→mini 走 901 bjc 中继非 P2P —— DERP 是活跃路径       │
 │ ② Clash 代理: SSOT(dotfiles 仓) → mini build → WebDAV :8090 → 各机 pull │
 │    DNS 防污染: 6053 双国外DoH(#智能路由 detour) + policy cn/apple→223    │
@@ -63,7 +63,7 @@
 | 接入方式 | 台数 | 机器 |
 |---|---|---|
 | tailnet (100.x) | 9+1 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · muse(unreg, 无 SSH) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
-| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900) · bj-aly(DERP 901) · tencent-light-01(DERP 903+看门狗, 12-15 到期) · bd-bj(跳板冷备+看门狗) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) |
+| 纯公网 VPS | 8 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900) · bj-aly(原 DERP 901, 2026-12-03 停) · bd-bj(DERP 901 derp-bj2+跳板冷备+看门狗) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) · (tencent-light-01 已于 2026-12-03 退役撤收) |
 | LAN-only | 1 | nas(.180, 不可达≠不存在) |
 | via bot-01 跳板 | 11 | bot-02..08 · exec-host-01 · um870 · vm-code-01 · vm-browser-01 (全部 wol_mac 登记) |
 
@@ -74,7 +74,7 @@
 - **运营商黑洞**: 单位电信 v6→HE 段黑洞(MBP 无法直连 bwg2 v6, 须 ProxyJump mini 经家宽绕)
 
 ### 3.3 外部看门狗 ×3(盯 mini hub 心跳, 互为冗余)
-tencent-sv(西) + tencent-light-01(沪, 12月退役) + bd-bj(京, 11-09 上岗) → ntfy POST 推送(ntfy 对部分出口禁 GET, 已改 POST)。
+tencent-sv(西) + bd-bj(京) → ntfy POST 推送(ntfy 对部分出口禁 GET, 已改 POST; tencent-light-01 第三推已于 2026-12-03 撤收移除)。
 
 ## 4. 支撑层 — DNS/域名/证书/监控
 
@@ -89,7 +89,6 @@ tencent-sv(西) + tencent-light-01(沪, 12月退役) + bd-bj(京, 11-09 上岗) 
 |---|---|---|
 | derp.fshwjw.top | DERP 900(tencent-sh :8443+STUN) | LE 12-22, <14天哨兵 |
 | derp-bj.fshwjw.top | DERP 901(bj-aly) | LE 12-23 |
-| derp-light.fshwjw.top | DERP 903(light) | LE 2027-01-05; 宿主 12-15 到期(撤收清单 hosts.toml:484) |
 | aly.cer | aly 节点 | LE 12-20 |
 | fshwjw.top 注册 | **UNKNOWN(W0 待补)** | 域名级单点, 见 §6 ① |
 | CF dns_cf key | 同一把 4 副本(sv/sh/aly/light) | 泄露=全域 DNS 失守 |
@@ -111,7 +110,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×3/dns_poison/f2b/sshbrute/pwauth) 
 
 | # | 组件挂掉 | 受损面(半径) | 兜底 | 探测 |
 |---|---|---|---|---|
-| 1 | derp-bj(901) | **MBP→mini 活跃中继断**; 南北中继降级 | TS 自动切 derp-light(14.6ms)/derp(900) | derp_bj_fail ✓ |
+| 1 | derp-bj2(901,bd-bj) | **MBP→mini 活跃中继断**; 南北中继降级 | TS 自动切 derp(900) 单备 | derp_bj_fail ✓ |
 | 2 | DERP 三节点同挂 | 跨网 TS 全断(MBP↔mini/单位↔家); 同网段不受影响 | 同单位 LAN 直连(.77 段); 无跨域兜底 | derp_*_fail ✓ |
 | 3 | **fshwjw.top 域名失守/CF 封** | **三 DERP 同死(全挂同域!)** + acme 续期死 + aly 中转域名死 | 无 —— §7 红① | derp fail 间接暴露 |
 | 4 | **mini 宕机** | hub 采集+WebDAV 分发+bwg2 ProxyJump+心跳源 四合一全死; fleet 整体失明 | 外部看门狗 ×3 会叫; **无热备** | watchdog ✓ |
@@ -121,7 +120,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×3/dns_poison/f2b/sshbrute/pwauth) 
 | 8 | 服务顺序再错(en10 抢默认路由) | 10.x 业务段死路(11-09 案复发) | **无探针, 靠人肉发现** | ✗ §7 黄⑧ |
 | 9 | DNS 再污染 | 敏感域假 IP(google→Twitter IP 案) | lint 门禁防配置回退+哨兵 5min | dns_poison_fail ✓ |
 | 10 | KiwiVM 月重置(23/2号) | bwg2/bwg3 HostKey 全变→ssh 拒连 | 重种 known_hosts SOP | drift_check 重置哨兵 ✓ |
-| 11 | light 退役(12-15) | DERP 903+看门狗 2/3+v6 点(已摘) | 撤收清单已备(hosts.toml:484) | calendar ✓ |
+| 11 | ~~light 退役~~ | ✅ 2026-12-03 已执行撤收(derper/cron/凭据/ACL 903) | runbook 回执 ✓ | calendar ✓ |
 | 12 | tailnet key 泄露 | 9 节点全暴露(ssh/端口面) | ACL 收紧; SECURITY 面 | — |
 
 ## 7. 单点与整改清单

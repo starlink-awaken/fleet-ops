@@ -50,5 +50,5 @@ note = "SQLite 快照+上报(依赖哈希锁, 升级 fleetlib/notify/heartbeat �
 
 # 下列为 hub 上 fleet 域之外的调度存档(不校验, 备忘):
 #   drift_check / v6_exposure / events_pull —— 挂在 cycle.sh 每小时分支里, 非独立 launchd
-#   VPS 看门狗(tencent-sv/tencent-light-01) —— 在 VPS 侧 crontab, fleet 心跳反查它
-#   derp-watchdog(tencent-sh/light) —— Linux cron */5, 存 SSH 部署, 不入 launchd 域
+#   VPS 看门狗(tencent-sv) —— 在 VPS 侧 crontab, fleet 心跳反查它(light 2026-12-03 退役移除)
+#   derp-watchdog(tencent-sh) —— Linux cron */5, 存 SSH 部署, 不入 launchd 域(light/bj-aly 的已随 2026-12-03 撤收清除)

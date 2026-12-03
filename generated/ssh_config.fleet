@@ -526,16 +526,6 @@ Host unit-mac-04-lan
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Host tencent-light-01 tencent-light cloud-vps-09
-    HostName 82.156.154.76
-    User root
-    IdentityFile ~/.ssh/id_ed25519
-    IdentitiesOnly yes
-    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
-    StrictHostKeyChecking accept-new
-    ServerAliveInterval 30
-    ServerAliveCountMax 3
-
 Host infra-net-01 unit-node-02 unit-net-01
     HostName 100.127.82.84
     User ops

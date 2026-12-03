@@ -23,13 +23,13 @@ type = "date"
 date = "2026-12-15"
 days_warn = 14
 title = "tencent-light-01 轻量机到期"
-action = "撤收: derp-light(DNS+ACL903+看门狗)+vantages 移除 + CF dns_cf key 回收(共四处副本: bj-aly/sh/aly/light) + ntfy token 副本回收 + 撤后保留 tencent-sv + bd-bj 双外部看门狗冗余（2026-12-01 实测均在役）——完整撤收步骤见 docs/RUNBOOK-tencent-light-decommission.md"
+action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删、ACL 903 已移除、mini 看门狗切 tencent-sv,bd-bj; ⏳ CF 侧(删 DNS derp-light、dns_cf token 轮换回收)待 CF 登录后补。12-15 实例到期退租"
 
 [[event]]
 id = "derp-le-certs"
 type = "note"
 title = "LE 证书 derp(12-22)/derp-bj(12-23)/aly.cer(12-20) acme.sh 自动续"
-note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警; derp-light 2027-01-05 续期日, 若撤收后 cron 未清会刷 dns_cf 失败日志"
+note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警。2026-12-03 撤收订正: derp-light 续期 cron 已清(light); derp-bj(bj-aly)已停, 901 现役 derp-bj2(bd-bj, acme 2026-12-02 新签)由 bd-bj 本机 --cron 续"
 
 [[event]]
 id = "domain-fshwjw"

@@ -32,8 +32,8 @@ MAPPING = {
     'unit-mac-04': 'unit-mac-04',
     **{f'bot-{n:02}': f'unit-bot-{n:02}' for n in range(1, 9)},
     **dict(zip(('tencent-sv', 'hk-vm', 'tencent-sh', 'bj-aly', 'aly', 'bd-bj',
-                'bwg2', 'bwg3', 'tencent-light-01'),
-               (f'cloud-vps-{n:02}' for n in range(1, 10)))),
+                'bwg2', 'bwg3'),
+               (f'cloud-vps-{n:02}' for n in range(1, 9)))),  # 2026-12-03: tencent-light-01/cloud-vps-09 随退役移除
 }
 
 

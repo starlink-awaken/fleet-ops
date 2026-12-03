@@ -741,26 +741,6 @@
       "zone": "lab"
     },
     {
-      "access_name": "cloud-vps-09",
-      "aliases": [
-        "tencent-light"
-      ],
-      "display_name": "云端 VPS 09",
-      "id": "tencent-light-01",
-      "lan_ip": "82.156.154.76",
-      "node_types": [
-        "network",
-        "ops"
-      ],
-      "os": "linux",
-      "reach": "lan",
-      "role": "vps",
-      "ssh_alias": "tencent-light-01",
-      "status": "active",
-      "tier": "T2",
-      "zone": "cloud"
-    },
-    {
       "access_name": "unit-net-01",
       "aliases": [
         "unit-node-02"

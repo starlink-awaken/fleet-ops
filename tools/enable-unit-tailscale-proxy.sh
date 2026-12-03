@@ -30,7 +30,7 @@ EOF
 [Service]
 Environment="HTTP_PROXY=${PROXY_URL}"
 Environment="HTTPS_PROXY=${PROXY_URL}"
-Environment="NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-light.fshwjw.top"
+Environment="NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
 EOF
 } > "${DROPIN_FILE}.tmp"
 chmod 644 "${DROPIN_FILE}.tmp"

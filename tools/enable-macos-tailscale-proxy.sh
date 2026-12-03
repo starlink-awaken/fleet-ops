@@ -9,7 +9,7 @@ set -euo pipefail
 # 支持：--apply-plist-only <plist_path> 离线仅修改 plist（供单测使用）。
 
 DEFAULT_PROXY_URL="http://192.168.77.10:17890"
-NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-light.fshwjw.top"
+NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
 BACKUP_DIR="/var/backups/fleet-ops"
 
 PLIST=""

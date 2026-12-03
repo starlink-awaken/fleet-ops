@@ -30,6 +30,8 @@ DEFAULT_ALLOW_PORTS: frozenset[int] = frozenset({443, 80})
 DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
     "derp.fshwjw.top",
     "derp-bj.fshwjw.top",
+    "derp-bj2.fshwjw.top",
+    "120.48.23.127",
     "derp-light.fshwjw.top",
 })
 DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443})

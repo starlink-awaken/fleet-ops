@@ -34,7 +34,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
         proxy_url = "http://192.168.77.10:17890"
         expected_no_proxy = (
             "localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,"
-            ".local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-light.fshwjw.top"
+            ".local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
         )
 
         fixtures = {

@@ -90,7 +90,7 @@ class AllowlistAndParseTests(unittest.TestCase):
         self.assertFalse(proxy.is_allowed("sub.evil-controlplane.tailscale.com", 443))
 
     def test_direct_allowlist_accepts_only_exact_derp_domains_and_ports(self):
-        for host in ("derp.fshwjw.top", "derp-bj.fshwjw.top", "derp-light.fshwjw.top"):
+        for host in ("derp.fshwjw.top", "derp-bj.fshwjw.top", "derp-bj2.fshwjw.top", "120.48.23.127", "derp-light.fshwjw.top"):
             self.assertTrue(proxy.is_allowed(host, 443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
             self.assertTrue(proxy.is_allowed(host, 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
         self.assertFalse(proxy.is_allowed("derp-light.fshwjw.top", 22, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))

@@ -239,7 +239,16 @@ def classify_failure(stderr_line: str) -> str:
 
 
 def pick_ssh_name(h: dict, resolves=ssh_name_resolves) -> str | None:
-    """同一台机器在不同主机上叫法不同(mbp / mbp-ts / infer-01):依次试 ssh_alias、id、aliases。"""
+    """清单声明了 SSH 入口(ssh_alias 或 ssh_user)才去连。
+
+    同一台机器在不同主机上叫法不同(mbp / mbp-ts / infer-01):依次试 ssh_alias、id、aliases。
+    2026-12-03: 此前会退化到 access_name/id, 于是清单明确"无 SSH 入口"的机器仍被每轮探测 ——
+    nas(22 端口从未开放, 见其 notes)与 mbp-5-rex(用户 2026-12-02 裁决"不自动授予 SSH/管理/
+    派工权限"), 产出永久假告警(nas 连续 5928 次 / mbp-5-rex 连续 89 次)。
+    判据与 ssh_config.fleet 生成器一致: 有 ssh_alias 或 ssh_user 才算有入口。
+    """
+    if not (h.get("ssh_alias") or h.get("ssh_user")):
+        return None
     candidates = [h.get("ssh_alias"), h.get("access_name"), h["id"], *h.get("aliases", [])]
     for name in dict.fromkeys(c for c in candidates if c):
         if resolves(name):
@@ -266,6 +275,44 @@ def reach_severity(h: dict, state: str, thr: dict) -> str:
     return r["active"]
 
 
+# 2026-12-03: 半开连接(TCP 已建连、链路随后静默)此前要挂满外层 40s timeout 才被砍掉,
+# 表现为"某机器突然超时"却查不出原因。ServerAlive 让 ssh 自己判死:
+# 连续 3 次 5s 探活无应答即断开(≈15s), 远低于 40s 预算。
+SSH_ALIVE_INTERVAL_S = 5
+SSH_ALIVE_COUNT_MAX = 3
+# 采集现场落盘开关: main() 里开启(生产路径)。导入即用(如离线测试)时不写盘。
+_PROBE_TRACE = False
+
+
+def _probe_trace(name: str, kind: str, exc: subprocess.TimeoutExpired) -> None:
+    """把超时的现场落盘: 连接层错误 + 已被杀那一刻收到的输出尾部。
+
+    TimeoutExpired 带着被中断时已收集到的 stdout/stderr, 这是区分"banner 交换挂死"
+    与"远端脚本卡住"的唯一线索; 不落盘等于把现场扔了, 事后只能看到"超时"两个字。
+    """
+    stderr, stdout = exc.stderr, exc.stdout
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", "replace")
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode("utf-8", "replace")
+    stderr = stderr or ""
+    stdout = stdout or ""
+    tail_err = stderr.strip().splitlines()[-1][:120] if stderr.strip() else "-"
+    tail_out = stdout.strip().splitlines()[-1][:120] if stdout.strip() else "-"
+    line = f"name={name} kind={kind} err={tail_err} out={tail_out}\n"
+    if not _PROBE_TRACE:
+        return
+    path = state_dir() / "probe-timeout.log"
+    try:
+        if path.is_symlink():
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as handle:
+            handle.write(line)
+    except OSError:
+        return
+
+
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
@@ -278,14 +325,23 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     else:
         name = pick_ssh_name(h)
         if name is None:
+            if not (h.get("ssh_alias") or h.get("ssh_user")):
+                return {"state": "skipped", "reason": "清单未声明 SSH 入口(按契约不采集)"}
             return {"state": "skipped", "reason": "本机 ssh 配置无此主机(无路由,非宕机)"}
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "StrictHostKeyChecking=yes",
+               "-o", f"ServerAliveInterval={SSH_ALIVE_INTERVAL_S}",
+               "-o", f"ServerAliveCountMax={SSH_ALIVE_COUNT_MAX}",
                name, "sh", "-s", "--", *args]
         label = name
     try:
         r = subprocess.run(cmd, input=PROBE + ("\n" + EXTRA_PROBES if EXTRA_PROBES else ""),
                            capture_output=True, text=True, timeout=40)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        # 超时 != 连不上: 可能是 banner 交换挂死 / KEX 停顿 / 远端脚本卡住。
+        # 旧实现直接丢弃 stderr, 现场只剩"超时"二字, 永远分不清 ⇒ 先把部分输出落盘。
+        # 注: 此处【不重试】—— 远端脚本挂死说明机器还活着只是慢, 再拨一次等于给
+        #     已经在吃力的机器加倍负载(见 tests/test_collect_probe.py)。
+        _probe_trace(label, "timeout", exc)
         return {"state": "down", "observation_result": "timeout", "reason": f"{label}: 超时"}
     if r.returncode != 0 and "os=" not in r.stdout:
         err = r.stderr.strip().splitlines()[-1][:80] if r.stderr.strip() else f"rc={r.returncode}"
@@ -306,6 +362,8 @@ def zone_outages(hosts: list[dict], results: list[dict]) -> dict[str, int]:
 
 
 def main() -> int:
+    global _PROBE_TRACE
+    _PROBE_TRACE = True
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notify", action="store_true")
     ap.add_argument("--only", action="append", default=[])

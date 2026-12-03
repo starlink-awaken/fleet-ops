@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import MOBILE_ENDPOINT_NAME, REPO, load_inventory, state_dir
+from fleetlib import MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir, state_dir
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -176,6 +176,62 @@ def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -
     return findings
 
 
+def is_collector() -> bool:
+    """本机是否就是采集中枢(本机身份 == hub 身份)。
+
+    known_hosts 覆盖只在真正发起 SSH 采集的机器上有意义 —— 非中枢节点(如随身 MBP)
+    本来就不采集, 在它上面查 known_hosts 只会产出假缺口。
+    """
+    try:
+        cfg = local_config_dir()
+        me = (cfg / "host").read_text().strip()
+        hub = (cfg / "hub").read_text().strip()
+    except OSError:
+        return False
+    return bool(me) and me == hub
+
+
+def _known_host_key(target: str, path: Path) -> bool:
+    """known_hosts 里是否登记了该主机名/IP。用 ssh-keygen -F 以兼容哈希条目。"""
+    try:
+        r = subprocess.run(["ssh-keygen", "-F", target, "-f", str(path)],
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and bool(r.stdout.strip())
+
+
+def known_hosts_gaps(hosts: list[dict], path: Path | None = None, key_lookup=None) -> list[dict]:
+    """清单改了接入方式但 known_hosts 没跟上 ⇒ 采集全线 Host key verification failed。
+
+    2026-12-03 实测: 清单把 bot-02..08 从"LAN + 跳板"改成"直连 tailnet"后, 采集中枢的
+    known_hosts 里没有这些新地址的键; 而采集器强制 StrictHostKeyChecking=yes(不盲信新主机),
+    七台同时 noaccess, 采集面直接塌一块。这道闸把"改清单"与"重种主机键"绑在一起。
+    判据与 tools/inventory_gen.py 生成 ssh_config 的规则一致(跳过 unregistered/proposed/
+    windows/alias, tailnet 取 tailnet_ip, 其余取 lan_ip)。
+    """
+    p = path or (Path.home() / ".ssh" / "known_hosts")
+    lookup = key_lookup or (lambda target: _known_host_key(target, p))
+    gaps: list[dict] = []
+    for h in hosts:
+        if h.get("status") in ("unregistered", "proposed") or h.get("os") == "windows":
+            continue
+        if h.get("reach") == "alias":
+            continue
+        # 清单没声明 SSH 入口的机器按契约不采集(见 tools/collect.py pick_ssh_name),
+        # 不需要主机键 —— 否则会把"按契约不采集"误报成缺口。
+        if not (h.get("ssh_alias") or h.get("ssh_user")):
+            continue
+        target = h.get("tailnet_ip") if h.get("reach") == "tailnet" else h.get("lan_ip")
+        if not target or lookup(target):
+            continue
+        gaps.append({"kind": "known-hosts", "key": h["id"], "severity": "warn",
+                     "msg": f"{h['id']} 的接入地址 {target} 未登记主机键 ⇒ 采集会 Host key "
+                            f"verification failed(重种: 先用旧路径与新路径双向抓键比对一致, "
+                            f"再追加到 ~/.ssh/known_hosts)"})
+    return gaps
+
+
 def generated_stale() -> bool:
     r = subprocess.run([sys.executable, str(REPO / "tools" / "inventory_gen.py"), "--check"],
                        capture_output=True, text=True)
@@ -216,6 +272,8 @@ def run(*, notify_on: bool = False) -> dict:
     if generated_stale():
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
+    if is_collector():
+        findings += known_hosts_gaps(hosts)
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     try:
         state = json.loads((state_dir() / "state.json").read_text())

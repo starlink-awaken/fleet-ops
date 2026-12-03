@@ -23,7 +23,7 @@ type = "date"
 date = "2026-12-15"
 days_warn = 14
 title = "tencent-light-01 轻量机到期"
-action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删、ACL 903 已移除、mini 看门狗切 tencent-sv,bd-bj; ⏳ CF 侧(删 DNS derp-light、dns_cf token 轮换回收)待 CF 登录后补。12-15 实例到期退租"
+action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删、ACL 903 已移除、mini 看门狗切 tencent-sv,bd-bj。✅ 2026-12-04 CF 侧补齐: DNS derp-light 已删(1.1.1.1 已 NXDOMAIN)、dns_cf 令牌轮换为 dns_cf-acme-fleet-20261204(zone 级 fshwjw.top·仅 DNS Edit)并分发 tencent-sh/bd-bj(域 conf CF_Token + account.conf SAVED_CF_Token 双落)、旧令牌「编辑区域 DNS」与孤儿 work-agent-acme-fshwjw 已在 CF 撤销、bj-aly 旧副本回收(aly 残留一枚早已失效的死令牌值, 无害未动)。⏳ 12-15 实例到期退租"
 
 [[event]]
 id = "derp-le-certs"

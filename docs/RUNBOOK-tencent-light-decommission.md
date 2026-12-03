@@ -1,6 +1,6 @@
 # `tencent-light-01`（2026-12-15 到期）零中断撤收 Runbook
 
-> ✅ **2026-12-03 执行回执**: 机器侧撤收已全部完成(derper 停/cron 清/凭据证书删/mini 看门狗切双推/ACL 903 移除); ⏳ CF 侧(删 DNS derp-light + dns_cf token 轮换)待 CF 登录后补。 ⚠ 勘误: 本文原写「902 上海」, 实际 derp-map 上海=900(已订正)。
+> ✅ **2026-12-03 执行回执**: 机器侧撤收已全部完成(derper 停/cron 清/凭据证书删/mini 看门狗切双推/ACL 903 移除); ✅ 2026-12-04 CF 侧补齐: DNS derp-light 已删、dns_cf 令牌已轮换(dns_cf-acme-fleet-20261204, zone 级 fshwjw.top·仅 DNS Edit, 分发 tencent-sh/bd-bj)、旧令牌与孤儿 work-agent-acme-fshwjw 均已在 CF 撤销、bj-aly 旧副本回收。 ⚠ 勘误: 本文原写「902 上海」, 实际 derp-map 上海=900(已订正)。
 
 > **目标**：在 2026-12-15 实例到期前，安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `900` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。
 

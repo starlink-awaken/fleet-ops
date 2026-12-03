@@ -543,7 +543,7 @@ node_types = ["network"]
 tier = "T2"
 zone = "cloud"
 os = "linux"
-status = "optional"
+status = "unregistered"
 reach = "alias"
 # 2026-11-07 22:1x: via→alias —— 生成段(v4+ProxyJump tencent-sv)会遮蔽各机手写 v6 主路(MBP: v6+ProxyJump mini; mini: v6 直连)。
 # 主路交还各机手写段管; tencent-sv 跳板路(2026-11-05 采集绕行)需要时手动 ssh -J tencent-sv。

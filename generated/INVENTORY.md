@@ -39,7 +39,7 @@
 | `cloud-vps-05` / 云端 VPS 05 | `aly` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | — | `?@aly` |
 | `cloud-vps-06` / 云端 VPS 06 | `bd-bj` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | — | `?@bd-bj` |
 | `cloud-vps-04` / 云端 VPS 04 | `bj-aly` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | — | `?@bj-aly` |
-| `cloud-vps-07` / 云端 VPS 07 | `bwg2` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 74.211.101.240 | `?@bwg2` |
+| `cloud-vps-07` / 云端 VPS 07 | `bwg2` | — | 云 | vps | 网络 | T2 | linux | 未纳管 | 沿用既有别名（待核） | 74.211.101.240（待核） | `?@bwg2` |
 | `cloud-vps-08` / 云端 VPS 08 | `bwg3` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | — | `?@bwg3` |
 | `cloud-vps-02` / 云端 VPS 02 | `hk-vm` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | — | `?@hk-vm` |
 | `cloud-vps-09` / 云端 VPS 09 | `tencent-light-01` | tencent-light | 云 | vps | 网络、管理 | T2 | linux | 在役 | 同网段直连 | 82.156.154.76 | `root@tencent-light-01` |
@@ -56,7 +56,8 @@
 | 单位/实验 | 设计中 | 1 |
 | 随身 | 在役 | 2 |
 | 云 | 在役 | 7 |
-| 云 | 可选/可离线 | 2 |
+| 云 | 可选/可离线 | 1 |
+| 云 | 未纳管 | 1 |
 
 ## 每台机器的备注（含命名陷阱）
 

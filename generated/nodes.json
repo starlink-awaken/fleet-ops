@@ -548,7 +548,7 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "bwg2",
-      "status": "optional",
+      "status": "unregistered",
       "tier": "T2",
       "zone": "cloud"
     },

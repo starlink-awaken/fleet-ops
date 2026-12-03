@@ -341,7 +341,6 @@ Host vm-browser-01 unit-vm-02
 # cloud-vps-04: 未生成 SSH 新入口；沿用本机 bj-aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-05: 未生成 SSH 新入口；沿用本机 aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-06: 未生成 SSH 新入口；沿用本机 bd-bj，需逐机展开原 SSH 配置后迁移。
-# cloud-vps-07: 未生成 SSH 新入口；沿用本机 bwg2，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-08: 未生成 SSH 新入口；沿用本机 bwg3，需逐机展开原 SSH 配置后迁移。
 Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     HostName 100.124.50.75

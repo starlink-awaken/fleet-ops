@@ -411,11 +411,11 @@
       "id": "bwg2",
       "legacy_profile_alias": "bwg2",
       "os": "linux",
-      "ssh_access_state": "legacy-alias",
+      "ssh_access_state": "unavailable",
       "ssh_alias": "bwg2",
-      "ssh_eligible": true,
-      "ssh_target": "bwg2",
-      "status": "optional",
+      "ssh_eligible": false,
+      "ssh_target": null,
+      "status": "unregistered",
       "zone": "cloud"
     },
     {

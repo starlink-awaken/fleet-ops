@@ -1,6 +1,8 @@
 # 网络体系架构（全景 + 依赖推演）
 
 > 2026-11-09 首版 · 覆盖全部 30 台机器的网络面架构文档。
+> 2026-12-04 订正：网络设施层现场核认（§1.1）—— 交换机地址/型号订正、清单外设备核认表、
+> 两台已登记机器的 LAN 现址校正（compute-i9-01 .109→.215、infra-net-01 补 .237）。
 > 事实源: `inventory/hosts.toml`(机器/端点 SSOT)、`config/*.toml`(调度/阈值/到期)、运行态实测(标注时间戳)。
 > 本文管"网络面全景"; 采集监控面见 [ARCHITECTURE.md](ARCHITECTURE.md), 排查 SOP 见 [RUNBOOK-troubleshooting.md](RUNBOOK-troubleshooting.md)。
 > 维护约定: 网络拓扑变更(迁机/换网关/加减 DERP)时同步更新本文; 机器级事实仍以 hosts.toml 为准, 本文只做投影。
@@ -13,12 +15,15 @@
 │  ├ mini .237 (en0)              ├ bot-01 .21 (网关+跳板, 双归属 tailnet) │
 │  ├ nas .180 (实测不可达≠不存在)  ├ bot-02..08 .22-.28 (via bot-01)       │
 │  └ embp2014 (旧 .195 已不可达)   ├ um870 .10 / vm-code .11 / vm-browser .12 │
-│                                 ├ Tenda 管理交换机 .102 (7口2550错误)     │
+│                                 ├ Tenda 网管交换机 .201 (TEG2208D 8口)   │
 │  单位(电信) 续:                  ├ studio-01 .103 / unit-studio-01 .112  │
-│  ├ MBP en0 .100 + en10 .2 (77段)├ compute-i9-01 .109                     │
+│  ├ MBP en0 .100 + en10 .2 (77段)├ compute-i9-01 .215(2026-12-04 实测现址)  │
 │  ├ MBP en11 192.168.17.248(/16) ══ 10.0.0.0/8 业务段唯一入口 (11-09案)   │
 │  └ lab-gw-01 拟 .30 (proposed)                                              │
 │  云 VPS ×10 (公网 v4, 见 §3)     移动: iPhone / MBP 双栖(家=联通/单位=电信)│
+│  网络设施(不进机器清单, 见 §1.1):                                     │
+│   ├ 单位主路由 .77.1(默认路由/DNS) · 随身 WiFi .177.1(4G 网关)         │
+│   └ Tenda 网管交换机 .77.201(TEG2208D 8 口)                              │
 └──────────────────────────────────────────────────────────────────────────┘
         │三条并行传输通道(分工见 §2)
 ┌─ 传输层 ────────────────────────────────────────────────────────────────┐
@@ -41,6 +46,39 @@
 │ 监控告警链: collect 5min → state.json → hawkui/swiftbar/ntfy + 探针群    │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
+
+## 1.1 网络设施清单（与机器清单分表，2026-12-04 建）
+
+> 路由器/交换机/AP/随身 WiFi **不进** `[[host]]`：机器清单是有版本的资产台账，采集器按它取样、
+> 生成器按它投影 ssh/ansible/nodes.json —— 网络设施 DHCP 会漂、换代、临时插拔，混进去会让台账天天过期，
+> 也会让采集器去“采集”根本不是机器的设备。归口见 `inventory/hosts.toml` 的 `[[facility]]` 表
+> （与 `[[host]]`/`[[endpoint]]`/`[[volume]]` 同文件、同惯例，但**不是机器**）。
+
+| 设施 id | 类型 | 地址 | 型号 | 现场核认硬证据（2026-12-04） |
+|---|---|---|---|---|
+| `unit-router-01` | 路由器 | 192.168.77.1 | 型号未知 | 默认路由行（netstat -rn，权威判据）+DNS 53+Web 80/443+TLS 自签证书（2018-02-22→2118-01-29，issuer=Default Company Ltd）+OUI `ec:6c:9f`=Chengdu Volans Technology |
+| `unit-mifi-01` | 随身 WiFi | 192.168.177.1 | 型号未知 | 页面 title=`Wireless Router`+JS `g_platformName="mifi"`+`/xml` 返回 3 个 SIM 卡位+`asr_logo.png`+默认路由+DNS 53 |
+| `unit-switch-01` | 交换机 | 192.168.77.201 | **Tenda TEG2208D** | 设备自身 `/js/libs/macro_config.js` 自报 `PRODUCT_MODEL=TEG2208D`/`MAX_SWITCH_PORTS=8`/`SUPPORT_POE=n`/`MAX_SWITCH_VLANS=32`/`TLS_AGG_PORT_COUNT=4`+OUI `0c:85:09`=SHEN ZHEN TENDA TECHNOLOGY |
+
+**面板交叉核对**：采集中枢现场发现层（ARP 邻居 / 默认路由 / ping 存活 / 管理口）与 `[[facility]]` 双向核对 ——
+清单有、现场无 ⇒ 显式列“现场未见”；现场有、清单无 ⇒ 显式列“待确认”。两边都不互相掩盖。
+
+### 清单外设备核认表（2026-12-04，采集中枢只读取证）
+
+| 地址 | 核认结论 | 硬证据 | 处置 |
+|---|---|---|---|
+| 192.168.77.1 | 单位主路由 | 见上表 | 已入 `[[facility]]` |
+| 192.168.177.1 | 4G 随身 WiFi | 见上表 | 已入 `[[facility]]` |
+| 192.168.77.201 | Tenda TEG2208D 网管交换机 | 见上表 | 已入 `[[facility]]` |
+| 192.168.77.215 | **不是网络设施** = 已登记机器 `compute-i9-01`(unit-node-04) | 现场 MAC `00:e0:4c:b5:03:41` 与其 `wol_mac` 逐字节吻合；SSH `OpenSSH_9.6p1 Ubuntu`；仓内 `tools/verify_25g_cutover.py` 亦记该地址 | 改登记 lan_ip .109→.215 |
+| 192.168.77.237 | **不是网络设施** = 已登记机器 `infra-net-01`(unit-net-01) | 现场 MAC `c8:ff:bf:0d:2f:6f`；SSH `OpenSSH_10.2p1 Ubuntu`；其 notes 已写“LAN DHCP 实测 192.168.77.237” | 补登记 lan_ip |
+| 192.168.177.100 | **未确认**（疑似桥接 AP / 级联路由器） | ARP 可见（OUI `ec:6c:9f:ee:c6:86`=Tenda/Volans），但 ping/TCP/SSDP 全无响应（L2 活、三层过滤） | ⏸ **不补录**；需登入 Tenda 设备或查 MiFi DHCP 租约才能定性 |
+| 192.168.177.102 | 私人 Apple 设备 | SSH `OpenSSH_10.3`+5000(AirPlay)+随机 MAC `3a:fb:d3:ff:01:e4` | 不属本 fleet，不处理 |
+| 192.168.177.103 | 私人设备 | 随机 MAC `d2:76:1e:73:d3:56`，无端口 | 不属本 fleet，不处理 |
+| 192.168.77.109 / .238 | 已死地址 | ARP incomplete（compute-i9-01 旧址） | 从清单撤下，移入 notes |
+
+**核认方法学**：默认路由判网关、开管理口判管理型设备、设备自报 `macro_config.js` 判型号 ——
+不用 MAC 厂商猜类型（厂商仅作辅证）。全程只读（GET/HEAD/nc/ping/arp/netstat），不登录设备后台，不臆测端口状态。
 
 ## 2. 传输层 — 三通道分工（"多通道抢答"家族病的解法）
 
@@ -137,7 +175,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×3/dns_poison/f2b/sshbrute/pwauth) 
 |---|---|---|---|
 | ④ | dist-serve 9843 HOST 硬编码→分发冗余虚设 | 改读 hosts.toml 或删掉伪冗余 | 小 |
 | ⑤ | tencent-sv 一身四职 | 节点池已有冗余; 跳板备份路已通; 接受(记录在案) | 0 |
-| ⑥ | Tenda 交换机 7 口 2550 接收错误 | 下次巡检换口/换线; 一次性勘察→周期 snmp 可选 | 小 |
+| ⑥ | Tenda 交换机端口 2550 接收错误（⚠ 2026-12-04 订正：设备已确认是 `192.168.77.201` / **TEG2208D 8 口**网管交换机，原记“.102 / 7 口”均已过期；端口级错误计数需登入复核 —— 未登录，不臆测端口状态） | 下次巡检换口/换线；一次性勘察→周期 snmp 可选 | 小 |
 | ⑦ | 到期 UNKNOWN ×3(域名注册/sv/sh 实例) | 补 expiry.toml(与红①a 合并) | 小 |
 | ⑧ | en11 服务顺序无探针 | dns_poison 同款思路: 探针加 10.x 可达性检查(仅单位网 MBP 有意义, 探针需甄别机器) | 小 |
 | ⑨ | v6 探测点仅 2 台(sv/hk) | 接受(探测点够用; lab 无 v6 天然豁免) | 0 |

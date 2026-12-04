@@ -799,6 +799,7 @@ createApp({
       rx_kbps: "↓", tx_kbps: "↑",
       sshbrute_today: "SSH暴破", derp_bj_fail: "DERP京", derp_sh_fail: "DERP沪",
       dns_poison_fail: "DNS污染", intranet_fail: "内网可达", f2b: "fail2ban", pwauth: "密码登录",
+      therm_pressure: "热压力",
       egress_primary: "主路", egress_backup: "备路", egress_direct: "直连",
       volumes_declared: "台账卷", volumes_live: "现场卷", sentinel_sampled: "已采样",
     };

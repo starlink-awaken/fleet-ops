@@ -456,7 +456,7 @@
         <div class="dom-metrics">
           <template v-for="(m, key) in o.metrics" :key="key">
             <span v-if="m.collected" class="dom-metric" :class="m.status" :title="m.threshold != null ? '阈值 ' + m.threshold : ''">
-              <em>{{ domMetricName(m.metric) }}</em><b>{{ m.value }}<i>{{ m.unit }}</i></b>
+              <em>{{ domMetricName(m.metric) }}</em><b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
               <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
             </span>
           </template>

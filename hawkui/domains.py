@@ -50,6 +50,7 @@ METRIC_UNITS = {
     "cpu_used_pct": "%", "mem_used_pct": "%", "swap_used_pct": "%",
     "disk_used_pct": "%", "load_per_core": "x", "temp_c": "°C",
     "fan_rpm": "rpm", "probe_ms": "ms", "sshbrute_today": "次",
+    "therm_pressure": "",
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",
 }
@@ -71,6 +72,10 @@ FAULT_LAYER_STATUS = {
 _VOL_KEY_RE = re.compile(r"^vol_([A-Z0-9_]+)_used_pct$")
 # 前缀阈值组: vol_<BASE>_used_pct 这类动态键共用 [vol_used_pct] 组。
 VOL_THRESHOLD_GROUP = "vol_used_pct"
+
+# macOS 热压力级别 → 中文(与 Apple 的 thermalState 枚举同义:
+#   0=nominal 名义 · 1=fair 尚可 · 2=serious 严重 · 3=critical 危急)
+THERM_PRESSURE_LABELS = {0: "名义", 1: "尚可", 2: "严重", 3: "危急"}
 
 
 def load_manifest(path) -> dict:
@@ -175,16 +180,23 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
 
 def _metric_view(value, metric_rules, metric: str, source: str | None = None) -> dict:
     status, hit = _metric_status(value, metric_rules)
-    return {
+    collected = isinstance(value, (int, float)) and not isinstance(value, bool)
+    view = {
         "metric": metric,
-        "value": value if isinstance(value, (int, float)) and not isinstance(value, bool) else None,
+        "value": value if collected else None,
         "unit": METRIC_UNITS.get(metric, ""),
         "status": status,
         "threshold": hit.get("value") if hit else None,
         "severity": hit.get("severity") if hit else None,
-        "collected": isinstance(value, (int, float)) and not isinstance(value, bool),
+        "collected": collected,
         "source": source,
     }
+    # 类别型指标给中文标签(前端优先显示 label, 没有才显示数值)
+    if metric == "therm_pressure" and collected:
+        label = THERM_PRESSURE_LABELS.get(int(value))
+        if label:
+            view["label"] = label
+    return view
 
 
 def _worst(statuses) -> str:

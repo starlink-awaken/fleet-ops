@@ -259,6 +259,7 @@ tier = "T1"
 zone = "lab"
 os = "linux"
 status = "active"  # 仅运维监控准入；生产角色见 role_deployed=false
+expected_offline = true  # 2026-12-04 14:2x 临时关机(用户指令): systemctl poweroff; 复机后请删除本行
 role_deployed = false
 reach = "tailnet"
 lan_ip = "192.168.77.34"
@@ -267,7 +268,7 @@ planned_reach = "tailnet"
 ssh_alias = "285h-02"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "同 285h-01 硬件。历史 Ubuntu 裸机计划已由用户本轮决定改为独立 PVE；稳定资产 ID 285h-02 保留，旧 proposed 名 unit-node-01 不作为活动别名。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-04，FQDN unit-hv-04.unit.internal；LAN 192.168.77.34、nic1 MAC c8:ff:bf:0d:3a:65；Tailscale unit-hv-04/100.110.196.119 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-11-30 复核与公钥对齐：PVE 9.2.2 与 Tailscale 1.104.7 (100.110.196.119) 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），MBP LAN/Tailnet 与 control-01 跨站点严格 SSH 均实测通过。"
+notes = "同 285h-01 硬件。历史 Ubuntu 裸机计划已由用户本轮决定改为独立 PVE；稳定资产 ID 285h-02 保留，旧 proposed 名 unit-node-01 不作为活动别名。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-04，FQDN unit-hv-04.unit.internal；LAN 192.168.77.34、nic1 MAC c8:ff:bf:0d:3a:65；Tailscale unit-hv-04/100.110.196.119 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-11-30 复核与公钥对齐：PVE 9.2.2 与 Tailscale 1.104.7 (100.110.196.119) 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），MBP LAN/Tailnet 与 control-01 跨站点严格 SSH 均实测通过。 2026-12-04 14:2x 临时关机(用户指令「几个 285」): systemctl poweroff(MBP root SSH 实测执行); 关机后 LAN 192.168.77.34:22 connection refused、无 ping, 已取证。"
 
 [[host]]
 id = "285h-03"
@@ -282,6 +283,7 @@ tier = "T1"
 zone = "lab"
 os = "linux"
 status = "active"  # 仅运维监控准入；生产角色见 role_deployed=false
+expected_offline = true  # 2026-12-04 14:2x 临时关机(用户指令): systemctl poweroff; 复机后请删除本行
 role_deployed = false
 reach = "tailnet"
 lan_ip = "192.168.77.35"
@@ -290,7 +292,7 @@ planned_reach = "tailnet"
 ssh_alias = "285h-03"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "同 285h-01 硬件。历史预登记：lan_ip .35 曾为占位；Staging/隔离测试/恢复演练与 PBS 重建仅为候选角色，未部署。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-03，FQDN unit-hv-03.unit.internal；LAN 192.168.77.35、nic1 MAC c8:ff:bf:0d:3a:db；Tailscale unit-hv-03/100.115.136.50 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-12-01 复核与公钥对齐：已换接 nic1 上线（192.168.77.35 / 100.115.136.50），硬件序列号 STI9322610290013，PVE 9.2.2 与 Tailscale 1.104.7 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），双端 SSH 实测通过。"
+notes = "同 285h-01 硬件。历史预登记：lan_ip .35 曾为占位；Staging/隔离测试/恢复演练与 PBS 重建仅为候选角色，未部署。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-03，FQDN unit-hv-03.unit.internal；LAN 192.168.77.35、nic1 MAC c8:ff:bf:0d:3a:db；Tailscale unit-hv-03/100.115.136.50 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-12-01 复核与公钥对齐：已换接 nic1 上线（192.168.77.35 / 100.115.136.50），硬件序列号 STI9322610290013，PVE 9.2.2 与 Tailscale 1.104.7 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），双端 SSH 实测通过。 2026-12-04 14:2x 临时关机(用户指令「几个 285」): systemctl poweroff(MBP root SSH 实测执行); 关机后 LAN 192.168.77.35:22 connection refused、无 ping, 已取证。"
 
 [[host]]
 id = "bot-02"
@@ -391,6 +393,7 @@ tier = "T0"
 zone = "lab"
 os = "linux"
 status = "active"
+expected_offline = true  # 2026-12-04 14:23 临时关机(用户指令): VM 101/102 已 qm shutdown 后 systemctl poweroff; 复机后请删除本行
 reach = "tailnet"
 tailnet_name = "unit-hv-02"
 tailnet_ip = "100.100.39.106"
@@ -400,7 +403,7 @@ wol_mac = "38:05:25:39:48:ea"
 ssh_alias = "um870"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。2026-11-10 备份面审计: daily-botpool 21:00 vzdump 真在跑(vm-101/102 .vma.zst 实存于 backup-staging); backup-hdd storage 路径=/mnt/pve/backup-staging/hdd 系同盘子目录(假冗余)——成因是原指向的备份 HDD 已被用户物理挪走(22:00 job 空跑由此), 现为退化空挂; bot-05-pbs storage 定义悬空(bot-05 无 PBS 实体, 221G 盘仅用 3.7G)。提案: 近期 vzdump 第二目标重指 bot-05 闲置盘(零新硬件), 远期 285h-03 重建 PBS(ADR-0007 同方案)。2026-11-10 顺治: DNS 77.1 单点→223+114+77.1 三候选(resolv.conf 直写, 原文件已备份)。2026-12-01 部署单位 Tailscale 控制面专用白名单代理 (192.168.77.10:17890, ts-controlplane-proxy + 双 VPS 最小权限 SSH SOCKS5 隧道 17891/17892, PVE 防火墙仅放行 vmbr0 且隔离 sandboxvms)。"
+notes = "MinisForum EliteMini 迷你工作站(DDR5, dmidecode 实证 2026-11-06; 旧认知 Mac 硬件系误登记已撤)。⚠️ 2026-11-06 加装 32G 条失败(条坏已退货), 拔装时原条松动致不开机, 重插解决。Proxmox VE 9.2.2, hostname exec-host-01。VM: vm-code-01、vm-browser-01(onboot=1 随宿主自启)。⚠️ 2026-11-06 装新 32G DDR5 后无法开机(硬件排查中, 此前误诊为 EFI reboot 坑)。温度取中位数(个别 temp 读数非当前温度, 中位数对极值鲁棒)。2026-11-10 备份面审计: daily-botpool 21:00 vzdump 真在跑(vm-101/102 .vma.zst 实存于 backup-staging); backup-hdd storage 路径=/mnt/pve/backup-staging/hdd 系同盘子目录(假冗余)——成因是原指向的备份 HDD 已被用户物理挪走(22:00 job 空跑由此), 现为退化空挂; bot-05-pbs storage 定义悬空(bot-05 无 PBS 实体, 221G 盘仅用 3.7G)。提案: 近期 vzdump 第二目标重指 bot-05 闲置盘(零新硬件), 远期 285h-03 重建 PBS(ADR-0007 同方案)。2026-11-10 顺治: DNS 77.1 单点→223+114+77.1 三候选(resolv.conf 直写, 原文件已备份)。2026-12-01 部署单位 Tailscale 控制面专用白名单代理 (192.168.77.10:17890, ts-controlplane-proxy + 双 VPS 最小权限 SSH SOCKS5 隧道 17891/17892, PVE 防火墙仅放行 vmbr0 且隔离 sandboxvms)。 2026-12-04 14:2x 临时关机(用户指令「几台机器临时关个机」): 先 qm shutdown 101/102 两台 PVE 客体, 再 systemctl poweroff 关停宿主(MBP root SSH 实测执行); 关机后 LAN:22 与 Tailnet 均无响应、无 ping, 已取证。注意本机同时是【单位 Mac 台 Tailscale 控制面专用代理 192.168.77.10:17890】的宿主 ⇒ 本机关机期间 unit-mac-02/03/04 无法登录 Tailnet 控制面(tailscaled 报 proxyconnect host is down); 复机后请删除 expected_offline 并复核 tailscale Online。"
 
 [[host]]
 id = "vm-code-01"
@@ -603,6 +606,7 @@ node_types = ["compute"]
 tier = "T2"
 os = "linux"
 status = "active"
+expected_offline = true  # 2026-12-04 14:2x 临时关机(用户指令): systemctl poweroff; 复机后请删除本行
 reach = "tailnet"
 tailnet_name = "unit-node-04"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
 tailnet_ip = "100.99.19.109"
@@ -613,7 +617,7 @@ ssh_alias = "compute-i9"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
-notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。"
+notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。 2026-12-04 14:2x 临时关机(用户指令「i9」): systemctl poweroff(MBP root SSH 实测执行); 关机前实测无 docker 容器、无 VM、负载 0.12; 关机后 LAN 192.168.77.215:22 无响应、无 ping, 已取证。"
 
 [[host]]
 id = "bot-06"

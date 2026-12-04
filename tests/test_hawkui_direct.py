@@ -26,11 +26,12 @@ INVENTORY = {
 
 class ParseProbe(unittest.TestCase):
     def test_keeps_only_whitelisted_keys(self):
-        text = ("temp_c=42\nfan_rpm=1800\nos=Linux\nload1=0.5\n"
+        text = ("temp_c=42\nfan_rpm=1800\ntherm_pressure=1\nos=Linux\nload1=0.5\n"
                 "vol_MODEL_used_pct=55\nvol_mounts=MODEL:55\nsshbrute_today=3\n")
         out = direct.parse_probe(text)
         self.assertEqual(out["temp_c"], 42)
         self.assertEqual(out["fan_rpm"], 1800)
+        self.assertEqual(out["therm_pressure"], 1)
         self.assertEqual(out["vol_MODEL_used_pct"], 55.0)
         self.assertEqual(out["vol_mounts"], "MODEL:55")
         self.assertNotIn("os", out)

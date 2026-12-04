@@ -70,9 +70,9 @@ def probe_script() -> str:
 
 
 def parse_probe(text: str) -> dict:
-    """key=value → {temp_c, fan_rpm, vol_<BASE>_used_pct, vol_mounts}。
+    """key=value → {temp_c, fan_rpm, therm_pressure, vol_<BASE>_used_pct, vol_mounts}。
 
-    只认这四类键: 硬件两个整数键 + 卷用量数值键 + 卷现场全集(text)。
+    只认这几类键: 硬件三个整数键 + 卷用量数值键 + 卷现场全集(text)。
     认不得的键一律丢弃 —— 直读不能变成"什么键都往面板塞"的通道。
     """
     out: dict = {}
@@ -82,7 +82,7 @@ def parse_probe(text: str) -> dict:
             continue
         key = key.strip()
         value = value.strip()
-        if key in ("temp_c", "fan_rpm"):
+        if key in ("temp_c", "fan_rpm", "therm_pressure"):
             try:
                 out[key] = int(float(value))
             except ValueError:

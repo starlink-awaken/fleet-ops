@@ -116,7 +116,8 @@
 ```
 
 安装器：`tools/enable-macos-powermetrics-sudo.sh`（幂等 · 落盘前 `visudo -cf` 校验 ·
-旧规则备份到 `/var/backups/fleet-ops/` · 自带"白名单放行 / `-o` 仍需密码"两项自检）。
+旧规则备份到 `/var/backups/fleet-ops/` · 自带"白名单放行 / `-o` 仍需密码"两项自检 ·
+`--verify` 只校验不改盘 · `--print` 干跑）。
 
 ```bash
 # 在目标 Mac 上执行(需该机密码); --user 指定要授权的账号
@@ -126,7 +127,17 @@ for h in studio-lan unit-studio-lan unit-mac-04-lan; do
   ssh -F ~/Project/fleet-ops/generated/ssh_config.fleet -t "$h" \
     "sudo sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing"
 done
+# 复验(已授权的机器上, 不需要任何密码 —— 规则本身已免密)
+sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing --verify
 ```
+
+> **自检口径（2026-12-04 修正）**：旧版自检写的是 `sudo -u <user> -n powermetrics …`
+> —— 那是把命令**降权成普通用户**跑，powermetrics 必然回 `must be invoked as the
+> superuser` ⇒ **无论规则装没装都打印 OK**（假阳性）；而且以 root 运行时 `sudo -u`
+> 本身不需要密码 ⇒「`-o` 仍需密码」那条同样恒真（16:41 那次它甚至真的以用户身份
+> 建出了 `/tmp/hawkui-should-not-exist.txt`）。现在改成**以目标用户身份申请提权**
+> （root 跑 ⇒ `sudo -u <user> sudo -n …` 先降权再申请；目标用户自己跑 ⇒ 直接
+> `sudo -n …`），与探针的真实路径一致；证明不了就打印 `FAIL`/`UNKNOWN`，绝不打印 OK。
 
 > **授权前后的差别**：没授权 ⇒ `sudo -n` 失败 ⇒ 探针整条不输出 ⇒ 面板显示"未采集"
 > （**不是"温度正常"**）；授权后 ⇒ macOS 侧出 `therm_pressure`（热压力级别），
@@ -173,7 +184,7 @@ done
 
 | 阶段 | 落地物 | 状态 |
 |---|---|---|
-| P1 | `probes.d/hw_sensors.sh`（Linux 风扇 / macOS powermetrics 需 root）、`metrics.toml` 注册 `fan_rpm` | ✅ 探针就位；**风扇数值靠面板直读先顶上**（采集器尚未带上，见 §8.2） |
+| P1 | `probes.d/hw_sensors.sh`（Linux 风扇 / macOS powermetrics 需 root）、`metrics.toml` 注册 `fan_rpm` | ✅ 探针就位；**风扇数值靠面板直读先顶上**（采集器尚未带上，见 §8.2）；**4 台单位 Mac 的 root 授权已全部落地并复验**（§8.4） |
 | P2 | `hawkui/domains.py`（三域投影）、`/api/domains`、「观察」页签 | ✅ 三域 35/41/10 个对象 |
 | P3 | `probes.d/vol_usage.sh`、卷用量键注册、`capacity_managed` 台账开关、机器级"卷挂载一致性"对象 | ✅ 现场发现 unit-mac-04 的 2 TB 模型盘 **90% 已用**、MBP 的 8.3 MB 适配器卷按台账豁免容量判定 |
 | P4 | `hawkui/forecast.py`（最小二乘外推 + 置信度闸门 + 趋势转折）、`disk_used_pct` 进历史 | ✅ 预测卡已渲染；**样本从零积累**（历史开关生效后才会有序列） |
@@ -192,7 +203,7 @@ done
    `capacity_managed = false`（默认 true）—— 8.3 MB 的 USB 显示适配器小卷
    （`infer-01-aux`）登记它只是为了"别把它当成大盘"，80% 已用没有容量含义。
 
-### 8.3 落地时踩到的两个坑（写进制度）
+### 8.3 落地时踩到的三个坑（写进制度）
 
 - **探针片段里禁止 `exit`**：`probes.d/*.sh` 按字母序拼进同一段远端 `sh`，
   `exit` 会吞掉后面的片段（derp_tcp.sh / dns_poison.sh 早已踩过并写在注释里）。
@@ -200,19 +211,47 @@ done
   ⇒ 已改成条件块，并在 `probes.d/_template.sh` 写进模板。
 - **`disk_used_pct` 进历史后**，服务端 `FLEET_TREND_UNAVAILABLE` 的声明要同步改
   （"历史不含磁盘"这句话会变成假话）—— 声明与事实必须一起动。
+- **别用 `sudo -u` 降权去"验证"提权**：它把命令降成普通用户跑，被测程序（powermetrics）
+  因"必须 root"而失败 ⇒ 自检把这个失败当成"规则已放行" ⇒ 假阳性；更糟的是带 `-o`
+  的那次会以用户身份真的建出文件。**验证提权必须以目标用户身份申请**
+  （root 跑 ⇒ `sudo -u <user> sudo -n …` 先降权再申请；用户自己跑 ⇒ `sudo -n …`）。
+  另一个方向的口径陷阱：**在 `launchctl bsexec 0` 上下文里没有 OpenDirectory**
+  （`sudo: unknown user`）⇒ 那类上下文里做不了提权校验，脚本必须如实报 `UNKNOWN`。
+- **请求路径不得现采慢数据**：网络层采集一次要 20~25s（4 次 SSH 到中枢 + 一次已知网段
+  的批量 ping），而预热循环 45s 一次 < 缓存 TTL 120s ⇒ 循环里的调用常常直接命中缓存
+  **不刷新** ⇒ 缓存实际每 ~135s 才更新一次，且更新窗口内的请求会各自去采一遍 ⇒
+  `/api/domains` 实测偶发 **25.2s**（稳态 0.02~0.05s）。⇒ 请求路径改成**只读缓存**
+  （`network.cached_layer()`），采集一律交给后台预热循环；实测修复后
+  `/api/domains` 连测 6 次 0.020~0.037s、`/api/network` 0.001s。
 
-### 8.4 macOS root 授权状态（2026-12-04 16:3x）
+### 8.4 macOS root 授权状态（2026-12-04 17:0x 收口：4/4 已装且已复验）
 
-| Mac | 清单 id | 规则 | 热信号 |
-|---|---|---|---|
-| 单位中枢 | `unit-mac-03` | ✅ 已装并自检通过（放行的调用免密 · `-o` 仍需密码） | `therm_pressure=0`（名义） |
-| 单位 01 | `studio-01` | ⏳ 安装器已就位（`/tmp/enable-macos-powermetrics-sudo.sh`），**待用户输入本机密码** | 未采集 |
-| 单位 02 | `unit-studio-01` | ⏳ 同上 | 未采集 |
-| 单位 04 | `unit-mac-04` | ⏳ 同上 | 未采集 |
+| Mac | 清单 id | macOS | 规则 | 复验（以目标用户身份申请免密提权） | 热信号 |
+|---|---|---|---|---|---|
+| 单位 01 | `studio-01` | 27.0.1 | ✅ 16:41 用户本机安装 | ✅ 免密提权跑通 → `Current pressure level: Nominal`；`-o` 仍要密码 | `therm_pressure=0`（名义 · src=panel-direct） |
+| 单位 02 | `unit-studio-01` | 27.2 | ✅ 16:41 用户本机安装 | ✅ 同上（退出码 0） | `therm_pressure=0`（名义 · src=panel-direct） |
+| 单位 03（中枢） | `unit-mac-03` | 27.0 | ✅ 16:27 经既有免密通道安装 | ✅ 同上（退出码 0） | `therm_pressure=0`（名义 · src=panel-direct） |
+| 单位 04 | `unit-mac-04` | 27.2.1 | ✅ 16:41 用户本机安装 | ✅ 同上（退出码 0） | `therm_pressure=0`（名义 · src=panel-direct） |
 
-三台机器**没有免密 sudo 通道**（`sudo -n` 对所有被测二进制都要密码），所以必须由
-本机密码授权一次 —— 面板/中枢都无法代替（中枢 `unit-mac-03` 有既有的免密 launchctl
-通道，已用于装自己的规则，但那不构成对其它机器的授权）。
+复验命令（**不需要密码**，规则本身已免密；4 台退出码均为 0）：
+
+```bash
+ssh -F generated/ssh_config.fleet <host> \
+  'sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing --verify'
+```
+
+规则内容（root 读 `/etc/sudoers.d/hawkui-powermetrics`，0440 root:wheel，236 字节 ×3 条）
+在 `unit-mac-03` 上实测核对过，与安装器生成的字节一致。
+
+**"温度"这件事的实话**：macOS 27 上 `temp_c`（CPU 温度）与 `fan_rpm`（风扇转速）
+**永远没有** —— 平台没有这个接口（§5 的实测结论），面板上这两项对这 4 台是
+「未采集」而不是「0」。授权后**真正生效的热信号是热压力级别 `therm_pressure`**
+（名义/尚可/严重/危急），探针取的是 `powermetrics -s thermal` 的
+`Current pressure level`。
+
+> 三台机器**没有免密 sudo 通道**（`sudo -n` 对所有被测二进制都要密码），所以必须由
+> 本机密码授权一次 —— 面板/中枢都无法代替（中枢 `unit-mac-03` 有既有的免密 launchctl
+> 通道，已用于装自己的规则，但那不构成对其它机器的授权）。
 
 ### 8.5 还没做完的（依赖上游）
 
@@ -221,7 +260,8 @@ done
   这些数值靠面板直读顶着。
 - **容量预测的样本**：`disk_used_pct` 自 2026-12-04 起进历史，攒够 ≥6 个样本且跨度
   ≥6h 才会给触顶时间；在那之前面板显示「样本不足（n/6）」。
-- **4 台单位 Mac 的温度**：需要一次性授权 `NOPASSWD: /usr/bin/powermetrics`（§5）。
+- **macOS 的 CPU 温度/风扇**：不是"待授权"，而是**平台无此接口**（§5 实测）——
+  这 4 台 Mac 在面板上永远只有 `therm_pressure`，`temp_c`/`fan_rpm` 恒为「未采集」。
 
 
 ## 9. 明确不做（YAGNI）

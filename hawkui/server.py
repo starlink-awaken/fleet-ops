@@ -35,14 +35,14 @@ from aiohttp import web, WSMsgType
 try:
     from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from .service_health import fetch_service_health
-    from .network import fetch_network
+    from .network import cached_layer, fetch_network
     from . import domains as dom
     from . import direct as direct_mod
     from . import thresholds as thr
 except ImportError:  # python server.py
     from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from service_health import fetch_service_health
-    from network import fetch_network
+    from network import cached_layer, fetch_network
     import domains as dom
     import direct as direct_mod
     import thresholds as thr
@@ -663,8 +663,12 @@ async def h_topology(request):
 
 
 async def h_network(request):
-    """网络设施层(只读): 采集中枢现场的网段/网关/邻居 + 与清单的交叉核对。"""
-    return web.json_response(await fetch_network(HUB_ALIAS, INVENTORY),
+    """网络设施层(只读): 采集中枢现场的网段/网关/邻居 + 与清单的交叉核对。
+
+    只读缓存, 不在请求里现采: 采集一次 20~25s, 放在请求里会让页签等半天
+    (2026-12-04 实测)。刷新由后台预热循环负责, observed_at 说明数据多新。
+    """
+    return web.json_response(cached_layer(HUB_ALIAS),
                               headers={"Cache-Control": "no-store"})
 
 
@@ -679,7 +683,7 @@ async def h_domains(request):
     manifest = dom.load_manifest(INVENTORY_PATH)
     now = time.time()
     try:
-        layer = await fetch_network(HUB_ALIAS, INVENTORY)
+        layer = cached_layer(HUB_ALIAS)
     except Exception:               # 现场层不可用 ⇒ 网络域降级为空, 不影响算力/存储域
         layer = {}
     payload = dom.build_domains(

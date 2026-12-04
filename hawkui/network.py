@@ -584,3 +584,22 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
         _sweep["at"] = now
     _cache.update(at=now, data=result)
     return result
+
+
+def cached_layer(hub_alias: str = "") -> dict:
+    """只读缓存里的网络层快照 —— 不触发任何 SSH。
+
+    为什么请求路径要用它而不是 fetch_network():
+    采集一次要 20~25s(4 次 SSH 到中枢 + 一次已知网段的批量 ping), 放在
+    HTTP 请求里会让"观察/网络"页签等半天(2026-12-04 实测 /api/domains
+    偶发 25.2s)。采集交给后台预热循环, 请求只读缓存:
+    缓存里没有 ⇒ 明说"尚未采集", 不假装有值, 更不在请求里现采。
+    """
+    data = _cache.get("data") if isinstance(_cache, dict) else None
+    if isinstance(data, dict):
+        return data
+    return {
+        "type": "network_layer", "vantage": hub_alias, "observed_at": 0.0,
+        "state": "UNAVAILABLE", "segments": [], "devices": [], "gateways": [],
+        "unregistered": [], "managed": [], "reason": "尚未采集(后台预热中)", "swept_at": 0.0,
+    }

@@ -36,11 +36,15 @@ try:
     from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from .service_health import fetch_service_health
     from .network import fetch_network
+    from . import domains as dom
+    from . import direct as direct_mod
     from . import thresholds as thr
 except ImportError:  # python server.py
     from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from service_health import fetch_service_health
     from network import fetch_network
+    import domains as dom
+    import direct as direct_mod
     import thresholds as thr
 
 HAWKUI_DIR = Path(__file__).resolve().parent
@@ -84,6 +88,48 @@ def read_threshold_rules() -> list[dict]:
         return thr.flatten(thr.parse(FLEET_THRESHOLDS_PATH.read_text()))
     except OSError:
         return []
+
+
+def read_thresholds_raw() -> dict:
+    """thresholds.toml 原文解析结果 —— 需要非数值档位时用(如 [egress].primary_gw)。"""
+    try:
+        return thr.parse(FLEET_THRESHOLDS_PATH.read_text())
+    except OSError:
+        return {}
+
+
+def fleet_ssh_config() -> str | None:
+    """面板直读用的 fleet ssh 配置 —— 机器别名只在那份生成配置里。
+
+    家机的 ~/.ssh/config 只有云端 VPS 别名(带 ProxyCommand 的老配置),
+    两者合并要靠 Include, 这里不碰用户配置, 直接用生成的那份。
+    """
+    p = HAWKUI_DIR.parent / "generated/ssh_config.fleet"
+    return str(p) if p.exists() else None
+
+
+# 容量预测只吃容量序列(根盘 + 外置卷), 别把整份历史搬进内存
+FORECAST_METRICS = ("disk_used_pct",)
+
+
+def history_index(rows: list[dict]) -> dict:
+    """history.jsonl 记录 → {host_id: {metric: [(ts, value)]}}(只保留容量序列)。"""
+    out: dict = {}
+    for rec in rows or ():
+        ts = rec.get("ts")
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            continue
+        for hid, payload in rec.items():
+            if hid == "ts" or not isinstance(payload, dict):
+                continue
+            for metric, value in payload.items():
+                if metric not in FORECAST_METRICS and not (
+                        metric.startswith("vol_") and metric.endswith("_used_pct")):
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    continue
+                out.setdefault(hid, {}).setdefault(metric, []).append((ts, float(value)))
+    return out
 
 
 def load_config() -> dict:
@@ -157,10 +203,11 @@ def read_history(hours: float = 12) -> list[dict]:
 
 # ── 全舰队趋势聚合（只读） ──
 # history.jsonl 每行形如 {"ts": ..., "<host_id>": {metric: value, ...}}。
-# 注意历史文件**不含** disk_used_pct 与 net_tx_kbps —— 只报有样本的指标，
+# 注意历史文件**不含** net_tx_kbps —— 只报有样本的指标，
 # 缺失项通过 unavailable_metrics 显式声明，避免前端画出一条永远是空的曲线。
+# (disk_used_pct 自 2026-12-04 起进历史, 已从本列表移除)
 FLEET_TREND_METRICS = ("cpu_used_pct", "mem_used_pct", "load_per_core", "net_rx_kbps")
-FLEET_TREND_UNAVAILABLE = ("disk_used_pct", "net_tx_kbps")
+FLEET_TREND_UNAVAILABLE = ("net_tx_kbps",)
 _FLEET_TREND_CACHE = {"at": 0.0, "hours": None, "data": None}
 
 
@@ -527,6 +574,27 @@ async def broadcast(msg: dict):
         ws_clients.discard(ws)
 
 
+async def observation_warm_loop(interval: float = 45.0):
+    """观察面后台预热: 网络现场层 + 面板直读遥测。
+
+    这两样都要 SSH 远端(现场层一次 20s+, 直读二十几台几秒), 放在 HTTP 请求里
+    会让"观察"页签等半天 ⇒ 后台周期刷新, 请求只读缓存(缓存里没有就是"未采集",
+    不假装有值)。直读自身有 180s TTL, 现场层有 120s TTL, 这里每 60s 叫一次即可。
+    """
+    while True:
+        try:
+            await fetch_network(HUB_ALIAS, INVENTORY)
+        except Exception:
+            pass
+        try:
+            await direct_mod.fetch_direct(
+                INVENTORY, (read_state().get("hosts") or {}),
+                ssh_config=fleet_ssh_config())
+        except Exception:
+            pass
+        await asyncio.sleep(interval)
+
+
 async def watcher_loop():
     """1s 轮询 state.json mtime;变化即广播快照(<2s 刷新硬指标)。告警状态变化也推。"""
     global _last_alert_sig
@@ -598,6 +666,30 @@ async def h_network(request):
     """网络设施层(只读): 采集中枢现场的网段/网关/邻居 + 与清单的交叉核对。"""
     return web.json_response(await fetch_network(HUB_ALIAS, INVENTORY),
                               headers={"Cache-Control": "no-store"})
+
+
+async def h_domains(request):
+    """观察域投影(只读): 算力/存储/网络三域, 对象 = 指标 × 阈值判定 × 证据 × 新鲜度。
+
+    阈值真源仍是 config/thresholds.toml(经 hawkui.thresholds.flatten),
+    对象来自清单与现场发现层 —— 本端点只做投影, 不判新阈值、不写任何状态。
+    """
+    snapshot = build_snapshot()
+    hosts = snapshot.get("hosts") or {}
+    manifest = dom.load_manifest(INVENTORY_PATH)
+    now = time.time()
+    try:
+        layer = await fetch_network(HUB_ALIAS, INVENTORY)
+    except Exception:               # 现场层不可用 ⇒ 网络域降级为空, 不影响算力/存储域
+        layer = {}
+    payload = dom.build_domains(
+        hosts=hosts, inventory=INVENTORY, volumes=manifest.get("volumes"),
+        facilities=manifest.get("facilities"), rules=read_threshold_rules(),
+        network_layer=layer, now=now, direct=direct_mod.last_result(),
+        history=history_index(read_history(hours=48)),
+        thresholds_raw=read_thresholds_raw(),
+    )
+    return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 
 async def h_service_health(request):
@@ -809,6 +901,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)
     app.router.add_get("/api/network", h_network)
+    app.router.add_get("/api/domains", h_domains)
     app.router.add_get("/api/service-health", h_service_health, allow_head=False)
     app.router.add_get("/api/alerts-config", h_alerts_config_get)
     app.router.add_put("/api/alerts-config", h_alerts_config_put)
@@ -828,6 +921,7 @@ async def main():
     await site.start()
     print(f" HawkUI-Fleet  http://localhost:{CONFIG['port']}"
           f"  (exec={'on' if CONFIG['exec']['enabled'] else 'OFF'})", flush=True)
+    asyncio.create_task(observation_warm_loop())
     await watcher_loop()
 
 

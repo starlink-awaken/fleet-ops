@@ -28,7 +28,8 @@ from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir, state_dir
+from fleetlib import (MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir,
+                     local_host_id, state_dir)
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -201,7 +202,8 @@ def _known_host_key(target: str, path: Path) -> bool:
     return r.returncode == 0 and bool(r.stdout.strip())
 
 
-def known_hosts_gaps(hosts: list[dict], path: Path | None = None, key_lookup=None) -> list[dict]:
+def known_hosts_gaps(hosts: list[dict], path: Path | None = None, key_lookup=None,
+                     local_id: str | None = None) -> list[dict]:
     """清单改了接入方式但 known_hosts 没跟上 ⇒ 采集全线 Host key verification failed。
 
     2026-12-03 实测: 清单把 bot-02..08 从"LAN + 跳板"改成"直连 tailnet"后, 采集中枢的
@@ -214,6 +216,10 @@ def known_hosts_gaps(hosts: list[dict], path: Path | None = None, key_lookup=Non
     lookup = key_lookup or (lambda target: _known_host_key(target, p))
     gaps: list[dict] = []
     for h in hosts:
+        # 采集器对本机走本地 shell(tools/collect.py probe_host), 从不 SSH 自己
+        # ⇒ 本机条目不需要主机键, 否则中枢会被自己的闸门报成假缺口。
+        if local_id and h.get("id") == local_id:
+            continue
         if h.get("status") in ("unregistered", "proposed") or h.get("os") == "windows":
             continue
         if h.get("reach") == "alias":
@@ -273,7 +279,7 @@ def run(*, notify_on: bool = False) -> dict:
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
     if is_collector():
-        findings += known_hosts_gaps(hosts)
+        findings += known_hosts_gaps(hosts, local_id=local_host_id())
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     try:
         state = json.loads((state_dir() / "state.json").read_text())

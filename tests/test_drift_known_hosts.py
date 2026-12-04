@@ -58,6 +58,23 @@ class KnownHostsGapTest(unittest.TestCase):
         gaps = drift_check.known_hosts_gaps([h], key_lookup=lambda t: False)
         self.assertEqual(gaps, [])
 
+    def test_local_machine_needs_no_host_key(self):
+        """采集中枢采集自己时走本地 shell(不 SSH)⇒ 不该要求自己的主机键。
+
+        回归：2026-12-04 hub(unit-mac-03)被自己的闸门报成 known-hosts 缺口，
+        根因是闸门没排除"本机"——采集器对 h["id"] == me 走本地执行，从不 SSH 自己。
+        """
+        gaps = drift_check.known_hosts_gaps([host(id="unit-mac-03")],
+                                          key_lookup=lambda t: False,
+                                          local_id="unit-mac-03")
+        self.assertEqual(gaps, [])
+        # 其他机器照旧要主机键
+        gaps = drift_check.known_hosts_gaps([host(id="bot-02")],
+                                          key_lookup=lambda t: False,
+                                          local_id="unit-mac-03")
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["key"], "bot-02")
+
     def test_collector_gate_follows_local_config(self):
         """known_hosts 闸门只在采集中枢上生效(非中枢节点不采集, 查了也是假缺口)。"""
         from fleetlib import local_config_dir

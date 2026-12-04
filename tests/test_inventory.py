@@ -65,7 +65,9 @@ class RealInventory(unittest.TestCase):
     def test_no_ipv6_literals_in_inventory(self):
         text = (Path(inventory_gen.__file__).parent.parent / "inventory/hosts.toml").read_text()
         for line in text.splitlines():
-            if line.lstrip().startswith("#") or line.startswith(("notes", "wol_mac")):
+            # notes/wol_mac/macs 豁免: MAC 形似 IPv6 字面量, 但它是设备身份不是地址
+            # (wol_mac 早已豁免; 2026-12-04 网络设施清单新增 macs = [...] 同理)
+            if line.lstrip().startswith("#") or line.startswith(("notes", "wol_mac", "macs")):
                 continue
             self.assertNotRegex(line, r"\b[0-9a-f]{1,4}(:[0-9a-f]{0,4}){3,}\b", line)
 

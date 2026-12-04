@@ -606,15 +606,14 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "unit-node-04"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
 tailnet_ip = "100.99.19.109"
-lan_ip = "192.168.77.109"
-lan_ips = ["192.168.77.238"]
+lan_ip = "192.168.77.215"
 lan_alias = "compute-i9-lan"
 wol_mac = "00:e0:4c:b5:03:41"
 ssh_alias = "compute-i9"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
-notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。"
+notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。"
 
 [[host]]
 id = "bot-06"
@@ -1450,4 +1449,63 @@ tailnet_name = "unit-net-01"
 tailnet_ip = "100.127.82.84"
 ssh_user = "ops"
 ssh_keys = ["id_ed25519"]
-notes = "2026-11-26：235H-B 已完成 Ubuntu 启动复验、独立 Tailnet 与私有 HTTPS 试点。家中预配置网临时 DHCP 192.168.77.207，正式单位地址随现场验收。飞鱼星承担出口。2026-11-30 V6.2: access_name 升级为 unit-net-01 并校准 tier=T0（与 unit-ops-01 对称）；aliases 保留 unit-node-02，tailnet_name 待 235H-B 开机切换 MagicDNS 后同步升级。2026-12-01 已完成：OS 主机名与 Tailscale MagicDNS 已正式切至 unit-net-01 (100.127.82.84)，LAN DHCP 实测 192.168.77.237，CoreDNS (:53) 与 ops-https (:9443) 均在役；nginx /healthz 响应与私签证书仍沿用 unit-node-02，故端点健康检查 gateway.node 暂留 unit-node-02。"
+lan_ip = "192.168.77.237"
+notes = "2026-11-26：235H-B 已完成 Ubuntu 启动复验、独立 Tailnet 与私有 HTTPS 试点。家中预配置网临时 DHCP 192.168.77.207，正式单位地址随现场验收。飞鱼星承担出口。2026-11-30 V6.2: access_name 升级为 unit-net-01 并校准 tier=T0（与 unit-ops-01 对称）；aliases 保留 unit-node-02，tailnet_name 待 235H-B 开机切换 MagicDNS 后同步升级。2026-12-01 已完成：OS 主机名与 Tailscale MagicDNS 已正式切至 unit-net-01 (100.127.82.84)，LAN DHCP 实测 192.168.77.237，CoreDNS (:53) 与 ops-https (:9443) 均在役；nginx /healthz 响应与私签证书仍沿用 unit-node-02，故端点健康检查 gateway.node 暂留 unit-node-02。2026-12-04 网络设施层核认: LAN DHCP 现址实测 192.168.77.237(ARP MAC c8:ff:bf:0d:2f:6f + SSH banner OpenSSH_10.2p1 Ubuntu, 与 2026-12-01 notes 记录一致) ⇒ 此前未登记 lan_ip, 面板把本机误报成【清单外管理型设备】, 现补登记。"
+
+# ───────────────────────── 网络设施 ─────────────────────────
+# 路由器/交换机/AP/随身WiFi 这类"会动"的设备: DHCP 会漂、换代、临时插拔。
+# 不写进 [[host]]: 机器清单是有版本的资产台账, 采集器按它取样、生成器按它投影
+# ssh/ansible/nodes.json —— 网络设施不是机器, 进去会让台账天天过期, 也会让采集器
+# 去"采集"根本不是机器的设备。故另立 [[facility]]: 与 [[host]] / [[endpoint]] /
+# [[volume]] 同文件、同惯例, 但不是机器。
+# 关系: 面板现场发现层(ARP 邻居 / 默认路由 / ping 存活 / 管理口)与本表交叉核对 ——
+#   表里有、现场没 ⇒ 离线; 现场有、表里没有 ⇒ 待确认(不会被悄悄忽略)。
+# 核认: 采集中枢(unit-mac-03)现场只读取证, 2026-12-04; 证据见各条 evidence 字段。
+
+[[facility]]
+id = "unit-router-01"
+access_name = "unit-router-01"
+kind = "router"
+display_name = "单位主路由"
+site = "lab"
+lan_ips = ["192.168.77.1"]
+macs = ["ec:6c:9f:ee:c6:84"]
+vendor = "Tenda / Chengdu Volans Technology"
+model = ""
+admin_ports = [53, 80, 443]
+function = "单位 77 段出口网关 + DNS 转发"
+verified_at = "2026-12-04"
+evidence = "采集中枢默认路由行(netstat -rn, 权威判据而非猜测) + DNS 53 + Web 管理口 80/443 + TLS 自签证书(2018-02-22 至 2118-01-29, issuer=Default Company Ltd) + OUI ec:6c:9f = Chengdu Volans Technology"
+notes = "⚠ 型号未取到(登录页无 product/model 串, /version 类端点全 404) ⇒ model 留空待补; ⚠ TLS 自签证书; ⚠ 面板只做只读探测, 不登录不猜口令"
+
+[[facility]]
+id = "unit-mifi-01"
+access_name = "unit-mifi-01"
+kind = "mifi"
+display_name = "随身 WiFi(177 段网关)"
+site = "lab"
+lan_ips = ["192.168.177.1"]
+macs = ["5c:a0:02:cd:5c:1c"]
+vendor = "OUI 5c:a0:02(macvendors 未收录)"
+model = ""
+admin_ports = [53, 80]
+function = "hub en1 接入的 4G 随身 WiFi —— 177 段网关 + DNS"
+verified_at = "2026-12-04"
+evidence = "Web 页 title=Wireless Router 且 JS 变量 g_platformName=\"mifi\" + /xml 返回 3 个 SIM 卡位 + 页面引用 asr_logo.png(ASR 方案) + 默认路由 + DNS 53"
+notes = "⚠ 厂商/型号未取到(OUI 5c:a0:02 未收录) ⇒ 留空待补; ⚠ 未登录 ⇒ 读不到 DHCP 租约名单, 故 177 段其余设备无法用租约名反查"
+
+[[facility]]
+id = "unit-switch-01"
+access_name = "unit-switch-01"
+kind = "switch"
+display_name = "单位网管交换机 · Tenda TEG2208D(8 口)"
+site = "lab"
+lan_ips = ["192.168.77.201"]
+macs = ["0c:85:09:8c:c0:aa"]
+vendor = "SHEN ZHEN TENDA TECHNOLOGY"
+model = "TEG2208D"
+admin_ports = [80]
+function = "单位 77 段接入交换机(8 口网管, 无 PoE, 32 VLAN, 4 聚合组)"
+verified_at = "2026-12-04"
+evidence = "设备自身 /js/libs/macro_config.js 自报 PRODUCT_MODEL=TEG2208D / MAX_SWITCH_PORTS=8 / TLS_COPPER_PORT_COUNT=8 / SUPPORT_POE=n / MAX_SWITCH_VLANS=32 / TLS_AGG_PORT_COUNT=4 / THEME_NAME=TENDA; 登录页为 Vue+EasyUI SPA; OUI 0c:85:09 = SHEN ZHEN TENDA TECHNOLOGY"
+notes = "⚠ 地址已从 .102 漂到 .201(docs/NETWORK-ARCHITECTURE.md 原记 .102 已过期, 同步订正); ⚠ 历史上 7 口有 2550 接收错误, 现端口状态需登入复核 —— 未登录, 不臆测端口状态"

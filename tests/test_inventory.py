@@ -455,8 +455,11 @@ class Rendering(unittest.TestCase):
     def test_lan_alias_gets_its_own_host_block(self):
         # lan_alias = 同网段直连的第二个入口: 必须单独出一个 Host 块指向 lan_ip;
         # 混进主块就会解析成 tailnet 地址, 这个入口就白登记了。
+        # 地址取清单现值而不写死字面量: DHCP 漂移后仍断言"lan 块指向清单登记的 lan_ip"。
+        hosts = {h["id"]: h for h in load_inventory()}
+        lan_ip = hosts["studio-01"]["lan_ip"]
         cfg = inventory_gen.ssh_config(load_inventory())
-        self.assertIn("Host studio-lan studio-home-lan\n    HostName 192.168.77.103", cfg)
+        self.assertIn(f"Host studio-lan studio-home-lan\n    HostName {lan_ip}", cfg)
         main_block = [ln for ln in cfg.splitlines() if ln.startswith("Host studio-01 ")][0]
         self.assertNotIn("studio-lan", main_block)
 

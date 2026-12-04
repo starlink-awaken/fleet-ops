@@ -72,7 +72,7 @@
       ],
       "display_name": "单位 Mac Studio 01",
       "id": "studio-01",
-      "lan_ip": "192.168.77.103",
+      "lan_ip": "192.168.77.202",
       "node_types": [
         "compute",
         "memory",
@@ -548,7 +548,7 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "bwg2",
-      "status": "unregistered",
+      "status": "optional",
       "tier": "T2",
       "zone": "cloud"
     },

@@ -35,7 +35,7 @@ Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-0
     ServerAliveCountMax 3
 
 Host studio-lan studio-home-lan
-    HostName 192.168.77.103
+    HostName 192.168.77.202
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
@@ -341,6 +341,7 @@ Host vm-browser-01 unit-vm-02
 # cloud-vps-04: 未生成 SSH 新入口；沿用本机 bj-aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-05: 未生成 SSH 新入口；沿用本机 aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-06: 未生成 SSH 新入口；沿用本机 bd-bj，需逐机展开原 SSH 配置后迁移。
+# cloud-vps-07: 未生成 SSH 新入口；沿用本机 bwg2，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-08: 未生成 SSH 新入口；沿用本机 bwg3，需逐机展开原 SSH 配置后迁移。
 Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     HostName 100.124.50.75

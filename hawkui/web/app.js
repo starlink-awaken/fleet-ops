@@ -62,6 +62,10 @@ const HEALTH_STATE_TEXT = {
 };
 const ZONE_RING = { home: 0.30, lab: 0.56, cloud: 0.80, mobile: 0.96, unmanaged: 1.0 };
 const ZONE_RING_ORDER = ["home", "lab", "cloud", "mobile", "unmanaged"];
+/* Tailscale DERP 区码 → 中文名(未收录的区码原样显示, 不猜) */
+const RELAY_LABELS = { bjc: "北京中继", shanghai: "上海中继", direct: "直连" };
+/* 站点泳道里的排序: T0 核心在前, 其次 T1/T2 */
+const TIER_RANK = { T0: 0, T1: 1, T2: 2, "?": 3 };
 
 /* ── 格式化 ── */
 const fmt1 = v => (typeof v === "number" ? v.toFixed(1).replace(/\.0$/, "") : "—");
@@ -262,10 +266,13 @@ createApp({
     const exec = reactive({ host: "", command: "", token: "", result: null, busy: false });
     const execPreview = ref(null);
     const execEnabled = ref(null);
-    const thEdit = ref([]);
+    /* 阈值: 面板不再自持一份阈值表 —— 编辑的是 hub 的 config/thresholds.toml 的分组 */
+    const thGroups = ref([]);
     const thBusy = ref(false);
     const thMsg = ref("");
     const thMetrics = Object.keys(METRIC_NAMES);
+    /* 现场网络设施层(只读): 采集中枢现场发现, 与机器清单交叉核对 */
+    const netLayer = ref(null);
     const charts = {};
     const chartEls = reactive({});
     let fleetChart = null, topoChart = null, ws = null, wsTimer = null, topoTimer = null;
@@ -536,6 +543,10 @@ createApp({
       .map(a => ({ ...a, note: alertLayerNote(a) }))
       .sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === "crit" ? -1 : 1))
     );
+    /* 信息级 firing(reach 的 optional/mobile 策略、drift 提示): 引擎在报, 但不叫醒人。
+     * 徽章要把它算进去 —— 只写"6 条 firing"而 hub 实际 10 条, 数字对不上。 */
+    const infoFiringAlerts = computed(() => Object.entries(fleetAlerts.value)
+      .filter(([k, v]) => v.status === "firing" && v.severity === "info").length);
     const alertGroups = computed(() => [
       { id: "crit", label: "严重", items: firingAlerts.value.filter(a => a.severity === "crit" && !a.note) },
       { id: "warn", label: "警告", items: firingAlerts.value.filter(a => a.severity === "warn" && !a.note) },
@@ -691,6 +702,10 @@ createApp({
     const topoPeerCount = ref(0);
     const topoZoneFilter = ref("");
     const lastTopo = ref(null);
+    /* 拓扑视图: sites=站点泳道(默认, 可读) / graph=连通图(链路语义) */
+    const topoView = ref("sites");
+    const topoStatusFilter = ref("");
+    const topoQuery = ref("");
     const topoZoneStats = computed(() => {
       const rows = [];
       for (const z of topoZones.value) {
@@ -706,6 +721,107 @@ createApp({
       topoZoneFilter.value = topoZoneFilter.value === zone ? "" : zone;
       if (lastTopo.value) renderTopo(lastTopo.value);
     };
+
+    /* ── 拓扑: 站点泳道数据源 ──────────────────────────────────────────
+     * 原实现把 38 台机摆成以观测端为心的同心圆, 标签互相压 ⇒ 读不出结构。
+     * 改成"每台机一格"的泳道网格: 站点成行、机器成列, 结构一眼可见。
+     * 链路语义(经由哪个 DERP 中继)保留为每台机的可达路径标记。 */
+    const topoRelayMap = computed(() => {
+      const map = new Map();
+      const t = lastTopo.value;
+      if (!t) return map;
+      /* 观测端 = 跑面板的这台机。服务端给 observer 就用它; 没给时退回 hub
+       * (旧服务端把两者当同一个 —— 链路全部从 hub 发起)。 */
+      const observer = t.observer || t.hub;
+      for (const l of t.links || []) {
+        const relay = l.relay || "direct";
+        if (l.source === observer) map.set(l.target, relay);
+        else if (l.target === observer) map.set(l.source, relay);
+      }
+      return map;
+    });
+    const topoRelayLabel = relay => RELAY_LABELS[relay] || (relay ? relay.toUpperCase() : "—");
+    const topoRelayOf = id => topoRelayLabel(topoRelayMap.value.get(id));
+    const topoRelayStats = computed(() => {
+      const counts = new Map();
+      for (const relay of topoRelayMap.value.values()) {
+        counts.set(relay, (counts.get(relay) || 0) + 1);
+      }
+      return [...counts.entries()]
+        .map(([relay, count]) => ({ relay, count, label: topoRelayLabel(relay) }))
+        .sort((a, b) => b.count - a.count);
+    });
+    const topoVisible = computed(() => {
+      const q = topoQuery.value.trim().toLowerCase();
+      return (lastTopo.value?.nodes || []).filter(n => {
+        const zone = n.zone in ZONE_RING ? n.zone : "unmanaged";
+        if (topoZoneFilter.value && zone !== topoZoneFilter.value) return false;
+        const pill = statusPill(n);
+        if (topoStatusFilter.value === "up" && pill !== "ok") return false;
+        if (topoStatusFilter.value === "bad" && pill !== "crit" && pill !== "warn") return false;
+        if (topoStatusFilter.value === "idle" && pill !== "idle") return false;
+        if (q) {
+          const hay = `${n.name || ""} ${n.id || ""} ${n.access_name || ""} ${n.role || ""} ${zoneName(n.zone)}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    });
+    const topoTotals = computed(() => {
+      const nodes = lastTopo.value?.nodes || [];
+      return {
+        total: nodes.length,
+        up: nodes.filter(n => statusPill(n) === "ok").length,
+        bad: nodes.filter(n => ["crit", "warn"].includes(statusPill(n))).length,
+        idle: nodes.filter(n => statusPill(n) === "idle").length,
+      };
+    });
+    const topoLanes = computed(() => {
+      const groups = new Map();
+      for (const n of topoVisible.value) {
+        const zone = n.zone in ZONE_RING ? n.zone : "unmanaged";
+        if (!groups.has(zone)) groups.set(zone, []);
+        groups.get(zone).push(n);
+      }
+      return ZONE_RING_ORDER.filter(z => groups.has(z)).map(zone => {
+        const nodes = groups.get(zone).slice().sort((a, b) =>
+          (TIER_RANK[a.tier] ?? 3) - (TIER_RANK[b.tier] ?? 3)
+          || String(a.name || "").localeCompare(String(b.name || ""), "zh"));
+        const relays = new Map();
+        for (const n of nodes) {
+          const r = topoRelayMap.value.get(n.id);
+          if (r) relays.set(r, (relays.get(r) || 0) + 1);
+        }
+        return {
+          zone, label: zoneName(zone), color: zoneColor(zone), nodes,
+          online: nodes.filter(n => statusPill(n) === "ok").length,
+          bad: nodes.filter(n => ["crit", "warn"].includes(statusPill(n))).length,
+          idle: nodes.filter(n => statusPill(n) === "idle").length,
+          relayText: [...relays.entries()].map(([r, c]) => `${topoRelayLabel(r)} ${c}`).join(" · "),
+        };
+      });
+    });
+    const topoObserverLabel = computed(() => {
+      const t = lastTopo.value;
+      if (!t) return "—";
+      const observer = t.observer || t.hub;
+      const n = t.nodes.find(x => x.id === observer);
+      return n ? (n.name || n.id) : (observer || "—");
+    });
+    const topoHubLabel = computed(() => {
+      const t = lastTopo.value;
+      if (!t) return "—";
+      const n = t.nodes.find(x => x.id === t.hub);
+      return n ? (n.name || n.id) : (t.hub || "—");
+    });
+    const topoTone = (v, warn, crit) => (v == null ? "" : v >= crit ? "crit" : v >= warn ? "warn" : "");
+    watch(topoView, v => {
+      if (v !== "graph" || !topoChart) return;
+      nextTick(() => {
+        topoChart.resize();
+        if (lastTopo.value) renderTopo(lastTopo.value);
+      });
+    });
     let topoPending = null;
     function renderTopoSoon() { clearTimeout(topoPending); topoPending = setTimeout(loadTopo, 400); }
     async function loadTopo() {
@@ -713,7 +829,48 @@ createApp({
         const r = await fetch("/api/topology");
         renderTopo(await r.json());
       } catch { /* 下个 tick 重试 */ }
+      loadNetwork();
     }
+    /* 网络设施层: 路由器/交换机/AP 不进机器清单(清单是有版本的台账, 设备会漂),
+     * 由采集中枢现场发现 —— ARP 邻居 / 默认路由 / ping 存活 / 管理口 四路交叉。 */
+    async function loadNetwork() {
+      try {
+        const r = await fetch("/api/network");
+        netLayer.value = await r.json();
+      } catch { netLayer.value = null; }
+    }
+    const NET_KIND_LABELS = {
+      gateway: "默认网关", managed: "管理型设备", unregistered: "待确认设备",
+      host: "已登记机器", self: "采集中枢本机",
+    };
+    const netKindLabel = kind => NET_KIND_LABELS[kind] || kind || "设备";
+    /* 设施层只呈现"不是机器"的那部分: 网关 / 管理型设备 / 待确认设备。
+     * 已登记的机器在站点泳道里已经有一格, 这里再列一遍就是重复。 */
+    const netFacilityDevices = computed(() => (netLayer.value?.devices || [])
+      .filter(d => d.kind === "gateway" || d.kind === "managed" || d.kind === "unregistered"));
+    const netSegmentText = computed(() => {
+      const segs = netLayer.value?.segments || [];
+      if (!segs.length) return "—";
+      return segs.map(s => s.net || s.cidr).join(" · ");
+    });
+    const netGatewayText = computed(() => {
+      const gws = (netLayer.value?.gateways || []).map(g => g.ip);
+      return gws.length ? gws.join(" · ") : "—";
+    });
+    const netUnregisteredCount = computed(() => (netLayer.value?.unregistered || []).length);
+    /* 选中机器的 LAN 位置: 把机器层与网络设施层接上(在哪条网段、出口网关是谁) */
+    const topoSelectedLanInfo = computed(() => {
+      const sel = topoSelected.value;
+      const layer = netLayer.value;
+      if (!sel || !layer) return null;
+      for (const ip of (sel.lan_ips || [])) {
+        const dev = (layer.devices || []).find(d => d.ip === ip);
+        if (!dev) continue;
+        const seg = (layer.segments || []).find(s => s.iface === dev.iface);
+        return { ip, segment: seg ? (seg.net || seg.cidr) : (dev.segment || ""), gateway: seg?.gateway || null };
+      }
+      return null;
+    });
     function radialLayout(nodes, hubId) {
       const buckets = new Map();
       for (const n of nodes) {
@@ -839,7 +996,7 @@ createApp({
             left: 0, right: 0, top: 0, bottom: 0,
             width: "100%", height: "100%",
             itemStyle: { borderColor: "rgba(8,12,20,.5)", borderWidth: 1, gapWidth: 2 },
-            label: { show: true, fontSize: 11, color: "#0b1220", overflow: "truncate", ellipsis: "…" },
+            label: { show: true, fontSize: 12, color: "#0b1220", overflow: "truncate", ellipsis: "…" },
             data: items,
           }],
         }, true);
@@ -857,10 +1014,16 @@ createApp({
           { type: "lines", coordinateSystem: "cartesian2d", polyline: false, data: linkData, silent: true, z: 1 },
           {
             type: "scatter", coordinateSystem: "cartesian2d", data: nodeData, z: 3,
+            /* 标签用短 ID(单元节点 01 / cloud-vps-06), 完整名留给 tooltip 与选中态 ——
+             * 38 台机的长中文名挤在一起必然互相压。hideOverlap 是最后一道保险。 */
+            labelLayout: { hideOverlap: true },
+            emphasis: {
+              label: { show: true, color: "#e8eef7", fontSize: 12, formatter: p => p.data.meta.name },
+            },
             label: {
-              show: true, distance: 6, fontSize: 11, color: "#b9c7da",
-              width: 96, overflow: "truncate", ellipsis: "…",
-              formatter: p => p.data.meta.name,
+              show: true, distance: 6, fontSize: 12, color: "#b9c7da",
+              width: 120, overflow: "truncate", ellipsis: "…",
+              formatter: p => p.data.meta.access_name || p.data.meta.id,
             },
           },
         ],
@@ -959,17 +1122,22 @@ createApp({
       } finally { exec.busy = false; }
     }
 
-    /* ── 阈值配置 ── */
+    /* ── 阈值配置: 写回 hub 的 config/thresholds.toml(唯一事实源) ── */
     async function saveThresholds() {
       thBusy.value = true; thMsg.value = "";
       try {
+        const groups = thGroups.value.filter(g => g.editable)
+          .map(g => ({ group: g.group, warn: g.warn, crit: g.crit }));
         const r = await fetch("/api/alerts-config", {
           method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ thresholds: thEdit.value }),
+          body: JSON.stringify({ groups, token: exec.token }),
         });
         const j = await r.json();
-        thMsg.value = r.ok ? "✓ 已保存并生效" : `✗ ${j.error}`;
-        if (r.ok) { thEdit.value = j.thresholds; thresholds.value = j.thresholds; }
+        thMsg.value = r.ok ? `✓ ${j.note || "已写入 hub"}` : `✗ ${j.error}`;
+        if (r.ok) {
+          if (j.groups) thGroups.value = j.groups;
+          if (j.thresholds) thresholds.value = j.thresholds;
+        }
       } catch (e) { thMsg.value = "✗ " + e; } finally { thBusy.value = false; }
     }
 
@@ -1068,6 +1236,7 @@ createApp({
       return {
         tab: q.get("tab"), host: q.get("host"), range: q.get("range"),
         focus: q.get("focus"), group: q.get("group"), obs: q.get("obs"),
+        view: q.get("view"),
       };
     }
     function syncUrl() {
@@ -1079,13 +1248,14 @@ createApp({
         if (group.value !== "none") q.set("group", group.value);
         if (detail.value) q.set("host", detail.value.id);
         if (detailRange.value !== 24) q.set("range", String(detailRange.value));
+        if (topoView.value !== "sites") q.set("view", topoView.value);
         const qs = q.toString();
         const h = globalThis.history;
         if (!h || typeof h.replaceState !== "function") return;
         h.replaceState(null, "", qs ? `?${qs}` : location.pathname);
       } catch { /* URL 同步失败不影响主流程 */ }
     }
-    watch([tab, detail, group, detailRange, () => filter.status], syncUrl);
+    watch([tab, detail, group, detailRange, () => filter.status, topoView], syncUrl);
     watch(detailRange, () => { if (detail.value) drawDetailCharts(detail.value.id); });
 
     /* ── 生命周期 ── */
@@ -1097,6 +1267,7 @@ createApp({
     onMounted(async () => {
       const url = readUrlState();
       if (url.tab && ["overview", "topology", "admin"].includes(url.tab)) tab.value = url.tab;
+      if (url.view && ["sites", "graph"].includes(url.view)) topoView.value = url.view;
       if (url.group && ["none", "zone", "tier"].includes(url.group)) group.value = url.group;
       if (url.focus === "attention") filter.status = "problem";
       else if (url.focus === "transient") filter.status = "transient";
@@ -1112,7 +1283,7 @@ createApp({
       try {
         const r = await fetch("/api/alerts-config");
         const j = await r.json();
-        thEdit.value = j.thresholds || [];
+        thGroups.value = j.groups || [];
         thresholds.value = j.thresholds || [];
       } catch { /* WS 快照会带 */ }
       loadTopo();
@@ -1150,9 +1321,13 @@ createApp({
     return {
       tab, group, wsOk, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
-      filter, exec, execPreview, execEnabled, thEdit, thBusy, thMsg, thMetrics, chartEls,
+      filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,
       setTopoZone, nodeTypeLabels, nodeTypeOptions, hostNodeTypes,
+      topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible,
+      topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
+      topoSelectedLanInfo,
+      netLayer, netFacilityDevices, netKindLabel, netSegmentText, netGatewayText, netUnregisteredCount,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
@@ -1162,7 +1337,7 @@ createApp({
       SHADOW_SAMPLE_STATES, SHADOW_PAIR_STATES, SHADOW_ROUTES,
       serviceIncidents, latestServiceIncident, incidentSourceText, incidentLedgerText, incidentEndpointText, incidentEventTime,
       roleHealth, opsRole, networkRole, roleStateText, roleAttemptText, ROLE_PATHS, ROLE_UNIT_NAMES, ROLE_UNIT_STATES,
-      firingAlerts, alertGroups, actAlert, alertOpMsg,
+      firingAlerts, alertGroups, actAlert, alertOpMsg, infoFiringAlerts,
       attention, attentionReason, attentionShown, attentionHidden, attentionExpanded,
       thresholdHitCount, thresholdFor, thresholdNote, meterState, statusPill, statusText,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,

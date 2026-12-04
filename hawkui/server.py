@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import fnmatch
 import json
 import math
@@ -34,9 +35,13 @@ from aiohttp import web, WSMsgType
 try:
     from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from .service_health import fetch_service_health
+    from .network import fetch_network
+    from . import thresholds as thr
 except ImportError:  # python server.py
     from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
     from service_health import fetch_service_health
+    from network import fetch_network
+    import thresholds as thr
 
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
@@ -63,16 +68,22 @@ DEFAULT_CONFIG = {
         ],
         "timeout_s": 30,
     },
-    # 用户自定义告警阈值(在 fleet-ops 自带 breaches 之上叠加)
-    "thresholds": [
-        {"metric": "cpu_used_pct", "op": ">", "value": 80, "for_minutes": 5, "severity": "warn"},
-        {"metric": "mem_used_pct", "op": ">", "value": 90, "for_minutes": 10, "severity": "warn"},
-        {"metric": "disk_used_pct", "op": ">", "value": 90, "for_minutes": 0, "severity": "crit"},
-        {"metric": "load_per_core", "op": ">", "value": 2.0, "for_minutes": 15, "severity": "warn"},
-    ],
+    # 注意: 这里不再有 thresholds。
+    # 告警阈值的唯一事实源是 fleet-ops 仓的 config/thresholds.toml(采集器正在用的那份),
+    # 面板运行时从它派生 —— 见 read_threshold_rules()。
+    # 2026-12-04 之前面板在 config.json 里另存了一份 thresholds 并自己判一遍,
+    # 于是"面板阈值"与"hub 阈值"长期打架(面板显示 0 台命中, hub 同时有 10 条 firing)。
 }
 
 # ───────────────────────── 配置 ─────────────────────────
+
+
+def read_threshold_rules() -> list[dict]:
+    """阈值规则 —— 真源 config/thresholds.toml(采集器正在用的那份), 面板只读不改。"""
+    try:
+        return thr.flatten(thr.parse(FLEET_THRESHOLDS_PATH.read_text()))
+    except OSError:
+        return []
 
 
 def load_config() -> dict:
@@ -81,6 +92,9 @@ def load_config() -> dict:
         try:
             saved = json.loads(CONFIG_PATH.read_text())
             for k, v in saved.items():
+                if k == "thresholds":
+                    # 旧的本机阈值表: 已不是事实源(SSOT 收敛), 忽略而不是沿用
+                    continue
                 if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                     cfg[k].update(v)
                 else:
@@ -89,7 +103,11 @@ def load_config() -> dict:
             pass
     if not cfg["exec"]["token"]:
         cfg["exec"]["token"] = secrets.token_hex(16)
-    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2))
+    # 阈值是派生值, 不回写 config.json —— 写回去就又成了第二份能改的副本。
+    cfg["thresholds"] = read_threshold_rules()
+    CONFIG_PATH.write_text(
+        json.dumps({k: v for k, v in cfg.items() if k != "thresholds"},
+                   ensure_ascii=False, indent=2))
     return cfg
 
 
@@ -355,13 +373,15 @@ def resolve_ssh_alias(hid: str) -> str:
 
 
 def evaluate_thresholds() -> list[dict]:
-    """对当前快照 + 历史序列评估用户阈值。for_minutes>0 时要求持续超标。"""
-    state = read_state()
-    hosts: dict = state.get("hosts", {})
-    hist = read_history(hours=2) if any(t.get("for_minutes", 0) > 0 for t in CONFIG["thresholds"]) else []
-    now = time.time()
-    sample_ts = state.get("ts") if valid_epoch(state.get("ts"), now) else None
-    return threshold_alerts(hosts, hist, CONFIG["thresholds"], now, sample_ts=sample_ts)
+    """面板的"阈值命中"视图 —— 判定来自 hub, 面板只做投影。
+
+    2026-12-04 SSOT 收敛: 旧实现拿面板本机 config.json 的私有阈值表 + history.jsonl
+    自己判一遍, 与 hub 的真实 firing 长期打架(面板"0 台命中" vs hub 10 条 firing)。
+    现在只投影 hub 判完的告警: check → 指标维度, 阈值数值取同一份 config/thresholds.toml。
+    函数名保留: 它仍是 build_snapshot 里 custom_alerts 的唯一入口(契约测试按名注入)。
+    """
+    return thr.project_firing(read_fleet_alerts(), CONFIG.get("thresholds", []),
+                              read_state().get("hosts", {}))
 
 
 def build_snapshot() -> dict:
@@ -460,6 +480,8 @@ async def build_topology() -> dict:
             "access_name": inv.get("access_name"), "display_name": inv.get("display_name"),
             "zone": inv.get("zone", h.get("zone", "?")),
             "tier": inv.get("tier", h.get("tier", "?")), "role": inv.get("role", ""),
+            # LAN 地址: 让拓扑能从"哪条网段/哪个网关"看机器, 与网络设施层接上
+            "lan_ips": [ip for ip in ([inv.get("lan_ip")] + list(inv.get("lan_ips") or [])) if ip],
             "status": projected["status"],
             "on_tailnet": p is not None,
             "online": bool(p.get("Online")) if p else None,
@@ -572,6 +594,12 @@ async def h_topology(request):
     return web.json_response(await build_topology())
 
 
+async def h_network(request):
+    """网络设施层(只读): 采集中枢现场的网段/网关/邻居 + 与清单的交叉核对。"""
+    return web.json_response(await fetch_network(HUB_ALIAS, INVENTORY),
+                              headers={"Cache-Control": "no-store"})
+
+
 async def h_service_health(request):
     hosts = request.headers.getall("Host", ())
     if len(hosts) != 1 or not re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?", hosts[0], re.IGNORECASE):
@@ -581,32 +609,78 @@ async def h_service_health(request):
 
 
 async def h_alerts_config_get(request):
-    return web.json_response({"thresholds": CONFIG["thresholds"],
-                              "exec_enabled": CONFIG["exec"]["enabled"]})
+    """阈值真源视图: 组(可编辑的数值档) + 面板可评估规则 + 真源路径。"""
+    try:
+        raw = thr.parse(FLEET_THRESHOLDS_PATH.read_text())
+    except OSError:
+        raw = {}
+    return web.json_response({
+        "groups": thr.groups_view(raw),
+        "thresholds": CONFIG["thresholds"],
+        "source": "config/thresholds.toml",
+        "source_note": "hub 上采集器正在用的那份; 面板只读镜像, 保存会写回 hub",
+        "exec_enabled": CONFIG["exec"]["enabled"],
+    })
 
 
 async def h_alerts_config_put(request):
+    """保存阈值 —— 写回 hub 的 config/thresholds.toml(唯一事实源)。
+
+    旧实现写面板本机 config.json, 而那份配置谁也不读 ⇒ 改了不起作用。
+    现在落到真正生效的那份文件上: base64 传输 + 原子替换, 采集器下一轮(约 5 分钟)生效。
+    授权与 exec/notify 同源(总开关 + token)。
+    """
     body = await request.json()
-    th = body.get("thresholds")
-    if not isinstance(th, list):
-        return web.json_response({"error": "thresholds must be a list"}, status=400)
-    valid_metrics = {"cpu_used_pct", "mem_used_pct", "disk_used_pct", "load_per_core",
-                     "swap_used_pct", "net_rx_kbps", "net_tx_kbps", "probe_ms"}
-    for t in th:
-        # review 2026-11-07 加固: for_minutes/severity 若带字符串类型, 后续算术比较(for_minutes*60)
-        # 与 severity 路由会 TypeError/KeyError —— 在广播路径上抛异常会杀 watcher 循环。
-        if not isinstance(t, dict) or t.get("metric") not in valid_metrics \
-                or t.get("op") not in (">", "<") \
-                or not isinstance(t.get("value"), (int, float)) \
-                or isinstance(t.get("value"), bool) \
-                or not isinstance(t.get("for_minutes", 0), int) \
-                or t.get("severity", "warn") not in ("warn", "crit") \
-                or not isinstance(t.get("severity", "warn"), str):
-            return web.json_response({"error": f"bad threshold: {t!r}"}, status=400)
-    CONFIG["thresholds"] = th
-    CONFIG_PATH.write_text(json.dumps(CONFIG, ensure_ascii=False, indent=2))
+    token = (request.headers.get("X-Hawk-Token") or body.get("token") or "")
+    if not CONFIG["exec"]["enabled"]:
+        return web.json_response({"error": "管理操作未启用(exec.enabled=false)"}, status=403)
+    if not secrets.compare_digest(token, CONFIG["exec"]["token"]):
+        return web.json_response({"error": "token 无效"}, status=403)
+    try:
+        groups = thr.validate_groups(body.get("groups"))
+    except ValueError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    try:
+        current = FLEET_THRESHOLDS_PATH.read_text()
+    except OSError:
+        return web.json_response({"error": "读不到 config/thresholds.toml"}, status=500)
+    updated = thr.apply_groups(current, groups)
+    ok, detail = await write_thresholds_hub(updated)
+    if not ok:
+        return web.json_response({"error": detail}, status=502)
+    CONFIG["thresholds"] = read_threshold_rules()
     await broadcast(build_snapshot())
-    return web.json_response({"ok": True, "thresholds": CONFIG["thresholds"]})
+    return web.json_response({"ok": True, "groups": thr.groups_view(thr.parse(updated)),
+                              "thresholds": CONFIG["thresholds"],
+                              "note": "已写入 hub 的 config/thresholds.toml, 采集器下一轮(约 5 分钟)生效"})
+
+
+async def write_thresholds_hub(content: str) -> tuple[bool, str]:
+    """把 thresholds.toml 写到 hub(原子替换)。返回 (ok, 明细)。
+
+    远端只用 sh + base64(内容含中文注释与引号, base64 传输无歧义) ⇒ 不经 shell 解释。
+    """
+    payload = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    script = (
+        "set -e\n"
+        "f=\"$HOME/Project/fleet-ops/config/thresholds.toml\"\n"
+        "printf '%s' '" + payload + "' | (base64 -D 2>/dev/null || base64 -d 2>/dev/null) > \"$f.new\"\n"
+        "mv \"$f.new\" \"$f\"\n"
+        "cat \"$f\""
+    )
+    remote = "sh -c " + shlex.quote(script)
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", HUB_ALIAS, remote]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
+    except asyncio.TimeoutError:
+        return False, "hub 响应超时(25s)"
+    except OSError as e:
+        return False, f"ssh 启动失败: {e}"
+    if proc.returncode != 0:
+        return False, f"hub 写入失败: {out.decode(errors='replace')[-300:]}"
+    return True, "ok"
 
 
 async def h_notify(request):
@@ -734,6 +808,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/api/history", h_history)
     app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)
+    app.router.add_get("/api/network", h_network)
     app.router.add_get("/api/service-health", h_service_health, allow_head=False)
     app.router.add_get("/api/alerts-config", h_alerts_config_get)
     app.router.add_put("/api/alerts-config", h_alerts_config_put)

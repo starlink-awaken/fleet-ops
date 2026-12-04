@@ -254,36 +254,126 @@
 
   <!-- ══════════ 拓扑 ══════════ -->
   <main v-show="tab==='topology'" class="page">
-    <div class="topo-legend">
-      <span class="lg" v-for="z in topoZones" :key="z.zone">
-        <i :style="{background: zoneColor(z.zone)}"></i>{{ zoneName(z.zone) }} <b>{{ z.count }}</b>
-      </span>
-      <span class="topo-hint" v-if="topoLinkCount">中心 = 拓扑观测端 · 实线直连 / 虚线中继 · 点击节点查看详情</span>
-      <span class="topo-hint" v-else>Tailnet 未接入（peer {{ topoPeerCount }}）· 本图为站点分布，不是连通图 · 点击节点查看详情</span>
+    <!-- 工具条: 控制行(视图/筛选/搜索) + 事实行(观测端/中枢/现场网段) -->
+    <div class="topo-bar">
+      <div class="topo-bar-row">
+      <div class="topo-views" role="group" aria-label="拓扑视图">
+        <button class="vbtn" :class="{on: topoView==='sites'}" @click="topoView='sites'">站点视图</button>
+        <button class="vbtn" :class="{on: topoView==='graph'}" @click="topoView='graph'">连通图</button>
+      </div>
+      <div class="topo-filters" role="group" aria-label="站点筛选">
+        <button class="zchip" v-for="z in topoZoneStats" :key="z.zone"
+                :class="{on: topoZoneFilter === z.zone}" :style="{'--zc': zoneColor(z.zone)}"
+                @click="setTopoZone(z.zone)">
+          <i class="swatch"></i>{{ zoneName(z.zone) }}<b>{{ z.total }}</b>
+        </button>
+      </div>
+      <div class="topo-filters" role="group" aria-label="状态筛选">
+        <button class="fchip" :class="{on: topoStatusFilter === ''}" @click="topoStatusFilter = ''">全部 <b>{{ topoTotals.total }}</b></button>
+        <button class="fchip ok" :class="{on: topoStatusFilter === 'up'}" @click="topoStatusFilter = 'up'">在线 <b>{{ topoTotals.up }}</b></button>
+        <button class="fchip bad" :class="{on: topoStatusFilter === 'bad'}" @click="topoStatusFilter = 'bad'">异常 <b>{{ topoTotals.bad }}</b></button>
+        <button class="fchip idle" :class="{on: topoStatusFilter === 'idle'}" @click="topoStatusFilter = 'idle'">未采集 <b>{{ topoTotals.idle }}</b></button>
+      </div>
+      <input class="topo-search" v-model="topoQuery" type="search" placeholder="搜索机器名 / ID / 站点…" aria-label="搜索机器">
+      </div>
+      <div class="topo-meta">
+        <span>观测端 <b>{{ topoObserverLabel }}</b></span>
+        <span>采集中枢 <b>{{ topoHubLabel }}</b></span>
+        <span>Tailnet <b>{{ topoPeerCount }}</b> peer</span>
+        <i class="sep"></i>
+        <span>现场网段 <b>{{ netSegmentText }}</b></span>
+        <span>网关 <b>{{ netGatewayText }}</b></span>
+        <span :class="{warn: netUnregisteredCount > 0}">待确认设备 <b>{{ netUnregisteredCount }}</b></span>
+      </div>
     </div>
 
-    <!-- 站点分布条：维度色 + 在线/异常计数 + 点击筛选 -->
-    <div class="zone-strip" v-if="!topoLinkCount && topoZoneStats.length">
-      <button class="zone-cell" v-for="z in topoZoneStats" :key="z.zone"
-              :class="{on: topoZoneFilter === z.zone}" :style="{'--zc': zoneColor(z.zone)}"
-              @click="setTopoZone(z.zone)">
-        <span class="zone-cell-head"><i class="swatch"></i>{{ zoneName(z.zone) }}</span>
-        <span class="zone-cell-nums">
-          <b class="ok">{{ z.online }}</b> 在线
-          <b class="bad">{{ z.bad }}</b> 异常
-          <span class="zone-cell-total">/ {{ z.total }}</span>
-        </span>
-        <span class="zone-cell-bar">
-          <span class="ok-bar" :style="{width: (z.total ? (z.online / z.total * 100) : 0) + '%'}"></span>
-          <span class="bad-bar" :style="{width: (z.total ? (z.bad / z.total * 100) : 0) + '%'}"></span>
-        </span>
-      </button>
-      <span class="zone-strip-reset" v-if="topoZoneFilter">
-        <button class="btn ghost sm" @click="setTopoZone(topoZoneFilter)">显示全部站点</button>
-      </span>
-    </div>
-    <div class="topo-wrap">
-      <div id="topoChart" class="chart-box tall"></div>
+    <div class="topo-layout">
+      <div class="topo-main">
+        <!-- 现场网络设施层: 路由器/交换机/AP 这类"会动"的设备不进机器清单,
+             由采集中枢现场发现(ARP/默认路由/ping 存活/管理口四路交叉) -->
+        <section class="net-layer" v-if="netLayer">
+          <header class="net-layer-head">
+            <h3>现场网络设施层</h3>
+            <span class="net-layer-meta" v-if="netLayer.state === 'FRESH'">
+              采集中枢 {{ netLayer.vantage }} 视角 · 观测 {{ fmtTs(netLayer.observed_at) }} · ARP / 默认路由 / ping 存活 / 管理口 四路交叉
+            </span>
+            <span class="net-layer-meta" v-else>暂不可用：{{ netLayer.reason || '未知原因' }}</span>
+          </header>
+          <div class="net-segments" v-if="netLayer.segments && netLayer.segments.length">
+            <div class="net-seg" v-for="s in netLayer.segments" :key="s.iface">
+              <span class="net-seg-iface">{{ s.iface }}</span>
+              <span class="net-seg-cidr">{{ s.net || s.cidr }}</span>
+              <span class="net-seg-gw">网关 {{ s.gateway || '—' }}</span>
+              <span class="net-seg-stat">邻居 {{ s.neighbors }}</span>
+              <span class="net-seg-stat">存活 {{ s.alive }}</span>
+              <span class="net-seg-stat">已登记 {{ s.hosts }}</span>
+              <span class="net-seg-stat">设施 {{ s.managed }}</span>
+              <span class="net-seg-stat" :class="{alert: s.unregistered}">待确认 {{ s.unregistered }}</span>
+            </div>
+          </div>
+          <div class="net-devices" v-if="netFacilityDevices.length">
+            <div class="net-dev" v-for="d in netFacilityDevices" :key="d.ip" :class="d.kind">
+              <span class="net-dev-kind">{{ netKindLabel(d.kind) }}</span>
+              <span class="net-dev-ip">{{ d.ip }}</span>
+              <span class="net-dev-mac" v-if="d.mac">{{ d.mac }}</span>
+              <span class="net-dev-ports" v-if="d.admin_ports && d.admin_ports.length">:{{ d.admin_ports.join(' / ') }}</span>
+              <span class="net-dev-state" :class="{down: !d.alive}">{{ d.alive ? '在线' : '无响应' }}</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 站点泳道：站点成行、机器成列，每台机一格 ⇒ 标签永远不会互相压 -->
+        <div class="topo-lanes" v-show="topoView==='sites'">
+          <section class="topo-lane" v-for="lane in topoLanes" :key="lane.zone" :style="{'--zc': lane.color}">
+            <header class="topo-lane-head">
+              <i class="lane-dot"></i>
+              <h3>{{ lane.label }}</h3>
+              <span class="lane-total">{{ lane.nodes.length }} 台</span>
+              <span class="lane-stat" :class="lane.online ? 'ok' : 'zero'">{{ lane.online }} 在线</span>
+              <span class="lane-stat" :class="lane.bad ? 'bad' : 'zero'">{{ lane.bad }} 异常</span>
+              <span class="lane-stat" :class="lane.idle ? 'idle' : 'zero'">{{ lane.idle }} 未采集</span>
+              <span class="lane-relay" v-if="lane.relayText">{{ lane.relayText }}</span>
+            </header>
+            <div class="topo-lane-grid">
+              <button class="topo-node" v-for="n in lane.nodes" :key="n.id" :class="statusPill(n)"
+                      @click="selectTopoNode(n)">
+                <span class="topo-node-head">
+                  <i class="ndot"></i>
+                  <span class="nname" :title="n.name">{{ n.name }}</span>
+                  <span class="nstate" v-if="statusPill(n) !== 'ok'">{{ statusText(n) }}</span>
+                </span>
+                <span class="topo-node-sub">
+                  <span class="nid">{{ n.access_name || n.id }}</span>
+                  <span class="ntier">{{ n.tier }}</span>
+                  <span class="nrole" v-if="n.role">{{ n.role }}</span>
+                </span>
+                <span class="topo-node-metrics">
+                  <span class="nmetric cpu" :class="topoTone(n.cpu_used_pct, 80, 90)">
+                    <em>CPU</em><i class="nbar"><i class="nbfill" :style="{width: (n.cpu_used_pct != null ? Math.min(100, n.cpu_used_pct) : 0) + '%'}"></i></i><b>{{ n.cpu_used_pct != null ? n.cpu_used_pct + '%' : '—' }}</b>
+                  </span>
+                  <span class="nmetric mem" :class="topoTone(n.mem_used_pct, 80, 90)">
+                    <em>内存</em><i class="nbar"><i class="nbfill" :style="{width: (n.mem_used_pct != null ? Math.min(100, n.mem_used_pct) : 0) + '%'}"></i></i><b>{{ n.mem_used_pct != null ? n.mem_used_pct + '%' : '—' }}</b>
+                  </span>
+                  <span class="nmetric disk" :class="topoTone(n.disk_used_pct, 80, 90)">
+                    <em>磁盘</em><i class="nbar"><i class="nbfill" :style="{width: (n.disk_used_pct != null ? Math.min(100, n.disk_used_pct) : 0) + '%'}"></i></i><b>{{ n.disk_used_pct != null ? n.disk_used_pct + '%' : '—' }}</b>
+                  </span>
+                </span>
+                <span class="topo-node-tags">
+                  <span class="ntag relay" v-if="topoRelayOf(n.id) !== '—'">{{ topoRelayOf(n.id) }}</span>
+                  <span class="ntag" v-if="n.on_tailnet">tailnet</span>
+                </span>
+              </button>
+            </div>
+          </section>
+          <div class="obs-empty" v-if="!topoLanes.length">没有匹配的机器 —— 清掉搜索词或筛选条件</div>
+        </div>
+
+        <!-- 连通图：真实链路（观测端 → 各机，经由哪个 DERP 中继） -->
+        <div class="topo-chart-slot" :class="{off: topoView !== 'graph'}">
+          <div id="topoChart" class="chart-box tall"></div>
+        </div>
+      </div>
+
       <aside class="topo-inspector">
         <template v-if="topoSelected">
           <h3>{{ topoSelected.name }}</h3>
@@ -292,12 +382,32 @@
           <div class="insp-row"><span>层级</span><span>{{ topoSelected.tier }}</span></div>
           <div class="insp-row"><span>角色</span><span>{{ topoSelected.role || '—' }}</span></div>
           <div class="insp-row"><span>状态</span><span :class="statusPill(topoSelected)">{{ statusText(topoSelected) }}</span></div>
+          <div class="insp-row" v-if="topoRelayOf(topoSelected.id) !== '—'"><span>可达路径</span><span>{{ topoRelayOf(topoSelected.id) }}</span></div>
+          <div class="insp-row" v-if="topoSelectedLanInfo"><span>LAN 地址</span><span>{{ topoSelectedLanInfo.ip }}</span></div>
+          <div class="insp-row" v-if="topoSelectedLanInfo && topoSelectedLanInfo.segment"><span>所在网段</span><span>{{ topoSelectedLanInfo.segment }}</span></div>
+          <div class="insp-row" v-if="topoSelectedLanInfo && topoSelectedLanInfo.gateway"><span>出口网关</span><span>{{ topoSelectedLanInfo.gateway }}</span></div>
           <div class="insp-row"><span>样本</span><span>{{ observationSummary(topoSelected) }}</span></div>
           <div class="insp-row"><span>来源</span><span>{{ observationSourceText(topoSelected) }}</span></div>
           <div class="insp-row"><span>流量</span><span>↓{{ fmtK(topoSelected.peer_rx / 1024) }} ↑{{ fmtK(topoSelected.peer_tx / 1024) }} KB</span></div>
           <button class="btn primary" @click="openTopoDetail">打开单机详情</button>
         </template>
-        <div v-else class="topo-empty">点击拓扑中的节点查看该机详情。</div>
+        <template v-else>
+          <h3>拓扑摘要</h3>
+          <div class="insp-meta">观测端视角 · 点击任一机器看详情</div>
+          <div class="insp-row"><span>观测端</span><span>{{ topoObserverLabel }}</span></div>
+          <div class="insp-row"><span>采集中枢</span><span>{{ topoHubLabel }}</span></div>
+          <div class="insp-row"><span>Tailnet peer</span><span>{{ topoPeerCount }}</span></div>
+          <div class="insp-row"><span>链路</span><span>{{ topoLinkCount }} 条</span></div>
+          <div class="insp-sec">站点构成</div>
+          <div class="insp-row" v-for="z in topoZoneStats" :key="z.zone">
+            <span><i class="swatch" :style="{background: zoneColor(z.zone)}"></i>{{ zoneName(z.zone) }}</span>
+            <span>{{ z.online }} 在线 · {{ z.bad }} 异常 / {{ z.total }}</span>
+          </div>
+          <div class="insp-sec">中继分布</div>
+          <div class="insp-row" v-for="r in topoRelayStats" :key="r.relay">
+            <span>{{ r.label }}</span><span>{{ r.count }} 台</span>
+          </div>
+        </template>
       </aside>
     </div>
   </main>
@@ -308,7 +418,7 @@
 
       <!-- 危险操作 -->
       <section class="admin-card danger-zone">
-        <h3><span class="danger-badge">危险操作</span> 远程命令执行
+        <h3><span class="danger-badge">危险操作</span><span class="danger-title">远程命令执行</span>
           <span class="hint">三层授权：总开关 · Token · 命令白名单</span>
         </h3>
         <div class="auth-strip">
@@ -344,58 +454,59 @@
         </div>
       </section>
 
-      <!-- 告警处置 + 阈值配置 -->
-      <div class="admin-grid">
+      <!-- 阈值配置: 真源 = hub 的 config/thresholds.toml, 面板不再另存一份 -->
       <section class="admin-card">
+        <h3>⚙️ 告警阈值
+          <span class="hint">真源 config/thresholds.toml（hub 上采集器正在用的那份）· 面板不再另存一份 · 当前 {{ thresholdHitCount }} 台命中</span>
+        </h3>
+        <div class="th-groups">
+          <div class="th-group" v-for="g in thGroups" :key="g.group" :class="{ro: !g.editable}">
+            <span class="th-group-name">{{ g.label }}</span>
+            <span class="th-group-key">{{ g.group }}</span>
+            <template v-if="g.editable">
+              <label class="th-field"><span>warn</span><input type="number" v-model.number="g.warn" step="any"></label>
+              <label class="th-field"><span>crit</span><input type="number" v-model.number="g.crit" step="any"></label>
+            </template>
+            <span class="th-group-ro" v-else>warn {{ g.warn }} · crit {{ g.crit }} · 采集器专用</span>
+          </div>
+        </div>
+        <div class="th-actions">
+          <button class="btn primary" @click="saveThresholds" :disabled="thBusy || !thGroups.length">{{ thBusy ? '保存中…' : '写回 hub' }}</button>
+          <span v-if="thMsg" class="th-msg">{{ thMsg }}</span>
+        </div>
+        <p class="hint th-note">保存会原子替换 hub 上的 config/thresholds.toml，采集器下一轮（约 5 分钟）生效。需在「危险操作」区启用 exec 开关并填写 Token。</p>
+      </section>
+
+      <!-- 告警处置：整宽列表，便于一眼扫完 -->
+      <section class="admin-card admin-alerts">
         <h3>🔔 告警处置
-          <span class="hint">转发 hub notify.py：静音 1h / 标记已处理；需在危险操作区填写 Token</span>
+          <span class="hint">hub 的 firing 告警 · 转发 notify.py 静音 1h / 标记已处理；需在危险操作区填写 Token</span>
+          <span class="alert-total">{{ firingAlerts.length }} 条待处置<template v-if="infoFiringAlerts"> · {{ infoFiringAlerts }} 条信息级</template></span>
         </h3>
         <div v-if="!firingAlerts.length" class="obs-empty">当前没有 firing 告警 ✅</div>
         <div class="alert-groups" v-else>
           <div class="alert-group" :class="g.id" v-for="g in alertGroups" :key="g.id">
             <div class="alert-group-head">{{ g.label }} <span class="cnt">{{ g.items.length }} 条</span></div>
+            <div class="alert-row alert-row-head">
+              <span>主机</span><span>告警内容</span><span>检查项</span><span>次数</span><span>操作</span>
+            </div>
             <div class="alert-row" v-for="a in g.items" :key="a.key">
-              <div class="alert-row-main">
-                <div class="alert-row-host">{{ a.host }}</div>
-                <div class="alert-row-msg">{{ a.msg }}</div>
-                <div class="alert-row-check">{{ a.check }} ×{{ a.count }}</div>
-                <div class="alert-row-note" v-if="a.note">{{ a.note }}</div>
-              </div>
-              <div class="alert-row-btns">
-                <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音1h</button>
+              <span class="alert-cell-host"><i class="alert-dot"></i>{{ a.host }}</span>
+              <span class="alert-cell-msg" :title="a.msg">
+                {{ a.msg }}
+                <em class="alert-row-note" v-if="a.note">{{ a.note }}</em>
+              </span>
+              <span class="alert-cell-check">{{ a.check }}</span>
+              <span class="alert-cell-count">×{{ a.count }}</span>
+              <span class="alert-cell-btns">
+                <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音 1h</button>
                 <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'resolve')">已处理</button>
-              </div>
+              </span>
             </div>
           </div>
         </div>
         <div v-if="alertOpMsg" class="th-msg" style="margin-top:var(--s3)">{{ alertOpMsg }}</div>
       </section>
-
-      <!-- 阈值配置 -->
-      <section class="admin-card">
-        <h3>⚙️ 告警阈值配置
-          <span class="hint">保存后立即生效并广播 · 当前 {{ thresholdHitCount }} 台命中</span>
-        </h3>
-        <table class="th-table">
-          <thead><tr><th style="width:32%">指标</th><th style="width:14%">条件</th><th style="width:16%">阈值</th><th style="width:16%">持续(min)</th><th style="width:14%">级别</th><th style="width:8%"></th></tr></thead>
-          <tbody>
-            <tr v-for="(t, i) in thEdit" :key="i">
-              <td><select v-model="t.metric"><option v-for="m in thMetrics" :key="m" :value="m">{{ metricName(m) }}</option></select></td>
-              <td><select v-model="t.op"><option>&gt;</option><option>&lt;</option></select></td>
-              <td><input type="number" v-model.number="t.value" step="any"></td>
-              <td><input type="number" v-model.number="t.for_minutes" min="0"></td>
-              <td><select v-model="t.severity"><option>warn</option><option>crit</option></select></td>
-              <td><button class="btn danger sm" @click="thEdit.splice(i,1)">✕</button></td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="th-actions">
-          <button class="btn" @click="thEdit.push({metric:'cpu_used_pct',op:'>',value:80,for_minutes:5,severity:'warn'})">+ 添加阈值</button>
-          <button class="btn primary" @click="saveThresholds" :disabled="thBusy">{{ thBusy ? '保存中…' : '保存配置' }}</button>
-          <span v-if="thMsg" class="th-msg">{{ thMsg }}</span>
-        </div>
-      </section>
-      </div>
     </div>
   </main>
 

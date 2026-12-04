@@ -1350,6 +1350,10 @@ node = "unit-node-02"
 # ⚠ 依赖面（deps）：⚠ **挂在卷上的活依赖**（⚠ 软链 / 配置里写死的路径 / 目录实体）
 #    ⇒ ⚠ `{mount}` 会被替换成本卷【声明的】挂载点 ⇒ ⇒ **依赖面里也不许写死卷名**
 #    ⇒ ⚠ `rel` = 相对该卷挂载点的子路径（⚠ dir 类依赖用它 ⇒ ⇒ 不写死绝对路径）
+# ⚠ `capacity_managed = false`（可选, 默认 true）: 该卷【不做容量判定】——
+#    例: infer-01-aux 是 8.3 MB 的 USB 显示适配器小卷, 登记它只是"别把它当成大盘",
+#    它的 80% 已用没有容量含义 ⇒ ⇒ 观测层(存储域)对它不套 [vol_used_pct] 容量线,
+#    只显示用量比例(⚠ 判定口径仍来自 config/thresholds.toml, 这里只声明"这一卷不参与")
 [[volume]]
 id = "control-01-models"
 host = "control-01"
@@ -1420,6 +1424,8 @@ mount = "/Volumes/USBDISPLAY"
 protocol = "USB"
 size_bytes = 8323072
 state = "mounted"
+capacity_managed = false   # 2026-12-04: 8.3 MB USB 显示适配器小卷 —— 登记它只是"别把它当成大盘",
+                           #   它的已用百分比没有容量含义 ⇒ 不套 [vol_used_pct] 容量线(只显示比例)
 purpose = "MBP 的 USB 显示适配器小卷（8.3 MB）—— ⚠ 与两块 2 TB SSD 毫无关系"
 note = "⚠ 2026-11-10 实测（MBP · disk8 · USB · 8.3 MB）。⚠ ⚠ 它在 2026-11-07 与两块 2TB SSD 一起出现 open() 挂死（⇒ 那次故障在【物理外置介质这一层】，不是「盘坏了」）⇒ ⇒ 登记它是为了【别把它当成一块大盘】。"
 

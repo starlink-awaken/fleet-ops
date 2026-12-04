@@ -264,10 +264,16 @@ def project_names(h: dict, record: dict) -> None:
 
 
 def reach_severity(h: dict, state: str, thr: dict) -> str:
-    """不可达的严重度:无法采集 < 常离线(optional)< 笔记本(mobile)< 常驻机器。"""
+    """不可达的严重度:无法采集 < 预期离线(expected_offline)< 常离线(optional)< 笔记本(mobile)< 常驻机器。
+
+    expected_offline 与 optional 的区别:前者是【临时】不可达(人工临时关机),
+    后者是【长期】不在线。两者都不该按宕机叫醒人,故同取 optional 档(info)。
+    """
     r = thr["reach"]
     if state == "noaccess":
         return r["noaccess"]
+    if h.get("expected_offline"):
+        return r.get("expected", r["optional"])
     if h["status"] == "optional":
         return r["optional"]
     if h["zone"] == "mobile":

@@ -149,6 +149,17 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(sev({"status": "optional", "zone": "home"}, "down", r), "info")
         self.assertEqual(sev({"status": "active", "zone": "home"}, "noaccess", r), "warn")
 
+    def test_expected_offline_is_not_a_fault(self):
+        """清单声明 expected_offline(人工临时关机)⇒ 不可达属预期, 不按宕机叫醒。"""
+        r = {"reach": {"active": "crit", "optional": "info", "expected": "info",
+                       "mobile": "warn", "noaccess": "warn", "confirm": 2}}
+        sev = collect.reach_severity
+        self.assertEqual(sev({"status": "active", "zone": "home", "expected_offline": True}, "down", r), "info")
+        # noaccess(对端有响应只是采不到)优先于 expected_offline
+        self.assertEqual(sev({"status": "active", "zone": "home", "expected_offline": True}, "noaccess", r), "warn")
+        # 未声明时仍是 crit
+        self.assertEqual(sev({"status": "active", "zone": "home"}, "down", r), "crit")
+
     def test_egress_parsed_and_only_gateway_role_alerts(self):
         m = collect.parse_probe(LINUX + "egress=0\n")
         self.assertIs(m["egress"], False)

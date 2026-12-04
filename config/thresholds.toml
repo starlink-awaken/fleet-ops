@@ -29,6 +29,14 @@ crit = 99
 warn = 75
 crit = 85
 
+# macOS 热压力级别(2026-12-04 实测: macOS 26+ 的 powermetrics 已无 CPU 温度采样器,
+#   SMC 直读连 root 都被拒 ⇒ 热压力级别是 macOS 上唯一可取的热信号)。
+# 取值与 Apple 的 thermalState 枚举一致: 0=名义 1=尚可 2=严重 3=危急。
+# warn=1(Fair 尚可)⇒ 关注; crit=2(Serious 严重)⇒ 异常(Critical 危急同样 ≥2)。
+[therm_pressure]
+warn = 0.5         # 1 级(尚可)起算关注 —— 等级是整数, 用半级切点表达"≥1"
+crit = 1.5         # 2 级(严重)起算异常; 3 级(危急)同样 ≥2
+
 [swap_used_pct]
 warn = 60
 crit = 90

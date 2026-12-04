@@ -60,6 +60,14 @@ render = ""              # 风扇转速: 只在子菜单/面板显示(不进主�
                          # ⚠ 不设阈值: macOS 风扇空闲停转是正常现象, 0 不等于故障 ⇒ 只显示不告警
 history = false
 
+[metrics.therm_pressure]
+type = "int"
+render = ""              # macOS 热压力级别(2026-12-04): 0=名义 1=尚可 2=严重 3=危急
+                         # (与 Apple 的 thermalState 枚举同义)
+                         # ⚠ macOS 26+ 的 powermetrics 没有 CPU 温度/风扇采样器(实测),
+                         #   这是 macOS 上唯一能取到的热信号 ⇒ 阈值语义是"压力级别"不是"度"
+history = false
+
 # ---- 子菜单/差分类(不进主行) ----
 
 [metrics.swap_used_pct]

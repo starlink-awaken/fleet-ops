@@ -25,35 +25,5 @@
       "vm_stat*"
     ],
     "timeout_s": 30
-  },
-  "thresholds": [
-    {
-      "metric": "cpu_used_pct",
-      "op": ">",
-      "value": 80,
-      "for_minutes": 5,
-      "severity": "warn"
-    },
-    {
-      "metric": "mem_used_pct",
-      "op": ">",
-      "value": 90,
-      "for_minutes": 10,
-      "severity": "warn"
-    },
-    {
-      "metric": "disk_used_pct",
-      "op": ">",
-      "value": 90,
-      "for_minutes": 0,
-      "severity": "crit"
-    },
-    {
-      "metric": "load_per_core",
-      "op": ">",
-      "value": 2.0,
-      "for_minutes": 15,
-      "severity": "warn"
-    }
-  ]
+  }
 }

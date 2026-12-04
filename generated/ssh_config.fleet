@@ -376,7 +376,7 @@ Host compute-i9-01 compute-i9 compute-i9-ts unit-node-04
     ServerAliveCountMax 3
 
 Host compute-i9-lan
-    HostName 192.168.77.109
+    HostName 192.168.77.215
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519

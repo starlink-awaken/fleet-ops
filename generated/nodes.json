@@ -600,7 +600,7 @@
       ],
       "display_name": "单位计算节点 04 · i9",
       "id": "compute-i9-01",
-      "lan_ip": "192.168.77.109",
+      "lan_ip": "192.168.77.215",
       "node_types": [
         "compute"
       ],
@@ -747,6 +747,7 @@
       ],
       "display_name": "单位网络服务节点 01 · 235H",
       "id": "infra-net-01",
+      "lan_ip": "192.168.77.237",
       "node_types": [
         "network"
       ],

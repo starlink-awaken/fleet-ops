@@ -960,3 +960,97 @@ body {
     transition-duration: .001ms !important;
   }
 }
+
+/* ───────────── 观察域(算力/存储/网络) ───────────── */
+.obs-dom-head {
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+  margin-bottom: var(--s3);
+}
+.obs-dom-tabs { display: flex; gap: var(--s1); }
+.obs-dom-tab {
+  padding: var(--s1) var(--s3); border-radius: var(--r-ctl);
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--ink-2); font-size: var(--fs-13); cursor: pointer;
+}
+.obs-dom-tab b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.obs-dom-tab.active { background: var(--surface-3); border-color: var(--border-2); color: var(--ink); }
+.obs-dom-meta { margin-left: auto; color: var(--ink-3); font-size: var(--fs-12); }
+.dom-summary {
+  display: flex; gap: var(--s3); flex-wrap: wrap; align-items: center;
+  padding: var(--s2) var(--s3); margin-bottom: var(--s3);
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-ctl);
+  font-size: var(--fs-12); color: var(--ink-3);
+}
+.dom-summary b { color: var(--ink); font-size: var(--fs-14); font-variant-numeric: tabular-nums; }
+.dom-sum.ok b { color: var(--ok); }
+.dom-sum.warn b { color: var(--warn); }
+.dom-sum.crit b { color: var(--crit); }
+.dom-sum.stale b { color: var(--idle); }
+.dom-sum.none b { color: var(--ink-3); }
+.dom-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--s3); }
+.dom-card {
+  display: flex; flex-direction: column; gap: var(--s1);
+  padding: var(--s3); background: var(--surface-2);
+  border: 1px solid var(--border); border-left: 3px solid var(--idle); border-radius: var(--r-ctl);
+}
+.dom-card.ok { border-left-color: var(--ok); }
+.dom-card.warn { border-left-color: var(--warn); }
+.dom-card.crit { border-left-color: var(--crit); }
+.dom-card.stale { border-left-color: var(--idle); border-style: dashed; }
+.dom-card-head { display: flex; align-items: center; gap: var(--s2); }
+.dom-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex: none; }
+.dom-dot.ok { background: var(--ok); }
+.dom-dot.warn { background: var(--warn); }
+.dom-dot.crit { background: var(--crit); }
+.dom-dot.stale { background: var(--idle); }
+.dom-name {
+  color: var(--ink); font-size: var(--fs-13); font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dom-status { margin-left: auto; font-size: var(--fs-12); color: var(--ink-3); flex: none; }
+.dom-status.warn { color: var(--warn); }
+.dom-status.crit { color: var(--crit); }
+.dom-card-meta {
+  display: flex; gap: var(--s2); flex-wrap: wrap;
+  color: var(--ink-3); font-size: var(--fs-12);
+}
+.dom-metrics { display: flex; gap: var(--s1) var(--s3); flex-wrap: wrap; margin-top: var(--s1); }
+.dom-metric { display: inline-flex; align-items: baseline; gap: var(--s1); font-size: var(--fs-12); }
+.dom-metric em { font-style: normal; color: var(--ink-3); }
+.dom-metric b { color: var(--ink-2); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dom-metric b i { font-style: normal; color: var(--ink-3); font-size: var(--fs-11); margin-left: 1px; }
+.dom-metric.warn b { color: var(--warn); }
+.dom-metric.crit b { color: var(--crit); }
+.dom-metric.none { color: var(--idle); }
+.dom-issues { display: flex; flex-direction: column; gap: 2px; margin-top: var(--s1); }
+.dom-issues span { color: var(--warn); font-size: var(--fs-12); }
+/* 面板直读来源标记(采集器尚未提供该指标时) */
+.dom-src {
+  font-size: var(--fs-11); color: var(--ink-3);
+  border: 1px solid var(--border-2); border-radius: 3px;
+  padding: 0 3px; margin-left: 2px; line-height: 1.5;
+}
+/* 卷卡: 台账 vs 现场 */
+.dom-vol {
+  display: flex; gap: var(--s3); flex-wrap: wrap;
+  margin-top: var(--s1); color: var(--ink-3); font-size: var(--fs-12);
+}
+.dom-vol-path { font-variant-numeric: tabular-nums; }
+.dom-vol-note { color: var(--ink-3); border: 1px solid var(--border-2); border-radius: 3px; padding: 0 3px; }
+/* 容量预测(外推, 不是承诺) */
+.dom-forecast {
+  display: flex; gap: var(--s2); flex-wrap: wrap; align-items: baseline;
+  margin-top: var(--s1); font-size: var(--fs-12); color: var(--ink-3);
+}
+.dom-fc-label { color: var(--ink-3); }
+.dom-fc-text { color: var(--ink-2); }
+.dom-forecast.ok .dom-fc-text { color: var(--warn); }
+.dom-forecast.over .dom-fc-text { color: var(--crit); }
+.dom-fc-samples { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.dom-card-foot {
+  display: flex; gap: var(--s2); margin-top: auto; padding-top: var(--s2);
+  border-top: 1px solid var(--border);
+  color: var(--ink-3); font-size: var(--fs-12);
+}
+.dom-card-foot span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+.dom-card-foot span.stale { color: var(--idle); }

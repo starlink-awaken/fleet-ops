@@ -36,6 +36,7 @@
     <nav class="tabs" role="tablist">
       <button :class="{active: tab==='overview'}" @click="tab='overview'" role="tab">总览</button>
       <button :class="{active: tab==='topology'}" @click="tab='topology'" role="tab">拓扑</button>
+      <button :class="{active: tab==='domains'}" @click="tab='domains'" role="tab">观察</button>
       <button :class="{active: tab==='admin'}" @click="tab='admin'" role="tab">管理</button>
     </nav>
 
@@ -414,6 +415,75 @@
         </template>
       </aside>
     </div>
+  </main>
+
+  <!-- ══════════ 观察(算力/存储/网络三域) ══════════ -->
+  <main v-show="tab==='domains'" class="page">
+    <div class="obs-dom-head">
+      <div class="obs-dom-tabs" role="tablist" aria-label="观察域">
+        <button v-for="d in domainList" :key="d.key" class="obs-dom-tab" :class="{active: domainKey===d.key}" @click="domainKey=d.key" role="tab">
+          {{ d.label }} <b>{{ d.summary.total }}</b>
+        </button>
+      </div>
+      <span class="obs-dom-meta" v-if="domains">
+        投影于 {{ fmtTs(domains.generated_at) }} · 采样周期 {{ domains.sample_period_s }}s · 数据过期闸门 {{ domains.stale_after_s }}s
+      </span>
+      <span class="obs-dom-meta" v-else>暂不可用：采集中枢现场层或采集状态未就绪</span>
+    </div>
+
+    <div class="dom-summary" v-if="currentDomain">
+      <span class="dom-sum ok">正常 <b>{{ currentDomain.summary.ok }}</b></span>
+      <span class="dom-sum warn">关注 <b>{{ currentDomain.summary.warn }}</b></span>
+      <span class="dom-sum crit">异常 <b>{{ currentDomain.summary.crit }}</b></span>
+      <span class="dom-sum stale">数据过期 <b>{{ currentDomain.summary.stale }}</b></span>
+      <span class="dom-sum none">未采集 <b>{{ currentDomain.summary.none }}</b></span>
+      <span class="dom-sum total">对象 <b>{{ currentDomain.summary.total }}</b></span>
+    </div>
+
+    <div class="dom-grid" v-if="currentDomain">
+      <article v-for="o in currentDomain.objects" :key="o.id" class="dom-card" :class="o.status">
+        <div class="dom-card-head">
+          <span class="dom-dot" :class="o.status"></span>
+          <span class="dom-name" :title="o.id">{{ o.name }}</span>
+          <span class="dom-status" :class="o.status">{{ domStatusText(o.status) }}</span>
+        </div>
+        <div class="dom-card-meta">
+          <span v-if="o.access_name || o.id">{{ o.access_name || o.id }}</span>
+          <span v-if="o.role">{{ o.role }}</span>
+          <span v-if="o.site">{{ zoneName(o.site) }}</span>
+          <span v-if="o.ip">{{ o.ip }}</span>
+        </div>
+        <div class="dom-metrics">
+          <template v-for="(m, key) in o.metrics" :key="key">
+            <span v-if="m.collected" class="dom-metric" :class="m.status" :title="m.threshold != null ? '阈值 ' + m.threshold : ''">
+              <em>{{ domMetricName(m.metric) }}</em><b>{{ m.value }}<i>{{ m.unit }}</i></b>
+              <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
+            </span>
+          </template>
+          <span v-if="!Object.values(o.metrics).some(m => m.collected)" class="dom-metric none">未采集到指标</span>
+        </div>
+        <div class="dom-vol" v-if="o.kind === 'volume'">
+          <span>台账: {{ o.declared_mounted ? '已挂载' : '未挂载' }}</span>
+          <span>现场: {{ o.mounted ? '已挂载' : '未见' }}</span>
+          <span class="dom-vol-path" v-if="o.mount">{{ o.mount }}</span>
+          <span v-if="domSizeText(o.size_bytes)">{{ domSizeText(o.size_bytes) }}</span>
+          <span v-if="o.capacity_managed === false" class="dom-vol-note">不做容量判定</span>
+        </div>
+        <div class="dom-forecast" v-if="o.forecast && (o.forecast.status !== 'insufficient' || o.forecast.samples > 0)" :class="o.forecast.status">
+          <span class="dom-fc-label">容量预测</span>
+          <span class="dom-fc-text">{{ o.forecast.text }}</span>
+          <span class="dom-fc-samples" v-if="o.forecast.samples">{{ o.forecast.samples }} 样本 / {{ o.forecast.span_hours }}h</span>
+        </div>
+        <div class="dom-issues" v-if="o.issues && o.issues.length">
+          <span v-for="(iss, i) in o.issues" :key="i">{{ iss }}</span>
+        </div>
+        <div class="dom-card-foot">
+          <span>{{ o.evidence && o.evidence.source ? o.evidence.source : '—' }}</span>
+          <span :class="{stale: o.evidence && o.evidence.stale}">{{ o.evidence && o.evidence.age_s != null ? o.evidence.age_s + 's 前' : '—' }}</span>
+        </div>
+      </article>
+    </div>
+    <div class="trend-empty" v-if="currentDomain && !currentDomain.objects.length">该域暂无对象。</div>
   </main>
 
   <!-- ══════════ 管理 ══════════ -->

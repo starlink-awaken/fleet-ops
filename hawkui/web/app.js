@@ -776,6 +776,50 @@ createApp({
         idle: nodes.filter(n => statusPill(n) === "idle").length,
       };
     });
+    /* ── 观察域(算力/存储/网络三域) ─────────────────────────────
+     * 服务端 hawkui/domains.py 把采集状态 + 清单 + 阈值 + 现场发现层投影成
+     * 统一对象形状(指标 × 判定 × 证据 × 新鲜度)。前端只渲染, 不二次推断 ——
+     * 阈值判定在服务端已经按 thresholds.toml 做完, 这里不再造第二套标准。 */
+    const domains = ref(null);
+    const domainKey = ref("compute");
+    async function loadDomains() {
+      try {
+        const r = await fetch("/api/domains");
+        domains.value = await r.json();
+      } catch { domains.value = null; }
+    }
+    const domainList = computed(() => Object.values(domains.value?.domains || {}));
+    const currentDomain = computed(() => domains.value?.domains?.[domainKey.value] || null);
+    const DOM_STATUS_TEXT = { ok: "正常", warn: "关注", crit: "异常", stale: "数据过期", unknown: "未知", none: "未采集" };
+    const domStatusText = s => DOM_STATUS_TEXT[s] || s || "—";
+    const DOM_METRIC_NAMES = {
+      cpu_used_pct: "CPU", mem_used_pct: "内存", swap_used_pct: "Swap", disk_used_pct: "磁盘",
+      load_per_core: "负载/核", temp_c: "温度", fan_rpm: "风扇", probe_ms: "探测",
+      neighbors: "邻居", hosts: "已登记", facilities: "设施", pending: "待确认",
+      rx_kbps: "↓", tx_kbps: "↑",
+      sshbrute_today: "SSH暴破", derp_bj_fail: "DERP京", derp_sh_fail: "DERP沪",
+      dns_poison_fail: "DNS污染", intranet_fail: "内网可达", f2b: "fail2ban", pwauth: "密码登录",
+      egress_primary: "主路", egress_backup: "备路", egress_direct: "直连",
+      volumes_declared: "台账卷", volumes_live: "现场卷", sentinel_sampled: "已采样",
+    };
+    // 卷用量的键名带挂载点(vol_<BASE>_used_pct)—— 显示成"卷 BASE"
+    const domMetricName = m => {
+      if (DOM_METRIC_NAMES[m]) return DOM_METRIC_NAMES[m];
+      if (typeof m === "string" && m.startsWith("vol_") && m.endsWith("_used_pct")) {
+        return "卷 " + m.slice(4, -9);
+      }
+      return m;
+    };
+    // 卷容量(台账声明的 size_bytes)—— 让"8.3 MB 的适配器小卷 81% 已用"这种一眼可辨
+    const domSizeText = bytes => {
+      const n = Number(bytes);
+      if (!isFinite(n) || n <= 0) return "";
+      const units = ["B", "KB", "MB", "GB", "TB"];
+      let i = 0, v = n;
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+      return (i === 0 ? v.toFixed(0) : v.toFixed(v >= 100 ? 0 : 1)) + " " + units[i];
+    };
+    watch(tab, v => { if (v === "domains") loadDomains(); });
     const topoLanes = computed(() => {
       const groups = new Map();
       for (const n of topoVisible.value) {
@@ -1255,7 +1299,7 @@ createApp({
       return {
         tab: q.get("tab"), host: q.get("host"), range: q.get("range"),
         focus: q.get("focus"), group: q.get("group"), obs: q.get("obs"),
-        view: q.get("view"),
+        view: q.get("view"), dom: q.get("dom"),
       };
     }
     function syncUrl() {
@@ -1268,6 +1312,7 @@ createApp({
         if (detail.value) q.set("host", detail.value.id);
         if (detailRange.value !== 24) q.set("range", String(detailRange.value));
         if (topoView.value !== "sites") q.set("view", topoView.value);
+        if (domainKey.value !== "compute") q.set("dom", domainKey.value);
         const qs = q.toString();
         const h = globalThis.history;
         if (!h || typeof h.replaceState !== "function") return;
@@ -1285,8 +1330,9 @@ createApp({
     };
     onMounted(async () => {
       const url = readUrlState();
-      if (url.tab && ["overview", "topology", "admin"].includes(url.tab)) tab.value = url.tab;
+      if (url.tab && ["overview", "topology", "domains", "admin"].includes(url.tab)) tab.value = url.tab;
       if (url.view && ["sites", "graph"].includes(url.view)) topoView.value = url.view;
+      if (url.dom && ["compute", "storage", "network"].includes(url.dom)) domainKey.value = url.dom;
       if (url.group && ["none", "zone", "tier"].includes(url.group)) group.value = url.group;
       if (url.focus === "attention") filter.status = "problem";
       else if (url.focus === "transient") filter.status = "transient";
@@ -1307,8 +1353,10 @@ createApp({
       } catch { /* WS 快照会带 */ }
       loadTopo();
       loadFleetTrend();
+      if (tab.value === "domains") loadDomains();
       fleetTimer = setInterval(() => { if (tab.value === "overview") loadFleetTrend(); }, 60000);
       topoTimer = setInterval(() => { if (tab.value === "topology") loadTopo(); }, 60000);
+      setInterval(() => { if (tab.value === "domains") loadDomains(); }, 60000);
       window.addEventListener("keydown", onKeydown);
       window.addEventListener("resize", () => {
         if (topoChart) topoChart.resize();
@@ -1348,6 +1396,7 @@ createApp({
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
+      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domSizeText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,

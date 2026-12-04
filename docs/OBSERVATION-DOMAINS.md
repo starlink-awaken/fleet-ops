@@ -81,25 +81,57 @@
 | 平台 | 温度 | 风扇 | 取法 |
 |---|---|---|---|
 | Linux（13 台有 sensors） | ✅ 已有 | ✅ `sensors -u` 的 `fan*_input` | `probes.d/hw_sensors.sh` |
-| macOS（Apple Silicon, macOS 27） | ⚠ 需 root | ⚠ 需 root | 见下 |
+| macOS（Apple Silicon, macOS 27.0/27.2） | ❌ **无接口** | ❌ **无接口** | 只剩"热压力级别"，见下 |
 
-**macOS 实测证据（2026-12-04）**：
-1. `ioreg` 无 CPU/风扇温度键（只有 NVMe 温度传感器对象，无值）。
-2. `pmset -g therm` 全空（"No thermal warning level has been recorded"）。
+**macOS 实测证据（2026-12-04，含 root 身份复测）**：
+1. `ioreg` 无 CPU/风扇温度键（只有 `AppleEmbeddedNVMeTemperatureSensor` 对象，无值）。
+2. `pmset -g therm` 报 `0xe00002bc`（无 thermal/performance warning level）。
 3. `brew` 无 `iStats`/`smc` 包（`istat-menus` 是 Bjango 的菜单栏应用；`istat-server` 仅 Intel，
    需 Rosetta，且 Rosetta 卸载困难 ⇒ 不装）。
-4. **SMC 直读实测**：`IOServiceOpen("AppleSMC")` 非 root 成功（rc=0），但
-   `IOConnectCallStructMethod` 一律返回 `0xE00002C2 (kIOReturnNotPrivileged)` ⇒
-   **Apple Silicon 上任何 SMC 读数都需要 root**（自研 Python reader 与 iStats 同一条路）。
-5. `powermetrics` 同样需要 root。
+4. **SMC 直读**（自研 ctypes reader）：`IOServiceOpen("AppleSMC")` 成功，但
+   `IOConnectCallStructMethod` 返回 `0xE00002C2 (kIOReturnNotPrivileged)` ——
+   ⚠ **2026-12-04 补测：root 身份同样被拒** ⇒ 不再是"需要 root"，是"Apple Silicon 上
+   第三方进程根本读不到 SMC"。
+5. **`powermetrics` 在 macOS 26+ 移除了 `sensors`/`smc` 采样器**：
+   `--sensors` → `unrecognized option`；`-s sensors` → `unrecognized sampler`；
+   root 身份跑 `-s all` 只有功率/频率/驻留，**没有温度、没有风扇转速**。
 
-⇒ **结论**：macOS 温度/风扇只能以 root 取。可行且最小权限的做法：在 4 台 Mac 上给
-`/usr/bin/powermetrics` 加**一条 NOPASSWD sudo 规则**（仅此一个二进制，非全量 sudo）。
-采集侧用 `sudo -n powermetrics --sensors -n 1` 读；拿不到就**整行不输出**（面板显示"未采集"），
-绝不用 0 冒充正常值。
+⇒ **结论（与原计划不同，以实测为准）**：macOS 上 **CPU 温度与风扇转速无接口可取**，
+不是"授权一下就能取到"。唯一还能取到的热信号是 `powermetrics` 的 **thermal 采样器
+给出的热压力级别**（`Current pressure level: Nominal/Fair/Serious/Critical`）⇒
+观测层新增 `therm_pressure` 指标（0=名义 / 1=尚可 / 2=严重 / 3=危急，与 Apple 的
+`thermalState` 枚举同义），阈值 `[therm_pressure] warn=0.5 crit=1.5`（半级切点表达
+"≥1 关注、≥2 异常"，保持全局"只判 >"的语义）。
 
-> 待用户执行的一次性授权（每台一条，见 §8 验收）：
-> `sudo sh -c 'printf "%s ALL=(root) NOPASSWD: /usr/bin/powermetrics\n" "$(id -un)" > /etc/sudoers.d/hawkui-powermetrics && chmod 440 /etc/sudoers.d/hawkui-powermetrics'`
+### 5.1 macOS 的 root 授权（窄到参数级）
+
+`powermetrics` 有 `-o|--output-file` ⇒ 宽规则 `NOPASSWD: /usr/bin/powermetrics`
+等价于"该用户可让 root 写任意文件"。因此规则**写死三种固定调用**，与
+`probes.d/hw_sensors.sh` 的实际调用一一对应：
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/powermetrics -s thermal -n 1 -i 1000
+<user> ALL=(root) NOPASSWD: /usr/bin/powermetrics --sensors -n 1 -i 1000
+<user> ALL=(root) NOPASSWD: /usr/bin/powermetrics -s sensors -n 1 -i 1000
+```
+
+安装器：`tools/enable-macos-powermetrics-sudo.sh`（幂等 · 落盘前 `visudo -cf` 校验 ·
+旧规则备份到 `/var/backups/fleet-ops/` · 自带"白名单放行 / `-o` 仍需密码"两项自检）。
+
+```bash
+# 在目标 Mac 上执行(需该机密码); --user 指定要授权的账号
+sudo sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing
+# 或三台一次(在本机跑, 会逐台提示密码)
+for h in studio-lan unit-studio-lan unit-mac-04-lan; do
+  ssh -F ~/Project/fleet-ops/generated/ssh_config.fleet -t "$h" \
+    "sudo sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing"
+done
+```
+
+> **授权前后的差别**：没授权 ⇒ `sudo -n` 失败 ⇒ 探针整条不输出 ⇒ 面板显示"未采集"
+> （**不是"温度正常"**）；授权后 ⇒ macOS 侧出 `therm_pressure`（热压力级别），
+> `temp_c`/`fan_rpm` 在 macOS 上**仍然没有**（平台没有这个接口，不是没配好）。
+
 
 ## 6. 容量预测模型
 
@@ -169,7 +201,20 @@
 - **`disk_used_pct` 进历史后**，服务端 `FLEET_TREND_UNAVAILABLE` 的声明要同步改
   （"历史不含磁盘"这句话会变成假话）—— 声明与事实必须一起动。
 
-### 8.4 还没做完的（依赖上游）
+### 8.4 macOS root 授权状态（2026-12-04 16:3x）
+
+| Mac | 清单 id | 规则 | 热信号 |
+|---|---|---|---|
+| 单位中枢 | `unit-mac-03` | ✅ 已装并自检通过（放行的调用免密 · `-o` 仍需密码） | `therm_pressure=0`（名义） |
+| 单位 01 | `studio-01` | ⏳ 安装器已就位（`/tmp/enable-macos-powermetrics-sudo.sh`），**待用户输入本机密码** | 未采集 |
+| 单位 02 | `unit-studio-01` | ⏳ 同上 | 未采集 |
+| 单位 04 | `unit-mac-04` | ⏳ 同上 | 未采集 |
+
+三台机器**没有免密 sudo 通道**（`sudo -n` 对所有被测二进制都要密码），所以必须由
+本机密码授权一次 —— 面板/中枢都无法代替（中枢 `unit-mac-03` 有既有的免密 launchctl
+通道，已用于装自己的规则，但那不构成对其它机器的授权）。
+
+### 8.5 还没做完的（依赖上游）
 
 - **采集器侧的卷用量与风扇**：`probes.d/vol_usage.sh` 与 `hw_sensors.sh` 要等采集中枢
   （unit-mac-03）的 checkout 更新到含这两个片段的版本才会随 PROBE 下发；在此之前

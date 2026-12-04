@@ -30,6 +30,8 @@ RULES = [
     {"metric": "vol_used_pct", "op": ">", "value": 80, "severity": "warn"},
     {"metric": "vol_used_pct", "op": ">", "value": 90, "severity": "crit"},
     {"metric": "dns_poison_fail", "op": ">", "value": 0.5, "severity": "warn"},
+    {"metric": "therm_pressure", "op": ">", "value": 0.5, "severity": "warn"},
+    {"metric": "therm_pressure", "op": ">", "value": 1.5, "severity": "crit"},
 ]
 
 RAW = {
@@ -89,6 +91,32 @@ class MetricJudgement(unittest.TestCase):
         obj = d["objects"][0]
         self.assertEqual(obj["status"], "crit")
         self.assertTrue(any("swap_used_pct=95" in i and "阈值 90" in i for i in obj["issues"]))
+
+
+class ThermalPressure(unittest.TestCase):
+    """macOS 热压力级别(macOS 26+ 唯一能取到的热信号)。"""
+
+    def test_levels_are_judged_by_thresholds(self):
+        d = compute_domain({"h": host(therm_pressure=0)}, {}, RULES, now=1000.0)
+        view = d["objects"][0]["metrics"]["therm_pressure"]
+        self.assertEqual(view["status"], "ok")
+        self.assertEqual(view["label"], "名义")
+        d = compute_domain({"h": host(therm_pressure=1)}, {}, RULES, now=1000.0)
+        self.assertEqual(d["objects"][0]["metrics"]["therm_pressure"]["status"], "warn")
+        d = compute_domain({"h": host(therm_pressure=2)}, {}, RULES, now=1000.0)
+        view = d["objects"][0]["metrics"]["therm_pressure"]
+        self.assertEqual(view["status"], "crit")
+        self.assertEqual(view["label"], "严重")
+        d = compute_domain({"h": host(therm_pressure=3)}, {}, RULES, now=1000.0)
+        view = d["objects"][0]["metrics"]["therm_pressure"]
+        self.assertEqual(view["status"], "crit")
+        self.assertEqual(view["label"], "危急")
+
+    def test_missing_value_is_not_judged(self):
+        d = compute_domain({"h": host()}, {}, RULES, now=1000.0)
+        view = d["objects"][0]["metrics"]["therm_pressure"]
+        self.assertFalse(view["collected"])
+        self.assertNotIn("label", view)
 
 
 class FreshnessAndReach(unittest.TestCase):

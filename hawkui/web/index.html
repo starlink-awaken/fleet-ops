@@ -33,6 +33,13 @@
       </span>
     </div>
 
+    <!-- 机队心跳带: 每台机一格, 按站点顺序排成一条。
+         高度 10px 却回答了"整体是否健康"; 点任一格直接跳到那台机。 -->
+    <div class="fleet-pulse" v-if="pulseHosts.length" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台'">
+      <button v-for="p in pulseHosts" :key="p.id" class="pulse-seg" :class="p.tone"
+              :title="p.title" :aria-label="p.title" @click="openHost(p.host)"></button>
+    </div>
+
     <nav class="tabs" role="tablist">
       <button :class="{active: tab==='overview'}" @click="tab='overview'" role="tab">总览</button>
       <button :class="{active: tab==='topology'}" @click="tab='topology'" role="tab">拓扑</button>
@@ -81,12 +88,12 @@
         <div class="sum-value" :class="stale ? 'warn' : ''">{{ fmtAge(age) }}</div>
         <div class="sum-sub">来源 {{ collectorName || '—' }}</div>
       </div>
-      <div class="sum-card">
+      <div class="sum-card quiet">
         <div class="sum-label">T0 核心节点</div>
         <div class="sum-value">{{ countTier('T0') }}</div>
         <div class="sum-sub">T1 {{ countTier('T1') }} · T2 {{ countTier('T2') }}</div>
       </div>
-      <div class="sum-card">
+      <div class="sum-card quiet">
         <div class="sum-label">站点</div>
         <div class="sum-value">{{ zones.length }}</div>
         <div class="sum-sub">{{ zoneSummary }}</div>
@@ -103,18 +110,16 @@
           {{ attentionExpanded ? '收起' : '展开全部 ' + attention.length + ' 台' }}
         </button>
       </div>
-      <div class="attn-grid">
-        <article v-for="h in attentionShown" :key="h.id" class="attn-card" :class="h.status"
+      <div class="attn-list">
+        <article v-for="h in attentionShown" :key="h.id" class="attn-row" :class="h.status"
                  :data-attn-id="h.id" @click="openHost(h)" tabindex="0" @keydown.enter="openHost(h)">
-          <div class="attn-top">
-            <span class="hc-state-dot" :class="h.status"></span>
+          <span class="attn-dot" :class="statusPill(h)"></span>
+          <span class="attn-name">
             <strong>{{ hostLabel(h) }}</strong>
-            <span class="pill" :class="statusPill(h)">{{ statusText(h) }}</span>
-          </div>
-          <div class="attn-meta">
-            {{ h.role || '—' }} · {{ h.os || '?' }} · {{ zoneName(h.zone) }} · {{ h.access_name || h.id }}
-          </div>
-          <div class="attn-why">{{ attentionReason(h) }}</div>
+            <em>{{ h.role || '—' }} · {{ h.os || '?' }} · {{ zoneName(h.zone) }} · {{ h.access_name || h.id }}</em>
+          </span>
+          <span class="attn-why">{{ attentionReason(h) }}</span>
+          <span class="pill" :class="statusPill(h)">{{ statusText(h) }}</span>
         </article>
       </div>
     </section>
@@ -126,7 +131,7 @@
         <span class="trend-note" v-if="fleetTrend">
           近 {{ fleetTrend.hours }} 小时 · {{ fleetTrend.sample_count }} 个采样点 · CPU/内存中位数与 P95
           <template v-if="fleetTrend.unavailable_metrics && fleetTrend.unavailable_metrics.length">
-            · 磁盘与上传历史未采集
+            · 磁盘占比与上传历史未采集
           </template>
         </span>
         <span class="trend-note" v-else>舰队趋势不可用</span>
@@ -220,7 +225,7 @@
                   <span class="meter-fill" :class="meterState('cpu_used_pct', h)" :style="{width: pct(h.cpu_used_pct)}"></span>
                   <span class="meter-tick" v-if="thresholdFor('cpu_used_pct') && typeof h.cpu_used_pct === 'number'" :style="{left: pct(thresholdFor('cpu_used_pct').value)}" :title="'阈值 ' + thresholdFor('cpu_used_pct').value"></span>
                 </span>
-                <span class="meter-val" :class="meterState('cpu_used_pct', h)">{{ fmt1(h.cpu_used_pct) }}%</span>
+                <span class="meter-val" :class="meterState('cpu_used_pct', h)"><span class="meter-num">{{ fmt1(h.cpu_used_pct) }}%</span><span class="meter-margin" :class="marginClass('cpu_used_pct', h)">{{ marginText('cpu_used_pct', h) }}</span></span>
               </div>
               <div class="meter">
                 <span class="meter-label">内存</span>
@@ -228,7 +233,7 @@
                   <span class="meter-fill" :class="meterState('mem_used_pct', h)" :style="{width: pct(h.mem_used_pct)}"></span>
                   <span class="meter-tick" v-if="thresholdFor('mem_used_pct') && typeof h.mem_used_pct === 'number'" :style="{left: pct(thresholdFor('mem_used_pct').value)}" :title="'阈值 ' + thresholdFor('mem_used_pct').value"></span>
                 </span>
-                <span class="meter-val" :class="meterState('mem_used_pct', h)">{{ fmt1(h.mem_used_pct) }}%</span>
+                <span class="meter-val" :class="meterState('mem_used_pct', h)"><span class="meter-num">{{ fmt1(h.mem_used_pct) }}%</span><span class="meter-margin" :class="marginClass('mem_used_pct', h)">{{ marginText('mem_used_pct', h) }}</span></span>
               </div>
               <div class="meter">
                 <span class="meter-label">磁盘</span>
@@ -237,6 +242,7 @@
                   <span class="meter-tick" v-if="thresholdFor('disk_used_pct') && typeof h.disk_used_pct === 'number'" :style="{left: pct(thresholdFor('disk_used_pct').value)}" :title="'阈值 ' + thresholdFor('disk_used_pct').value"></span>
                 </span>
                 <span class="meter-val" :class="meterState('disk_used_pct', h)">{{ fmt1(h.disk_used_pct) }}%</span>
+                <span class="meter-val" :class="meterState('disk_used_pct', h)"><span class="meter-num">{{ fmt1(h.disk_used_pct) }}%</span><span class="meter-margin" :class="marginClass('disk_used_pct', h)">{{ marginText('disk_used_pct', h) }}</span></span>
               </div>
             </div>
             <div class="hc-nodata" v-else>无实时样本 · 最后尝试 {{ fmtAge(h.attempt_age_s) }}</div>
@@ -315,15 +321,23 @@
               <span class="net-seg-stat" :class="{alert: s.unregistered}">待确认 {{ s.unregistered }}</span>
             </div>
           </div>
-          <div class="net-devices" v-if="netFacilityDevices.length">
-            <div class="net-dev" v-for="d in netFacilityDevices" :key="d.ip" :class="d.kind">
-              <span class="net-dev-kind">{{ netDeviceLabel(d) }}</span>
-              <span class="net-dev-name" v-if="d.display_name">{{ d.display_name }}</span>
-              <span class="net-dev-ip">{{ d.ip }}</span>
-              <span class="net-dev-mac" v-if="d.mac">{{ d.mac }}</span>
-              <span class="net-dev-ports" v-if="d.admin_ports && d.admin_ports.length">:{{ d.admin_ports.join(' / ') }}</span>
-              <span class="net-dev-state" :class="{down: !d.alive}">{{ netDeviceState(d) }}</span>
-            </div>
+          <!-- 设备清单: 表格化 —— 一百多台"待确认"用卡片排就是噪声, 表格才能一眼扫完 -->
+          <div class="net-table-wrap" v-if="netFacilityDevices.length">
+            <table class="net-table">
+              <thead>
+                <tr><th>类型</th><th>名称</th><th>IP</th><th>MAC</th><th>管理口</th><th>状态</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in netDeviceRows" :key="d.ip" :class="d.kind">
+                  <td><span class="net-dev-kind">{{ netDeviceLabel(d) }}</span></td>
+                  <td class="net-dev-name">{{ d.display_name || '—' }}</td>
+                  <td class="net-dev-ip">{{ d.ip }}</td>
+                  <td class="net-dev-mac">{{ d.mac || '—' }}</td>
+                  <td class="net-dev-ports">{{ d.admin_ports && d.admin_ports.length ? d.admin_ports.join(' / ') : '—' }}</td>
+                  <td class="net-dev-state" :class="{down: !d.alive}">{{ netDeviceState(d) }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </section>
 
@@ -431,57 +445,77 @@
       <span class="obs-dom-meta" v-else>暂不可用：采集中枢现场层或采集状态未就绪</span>
     </div>
 
+    <!-- 域内分布带: 一条堆叠条讲清"这域里有多少正常/关注/异常" -->
+    <div class="dom-dist" v-if="currentDomain && currentDomain.summary.total" role="img"
+         :aria-label="'正常 ' + currentDomain.summary.ok + ' · 关注 ' + currentDomain.summary.warn + ' · 异常 ' + currentDomain.summary.crit">
+      <span class="dom-dist-seg crit" :style="{width: domShare('crit') + '%'}"></span>
+      <span class="dom-dist-seg warn" :style="{width: domShare('warn') + '%'}"></span>
+      <span class="dom-dist-seg stale" :style="{width: domShare('stale') + '%'}"></span>
+      <span class="dom-dist-seg none" :style="{width: domShare('none') + '%'}"></span>
+      <span class="dom-dist-seg ok" :style="{width: domShare('ok') + '%'}"></span>
+    </div>
     <div class="dom-summary" v-if="currentDomain">
-      <span class="dom-sum ok">正常 <b>{{ currentDomain.summary.ok }}</b></span>
-      <span class="dom-sum warn">关注 <b>{{ currentDomain.summary.warn }}</b></span>
       <span class="dom-sum crit">异常 <b>{{ currentDomain.summary.crit }}</b></span>
-      <span class="dom-sum stale">数据过期 <b>{{ currentDomain.summary.stale }}</b></span>
+      <span class="dom-sum warn">关注 <b>{{ currentDomain.summary.warn }}</b></span>
       <span class="dom-sum none">未采集 <b>{{ currentDomain.summary.none }}</b></span>
+      <span class="dom-sum stale">数据过期 <b>{{ currentDomain.summary.stale }}</b></span>
+      <span class="dom-sum ok">正常 <b>{{ currentDomain.summary.ok }}</b></span>
       <span class="dom-sum total">对象 <b>{{ currentDomain.summary.total }}</b></span>
     </div>
 
-    <div class="dom-grid" v-if="currentDomain">
-      <article v-for="o in currentDomain.objects" :key="o.id" class="dom-card" :class="o.status">
-        <div class="dom-card-head">
-          <span class="dom-dot" :class="o.status"></span>
-          <span class="dom-name" :title="o.id">{{ o.name }}</span>
-          <span class="dom-status" :class="o.status">{{ domStatusText(o.status) }}</span>
-        </div>
-        <div class="dom-card-meta">
-          <span v-if="o.access_name || o.id">{{ o.access_name || o.id }}</span>
-          <span v-if="o.role">{{ o.role }}</span>
-          <span v-if="o.site">{{ zoneName(o.site) }}</span>
-          <span v-if="o.ip">{{ o.ip }}</span>
-        </div>
-        <div class="dom-metrics">
-          <template v-for="(m, key) in o.metrics" :key="key">
-            <span v-if="m.collected" class="dom-metric" :class="m.status" :title="m.threshold != null ? '阈值 ' + m.threshold : ''">
-              <em>{{ domMetricName(m.metric) }}</em><b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
-              <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
-            </span>
-          </template>
-          <span v-if="!Object.values(o.metrics).some(m => m.collected)" class="dom-metric none">未采集到指标</span>
-        </div>
-        <div class="dom-vol" v-if="o.kind === 'volume'">
-          <span>台账: {{ o.declared_mounted ? '已挂载' : '未挂载' }}</span>
-          <span>现场: {{ o.mounted ? '已挂载' : '未见' }}</span>
-          <span class="dom-vol-path" v-if="o.mount">{{ o.mount }}</span>
-          <span v-if="domSizeText(o.size_bytes)">{{ domSizeText(o.size_bytes) }}</span>
-          <span v-if="o.capacity_managed === false" class="dom-vol-note">不做容量判定</span>
-        </div>
-        <div class="dom-forecast" v-if="o.forecast && (o.forecast.status !== 'insufficient' || o.forecast.samples > 0)" :class="o.forecast.status">
-          <span class="dom-fc-label">容量预测</span>
-          <span class="dom-fc-text">{{ o.forecast.text }}</span>
-          <span class="dom-fc-samples" v-if="o.forecast.samples">{{ o.forecast.samples }} 样本 / {{ o.forecast.span_hours }}h</span>
-        </div>
-        <div class="dom-issues" v-if="o.issues && o.issues.length">
-          <span v-for="(iss, i) in o.issues" :key="i">{{ iss }}</span>
-        </div>
-        <div class="dom-card-foot">
-          <span>{{ o.evidence && o.evidence.source ? o.evidence.source : '—' }}</span>
-          <span :class="{stale: o.evidence && o.evidence.stale}">{{ o.evidence && o.evidence.age_s != null ? o.evidence.age_s + 's 前' : '—' }}</span>
-        </div>
-      </article>
+    <!-- 对象按状态分组: 异常在最上面 —— "谁坏了"要第一个看到 -->
+    <div class="dom-group" v-for="g in domGroups" :key="g.key" v-show="g.objects.length">
+      <div class="dom-group-head" :class="g.key">
+        <h3>{{ g.label }}</h3>
+        <span class="dom-group-count">{{ g.objects.length }}</span>
+      </div>
+      <div class="dom-grid">
+        <article v-for="o in g.objects" :key="o.id" class="dom-card" :class="o.status">
+          <div class="dom-card-head">
+            <span class="dom-dot" :class="o.status"></span>
+            <span class="dom-name" :title="o.id">{{ o.name }}</span>
+            <span class="dom-status" :class="o.status">{{ domStatusText(o.status) }}</span>
+          </div>
+          <div class="dom-card-meta">
+            <span v-if="o.access_name || o.id">{{ o.access_name || o.id }}</span>
+            <span v-if="o.role">{{ o.role }}</span>
+            <span v-if="o.site">{{ zoneName(o.site) }}</span>
+            <span v-if="o.ip">{{ o.ip }}</span>
+          </div>
+          <div class="dom-metrics">
+            <template v-for="(m, key) in o.metrics" :key="key">
+              <span v-if="m.collected" class="dom-metric" :class="m.status" :title="domThresholdText(m.metric)">
+                <em>{{ domMetricName(m.metric) }}</em>
+                <span class="dom-metric-val">
+                  <b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
+                  <span class="dom-margin" :class="domMarginClass(m.metric, m)">{{ domMarginText(m.metric, m) }}</span>
+                </span>
+                <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
+              </span>
+            </template>
+            <span v-if="!Object.values(o.metrics).some(m => m.collected)" class="dom-metric none">未采集到指标</span>
+          </div>
+          <div class="dom-vol" v-if="o.kind === 'volume'">
+            <span>台账: {{ o.declared_mounted ? '已挂载' : '未挂载' }}</span>
+            <span>现场: {{ o.mounted ? '已挂载' : '未见' }}</span>
+            <span class="dom-vol-path" v-if="o.mount">{{ o.mount }}</span>
+            <span v-if="domSizeText(o.size_bytes)">{{ domSizeText(o.size_bytes) }}</span>
+            <span v-if="o.capacity_managed === false" class="dom-vol-note">不做容量判定</span>
+          </div>
+          <div class="dom-forecast" v-if="o.forecast && (o.forecast.status !== 'insufficient' || o.forecast.samples > 0)" :class="o.forecast.status">
+            <span class="dom-fc-label">容量预测</span>
+            <span class="dom-fc-text">{{ o.forecast.text }}</span>
+            <span class="dom-fc-samples" v-if="o.forecast.samples">{{ o.forecast.samples }} 样本 / {{ o.forecast.span_hours }}h</span>
+          </div>
+          <div class="dom-issues" v-if="o.issues && o.issues.length">
+            <span v-for="(iss, i) in o.issues" :key="i">{{ iss }}</span>
+          </div>
+          <div class="dom-card-foot">
+            <span>{{ o.evidence && o.evidence.source ? o.evidence.source : '—' }}</span>
+            <span :class="{stale: o.evidence && o.evidence.stale}">{{ o.evidence && o.evidence.age_s != null ? o.evidence.age_s + 's 前' : '—' }}</span>
+          </div>
+        </article>
+      </div>
     </div>
     <div class="trend-empty" v-if="currentDomain && !currentDomain.objects.length">该域暂无对象。</div>
   </main>

@@ -81,6 +81,37 @@ class SelectTargets(unittest.TestCase):
         self.assertLessEqual(len(targets), direct.MAX_TARGETS)
 
 
+class AliasCandidates(unittest.TestCase):
+    """SSH 入口候选: 首选 access_name, 再 lan_alias(同网段直连)兜底。
+
+    背景: 单位网的 tailnet 控制面依赖 um870, 它一关机单位几台 Mac 就掉出
+    tailnet ⇒ 直读整批丢数据。清单登记的 lan_alias 是同网段的直连入口。
+    """
+
+    def test_orders_access_name_first_then_lan_alias(self):
+        inv = {"access_name": "unit-mac-02", "ssh_alias": "unit-studio",
+               "lan_alias": "unit-studio-lan"}
+        self.assertEqual(direct.alias_candidates(inv),
+                         ("unit-mac-02", "unit-studio", "unit-studio-lan"))
+
+    def test_accepts_lan_alias_list(self):
+        inv = {"access_name": "unit-hv-04", "lan_alias": ["unit-hv-04-lan", "285h-02-lan"]}
+        self.assertEqual(direct.alias_candidates(inv),
+                         ("unit-hv-04", "unit-hv-04-lan", "285h-02-lan"))
+
+    def test_drops_duplicates_and_blanks(self):
+        inv = {"access_name": "bot-01", "ssh_alias": "bot-01", "lan_alias": ""}
+        self.assertEqual(direct.alias_candidates(inv), ("bot-01",))
+
+    def test_target_keeps_only_known_aliases(self):
+        inv = {"os": "macos", "status": "active", "access_name": "unit-mac-02",
+               "lan_alias": "unit-studio-lan"}
+        with mock.patch.object(direct, "fleet_aliases",
+                               return_value={"unit-mac-02", "unit-studio-lan"}):
+            targets = direct.select_targets({"h1": inv})
+        self.assertEqual(targets, [("h1", ("unit-mac-02", "unit-studio-lan"))])
+
+
 class FleetAliases(unittest.TestCase):
     def test_parses_host_lines(self):
         text = "Host control-01 mini mini-ts\n    HostName 100.64.110.118\nHost bot-01 unit-bot-01\n"

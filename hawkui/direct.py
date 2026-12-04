@@ -36,6 +36,7 @@ from pathlib import Path
 CACHE_TTL_SECONDS = 180
 SSH_CONNECT_TIMEOUT = 5
 SSH_RUN_TIMEOUT = 20
+FALLBACK_RUN_TIMEOUT = 10      # 兜底别名(同网段直连)给的时间
 TOTAL_BUDGET_SECONDS = 90.0
 MAX_TARGETS = 40
 CONCURRENCY = 4
@@ -151,13 +152,40 @@ def local_aliases() -> set[str]:
     return out
 
 
-def select_targets(inventory: dict, hosts: dict | None = None) -> list[tuple[str, str]]:
-    """清单 + 采集状态 → [(host_id, ssh_alias)]。
+def alias_candidates(inv: dict) -> tuple[str, ...]:
+    """一台机的 SSH 入口候选(按优先级)。
+
+    为什么要有多个: 单位网的 tailnet 控制面依赖 um870 —— 它一关机, 单位几台 Mac
+    就掉出 tailnet(2026-12-04 实测), 面板直读那一轮整批丢数据(热压力/卷用量
+    都没了)。清单里登记的 lan_alias 是同网段的直连入口, 拿它兜底;
+    连不通也只是"没采到", 不影响其余机器。
+
+    顺序: access_name(主入口) → ssh_alias → lan_alias(直连兜底)。
+    """
+    out: list[str] = []
+
+    def add(value):
+        if isinstance(value, str) and value and value not in out:
+            out.append(value)
+
+    add(inv.get("access_name"))
+    add(inv.get("ssh_alias"))
+    lan = inv.get("lan_alias")
+    if isinstance(lan, str):
+        add(lan)
+    elif isinstance(lan, (list, tuple)):
+        for item in lan:
+            add(item)
+    return tuple(out)
+
+
+def select_targets(inventory: dict, hosts: dict | None = None) -> list[tuple[str, tuple[str, ...]]]:
+    """清单 + 采集状态 → [(host_id, ssh别名候选)]。
 
     只取有 SSH 入口的 Linux/macOS 机器; 采集状态里已判为 down 的不浪费一次 SSH。
     """
     aliases = fleet_aliases()
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, tuple[str, ...]]] = []
     for hid, inv in (inventory or {}).items():
         if not isinstance(inv, dict):
             continue
@@ -165,16 +193,15 @@ def select_targets(inventory: dict, hosts: dict | None = None) -> list[tuple[str
             continue
         if inv.get("status") not in ("active", "optional"):
             continue
-        alias = inv.get("access_name") or inv.get("ssh_alias")
-        if not alias:
-            continue
-        alias = str(alias)
-        if aliases is not None and alias not in aliases:
+        candidates = alias_candidates(inv)
+        if aliases is not None:
+            candidates = tuple(a for a in candidates if a in aliases)
+        if not candidates:
             continue                       # fleet ssh 配置里没有这个别名 ⇒ 解析不了
         row = (hosts or {}).get(hid)
         if isinstance(row, dict) and row.get("state") not in (None, "up"):
             continue
-        out.append((hid, alias))
+        out.append((hid, candidates))
     out.sort()
     return out[:MAX_TARGETS]
 
@@ -196,30 +223,43 @@ async def _probe_local(script: str) -> dict:
     return parse_probe(out.decode("utf-8", "replace"))
 
 
-async def _probe_one(alias: str, script: str, ssh_config: str | None) -> dict:
-    if alias in local_aliases():
-        return await _probe_local(script)
-    argv = ["ssh", "-o", "BatchMode=yes",
-            f"-o=ConnectTimeout={SSH_CONNECT_TIMEOUT}",
-            "-o", "StrictHostKeyChecking=accept-new"]
-    if ssh_config:
-        argv += ["-F", ssh_config]
-    argv += [alias, "sh", "-s"]
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    except OSError:
-        return {}
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(script.encode()),
-                                        timeout=SSH_RUN_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        return {}
-    except OSError:
-        return {}
-    return parse_probe(out.decode("utf-8", "replace"))
+async def _probe_one(aliases: tuple[str, ...], script: str, ssh_config: str | None) -> dict:
+    """依次尝试候选别名 —— 第一个有结果的就返回。
+
+    首选别名给足 SSH_RUN_TIMEOUT, 兜底别名(如同网段直连)短一些, 免得一台
+    不可达的主机把整轮直读的预算吃光。
+    """
+    for index, alias in enumerate(aliases):
+        if alias in local_aliases():
+            data = await _probe_local(script)
+            if data:
+                return data
+            continue
+        timeout = SSH_RUN_TIMEOUT if index == 0 else FALLBACK_RUN_TIMEOUT
+        argv = ["ssh", "-o", "BatchMode=yes",
+                f"-o=ConnectTimeout={SSH_CONNECT_TIMEOUT}",
+                "-o", "StrictHostKeyChecking=accept-new"]
+        if ssh_config:
+            argv += ["-F", ssh_config]
+        argv += [alias, "sh", "-s"]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        except OSError:
+            continue
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(script.encode()),
+                                            timeout=timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            continue
+        except OSError:
+            continue
+        data = parse_probe(out.decode("utf-8", "replace"))
+        if data:
+            return data
+    return {}
 
 
 async def fetch_direct(inventory: dict, hosts: dict | None = None, *,
@@ -242,11 +282,11 @@ async def fetch_direct(inventory: dict, hosts: dict | None = None, *,
         return empty
     semaphore = asyncio.Semaphore(CONCURRENCY)
 
-    async def guarded(alias: str) -> dict:
+    async def guarded(aliases: tuple[str, ...]) -> dict:
         async with semaphore:
-            return await _probe_one(alias, script, ssh_config)
+            return await _probe_one(aliases, script, ssh_config)
 
-    jobs = [(hid, asyncio.create_task(guarded(alias))) for hid, alias in targets]
+    jobs = [(hid, asyncio.create_task(guarded(aliases))) for hid, aliases in targets]
     done, pending = await asyncio.wait([task for _hid, task in jobs], timeout=budget)
     for _hid, task in jobs:
         if task in pending:

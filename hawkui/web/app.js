@@ -360,6 +360,26 @@ createApp({
       const sev = meterState(metric, host);
       return (sev === "warn" || sev === "crit") ? `阈值 ${t.value} · 越线` : `阈值 ${t.value}`;
     };
+    /* 余量读数: "离告警线还有多远" 比裸数值更接近运维要问的问题。
+       只给百分比类指标(负载/核这类不同量纲的不套)。 */
+    const PCT_METRICS = new Set(["cpu_used_pct", "mem_used_pct", "disk_used_pct", "swap_used_pct"]);
+    const marginText = (metric, host) => {
+      if (!PCT_METRICS.has(metric)) return "";
+      const t = thresholdFor(metric);
+      if (!t || typeof host?.[metric] !== "number") return "";
+      const left = t.value - host[metric];
+      if (left < 0) return "越 " + Math.abs(Math.round(left));
+      return "余 " + Math.round(left);
+    };
+    const marginClass = (metric, host) => {
+      if (!PCT_METRICS.has(metric)) return "";
+      const t = thresholdFor(metric);
+      if (!t || typeof host?.[metric] !== "number") return "";
+      const left = t.value - host[metric];
+      if (left < 0) return "over";
+      if (left <= 10) return "tight";
+      return "";
+    };
 
     /* 需要关注：状态异常 或 服务端已判定的阈值越线。
      * 清单声明"预期离线"的机器不进这里 —— 那是预期状态, 不是故障。 */
@@ -451,8 +471,12 @@ createApp({
       { id: "idle", label: "未采集", count: hosts.value.filter(h => h.status === "skipped" || h.status === "unknown" || isNotCollected(h)).length },
     ]);
     const groupOptions = [{ id: "none", label: "无" }, { id: "zone", label: "站点" }, { id: "tier", label: "层级" }];
+    /* 墙内排序: 故障在前。同一组里也按严重度排 —— "谁坏了"永远在最上面。 */
+    const bySeverity = (a, b) =>
+      (STATUS_SEVERITY[a.status] ?? 5) - (STATUS_SEVERITY[b.status] ?? 5)
+      || String(hostLabel(a)).localeCompare(String(hostLabel(b)));
     const groupedHosts = computed(() => {
-      const list = filteredHosts.value;
+      const list = filteredHosts.value.slice().sort(bySeverity);
       if (group.value === "none") {
         return [{ key: "all", label: "全部机器", hosts: list, problems: list.filter(isFault).length }];
       }
@@ -467,13 +491,27 @@ createApp({
       return [...buckets.entries()].map(([key, items]) => ({
         key,
         label: group.value === "zone" ? zoneName(key) : key,
-        hosts: items,
+        hosts: items.sort(bySeverity),
         problems: items.filter(isFault).length,
       })).sort((a, b) => {
         const ai = order.indexOf(a.key), bi = order.indexOf(b.key);
         return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
       });
     });
+
+    /* ── 机队心跳带(顶栏签名元素) ──────────────────────────
+       每台机一格, 按严重度排 —— 10px 高就回答了"整体是否健康",
+       同时是一根导航条: 点哪格跳哪台。 */
+    const pulseHosts = computed(() => hosts.value.slice().sort(bySeverity).map(h => {
+      let tone = "idle";
+      if (h.status === "up" && !isExpectedOffline(h)) tone = "ok";
+      else if (h.status === "down" || h.status === "crit") tone = "crit";
+      else if (h.status === "warn" || h.status === "timeout" || h.status === "noaccess") tone = "warn";
+      else if (isExpectedOffline(h) || isNotCollected(h)) tone = "idle";
+      const label = `${hostLabel(h)} · ${statusText(h)}`;
+      const where = [h.zone ? zoneName(h.zone) : null, h.tier || null].filter(Boolean).join(" · ");
+      return { id: h.id, tone, host: h, title: where ? `${label} · ${where}` : label };
+    }));
     const hasFilter = computed(() => Boolean(filter.tier || filter.zone || filter.status
       || (filter.nodeType && filter.nodeType !== "all") || filter.q));
     const resetFilter = () => {
@@ -820,6 +858,56 @@ createApp({
       while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
       return (i === 0 ? v.toFixed(0) : v.toFixed(v >= 100 ? 0 : 1)) + " " + units[i];
     };
+    /* 域内分布带: 比例而不是数字 —— 一眼看出这域里坏的比例 */
+    const domShare = kind => {
+      const s = currentDomain.value?.summary;
+      const total = s?.total || 0;
+      if (!total) return 0;
+      return ((s[kind] || 0) / total) * 100;
+    };
+    /* 对象按状态分组: 异常在最上面。同一组内按名字排, 免得每刷新位置乱跳。 */
+    const DOM_GROUP_ORDER = [
+      { key: "crit", label: "异常" },
+      { key: "warn", label: "关注" },
+      { key: "stale", label: "数据过期" },
+      { key: "none", label: "未采集" },
+      { key: "ok", label: "正常" },
+    ];
+    const domGroups = computed(() => {
+      const objs = currentDomain.value?.objects || [];
+      return DOM_GROUP_ORDER.map(g => ({
+        key: g.key,
+        label: g.label,
+        objects: objs.filter(o => (o.status || "ok") === g.key)
+          .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id))),
+      }));
+    });
+    /* 余量: 离阈值线还有多远 —— 比裸数值更接近运维真正要问的问题。
+       阈值取前端已加载的 thresholds(与告警同源), 只对百分比类指标有意义
+       (热压力是级别不是百分比)。 */
+    const domMarginText = (metric, m) => {
+      if (!m || typeof m.value !== "number") return "";
+      if (!PCT_METRICS.has(metric)) return "";
+      const t = thresholdFor(metric);
+      if (!t) return "";
+      const left = t.value - m.value;
+      if (left < 0) return "越 " + Math.abs(Math.round(left)) + "%";
+      return "余 " + Math.round(left) + "%";
+    };
+    const domThresholdText = metric => {
+      const t = thresholdFor(metric);
+      return t ? `阈值 ${t.value}` : "";
+    };
+    const domMarginClass = (metric, m) => {
+      if (!m || typeof m.value !== "number") return "";
+      if (!PCT_METRICS.has(metric)) return "";
+      const t = thresholdFor(metric);
+      if (!t) return "";
+      const left = t.value - m.value;
+      if (left < 0) return "over";
+      if (left <= 10) return "tight";
+      return "";
+    };
     watch(tab, v => { if (v === "domains") loadDomains(); });
     const topoLanes = computed(() => {
       const groups = new Map();
@@ -910,6 +998,14 @@ createApp({
     const netFacilityDevices = computed(() => (netLayer.value?.devices || [])
       .filter(d => d.kind === "gateway" || d.kind === "managed" || d.kind === "unregistered"
                 || d.kind === "facility" || d.kind === "facility_offline"));
+    /* 表格排序: 需要处置的排前面(已登记却没现身 > 待确认 > 管理型 > 网关 > 其它),
+       同一类内按 IP 排 —— 表格的价值就在于顺序稳定、一眼扫完。 */
+    const NET_KIND_ORDER = { facility_offline: 0, unregistered: 1, managed: 2, gateway: 3, facility: 4 };
+    const netDeviceRows = computed(() => netFacilityDevices.value.slice().sort((a, b) => {
+      const ka = NET_KIND_ORDER[a.kind] ?? 9, kb = NET_KIND_ORDER[b.kind] ?? 9;
+      if (ka !== kb) return ka - kb;
+      return String(a.ip).localeCompare(String(b.ip), undefined, { numeric: true });
+    }));
     const netFacilityCount = computed(() => (netLayer.value?.devices || [])
       .filter(d => d.kind === "facility" || d.kind === "facility_offline").length);
     const netSegmentText = computed(() => {
@@ -1126,21 +1222,36 @@ createApp({
         type: "line", name, data: values, showSymbol: false, smooth: true,
         lineStyle: { width: 1.6, color }, itemStyle: { color },
       });
+      /* y 轴贴着数据走: 固定 0~100 会让 20~65 的波动压在中间三分之一, 读不出形状。
+         下限用 dataMin 再兜一个 0, 上限按 10% 取整并封顶 100。 */
       fleetChart.setOption({
-        grid: { left: 42, right: 52, top: 26, bottom: 24 },
-        legend: { data: ["CPU p50", "CPU p95", "内存 p50", "内存 p95", "采样台数"], textStyle: { fontSize: 11, color: "#7e8ea6" }, itemHeight: 8, itemWidth: 16 },
+        grid: { left: 38, right: 44, top: 14, bottom: 40 },
+        legend: {
+          data: ["CPU p50", "CPU p95", "内存 p50", "内存 p95", "采样台数"],
+          bottom: 0, left: "center", itemGap: 14,
+          textStyle: { fontSize: 11, color: "#71819a" }, itemHeight: 8, itemWidth: 14,
+        },
         tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
-        xAxis: { type: "category", data: x, axisLabel: { fontSize: 11, color: "#7e8ea6" }, axisLine: { lineStyle: { color: "#31405a" } } },
+        xAxis: { type: "category", data: x, axisLabel: { fontSize: 11, color: "#71819a" }, axisLine: { lineStyle: { color: "#2b3c51" } } },
         yAxis: [
-          { type: "value", name: "%", nameTextStyle: { fontSize: 11, color: "#7e8ea6" }, axisLabel: { fontSize: 11, color: "#7e8ea6" }, splitLine: { lineStyle: { color: "#232e40" } } },
-          { type: "value", name: "台", nameTextStyle: { fontSize: 11, color: "#7e8ea6" }, axisLabel: { fontSize: 11, color: "#7e8ea6" }, splitLine: { show: false }, position: "right" },
+          {
+            type: "value", name: "%", min: v => Math.max(0, Math.floor((v.min - 5) / 5) * 5),
+            max: v => Math.min(100, Math.ceil(v.max / 5) * 5),
+            nameTextStyle: { fontSize: 11, color: "#71819a" },
+            axisLabel: { fontSize: 11, color: "#71819a" },
+            splitLine: { lineStyle: { color: "rgba(148,178,214,.08)" } },
+          },
+          {
+            type: "value", name: "台", nameTextStyle: { fontSize: 11, color: "#71819a" },
+            axisLabel: { fontSize: 11, color: "#71819a" }, splitLine: { show: false }, position: "right",
+          },
         ],
         series: [
-          mk("CPU p50", data.cpu_used_pct?.p50, "#38bdf8"),
-          mk("CPU p95", data.cpu_used_pct?.p95, "#60a5fa"),
-          mk("内存 p50", data.mem_used_pct?.p50, "#a78bfa"),
-          mk("内存 p95", data.mem_used_pct?.p95, "#c4b5fd"),
-          { ...mk("采样台数", data.sampled, "#3ecf8e"), yAxisIndex: 1, areaStyle: { opacity: .04 } },
+          mk("CPU p50", data.cpu_used_pct?.p50, "#4aa8e8"),
+          mk("CPU p95", data.cpu_used_pct?.p95, "#7ba7e8"),
+          mk("内存 p50", data.mem_used_pct?.p50, "#9b85e8"),
+          mk("内存 p95", data.mem_used_pct?.p95, "#b3a1ef"),
+          { ...mk("采样台数", data.sampled, "#37c98a"), yAxisIndex: 1, areaStyle: { opacity: .04 } },
         ],
       }, true);
     }
@@ -1396,8 +1507,10 @@ createApp({
       topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceLabel, netDeviceState, netFacilityCount,
+      netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
       domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domSizeText,
+      domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
@@ -1410,9 +1523,11 @@ createApp({
       firingAlerts, alertGroups, actAlert, alertOpMsg, infoFiringAlerts,
       attention, attentionReason, attentionShown, attentionHidden, attentionExpanded,
       thresholdHitCount, thresholdFor, thresholdNote, meterState, statusPill, statusText,
+      marginText, marginClass,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
       faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
       countBy, countTier, upRatio, zoneSummary, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
       fmt1, fmt0, pct, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,

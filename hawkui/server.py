@@ -667,8 +667,15 @@ async def h_network(request):
 
     只读缓存, 不在请求里现采: 采集一次 20~25s, 放在请求里会让页签等半天
     (2026-12-04 实测)。刷新由后台预热循环负责, observed_at 说明数据多新。
+    唯一例外: 预热还没跑出第一份(刚重启) ⇒ 按需采一次, 否则首屏是空的。
     """
-    return web.json_response(cached_layer(HUB_ALIAS),
+    layer = cached_layer(HUB_ALIAS)
+    if not layer.get("observed_at"):
+        try:
+            layer = await fetch_network(HUB_ALIAS, INVENTORY)
+        except Exception:
+            pass
+    return web.json_response(layer,
                               headers={"Cache-Control": "no-store"})
 
 
@@ -684,6 +691,9 @@ async def h_domains(request):
     now = time.time()
     try:
         layer = cached_layer(HUB_ALIAS)
+        if not layer.get("observed_at"):
+            # 预热还没跑出第一份(刚重启) ⇒ 按需采一次, 否则网络域首屏是空的
+            layer = await fetch_network(HUB_ALIAS, INVENTORY)
     except Exception:               # 现场层不可用 ⇒ 网络域降级为空, 不影响算力/存储域
         layer = {}
     payload = dom.build_domains(

@@ -714,6 +714,12 @@ body {
 .net-dev.gateway .net-dev-kind { color: var(--ink); background: var(--surface-3); }
 .net-dev.managed .net-dev-kind { color: var(--ink-2); }
 .net-dev.unregistered .net-dev-kind { color: var(--warn); }
+/* 已登记设施: 标签用中性底 + 名称在前, 不与状态色混用(状态色只讲在线/异常)。 */
+.net-dev.facility { border-color: var(--border-strong); }
+.net-dev.facility .net-dev-kind { color: var(--ink); background: var(--surface-3); }
+.net-dev.facility_offline { opacity: .72; border-style: dashed; }
+.net-dev.facility_offline .net-dev-kind { color: var(--ink-3); }
+.net-dev-name { color: var(--ink-2); font-size: var(--fs-12); }
 .net-dev-ip { color: var(--ink); font-variant-numeric: tabular-nums; }
 .net-dev-mac { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .net-dev-ports { color: var(--ink-3); }

@@ -842,12 +842,31 @@ createApp({
     const NET_KIND_LABELS = {
       gateway: "默认网关", managed: "管理型设备", unregistered: "待确认设备",
       host: "已登记机器", self: "采集中枢本机",
+      facility: "已登记设施", facility_offline: "已登记设施",
     };
-    const netKindLabel = kind => NET_KIND_LABELS[kind] || kind || "设备";
-    /* 设施层只呈现"不是机器"的那部分: 网关 / 管理型设备 / 待确认设备。
+    /* 设施类型标签按清单登记的 kind 取(路由器/交换机/无线 AP/随身 WiFi …),
+     * 不按现场表现猜 —— 现场只回答"在不在、通不通", 不回答"是什么设备"。 */
+    const FACILITY_KIND_LABELS = {
+      router: "路由器", switch: "交换机", ap: "无线 AP", mifi: "随身 WiFi",
+      cpe: "运营商网关", firewall: "防火墙", repeater: "无线中继", nas: "网络存储",
+    };
+    const netDeviceLabel = d => {
+      if (!d) return "设备";
+      return FACILITY_KIND_LABELS[d.facility_kind] || NET_KIND_LABELS[d.kind] || d.kind || "设备";
+    };
+    /* 清单登记但现场没看见 ⇒ 明说"现场未见", 不混同于"无响应"。 */
+    const netDeviceState = d => {
+      if (!d) return "—";
+      if (d.kind === "facility_offline") return "现场未见";
+      return d.alive ? "在线" : "无响应";
+    };
+    /* 设施层只呈现"不是机器"的那部分: 网关 / 管理型设备 / 待确认设备 / 已登记设施。
      * 已登记的机器在站点泳道里已经有一格, 这里再列一遍就是重复。 */
     const netFacilityDevices = computed(() => (netLayer.value?.devices || [])
-      .filter(d => d.kind === "gateway" || d.kind === "managed" || d.kind === "unregistered"));
+      .filter(d => d.kind === "gateway" || d.kind === "managed" || d.kind === "unregistered"
+                || d.kind === "facility" || d.kind === "facility_offline"));
+    const netFacilityCount = computed(() => (netLayer.value?.devices || [])
+      .filter(d => d.kind === "facility" || d.kind === "facility_offline").length);
     const netSegmentText = computed(() => {
       const segs = netLayer.value?.segments || [];
       if (!segs.length) return "—";
@@ -1327,7 +1346,8 @@ createApp({
       topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible,
       topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
       topoSelectedLanInfo,
-      netLayer, netFacilityDevices, netKindLabel, netSegmentText, netGatewayText, netUnregisteredCount,
+      netLayer, netFacilityDevices, netDeviceLabel, netDeviceState, netFacilityCount,
+      netSegmentText, netGatewayText, netUnregisteredCount,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,

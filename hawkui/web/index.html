@@ -283,6 +283,7 @@
         <i class="sep"></i>
         <span>现场网段 <b>{{ netSegmentText }}</b></span>
         <span>网关 <b>{{ netGatewayText }}</b></span>
+        <span>已登记设施 <b>{{ netFacilityCount }}</b></span>
         <span :class="{warn: netUnregisteredCount > 0}">待确认设备 <b>{{ netUnregisteredCount }}</b></span>
       </div>
     </div>
@@ -307,17 +308,20 @@
               <span class="net-seg-stat">邻居 {{ s.neighbors }}</span>
               <span class="net-seg-stat">存活 {{ s.alive }}</span>
               <span class="net-seg-stat">已登记 {{ s.hosts }}</span>
-              <span class="net-seg-stat">设施 {{ s.managed }}</span>
+              <span class="net-seg-stat">已登记设施 {{ s.facilities }}</span>
+              <span class="net-seg-stat" v-if="s.facilities_offline">未现身 {{ s.facilities_offline }}</span>
+              <span class="net-seg-stat">管理型 {{ s.managed }}</span>
               <span class="net-seg-stat" :class="{alert: s.unregistered}">待确认 {{ s.unregistered }}</span>
             </div>
           </div>
           <div class="net-devices" v-if="netFacilityDevices.length">
             <div class="net-dev" v-for="d in netFacilityDevices" :key="d.ip" :class="d.kind">
-              <span class="net-dev-kind">{{ netKindLabel(d.kind) }}</span>
+              <span class="net-dev-kind">{{ netDeviceLabel(d) }}</span>
+              <span class="net-dev-name" v-if="d.display_name">{{ d.display_name }}</span>
               <span class="net-dev-ip">{{ d.ip }}</span>
               <span class="net-dev-mac" v-if="d.mac">{{ d.mac }}</span>
               <span class="net-dev-ports" v-if="d.admin_ports && d.admin_ports.length">:{{ d.admin_ports.join(' / ') }}</span>
-              <span class="net-dev-state" :class="{down: !d.alive}">{{ d.alive ? '在线' : '无响应' }}</span>
+              <span class="net-dev-state" :class="{down: !d.alive}">{{ netDeviceState(d) }}</span>
             </div>
           </div>
         </section>

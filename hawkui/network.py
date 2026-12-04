@@ -26,11 +26,15 @@ import ipaddress
 import re
 import shlex
 import time
+import tomllib
+from pathlib import Path
 
 CACHE_TTL_SECONDS = 120
 SWEEP_INTERVAL_SECONDS = 1800
 SSH_TIMEOUT_SECONDS = 40
 PROBE_PORTS = (22, 23, 80, 443, 8080, 8291, 37215, 8443)
+# 机器清单与网络设施清单同文件(inventory/hosts.toml), 不同表
+INVENTORY_PATH = Path.home() / "Project/fleet-ops/inventory/hosts.toml"
 MAX_PROBE_TARGETS = 12
 MAX_CANDIDATES = 256
 SWEEP_LIMIT = 254
@@ -257,8 +261,79 @@ def sweep_targets(segments: list[dict], limit: int = SWEEP_LIMIT) -> list[str]:
     return out
 
 
+def load_facilities(path=None) -> list[dict]:
+    """读 inventory/hosts.toml 的 [[facility]] 表 —— 网络设施清单(路由器/交换机/AP/随身WiFi)。
+
+    与 [[host]] 同文件、不同表: 机器清单是有版本的资产台账, 采集器按它取样; 网络设施
+    DHCP 会漂、换代、临时插拔, 混进机器清单会让台账天天过期, 也会让采集器去"采集"
+    根本不是机器的设备。关系: 现场发现层与本表交叉核对 —— 表里有现场没有 ⇒ 离线,
+    现场有表里没有 ⇒ 待确认(不会被悄悄忽略)。
+    """
+    p = Path(path) if path else INVENTORY_PATH
+    try:
+        data = tomllib.loads(p.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    return [f for f in (data.get("facility") or []) if isinstance(f, dict)]
+
+
+def facility_index(facilities) -> dict[str, dict]:
+    """网络设施清单 → {IP: facility}。"""
+    out: dict[str, dict] = {}
+    for f in facilities or ():
+        if not isinstance(f, dict):
+            continue
+        for ip in f.get("lan_ips") or ():
+            out[str(ip)] = f
+    return out
+
+
+def mac_index(inventory: dict) -> dict[str, dict]:
+    """清单 → {wol_mac: {id, name, access_name}}。
+
+    DHCP 地址会漂, MAC 才是设备的稳定身份 —— 现场看到的地址没登记时, 用 MAC 反查
+    是不是台账里的某台机器(否则一台已登记机器会被报成"清单外设备")。
+    """
+    out: dict[str, dict] = {}
+    for hid, inv in (inventory or {}).items():
+        mac = str(inv.get("wol_mac") or "").strip().lower()
+        if not mac:
+            continue
+        out[mac] = {"id": hid,
+                    "name": inv.get("display_name") or inv.get("access_name") or hid,
+                    "access_name": inv.get("access_name") or hid}
+    return out
+
+
+def offline_facilities(facilities, devices: list[dict], segments=None) -> list[dict]:
+    """清单登记、现场没看见的设施 —— 显式列出, 不假装它不存在。
+
+    离线设施仍要落回它所属网段(按登记地址反查网段) —— 否则"清单里有、现场没有"
+    这件事在网段视图里就没了位置, 只剩一张漂着的表。
+    """
+    seen = {d["ip"] for d in devices}
+    out: list[dict] = []
+    for f in facilities or ():
+        if not isinstance(f, dict):
+            continue
+        for ip in (f.get("lan_ips") or ()):
+            if str(ip) in seen:
+                continue
+            out.append({
+                "ip": str(ip), "mac": "", "iface": "", "kind": "facility_offline",
+                "host_id": None, "display_name": f.get("display_name", ""),
+                "access_name": f.get("access_name", ""),
+                "facility_id": f.get("id"), "facility_kind": f.get("kind"),
+                "alive": False, "admin_ports": [], "segment": "",
+            })
+    if out and segments:
+        assign_segments(out, segments)
+    return out
+
+
 def classify(segments: list[dict], neighbors: list[dict], gateways: list[dict],
-             inventory: dict, alive: set[str] | None = None) -> list[dict]:
+             inventory: dict, alive: set[str] | None = None,
+             facilities=None) -> list[dict]:
     """把现场事实与清单交叉核对 → 设备清单。
 
     inventory: {host_id: {lan_ip, lan_ips, display_name, access_name, ...}}
@@ -269,6 +344,8 @@ def classify(segments: list[dict], neighbors: list[dict], gateways: list[dict],
     """
     alive = alive if alive is not None else {n["ip"] for n in neighbors}
     inv = inventory_index(inventory)
+    macs = mac_index(inventory)
+    fac = facility_index(facilities)
     gw_ips = {g["ip"] for g in gateways}
     self_ips = {s["ip"] for s in segments}
     by_ip: dict[str, dict] = {}
@@ -278,20 +355,29 @@ def classify(segments: list[dict], neighbors: list[dict], gateways: list[dict],
     devices: list[dict] = []
     for ip in sorted(ips, key=_ip_key):
         n = by_ip.get(ip, {})
-        host = inv.get(ip)
+        mac = n.get("mac", "")
+        # 机器身份: IP 优先, MAC 兜底 —— 地址会漂, MAC 才是稳定身份
+        host = inv.get(ip) or macs.get(mac)
+        facility = fac.get(ip)
         kind = "unregistered"
-        if ip in gw_ips:
+        if facility:
+            kind = "facility"
+        elif ip in gw_ips:
             kind = "gateway"
         elif ip in self_ips:
             kind = "self"
         elif host:
             kind = "host"
         devices.append({
-            "ip": ip, "mac": n.get("mac", ""), "iface": n.get("iface", ""),
+            "ip": ip, "mac": mac, "iface": n.get("iface", ""),
             "kind": kind,
             "host_id": host["id"] if host else None,
-            "display_name": host["name"] if host else "",
-            "access_name": host["access_name"] if host else "",
+            "display_name": (facility.get("display_name") if facility
+                             else (host["name"] if host else "")),
+            "access_name": (facility.get("access_name") if facility
+                            else (host["access_name"] if host else "")),
+            "facility_id": facility.get("id") if facility else None,
+            "facility_kind": facility.get("kind") if facility else None,
             "alive": ip in alive,
             "admin_ports": [],
         })
@@ -338,6 +424,8 @@ def segment_rows(devices: list[dict], segments: list[dict], gateways: list[dict]
             "neighbors": len(members),
             "alive": len([d for d in members if d["alive"]]),
             "hosts": len([d for d in members if d["kind"] in ("host", "self")]),
+            "facilities": len([d for d in members if d["kind"] in ("facility", "facility_offline")]),
+            "facilities_offline": len([d for d in members if d["kind"] == "facility_offline"]),
             "managed": len([d for d in members if d["kind"] == "managed"]),
             "unregistered": len([d for d in members if d["kind"] == "unregistered"]),
         })
@@ -413,7 +501,8 @@ def _parse_probe(text: str) -> dict[str, list[int]]:
     return {ip: sorted(set(ports)) for ip, ports in out.items()}
 
 
-async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False) -> dict:
+async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
+                        facilities=None) -> dict:
     """采集中枢现场的网络层事实 + 与清单的交叉核对(带缓存)。"""
     now = time.time()
     if not force and _cache["data"] is not None and now - _cache["at"] < CACHE_TTL_SECONDS:
@@ -460,11 +549,18 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False)
         if refreshed:
             neighbors = refreshed
 
+    if facilities is None:
+        facilities = load_facilities()
     devices = assign_segments(
-        classify(segments, neighbors, gateways, inventory, alive=alive), segments)
+        classify(segments, neighbors, gateways, inventory, alive=alive,
+                 facilities=facilities), segments)
 
-    # 管理口探测: 只对"清单外"的邻居 + 网关(已登记的机器是服务器, 与网络设施无关)
-    targets = [d["ip"] for d in devices if d["kind"] in ("unregistered", "gateway")]
+    # 管理口探测: 只对网络设备(待确认邻居 / 网关 / 已登记设施)打,
+    # 已登记的机器是服务器, 与网络设施无关。待确认优先 —— 它们正是"还没定性"的那批。
+    unregistered_ips = {d["ip"] for d in devices if d["kind"] == "unregistered"}
+    targets = [d["ip"] for d in devices
+               if d["kind"] in ("unregistered", "gateway", "facility")]
+    targets.sort(key=lambda ip: 0 if ip in unregistered_ips else 1)
     targets = targets[:MAX_PROBE_TARGETS]
     if targets:
         probe_raw = await _ssh_run(hub_alias, _remote_probe_cmd(targets))
@@ -474,6 +570,7 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False)
             if d["kind"] == "unregistered" and d["admin_ports"]:
                 d["kind"] = "managed"
 
+    devices += offline_facilities(facilities, devices)
     result = {
         "type": "network_layer", "vantage": hub_alias, "observed_at": now,
         "state": "FRESH", "reason": "",

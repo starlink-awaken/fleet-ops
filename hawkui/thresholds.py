@@ -24,7 +24,7 @@ import tomllib
 # 面板看得见但不重复编辑 —— 避免又长出第二份能改但没人生效的副本。
 EDITABLE_GROUPS = (
     "disk_used_pct", "mem_used_pct", "load_per_core", "cpu_used_pct",
-    "temp_c", "swap_used_pct", "sshbrute_today",
+    "temp_c", "swap_used_pct", "sshbrute_today", "vol_used_pct",
 )
 
 GROUP_LABELS = {
@@ -35,6 +35,7 @@ GROUP_LABELS = {
     "temp_c": "温度 ℃",
     "swap_used_pct": "交换空间已用 %",
     "sshbrute_today": "今日 ssh 暴破次数",
+    "vol_used_pct": "外置卷已用 %（前缀组：套用到所有 vol_* 卷用量）",
     # 采集器专用组: 面板看得见但不再复制一份可编辑的数值
     "derp_bj_fail": "DERP 北京失败哨兵",
     "derp_sh_fail": "DERP 上海失败哨兵",

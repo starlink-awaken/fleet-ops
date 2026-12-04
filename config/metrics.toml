@@ -37,7 +37,8 @@ order = 30
 [metrics.disk_used_pct]
 type = "float"
 render = "盘{b}{v:.0f}%"
-history = false
+history = true          # 2026-12-04 开历史: 容量预测(触顶时间外推)需要磁盘序列
+                         # ⚠ 历史从这条改动生效后开始积累(老样本没有这个字段)
 order = 20
 
 [metrics.cpu_used_pct]
@@ -51,6 +52,13 @@ type = "int"
 render = "{v}°"          # None(mac/未装sensors)自动不渲染
 history = false
 order = 15
+
+[metrics.fan_rpm]
+type = "int"
+render = ""              # 风扇转速: 只在子菜单/面板显示(不进主行, 免得菜单栏过宽)
+                         # 0 = 风扇停转; 无风扇读数的机器(虚拟机/无风扇机型)整行不输出
+                         # ⚠ 不设阈值: macOS 风扇空闲停转是正常现象, 0 不等于故障 ⇒ 只显示不告警
+history = false
 
 # ---- 子菜单/差分类(不进主行) ----
 
@@ -114,4 +122,43 @@ history = true
 [metrics.egress_via]
 type = "text"
 render = ""           # 当前出口路径网关(77.1主/77.31备 overlay; 2026-11-10 出口冗余方案)。不进主行
+history = true
+
+# ---- 外置卷(2026-12-04 probes.d/vol_usage.sh 采集) ----
+# 键名规则: vol_<挂载点 basename 大写化> _used_pct, 非字母数字一律换成 "_"
+#   (/Volumes/MODEL-STORE ⇒ vol_MODEL_STORE_used_pct)
+# 台账(inventory/hosts.toml [[volume]])按同一个规则派生键 ⇒ 两边对得上。
+# ⚠ 只登记【台账里已登记】的挂载点: parse_probe 只保留注册过的键,
+#   未注册的卷进不了 state/history(现场全集走 vol_mounts 那一条 text 指标)。
+# ⚠ 这些键的告警线不在 thresholds.toml 的同名段里 —— 卷用量共用 [vol_used_pct]
+#   组(前缀组, 由 hawkui/domains.py 归一层套用), 见 thresholds.toml 说明。
+
+[metrics.vol_mounts]
+type = "text"
+render = ""           # 现场已挂载的全部外置卷(BASE:pct 逗号分隔)—— 台账 vs 现场的交叉核对依据
+history = false
+
+[metrics.vol_MODEL_used_pct]
+type = "float"
+render = ""           # /Volumes/Model —— control-01-models · infer-01-models
+history = true
+
+[metrics.vol_DATA_used_pct]
+type = "float"
+render = ""           # /Volumes/Data —— studio-01-weights
+history = true
+
+[metrics.vol_MODEL_STORE_used_pct]
+type = "float"
+render = ""           # /Volumes/MODEL-STORE —— infer-01-store
+history = true
+
+[metrics.vol_USBDISPLAY_used_pct]
+type = "float"
+render = ""           # /Volumes/USBDISPLAY —— infer-01-aux
+history = true
+
+[metrics.vol_SHAREDMODEL_used_pct]
+type = "float"
+render = ""           # /Volumes/SHAREDMODEL —— studio-01-models
 history = true

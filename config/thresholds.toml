@@ -5,6 +5,14 @@
 warn = 80
 crit = 90
 
+# 外置卷已用百分比(probes.d/vol_usage.sh 采集, 键名 vol_<MOUNT>_used_pct)。
+# ⚠ 这是【前缀组】: 卷的键名带挂载点名(现场形状, 动态), 采集器逐键匹配不到;
+#   由归一层(hawkui/domains.py)把本组套用到所有 vol_* 指标上 —— 语义与
+#   [disk_used_pct] 相同(都是"已用百分比"), 但独立成组: 卷与根盘的容量线可分别调。
+[vol_used_pct]
+warn = 80
+crit = 90
+
 [mem_used_pct]
 warn = 90
 crit = 97

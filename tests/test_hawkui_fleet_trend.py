@@ -65,8 +65,12 @@ class FleetTrend(unittest.TestCase):
         self.assertEqual(trend["sampled"], [2, 2])
 
     def test_reports_unavailable_metrics(self):
+        """磁盘自 2026-12-04 起进历史(metrics.toml history=true)⇒ 不再算"不可用"。
+
+        仍然没有序列的指标必须显式声明出来, 否则前端会画出一条永远是空的曲线。
+        """
         trend = self.build(RECORDS)
-        self.assertIn("disk_used_pct", trend["unavailable_metrics"])
+        self.assertNotIn("disk_used_pct", trend["unavailable_metrics"])
         self.assertIn("net_tx_kbps", trend["unavailable_metrics"])
 
     def test_worst_records_host_and_timestamp(self):

@@ -574,6 +574,38 @@ async def broadcast(msg: dict):
         ws_clients.discard(ws)
 
 
+# 现场层采集一次要 20~25s(4 次 SSH 到中枢 + 已知网段批量 ping), 是全机队最慢的一步。
+# 全局只允许一个在跑: 请求路径与后台预热循环共用 ensure_network_layer() 这一个入口,
+# 谁先到谁跑, 后到的复用同一个在途任务 —— 绝不并发叠两轮 SSH 打中枢。
+_net_fetch_task = None
+
+
+async def _collect_network_layer() -> None:
+    """采一次现场层。异常吞掉: 采集失败在 UI 上表现为"尚未采集", 不该打挂预热循环。"""
+    try:
+        await fetch_network(HUB_ALIAS, INVENTORY)
+    except Exception:
+        pass
+
+
+def ensure_network_layer():
+    """确保有且只有一个现场层采集在跑 —— 立即返回, 绝不等待。
+
+    请求路径绝不等它(等就是 25s 的白屏); 缓存空时明说"尚未采集",
+    同时保证确实有人在采, 下一个请求/下一轮预热就能读到。
+    """
+    global _net_fetch_task
+    task = _net_fetch_task
+    if task is not None and not task.done():
+        return task
+    try:
+        task = asyncio.get_running_loop().create_task(_collect_network_layer())
+    except RuntimeError:
+        return None          # 没有运行中的事件循环 ⇒ 预热循环会补上
+    _net_fetch_task = task
+    return task
+
+
 async def observation_warm_loop(interval: float = 45.0):
     """观察面后台预热: 网络现场层 + 面板直读遥测。
 
@@ -582,10 +614,12 @@ async def observation_warm_loop(interval: float = 45.0):
     不假装有值)。直读自身有 180s TTL, 现场层有 120s TTL, 这里每 60s 叫一次即可。
     """
     while True:
-        try:
-            await fetch_network(HUB_ALIAS, INVENTORY)
-        except Exception:
-            pass
+        task = ensure_network_layer()
+        if task is not None:
+            try:
+                await asyncio.shield(task)   # 等这一轮采完再计周期
+            except Exception:
+                pass
         try:
             await direct_mod.fetch_direct(
                 INVENTORY, (read_state().get("hosts") or {}),
@@ -667,14 +701,11 @@ async def h_network(request):
 
     只读缓存, 不在请求里现采: 采集一次 20~25s, 放在请求里会让页签等半天
     (2026-12-04 实测)。刷新由后台预热循环负责, observed_at 说明数据多新。
-    唯一例外: 预热还没跑出第一份(刚重启) ⇒ 按需采一次, 否则首屏是空的。
+    缓存空(刚重启)只表示"后台还在采第一份", 请求立刻返回, 不等。
     """
     layer = cached_layer(HUB_ALIAS)
     if not layer.get("observed_at"):
-        try:
-            layer = await fetch_network(HUB_ALIAS, INVENTORY)
-        except Exception:
-            pass
+        ensure_network_layer()
     return web.json_response(layer,
                               headers={"Cache-Control": "no-store"})
 
@@ -692,8 +723,9 @@ async def h_domains(request):
     try:
         layer = cached_layer(HUB_ALIAS)
         if not layer.get("observed_at"):
-            # 预热还没跑出第一份(刚重启) ⇒ 按需采一次, 否则网络域首屏是空的
-            layer = await fetch_network(HUB_ALIAS, INVENTORY)
+            # 刚重启, 后台还没跑出第一份 ⇒ 立刻返回"尚未采集"(诚实),
+            # 同时确保有采集在跑, 但绝不在请求里等它。
+            ensure_network_layer()
     except Exception:               # 现场层不可用 ⇒ 网络域降级为空, 不影响算力/存储域
         layer = {}
     payload = dom.build_domains(

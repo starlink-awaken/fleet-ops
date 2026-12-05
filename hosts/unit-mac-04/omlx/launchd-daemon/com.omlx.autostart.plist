@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  按需自启代理(:9000) —— 集群的"按需拉起"层。**系统域 LaunchDaemon 版**。
+
+  为什么不用 LaunchAgent(图形域): LaunchAgent 属于 gui/<uid> 域, 域本身只在
+  **有图形登录会话**时存在。2026-12-06 实测: 机器 23:47 重启后只有 SSH 会话,
+  /dev/console 的属主是 root ⇒ gui/501 域不存在 ⇒
+      launchctl bootstrap gui/501 ... → "Domain does not support specified action"
+  ⇒ 整个 oMLX 服务栈(:9000 代理 / :4000 网关 / 常驻模型)在无人登录桌面时是**暗的**。
+  这与 Tailscale 当初"App Store 版依赖图形登录会话"是同一种病
+  (见计划 D3)⇒ 同样改成常驻的系统级作业(参照用户已跑通的
+  /Library/LaunchDaemons/com.tailscale.tailscaled.plist)。
+
+  为什么 UserName 指定为登录用户: 本作业只做一件事 —— 经 **localhost ssh**
+  把真实进程拉起来并盯着它(真实进程活在 sshd 上下文里)。那把私钥与
+  authorized_keys 的 forced command 条目都在**该用户**的 ~/.ssh 里
+  (command="~/.local/share/omlx/run-autostart.sh", from="127.0.0.1,::1")。
+  跑成 root 会读不到那把 key。
+
+  为什么绕道 localhost ssh: macOS TCC「可移除卷」—— launchd 直接派生的进程能 ls
+  外接盘(元数据), 但读不了盘上文件的内容、也执行不了盘上的程序(实测 2026-12-05)。
+  经 sshd 派生的进程不受此限(同机 ssh 会话里能读能跑)。
+
+  日志落在 /var/log/omlx/: 系统域作业的 stdout/stderr 由 launchd 以 root 打开,
+  不能写进用户家目录(否则会留下 root 属主的文件)。
+
+  模板占位符 __HOME__ / __OMLX_ROOT__ / __USER__ 由 scripts/sync_omlx_volume.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.omlx.autostart</string>
+
+  <key>UserName</key>
+  <string>__USER__</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec ssh -i __HOME__/.ssh/id_ed25519_omlx-autostart -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes localhost __HOME__/.local/share/omlx/run-autostart.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>WatchPaths</key>
+  <array>
+    <string>__OMLX_ROOT__/conf/models.json</string>
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/omlx/launchd-autostart.out</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/omlx/launchd-autostart.err</string>
+</dict>
+</plist>

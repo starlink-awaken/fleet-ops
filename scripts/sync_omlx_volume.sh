@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # sync_omlx_volume.sh —— 把仓库里的 hosts/unit-mac-04/omlx/ 同步到 unit-mac-04 的外接卷,
-#                      并把 launchd 作业装进 ~/Library/LaunchAgents。
+#                      并把 launchd 作业装进**系统域 LaunchDaemon**(/Library/LaunchDaemons)。
 #
 # 为什么要它: 外接卷 /Volumes/Model 不在 git 里。换盘、重装、误删都会让 oMLX 的 CLI 与
 #              配置整份消失(2026-12-05 实测: 卷上 CLI 的 shebang 与 build_cmd 都坏过,
@@ -8,7 +8,7 @@
 #
 # 用法:
 #   scripts/sync_omlx_volume.sh --check          # 只比对漂移, 不写任何东西(退出码 1 = 有漂移)
-#   scripts/sync_omlx_volume.sh                   # 同步文件 + 装/刷 launchd 作业
+#   scripts/sync_omlx_volume.sh                   # 同步文件 + 装/刷 launchd 作业 + 校验在跑
 #   scripts/sync_omlx_volume.sh --render-gateway --secrets ~/.config/fleet-ops/omlx-secrets.env
 #                                           # 额外把网关配置渲染成真身(填入云端 key)
 #
@@ -82,15 +82,40 @@ if [ "$MODE" = "check" ]; then
     fi
   done
   # launchd 作业单独查(远端是渲染后的, 本地是模板, 比 sha 没意义 ⇒ 比关键字段)
-  for plist in com.omlx.autostart com.omlx.gateway; do
-    if ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
-         "launchctl print gui/\$(id -u)/$plist >/dev/null 2>&1"; then
-      say "  LOADED  $plist"
-    else
-      say "  ABSENT  $plist  (launchd 作业未加载)"
+  # ⚠ "已加载"不等于"在跑": 2026-12-06 三个作业都 LOADED, 但全部 spawn 失败
+  #   (last exit code = 78: EX_CONFIG), 服务栈整个是暗的 ⇒ 必须看 PID 与退出码。
+  for plist in com.omlx.autostart com.omlx.gateway com.omlx.resident; do
+    row="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+      "sudo -n launchctl list | awk -v l=$plist '\$3==l {print \$1, \$2}'")"
+    if [ -z "$row" ]; then
+      say "  ABSENT  system/$plist  (系统域作业未加载 ⇒ 该服务在无图形登录时是暗的)"
       drift=1
+    else
+      pid="${row%% *}"; last="${row##* }"
+      if [ "$pid" = "-" ]; then
+        say "  DARK    system/$plist  (已加载但没在跑, 上次退出码 $last ⇒ 该服务是暗的)"
+        drift=1
+      else
+        say "  OK      system/$plist  pid=$pid (上次退出码 $last)"
+      fi
     fi
   done
+
+  # 日志目录属主 —— 2026-12-06 三个作业全灭的根因:
+  #   launchd 在**降权到 UserName 之后**才打开 StandardOutPath/StandardErrorPath。
+  #   目录若是 root:wheel 0755, 登录用户在 other 位只有 r-x ⇒ open() EACCES ⇒ EX_CONFIG。
+  logown="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "stat -f '%Su:%Sg %Lp' /var/log/omlx 2>/dev/null || echo MISSING")"
+  ruser="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" 'id -un')"
+  if [ "$logown" = "MISSING" ]; then
+    say "  BADLOG  /var/log/omlx 不存在 ⇒ launchd 开不了日志文件 ⇒ 作业会 EX_CONFIG"
+    drift=1
+  elif [ "${logown%%:*}" != "$ruser" ]; then
+    say "  BADLOG  /var/log/omlx 属主=$logown (期望属主 $ruser) ⇒ launchd 降权后开不了日志文件 ⇒ EX_CONFIG"
+    drift=1
+  else
+    say "  OK      /var/log/omlx 属主=$logown"
+  fi
   hr
   if [ "$drift" = 0 ]; then say "结论: 无漂移"; else say "结论: 有漂移(用 scripts/sync_omlx_volume.sh --push 收敛)"; fi
   exit "$drift"
@@ -189,8 +214,6 @@ done
 # ---------- launchd 作业 ----------
 if [ "$LOAD_LAUNCHD" = 1 ]; then
   say "安装 launchd 作业"
-  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" "mkdir -p ~/Library/LaunchAgents ~/Library/Logs/omlx"
-
   JOBS="autostart gateway resident"
 
   # ① localhost 专用密钥 + authorized_keys 的 forced command 条目
@@ -221,20 +244,66 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
      echo '  authorized_keys 已装 forced command 条目'"
   say "  写入 authorized_keys(forced command, 仅限 127.0.0.1/::1)"
 
-  # ② plist
+  # ② plist —— 装成【系统域 LaunchDaemon】(2026-12-06 起)
+  #    为什么不是 LaunchAgent(图形域): gui/<uid> 域只在**有图形登录会话**时存在。
+  #    2026-12-06 实测: 机器 23:47 重启后只有 SSH 会话, /dev/console 属主是 root
+  #    ⇒ gui/501 域不存在 ⇒ bootstrap 直接报 "Domain does not support specified
+  #    action"(125)⇒ 整个 oMLX 服务栈(:9000 代理 / :4000 网关 / 常驻模型)在无人
+  #    登录桌面时是**暗的**。这与 Tailscale 当初"App Store 版依赖图形登录"同一种病
+  #    (计划 D3)⇒ 同样改成常驻的系统级作业(参照用户已跑通的
+  #    /Library/LaunchDaemons/com.tailscale.tailscaled.plist)。
+  #    UserName 指向登录用户: 作业只经 localhost ssh 把真实进程拉起来, 用的是该用户
+  #    ~/.ssh 里那把 forced-command 私钥与 authorized_keys 条目; 跑成 root 读不到。
+  REMOTE_USER="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" 'id -un')"
+  REMOTE_GROUP="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" 'id -gn')"
+
+  # ② 日志目录 —— 必须归作业的 UserName 所有(2026-12-06 真机教训)
+  #    launchd 在**降权到 UserName 之后**才打开 StandardOutPath/StandardErrorPath。
+  #    目录若是 root:wheel 0755, 登录用户在 other 位只有 r-x ⇒ open() EACCES
+  #    ⇒ launchd 报 "last exit code = 78: EX_CONFIG" + "job state = spawn failed",
+  #    而且**日志文件根本不会被创建**(目录空 = 铁证)。
+  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "sudo -n install -d -m 0755 -o '$REMOTE_USER' -g '$REMOTE_GROUP' /var/log/omlx"
+  say "  /var/log/omlx 属主=$REMOTE_USER:$REMOTE_GROUP (launchd 降权后才开日志文件)"
+
   for k in $JOBS; do
     plist="com.omlx.$k"
     sed -e "s|__HOME__|$HOME|g" -e "s|__OMLX_ROOT__|$REMOTE_ROOT|g" \
-        "$SRC/launchd/$plist.plist" > "/tmp/$plist.plist"
+        -e "s|__USER__|$REMOTE_USER|g" \
+        "$SRC/launchd-daemon/$plist.plist" > "/tmp/$plist.plist"
     scp -q -o BatchMode=yes -o ConnectTimeout=20 "/tmp/$plist.plist" "$HOST:/tmp/$plist.plist"
     ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
       "set -e
-       cp /tmp/$plist.plist ~/Library/LaunchAgents/$plist.plist
+       sudo -n install -m 644 /tmp/$plist.plist /Library/LaunchDaemons/$plist.plist
+       sudo -n launchctl bootout system/$plist 2>/dev/null || true
+       sudo -n launchctl bootstrap system /Library/LaunchDaemons/$plist.plist
+       sudo -n launchctl kickstart -k system/$plist 2>/dev/null || true
+       # 撤掉图形域副本: 否则用户下次登录桌面会再起一份, 与系统域抢 9000/4000 端口
        launchctl bootout gui/\$(id -u)/$plist 2>/dev/null || true
-       launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/$plist.plist
-       launchctl kickstart -k gui/\$(id -u)/$plist 2>/dev/null || true
-       echo '  已加载 $plist'"
+       rm -f ~/Library/LaunchAgents/$plist.plist
+       echo '  已装 system/$plist'"
     rm -f "/tmp/$plist.plist"
+  done
+
+  # ③ 装完当场验 —— "已装"不等于"在跑"(2026-12-06 就是三个都 LOADED 但全灭)
+  #    launchctl list 第一列 PID 非空 = 真在跑; 第二列 = 上次退出码。
+  say "校验作业状态(system 域)"
+  for k in $JOBS; do
+    plist="com.omlx.$k"
+    row="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+      "sudo -n launchctl list | awk -v l=$plist '\$3==l {print \$1, \$2}'")"
+    pid="${row%% *}"; last="${row##* }"
+    [ -n "$row" ] || { pid="-"; last="?"; }
+    if [ -n "$pid" ] && [ "$pid" != "-" ]; then
+      say "  OK      $plist  pid=$pid (上次退出码 $last)"
+    else
+      say "  !!      $plist 未在运行 (上次退出码 $last)"
+      if [ "$last" = "78" ]; then
+        say "          78 = EX_CONFIG ⇒ 多半是 /var/log/omlx 属主不对(launchd 降权后开不了日志文件)"
+      fi
+      ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+        "sudo -n tail -n 15 /var/log/omlx/launchd-$k.err 2>/dev/null" || true
+    fi
   done
 else
   say "  跳过 launchd 安装(--no-launchd)"
@@ -242,6 +311,7 @@ fi
 
 hr
 say "完成。"
-say "验证: ssh $HOST 'lsof -nP -iTCP -sTCP:LISTEN | egrep \":(4000|9000)\"'"
-say "      ssh $HOST 'curl -s http://127.0.0.1:9000/v1/models'"
+say "验证: ssh $HOST 'sudo -n launchctl list | grep omlx'"
+say "      ssh $HOST 'lsof -nP -iTCP -sTCP:LISTEN | egrep \":(4000|9000)\"'"
 say "      ssh $HOST 'curl -s http://127.0.0.1:4000/v1/models'"
+say "      ssh $HOST 'curl -s http://127.0.0.1:9000/coding/v1/models'   # :9000 的 API 是 /<key>/v1/... (按需自启代理)"

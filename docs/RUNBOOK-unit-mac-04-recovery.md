@@ -689,11 +689,16 @@ sudo lsof -nP -iUDP:41641        # ⚠ 必须带 sudo(见下方提示);本地 UD
 > (依据:`tools/collect.py` `_load_extra_probes()`;`probes.d/ts_health.sh`;`probes.d/_template.sh`)
 
 > 📌 **仓内自带的形态守卫(A3)**:探针 `probes.d/ts_health.sh` 产出 `ts_running` / `ts_mode` / `ts_gui_only`;
-> 阈值组 `[ts_gui_only]`(warn 0.5 / crit 1.5),`alert_hosts = ["unit-mac-01", "unit-mac-04"]`,
+> 阈值组 `[ts_gui_only]`(warn 0.5 / crit 1.5),`alert_hosts = ["studio-01", "unit-mac-04"]`,
 > 告警 check 名 **`ts_gui`**(值只有 0/1 ⇒ `crit=1.5` 意味着永远只到 `warn`,与采集器判定一致)。
+> ⚠ **`alert_hosts` 一律填 host id(`inventory/hosts.toml` 的 `id` 字段),不是 `access_name`** ——
+> unit-mac-01 这台机的 id 是 `studio-01`;填错 ⇒ 这台机永远不告警
+> (采集器 `tools/collect.py` 的 `breaches()` 传的是 host id;守卫见 `tests/test_thresholds_alert_hosts.py`)。
 > ⚠ `ts_gui_only = 1` **当且仅当** `ts_mode = app`。
 > 📌 **全舰队形态普查(2026-12-05 实测)**:`unit-mac-01` = `app`;`unit-mac-02` / `unit-mac-03` / `unit-net-01` = `daemon`。
 > ⇒ 同一类风险至少两台(unit-mac-01、unit-mac-04),unit-mac-01 需同样处理(端口用 `41643`,避开 41641/41642)。
+> (本段口语里的 `unit-mac-01` / `unit-mac-04` 是机器的 **access_name / 物理标签**;台账 host id 分别是
+> `studio-01` / `unit-mac-04` —— 填进 `alert_hosts` 的必须是后者, 见上面那条提醒。)
 > (依据:`probes.d/ts_health.sh`;`config/thresholds.toml`;`tools/collect.py`)
 
 ### 3.5 中继兜底核对(derpMap,改完控制台后跑)

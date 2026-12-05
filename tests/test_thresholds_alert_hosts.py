@@ -14,15 +14,20 @@
 (不是 access_name、不是别名)。任何白名单项在台账里查不到 ⇒ 立即报错。
 """
 import pathlib
+import re
 import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 THRESHOLDS = ROOT / "config" / "thresholds.toml"
 INVENTORY = ROOT / "inventory" / "hosts.toml"
+DOCS = ROOT / "docs"
 
 # 计划点名的两台同类风险机(用的是**机器俗称**, 对应台账里的 access_name)。
 TS_GUI_ONLY_ACCESS_NAMES = ("unit-mac-01", "unit-mac-04")
+
+# 文档里的 alert_hosts 字面量(手册/计划/ADR 都是操作员面向的产物)。
+_DOC_ALERT_HOSTS_RE = re.compile(r"alert_hosts\s*=\s*\[([^\]\n]*)\]")
 
 
 def load_thresholds() -> dict:
@@ -97,6 +102,43 @@ class AlertHostsMatchInventoryTests(unittest.TestCase):
                 self.assertIn(by_access[access], allow,
                               f"{access}(host id={by_access[access]}) 不在 "
                               f"[ts_gui_only].alert_hosts 里 ⇒ 这台机器的风险永远不告警")
+
+
+class DocsAlertHostsMatchInventoryTests(unittest.TestCase):
+    """docs/ 里的 alert_hosts 字面量同样必须按 host id 取值。
+
+    背景(2026-12-05 scoped re-review I-1): `config/thresholds.toml` 已经改成
+    `["studio-01", "unit-mac-04"]`, 但手册 docs/RUNBOOK-unit-mac-04-recovery.md
+    里仍写着 `["unit-mac-01", ...]` —— 两处**自相矛盾**, 而手册是操作员面向的产物:
+    照手册改回去就把死条目告警装回来。⇒ 文档侧也得有守卫(之前没有, 只能靠人读)。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hosts = load_hosts()
+        cls.ids = {h.get("id") for h in cls.hosts}
+        cls.docs = sorted(DOCS.rglob("*.md"))
+
+    def test_docs_are_readable(self):
+        """扫得到文档才有意义(扫不到时下面所有断言都会是假绿)。"""
+        self.assertTrue(self.ids, "inventory/hosts.toml 里没有 host 条目")
+        self.assertTrue(self.docs, "扫不到 docs/ 下的任何 .md —— 守卫空转")
+
+    def test_every_doc_alert_host_is_a_real_host_id(self):
+        checked = 0
+        for path in self.docs:
+            text = path.read_text(encoding="utf-8")
+            for match in _DOC_ALERT_HOSTS_RE.finditer(text):
+                for host in re.findall(r"[\"']([^\"']+)[\"']", match.group(1)):
+                    checked += 1
+                    with self.subTest(doc=path.name, host=host):
+                        self.assertIn(
+                            host, self.ids,
+                            f"{path.name} 里的 alert_hosts 含 {host!r}, 它不是 "
+                            f"inventory/hosts.toml 里真实存在的 host id ⇒ 照文档改会把"
+                            f"永远匹配不到的告警装回来。口径: 一律按 host id 取值, "
+                            f"不是 access_name(unit-mac-01 那台机的 id 是 studio-01)。")
+        self.assertGreater(checked, 0, "docs/ 里一个 alert_hosts 字面量都没有 —— 守卫空转")
 
 
 if __name__ == "__main__":

@@ -639,10 +639,13 @@ history = false
 # 守护进程 ⇒ 机器重启后没人登录桌面就可能永远离线(2026-12-05 unit-mac-04)。
 # 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
 # 其余单位机已经是 tailscaled 守护进程形态, 全局告警只会变成噪声。
+# ⚠ 此处按 **host id** 取值(见 Global Constraints 11): 计划里口语称的 unit-mac-01,
+#   在 inventory/hosts.toml 里的 host id 是 studio-01 —— access_name 不作数,
+#   填 access_name 会让这台机器永远匹配不到(它的 ts_gui_only=1 永远不告警)。
 [ts_gui_only]
 warn = 0.5
 crit = 1.5
-alert_hosts = ["unit-mac-01", "unit-mac-04"]
+alert_hosts = ["studio-01", "unit-mac-04"]
 ```
 
 (取值说明: 该指标只有 0/1 两个值,`crit = 1.5` 意味着"永远只到 warn" —— 与采集器

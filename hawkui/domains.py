@@ -26,6 +26,13 @@ import re
 import tomllib
 from pathlib import Path
 
+try:
+    # 阈值算子只有一个出处(>=): 面板与采集器必须用同一个口径判定同一个数值(DoD G7)。
+    # ⚠ 这里**不许**再写死字面量 —— 2026-12-05 最终评审 M-3 指出这是第 4 处独立实现。
+    from hawkui.thresholds import OP
+except ImportError:  # python hawkui/server.py(hawkui/ 目录直接在 sys.path 上)
+    from thresholds import OP
+
 # 采样周期(采集器 5min 一轮)。新鲜度闸门 = 2 × 周期 = 10min。
 SAMPLE_PERIOD_S = 300
 STALE_AFTER_S = 2 * SAMPLE_PERIOD_S
@@ -183,8 +190,9 @@ def _rules_for_metric(by_metric: dict, metric: str) -> list[dict]:
 def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
     """按阈值判一个指标 → (status, 命中的规则)。
 
-    op 语义: 规则自带 op; 默认 ">="。">=" 与采集器 tools/collect.py 的 breaches() 一致,
-    避免"值恰等于阈值"时两边判定分歧(2026-12-05 修正)。
+    op 语义: 规则自带 op; 默认取 hawkui.thresholds.OP(唯一出处, ">=")。
+    ">=" 与采集器 tools/collect.py 的 breaches() 一致, 避免"值恰等于阈值"时两边判定分歧
+    (2026-12-05 修正; 2026-12-05 最终评审 M-3 要求默认值也走同一个常量)。
     """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "none", None
@@ -193,7 +201,7 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
         return "none", None
     hit = None
     for rule in metric_rules or ():
-        op = rule.get("op", ">=")
+        op = rule.get("op", OP)
         if op not in (">", ">="):
             continue
         limit = rule.get("value")

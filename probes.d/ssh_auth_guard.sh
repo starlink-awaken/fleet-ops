@@ -9,8 +9,8 @@
 #
 # 判定口径与 sshd StrictModes 对齐:
 #   · 检查**三处**: $HOME、$HOME/.ssh、$HOME/.ssh/authorized_keys
-#     (OpenSSH 的 safe_path() 逐级向上遍历规范化路径、**检查到家目录才停下**,
-#      所以家目录本身被组/其他写开 ⇒ authorized_keys 一样被静默忽略;
+#     (OpenSSH 的 safe_path() 从**规范化**路径**逐级向上**检查到**家目录**(passwd 的
+#      pw_dir)才停, 所以家目录本身被组/其他写开 ⇒ authorized_keys 一样被静默忽略;
 #      macOS 外接 FAT/NTFS 卷常见 0777, 这正是最容易漏判的一处);
 #   · 三处都不能被组/其他**可写**(组位或他位落在 2/3/6/7 即判不合规);
 #   · 属主按 **uid** 比(不按名字: 没有 passwd 条目时名字会变成 UNKNOWN ⇒ 误判):
@@ -18,16 +18,26 @@
 #   · 文件必须存在(不存在 ⇒ 整段不输出, 不冒充"合规");
 #   · 读不到权限/属主 ⇒ 该项不输出, 且不输出 sshkey_perm_bad
 #     (不把"没读到"谎报成"不合规")。
-#   · **软链口径分两层**(2026-12-05 最终评审 A2-5 订正):
-#     - 目录链($HOME / $HOME/.ssh): 用 stat() 取, **不跟随软链** ——
-#       OpenSSH 的 safe_path() 逐级向上遍历的是**路径分量**本身。
-#     - authorized_keys 文件: 用 stat -L **跟随软链** ——
-#       sshd 是 open() 之后对 fd 做 fstat(), 被检查的是软链**指向的那个文件**。
-#       ⇒ 指向"组可写文件"的软链必须判不合规(否则这个洞就漏过去了)。
+#   · **软链口径: 三处统一跟随软链**(2026-12-05 最终评审 A2-5;
+#     2026-12-05 scoped re-review M-2 按 OpenSSH 源码订正了目录链那一层):
+#     - 目录链($HOME / $HOME/.ssh): 用 stat **-L**(跟随软链) ——
+#       OpenSSH 的 safe_path()(misc.c)先 realpath() 把路径**规范化**(解掉软链),
+#       再对**规范化后**的每一级分量做 stat() ⇒ 被检查的是**软链目标**的目录链,
+#       不是软链自身。⇒ 探针若不跟随, 量的是软链自身(macOS 恒为 lrwxr-xr-x ⇒
+#       判"合规"), 而 sshd 量的是目标(目标组可写 ⇒ sshd 拒) ⇒ **探针漏报**。
+#     - authorized_keys 文件: 同样跟随软链 ——
+#       sshd 是 open() 之后对 fd 做 fstat()(safe_path_fd()), 被检查的是软链
+#       **指向的那个文件**。
+#     ⇒ 三处统一 `stat -L`(macOS `stat -L -f '%Lp'`;Linux `stat -L -c '%a'`)。
+#   · ⚠ **覆盖面差距(已知, 探针窄于 sshd —— 别当两者完全等价)**:
+#     OpenSSH 从文件所在目录**逐级向上**检查到 $HOME(或 /)的**每一级**分量,
+#     探针只查 $HOME 与 $HOME/.ssh **两级** ⇒ 例如 /Users 组可写、authorized_keys
+#     落在 $HOME 之外的目录这类问题, 探针看不到(判不出来, 不是判成合规)。
 #
 # ⚠ 本片段按字母序拼进同一段远端 sh —— 绝不能用退出语句(会把后面所有片段吞掉)。
 #
 # 输出: sshkey_perm_bad(0=合规 1=不合规) / sshkey_mode / sshdir_mode / sshhome_mode
+#   (三个 mode 都是**软链目标**的权限位)
 case "$(uname -s)" in
   Linux|Darwin)
     HDIR="$HOME"
@@ -35,19 +45,19 @@ case "$(uname -s)" in
     AK="$HOME/.ssh/authorized_keys"
     if [ -n "$HOME" ] && [ -d "$HDIR" ] && [ -d "$DIR" ] && [ -f "$AK" ]; then
       if [ "$(uname -s)" = Darwin ]; then
-        hmode=$(stat -f '%Lp' "$HDIR" 2>/dev/null)
-        huid=$(stat -f '%u' "$HDIR" 2>/dev/null)
-        dmode=$(stat -f '%Lp' "$DIR" 2>/dev/null)
-        duid=$(stat -f '%u' "$DIR" 2>/dev/null)
-        # ⚠ authorized_keys 跟随软链(-L 必须放在 -f **前面**: BSD stat 的 -f 会把紧跟的
+        # ⚠ 三处统一跟随软链(-L 必须放在 -f **前面**: BSD stat 的 -f 会把紧跟的
         #   参数当成格式串, `stat -f -L '%Lp'` 会把 "-L" 当格式 ⇒ 报 "No such file")。
+        hmode=$(stat -L -f '%Lp' "$HDIR" 2>/dev/null)
+        huid=$(stat -L -f '%u' "$HDIR" 2>/dev/null)
+        dmode=$(stat -L -f '%Lp' "$DIR" 2>/dev/null)
+        duid=$(stat -L -f '%u' "$DIR" 2>/dev/null)
         fmode=$(stat -L -f '%Lp' "$AK" 2>/dev/null)
         fuid=$(stat -L -f '%u' "$AK" 2>/dev/null)
       else
-        hmode=$(stat -c '%a' "$HDIR" 2>/dev/null)
-        huid=$(stat -c '%u' "$HDIR" 2>/dev/null)
-        dmode=$(stat -c '%a' "$DIR" 2>/dev/null)
-        duid=$(stat -c '%u' "$DIR" 2>/dev/null)
+        hmode=$(stat -L -c '%a' "$HDIR" 2>/dev/null)
+        huid=$(stat -L -c '%u' "$HDIR" 2>/dev/null)
+        dmode=$(stat -L -c '%a' "$DIR" 2>/dev/null)
+        duid=$(stat -L -c '%u' "$DIR" 2>/dev/null)
         fmode=$(stat -L -c '%a' "$AK" 2>/dev/null)
         fuid=$(stat -L -c '%u' "$AK" 2>/dev/null)
       fi

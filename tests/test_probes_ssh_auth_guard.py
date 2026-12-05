@@ -14,6 +14,14 @@ sshd 会**静默忽略**权限/属主不合规的 authorized_keys(StrictModes),
     ⇒ test_foreign_owner_is_flagged(没有 root 不能 chown ⇒ 用 PATH 影子造假 stat)
   · 读不到权限/属主 ⇒ 不出结论(不谎报不合规)、那一项也不输出
     ⇒ test_unreadable_stat_emits_no_perm_flag
+
+2026-12-05 scoped re-review M-2 订正(目录链也跟随软链):
+  · OpenSSH 的 safe_path() 先 realpath() 规范化路径(解掉软链), 再 stat 规范化后的
+    每一级分量 ⇒ **目录链检查的也是软链目标**;safe_path_fd() 对 fd 做 fstat()
+    ⇒ **文件检查的也是软链目标**。⇒ 探针三处统一 `stat -L`。
+    ⇒ test_symlinked_ssh_dir_to_group_writable_target_is_flagged(回归保护)
+    ⇒ test_symlinked_ssh_dir_to_compliant_target_is_allowed(对照组)
+    ⇒ test_broken_symlinked_ssh_dir_emits_no_perm_flag(断链 ⇒ 读不到, 不判合规)
 """
 import os
 import pathlib
@@ -218,9 +226,11 @@ class SshAuthGuardProbeTests(unittest.TestCase):
     def test_symlinked_authorized_keys_follows_target_permissions(self):
         """软链指向"组可写文件"的 authorized_keys ⇒ 判不合规。
 
-        sshd 是 open() 之后对 fd 做 fstat() ⇒ 被检查的是软链**指向的那个文件**。
+        sshd 是 open() 之后对 fd 做 fstat()(safe_path_fd)⇒ 被检查的是软链
+        **指向的那个文件**。
         ⇒ 探针对 authorized_keys 必须用跟随软链的 stat(-L);
-          目录链($HOME / $HOME/.ssh)相反, 保持不跟随。
+          目录链($HOME / $HOME/.ssh)同样跟随软链(safe_path() 先 realpath 规范化,
+          再 stat 规范化后的分量 ⇒ 检查的也是软链目标)—— 三处口径统一。
         """
         with tempfile.TemporaryDirectory() as tmp:
             ssh_dir = pathlib.Path(tmp) / ".ssh"
@@ -252,3 +262,75 @@ class SshAuthGuardProbeTests(unittest.TestCase):
             out = self._run_with_home(tmp)
         self.assertEqual(out.get("sshkey_perm_bad"), "0",
                          "指向合规文件的 authorized_keys 软链必须放行")
+
+    # ── 2026-12-05 scoped re-review M-2: 目录链也要跟随软链 ────────────
+    #
+    # OpenSSH 的 safe_path()(misc.c)先 realpath() 把路径规范化(解掉软链), 再对
+    # **规范化后**的每一级分量做 stat() ⇒ 目录链检查的是**软链目标**。
+    # ⇒ 探针若用不跟随软链的 stat: macOS 上软链自身恒为 lrwxr-xr-x(0755)⇒ 判"合规",
+    #    而 sshd 量的是目标(目标组可写 ⇒ sshd 拒)⇒ **探针漏报**。
+
+    def test_symlinked_ssh_dir_to_group_writable_target_is_flagged(self):
+        """~/.ssh 是指向"组可写目录"的软链 ⇒ 必须判不合规。
+
+        这条在探针用不跟随软链的 stat 时会**漏判**(macOS 上软链自身 0755 看着合规),
+        是本次订正(M-2)的回归保护。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            target = pathlib.Path(tmp) / "ssh_target"
+            target.mkdir()
+            target.chmod(0o770)          # 组可写 ⇒ sshd StrictModes 会拒绝
+            ak = target / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAA test\n")
+            ak.chmod(0o600)
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.symlink_to(target)   # ~/.ssh 本身是软链
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "1",
+                         "~/.ssh 指向组可写目录时必须判不合规(不能量软链自身)")
+        self.assertEqual(out.get("sshdir_mode"), "770",
+                         "sshdir_mode 必须是软链【目标】的权限位")
+
+    def test_symlinked_ssh_dir_to_compliant_target_is_allowed(self):
+        """~/.ssh 是指向"合规目录"的软链 ⇒ 判合规(对照组)。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = pathlib.Path(tmp) / "ssh_target"
+            target.mkdir()
+            target.chmod(0o700)           # 合规
+            ak = target / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAA test\n")
+            ak.chmod(0o600)
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.symlink_to(target)
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "0",
+                         "~/.ssh 指向合规目录时应放行")
+        self.assertEqual(out.get("sshdir_mode"), "700")
+
+    def test_broken_symlinked_ssh_dir_emits_no_perm_flag(self):
+        """~/.ssh 是**断链**(指向不存在的目标)⇒ 读不到 ⇒ 不出结论。
+
+        ⚠ 绝不能把"读不到"判成"合规" —— 那会让 sshd 拒登的现场在面板上看着没事。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.symlink_to(pathlib.Path(tmp) / "no_such_dir")
+            out = self._run_with_home(tmp)
+        self.assertNotIn("sshkey_perm_bad", out,
+                         "断链 ⇒ 读不到 ⇒ 不得输出 sshkey_perm_bad")
+        self.assertNotIn("sshdir_mode", out,
+                         "断链 ⇒ 读不到 ⇒ 不得输出 sshdir_mode")
+
+    def test_broken_symlinked_authorized_keys_emits_no_perm_flag(self):
+        """authorized_keys 是断链 ⇒ 读不到 ⇒ 不出结论(不判合规)。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            ak = ssh_dir / "authorized_keys"
+            ak.symlink_to(pathlib.Path(tmp) / "no_such_file")
+            ssh_dir.chmod(0o700)
+            out = self._run_with_home(tmp)
+        self.assertNotIn("sshkey_perm_bad", out,
+                         "authorized_keys 断链 ⇒ 读不到 ⇒ 不得输出 sshkey_perm_bad")
+        self.assertNotIn("sshkey_mode", out)
+

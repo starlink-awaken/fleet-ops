@@ -213,6 +213,8 @@ history = true
 #   sshkey_perm_bad: 0=合规 1=不合规(有同名阈值组, 越线即告警)
 #   sshhome_mode / sshdir_mode / sshkey_mode: 三处的八进制权限位
 #     (家目录也算 —— OpenSSH 的 safe_path() 遍历到家目录才停, 家目录可写一样被忽略)
+#     ⚠ 量的是**软链目标**的权限位: 探针三处统一 stat -L 跟随软链
+#       (与 OpenSSH 的 realpath() 规范化目录链 / fstat() 检查文件的口径一致)
 #     仅展示, 无阈值 ⇒ 不参与判定
 
 [metrics.sshkey_perm_bad]

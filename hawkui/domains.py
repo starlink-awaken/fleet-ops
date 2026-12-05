@@ -65,6 +65,7 @@ NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx
 #   sshkey_mode/sshdir_mode: 2026-12-05 SSH 授权层信号(authorized_keys 与 ~/.ssh
 #     的八进制权限位)—— 只有 [sshkey_perm_bad] 有阈值组, 权限位本身无阈值组,
 #     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
+#     ⚠ 权限位量的是**软链目标**(探针三处统一 stat -L, 与 sshd 的 realpath/fstat 口径一致)。
 #   sshhome_mode: 同上, 家目录的权限位(判定覆盖三处, 显示也要三处齐)。
 #   ts_running/ts_mode: 2026-12-05 Tailscale 运行形态(0/1 与形态文本 daemon|app|none)——
 #     只有 [ts_gui_only] 有阈值组, 形态文本本身无阈值组,

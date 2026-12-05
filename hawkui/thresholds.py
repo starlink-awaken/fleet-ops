@@ -24,7 +24,7 @@ import tomllib
 # 面板看得见但不重复编辑 —— 避免又长出第二份能改但没人生效的副本。
 EDITABLE_GROUPS = (
     "disk_used_pct", "mem_used_pct", "load_per_core", "cpu_used_pct",
-    "temp_c", "swap_used_pct", "sshbrute_today", "vol_used_pct",
+    "temp_c", "swap_used_pct", "sshbrute_10m", "sshbrute_today", "vol_used_pct",
 )
 
 GROUP_LABELS = {
@@ -34,7 +34,8 @@ GROUP_LABELS = {
     "cpu_used_pct": "CPU 已用 %",
     "temp_c": "温度 ℃",
     "swap_used_pct": "交换空间已用 %",
-    "sshbrute_today": "今日 ssh 暴破次数",
+    "sshbrute_10m": "近 10 分钟 ssh 暴破次数（告警源）",
+    "sshbrute_today": "今日 ssh 暴破次数（累计·信息性）",
     "vol_used_pct": "外置卷已用 %（前缀组：套用到所有 vol_* 卷用量）",
     # 采集器专用组: 面板看得见但不再复制一份可编辑的数值
     "derp_bj_fail": "DERP 北京失败哨兵",
@@ -52,7 +53,9 @@ CHECK_TO_METRIC = {
     "cpu": "cpu_used_pct",
     "temp": "temp_c",
     "swap": "swap_used_pct",
-    "sshbrute": "sshbrute_today",
+    # 告警源是"近 10 分钟失败数"(2026-12-05 口径订正): 今日累计在公网 VPS 上
+    # 必然单调爬升, 当告警源会让每台公网机天天 crit。
+    "sshbrute": "sshbrute_10m",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")

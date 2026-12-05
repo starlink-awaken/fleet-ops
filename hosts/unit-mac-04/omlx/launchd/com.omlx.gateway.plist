@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  oMLX 统一网关 (LiteLLM) —— 集群的"单端点"层。
+
+  作用: 监听 0.0.0.0:4000, 供 tailnet 内所有客户端用 model_name 路由,
+        不关心模型跑在哪台机。路由表在 gateway/litellm-config.yaml。
+  后端: oMLX 槽位走 http://127.0.0.1:9000/<key>/v1(按需自启代理),
+        跨节点走 unit-mac-03 / Y7000P, 云端走 NVIDIA / 智谱 / LongCat。
+
+  ⚠ 绕道 localhost ssh 的原因同 com.omlx.autostart.plist:
+    launchd 派生的进程读不了外接卷内容(TCC「可移除卷」), 经 sshd 派生则不受限。
+
+  ⚠ 配置里含云端 Provider 的真实 api_key —— 卷上那份是渲染后的真身, 不进仓库;
+    仓库只留 gateway/litellm-config.template.yaml(占位符版)。
+  模板占位符 __HOME__ 由 scripts/sync_omlx_volume.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.omlx.gateway</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec ssh -i __HOME__/.ssh/id_ed25519_omlx-gateway -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes localhost __HOME__/.local/share/omlx/run-gateway.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>WatchPaths</key>
+  <array>
+    <string>__OMLX_ROOT__/gateway/litellm-config.yaml</string>
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/omlx/launchd-gateway.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/omlx/launchd-gateway.err</string>
+</dict>
+</plist>

@@ -1,0 +1,20 @@
+#!/bin/sh
+# oMLX 集群服务的外接盘挂载守卫。
+#
+# 为什么需要: oMLX 的模型与配置都在外接盘 /Volumes/Model 上。盘没挂载时直接起服务
+# 会立刻失败; 若用 launchd KeepAlive, 就会每 30 秒刷一轮崩溃日志。
+# 这里在盘缺失时安静退出 0 —— launchd 的 KeepAlive{SuccessfulExit=false} 不会把它
+# 当成崩溃, 盘回来后由 WatchPaths 重新触发。
+#
+# 用法: omlx-guard <要执行的命令...>
+set -e
+OMLX_ROOT="${OMLX_ROOT:-/Volumes/Model/omlx}"
+if [ ! -d "$OMLX_ROOT" ]; then
+  echo "[omlx-guard] $OMLX_ROOT 未挂载, 静默退出(等盘回来再由 launchd 拉起)"
+  exit 0
+fi
+if [ $# -eq 0 ]; then
+  echo "[omlx-guard] 缺命令参数" >&2
+  exit 2
+fi
+exec "$@"

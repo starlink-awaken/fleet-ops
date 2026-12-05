@@ -1161,6 +1161,35 @@ bind = "100.124.50.75"
 status = "active"
 note = "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。⚠⚠⚥ 2026-11-10 06:27 订正: 【绑全部接口】已过期 —— ⚠ lsof 实测 node PID 78519 TCP 100.124.50.75:3000 LISTEN(只绑 tailnet)。⚠⚠⚥ 更要紧: 【端口在 ≠ 服务在应答】—— ⚠ 2026-11-10 06:27 实测 curl 100.124.50.75:3000/ = http=000(8s 超时, 0 字节)⇒ curl 127.0.0.1:3000/ = 000(0.0002s ⇒ 连不上, 因它只绑 tailnet)⇒ ⇒ A-D30(code-server TCP 通但 HTTP 0 字节)【二次复现】: ⚠ 2026-11-10 06:00:44 它又自动起了一次(PID 78519, ps lstart 实测)⇒ 仍然 0 字节 ⇒ ⇒ 从「可疑」变成「可稳定复现」⇒ ⇒ 根因仍未查明(Extension host agent 仍不启动)。⚠ status 保留 active(进程在、端口在听)⇒ ⇒ ⚠ 但【应用层不应答】这一面记在这里 ⇒ ⇒ 不许把两层折成一句「在跑」。"
 
+# ── unit-mac-04 · oMLX 集群(2026-12-05 正式上线) ──────────────────────────
+# ⚠ 这台的 oMLX 集群有两层, 别把它们当一个端口:
+#   :9000 = 按需自启代理(loopback, 收到请求才拉起对应模型后端)
+#   :4000 = LiteLLM 统一网关(tailnet, 客户端只认 model_name)
+# ⚠ :4000 不直接绑 0.0.0.0 —— macOS 应用防火墙会拦下"未在允许清单里的二进制"接受的外来连接
+#   (本机无免密 sudo, 加白名单要人工一步); 对外由 tailscale serve 暴露, 且它按 MagicDNS 名做
+#   Host 路由 ⇒ 客户端要用 http://unit-mac-04.starling-lungfish.ts.net:4000 而不是裸 IP。
+[[endpoint]]
+id = "unit-mac-04-omlx-gateway"
+host = "unit-mac-04"
+port = 4000
+service = "omlx-gateway"
+transport = "http"
+api = "openai-v1"
+bind = "100.73.85.45"
+status = "active"
+note = "2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。"
+
+[[endpoint]]
+id = "unit-mac-04-omlx-router"
+host = "unit-mac-04"
+port = 9000
+service = "omlx-router"
+transport = "http"
+api = "openai-v1"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-05 正式上线: oMLX 按需自启代理, launchd 作业 com.omlx.autostart。网关把 oMLX 路由指到 http://127.0.0.1:9000/<key>/v1; 代理收到请求时若对应模型后端没起就自动 omlx serve <key> 并等加载好(冷启动 60-90 s)。⚠ 23 个槽位的实际端口是 8081-8089 / 8181-8194(由 models.json 的 models.<key>.port 定义), 全部按需拉起不常驻(128 GB 装不下全常驻); 常驻集 = coding + reasoning(约 32 GB, 由 com.omlx.resident 保活)。⚠ 只绑回环 ⇒ 仅本机可达(不登记为对外服务端口)。"
+
 # ── compute-i9-01 / y7000p / bot-01 ────────────────────────────────────
 [[endpoint]]
 id = "compute-i9-01-lm-studio"
@@ -1564,6 +1593,21 @@ note = "2026-12-04 从 MBP 安全弹出后接入 unit-mac-04。Studio 实测 APF
 deps = [
   {kind = "dir", rel = "LMStudio/lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit", why = "Studio 已验证文件内容及外置盘原生推理的目标模型"},
 ]
+
+[[volume]]
+id = "unit-mac-04-aux"
+host = "unit-mac-04"
+role = "aux"
+uuid = "123E6409-F3CC-4154-B5C3-94952AF1DCDF"
+mount = "/Volumes/TimeMachine"
+protocol = "USB"
+size_bytes = 999995129856
+state = "mounted"
+capacity_managed = false   # 2026-12-05: 1 TB USB 外置盘, 实测占用仅 964 KiB ⇒ 它的已用百分比
+                           #   没有容量含义(空盘, 且非 Time Machine 目标盘) ⇒ 不套 [vol_used_pct] 容量线,
+                           #   只显示用量比例 ⇒ 登记它只是"别把现场多出来的卷当成漂移告警"
+purpose = "单位 Studio 的 1 TB USB 外置盘（EZEX-60WN4A2）—— ⚠ 空盘, 非 Time Machine 目标盘"
+note = "⚠ 2026-12-05 实测（unit-mac-04 · disk4 物理盘 EZEX-60WN4A2 · 1.0 TB USB 固定盘 · 非磁带 → APFS 容器 disk5 → 卷 TimeMachine · UUID 123E6409-F3CC-4154-B5C3-94952AF1DCDF）。⚠ 实测占用仅 964 KiB（只有 .Spotlight-V100 索引与 .fseventsd, 无任何备份数据）⇒ ⇒ 它【不是】Time Machine 目标盘, 只是卷名恰为 TimeMachine：tmutil destinationinfo = 'No destinations configured' + /Library/Preferences/com.apple.TimeMachine 仅 PreferencesVersion=6。⚠ 接入痕迹 = 12-04 14:28（Spotlight 索引）/ 16:11（fseventsd）⇒ 与 2026-12-04 模型盘迁往 unit-mac-04 同日。⚠ 登记它是为了消解面板『现场多出未登记卷(TIMEMACHINE)』告警（该告警为真：台账确实漏登记了现场在挂的外置盘）⇒ ⇒ 登记 ≠ 承认它有业务角色。⚠ 若日后拿它做备份目标盘, 需先 tmutil destinationinfo 确认已配置, 再改 capacity_managed。"
 
 [[volume]]
 id = "infer-01-store"

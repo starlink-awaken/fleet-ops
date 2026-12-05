@@ -1,0 +1,99 @@
+#!/bin/sh
+# 固定云节点采集入口。拒绝交互与远端传入脚本。
+set -eu
+umask 077
+if [ "$#" -ne 0 ] || [ "${SSH_ORIGINAL_COMMAND-}" != fleet-vps-probe-v1 ]; then
+    printf '%s\n' 'fleet-vps-probe-v1: command denied' >&2
+    exit 64
+fi
+[ "$(/usr/bin/id -u)" -ne 0 ] || exit 77
+[ "$(/usr/bin/uname -s)" = Linux ] || exit 69
+cd /
+exec </dev/null
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
+    /usr/bin/timeout -k 1s 16s /bin/sh -s -- <<'FLEET_PROBE_V1'
+echo 'os=Linux'
+  echo "load1=$(cut -d' ' -f1 /proc/loadavg)"
+  echo "cores=$(nproc)"
+  echo "mem_total_kb=$(awk '/^MemTotal/{print $2}' /proc/meminfo)"
+  echo "mem_avail_kb=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)"
+  echo "uptime_s=$(cut -d. -f1 /proc/uptime)"
+  echo "disk_pct=$(df -P / | awk 'NR==2{gsub("%","",$5);print $5}')"
+  echo "v6_addr=$(ip -6 addr show scope global -temporary -deprecated 2>/dev/null | awk '/inet6/{print $2; exit}' | cut -d/ -f1)"
+  # CPU%: 单次 /proc/stat 是开机以来均值,必须探针内两次采样差分
+  read_cpu() { awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8, $2+$3+$4+$6+$7+$8}' /proc/stat; }
+  set -- $(read_cpu); _t1=$1; _b1=$2; sleep 1; set -- $(read_cpu); _t2=$1; _b2=$2
+  echo "cpu_pct=$(awk -v t1=$_t1 -v b1=$_b1 -v t2=$_t2 -v b2=$_b2 'BEGIN{d=t2-t1; if(d>0) printf "%.1f", 100*(b2-b1)/d}')"
+  echo "swap_pct=$(awk '/^SwapTotal/{t=$2}/^SwapFree/{f=$2}END{if(t+0>0) printf "%.1f", 100*(t-f)/t}' /proc/meminfo)"
+  # awk 的浮点累加会舍入大计数。只输出完整读数的精确 uint64 总量。
+  /usr/bin/python3 -I -S -B - 2>/dev/null <<'FLEET_NET_COUNTERS' || true
+NET_DEV = "/proc/net/dev"
+MAX_BYTES = 1024 * 1024
+UINT64_MAX = (1 << 64) - 1
+
+
+def net_counters():
+    try:
+        with open(NET_DEV, "rb") as source:
+            data = source.read(MAX_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_BYTES or not data.endswith(b"\n"):
+        return None
+    rows = data.splitlines()
+    if len(rows) < 3 or not rows[0].startswith(b"Inter-|") or not rows[1].startswith(b" face |bytes"):
+        return None
+
+    rx = tx = 0
+    for row in rows[2:]:
+        interface, separator, raw_counters = row.rpartition(b":")
+        interface = interface.strip()
+        if not separator or not interface:
+            return None
+        if interface == b"lo":
+            continue
+        fields = raw_counters.split()
+        if len(fields) != 16:
+            return None
+        received, sent = fields[0], fields[8]
+        if not (received.isdigit() and sent.isdigit() and len(received) <= 20 and len(sent) <= 20):
+            return None
+        rx += int(received)
+        tx += int(sent)
+        if max(rx, tx) > UINT64_MAX:
+            return None
+    return rx, tx
+
+
+result = net_counters()
+if result is not None:
+    received, sent = result
+    print(f"net_rx_bytes={received}\nnet_tx_bytes={sent}\nnet_counter_format=u64-exact")
+FLEET_NET_COUNTERS
+  # sensors -u 纯 ASCII 输出,未装 lm-sensors 则留空(插件容错)
+  # 温度取 temp*_input 的中位数: um870(Mac硬件跑PVE, applesmc)的 TC0G=99/103 是
+  # Tjmax 阈值类读数非当前温度, "取最大值"会被它主导; 中位数对单点极值鲁棒。
+  # 注意: sensors -u 的键行带缩进, 不能用 ^ 锚定(实测踩过)
+  echo "temp_c=$(sensors -u 2>/dev/null | awk -F'[: ]+' '/temp[0-9]+_input:/{v=$NF+0; if(v>0 && v<120) print v}' | sort -n | awk '{a[NR]=$1} END{if(NR>0) printf "%.0f", (NR%2)? a[int(NR/2)+1] : (a[NR/2]+a[NR/2+1])/2}')"
+  # 复用现役 DERP TCP 判据，三个端点并行，先完成再返回有界读数。
+  probe() {
+      if command -v nc >/dev/null 2>&1 &&
+          /usr/bin/timeout -k 1s 2s nc -z -w 2 "$1" 8443 >/dev/null 2>&1; then
+          printf '%s=0\n' "$2"
+      elif /usr/bin/timeout -k 1s 2s /bin/bash -c 'exec 3<>"/dev/tcp/$1/8443"' -- "$1" 2>/dev/null; then
+          printf '%s=0\n' "$2"
+      else
+          printf '%s=1\n' "$2"
+      fi
+  }
+  probe derp-bj.fshwjw.top derp_bj_fail &
+  beach=$!
+  probe derp.fshwjw.top derp_sh_fail &
+  shanghai=$!
+  probe derp-light.fshwjw.top derp_light_fail &
+  light=$!
+  /usr/bin/sudo -n -- /usr/local/libexec/work-agent-vps-observer/read-security
+  security_status=$?
+  wait "$beach" "$shanghai" "$light"
+  exit "$security_status"
+FLEET_PROBE_V1

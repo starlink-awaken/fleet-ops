@@ -1,0 +1,54 @@
+#!/bin/sh
+# 云端 VPS 的"安全角"只读取面。输出 key=value, 供 fleet-vps-probe-v1 汇总后回传中枢。
+#
+# 这份脚本此前只活在 8 台 VPS 的 /usr/local/libexec/work-agent-vps-observer/ 里,
+# 仓库里没有 ⇒ 改一次口径要在 8 台机器上手改, 且没有任何记录能证明"改了什么"。
+# 2026-12-05 起纳入版本控制(仓 = 真源, 机上是部署产物), 由
+# scripts/sync_vps_observer.sh 部署。
+#
+# 产出的字段(与中枢采集器 tools/collect.py 的 parse_vps_observer 白名单一一对应):
+#   pwauth=0|1          sshd 密码认证是否开启
+#   f2b=up|down         Fail2ban 是否在跑
+#   sshbrute_today=N    今日失败登录累计(信息性指标)
+#   sshbrute_10m=N      近 10 分钟失败登录数(告警源)
+set -eu
+test "$#" -eq 0 || exit 64
+test "$(/usr/bin/id -u)" = 0 || exit 77
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+# sshd -T 必须带 -C 连接测试参数: 带 "Match User" 段的配置(实测 aly)会直接报
+# "'Match User' in configuration but 'user' not in connection test specification",
+# 读不到 passwordauthentication ⇒ pwauth 整行不输出 ⇒ 中枢看不到密码认证面。
+policy=$(/usr/bin/timeout -k 1s 2s /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22 </dev/null 2>/dev/null) || exit 1
+printf '%s\n' "$policy" | /usr/bin/awk '
+    $1 == "passwordauthentication" { count++; value=$2; if (NF != 2) bad=1 }
+    END {
+        if (count != 1 || bad || (value != "yes" && value != "no")) exit 1
+        print (value == "yes") ? "pwauth=1" : "pwauth=0"
+    }'
+
+if [ -x /usr/bin/fail2ban-client ]; then
+    if /usr/bin/timeout -k 1s 2s /usr/bin/fail2ban-client ping >/dev/null 2>&1; then
+        printf '%s\n' f2b=up
+    else
+        printf '%s\n' f2b=down
+    fi
+fi
+
+if [ -x /usr/bin/lastb ]; then
+    # pipefail 保证读失败时不会把局部日志错误记成完整计数。
+    if count=$(/usr/bin/timeout -k 1s 3s /bin/bash -o pipefail -c \
+        '/usr/bin/lastb -a -s today 2>/dev/null | /usr/bin/awk '"'"'/ssh/ {count++}; END {print count+0}'"'"'')
+    then
+        if [ "$count" -gt 0 ]; then printf 'sshbrute_today=%s\n' "$count"; fi
+    fi
+    # 近 10 分钟失败数 —— 告警口径用这个, 不用今日累计。
+    # 今日累计在公网 VPS 上必然单调爬升(实测 bd-bj 一天 6000+), 反映不出"此刻是否
+    # 正在被打"; 窗口内的失败速率才对应一次真实事件。lastb 支持相对时间窗
+    # (实测 7/7 台可解析 "-10 minutes")。
+    if count=$(/usr/bin/timeout -k 1s 3s /bin/bash -o pipefail -c \
+        "/usr/bin/lastb -a -s '-10 minutes' 2>/dev/null | /usr/bin/awk '/ssh/ {count++}; END {print count+0}'")
+    then
+        if [ "$count" -gt 0 ]; then printf 'sshbrute_10m=%s\n' "$count"; fi
+    fi
+fi

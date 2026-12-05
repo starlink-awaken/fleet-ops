@@ -100,10 +100,14 @@ class CollectTests(unittest.TestCase):
 
     def test_breaches_security_corner(self):
         """安全角: sshbrute 数值阈值 + f2b/pwauth 开关型(2026-11-04 前只采集不告警的缺口)"""
-        thr = {"sshbrute_today": {"warn": 200, "crit": 600}}
-        self.assertIsNone(collect.breaches({"sshbrute_today": 100}, thr)["sshbrute"])
-        self.assertEqual(collect.breaches({"sshbrute_today": 235}, thr)["sshbrute"][0], "warn")
-        self.assertEqual(collect.breaches({"sshbrute_today": 700}, thr)["sshbrute"][0], "crit")
+        # 2026-12-05 口径订正: 告警源换成"近 10 分钟失败数"(sshbrute_10m)。
+        # 旧口径用今日累计(公网 VPS 必然单调爬升)⇒ 每台公网机天天 crit, 失去意义。
+        thr = {"sshbrute_10m": {"warn": 100, "crit": 300}}
+        self.assertIsNone(collect.breaches({"sshbrute_10m": 30}, thr)["sshbrute"])
+        self.assertEqual(collect.breaches({"sshbrute_10m": 150}, thr)["sshbrute"][0], "warn")
+        self.assertEqual(collect.breaches({"sshbrute_10m": 400}, thr)["sshbrute"][0], "crit")
+        # 今日累计降为趋势指标, 不再参与告警判定
+        self.assertNotIn("sshbrute", collect.breaches({"sshbrute_today": 9999}, thr))
         # f2b: down 才告警, up 正常, 未采集(未装)不进结果
         self.assertEqual(collect.breaches({"f2b": "down"}, {})["f2b"][0], "warn")
         self.assertIsNone(collect.breaches({"f2b": "up"}, {})["f2b"])

@@ -28,11 +28,27 @@ def healthy(port):
     except Exception:
         return False
 
+# 空闲回收的水位线: 每次有人用过某个槽位就往 run_dir 写一个时间戳文件。
+# 常驻守护(run-resident.sh)据此判断"这个非常驻槽位已经 N 秒没人碰了"⇒ 可以卸掉。
+# 为什么需要: 128 GB 的机器同时常驻 7 个模型会把内存压到 66 GB 压缩态(实测),
+# MLX 在压缩内存上跑会明显变慢 ⇒ 按需拉起的东西必须能自己下去。
+RUN_DIR = os.environ.get("OMLX_RUN_DIR", os.path.join(OMLX_ROOT, "run"))
+
+
+def touch(key):
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        with open(os.path.join(RUN_DIR, "last-%s.ts" % key), "w") as f:
+            f.write(str(int(time.time())))
+    except Exception:
+        pass
+
 def ensure(key):
     m = MODELS.get(key)
     if not m:
         return None, f"unknown key {key}"
     port = m["port"]
+    touch(key)                 # 记一次"有人用", 供空闲回收判据
     if healthy(port):
         return port, None
     with klock(key):

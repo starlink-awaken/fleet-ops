@@ -172,22 +172,25 @@ else
   say "  跳过网关配置渲染(用 --render-gateway 才会写; 卷上那份含真 key, 不动)"
 fi
 
+# ---------- 启动脚本(装在 home 目录: launchd 能读 home, 但读不了外接卷) ----------
+# 这三个 runner 与 launchd 无关(任何时候都该是最新的), 所以放在 launchd 分支之外。
+say "写入启动脚本"
+ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" "mkdir -p ~/.local/share/omlx"
+for r in run-autostart.sh run-gateway.sh run-resident.sh; do
+  scp -q -o BatchMode=yes -o ConnectTimeout=20 "$SRC/launchd/$r" "$HOST:/tmp/$r"
+  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "install -m 755 /tmp/$r ~/.local/share/omlx/$r && unlink /tmp/$r"
+  say "  写入 ~/.local/share/omlx/$r"
+done
+
 # ---------- launchd 作业 ----------
 if [ "$LOAD_LAUNCHD" = 1 ]; then
   say "安装 launchd 作业"
-  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" "mkdir -p ~/Library/LaunchAgents ~/Library/Logs/omlx ~/.local/share/omlx"
+  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" "mkdir -p ~/Library/LaunchAgents ~/Library/Logs/omlx"
 
   JOBS="autostart gateway resident"
 
-  # ① 启动脚本(装在 home 目录: launchd 能读 home, 但读不了外接卷)
-  for r in run-autostart.sh run-gateway.sh run-resident.sh; do
-    scp -q -o BatchMode=yes -o ConnectTimeout=20 "$SRC/launchd/$r" "$HOST:/tmp/$r"
-    ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
-      "install -m 755 /tmp/$r ~/.local/share/omlx/$r && rm -f /tmp/$r"
-    say "  写入 ~/.local/share/omlx/$r"
-  done
-
-  # ② localhost 专用密钥 + authorized_keys 的 forced command 条目
+  # ① localhost 专用密钥 + authorized_keys 的 forced command 条目
   #    为什么要有: macOS TCC「可移除卷」—— launchd 派生的进程读不了外接卷内容,
   #    经 sshd 派生则不受限(实测 2026-12-05)。这条 key 只能跑指定的那个命令。
   for k in $JOBS; do
@@ -215,7 +218,7 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
      echo '  authorized_keys 已装 forced command 条目'"
   say "  写入 authorized_keys(forced command, 仅限 127.0.0.1/::1)"
 
-  # ③ plist
+  # ② plist
   for k in $JOBS; do
     plist="com.omlx.$k"
     sed -e "s|__HOME__|$HOME|g" -e "s|__OMLX_ROOT__|$REMOTE_ROOT|g" \

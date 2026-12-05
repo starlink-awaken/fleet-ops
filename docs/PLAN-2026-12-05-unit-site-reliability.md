@@ -34,7 +34,7 @@
 | S5 | 两把公钥都在文件里、无 `from=` 限制 | `grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIKmzqedLio1iKpo3ccQxsxee7K6dpAVUacwGgzWVNWjs' ~/.ssh/authorized_keys` | 中枢 `AAAAC3Nza…NWjs`(注释 `fleet-ops-M6`)、MBP `AAAAC3Nza…ex0k` 均在 | 不是授权策略问题 ⇒ sshd **静默忽略**该文件(权限/属主) |
 | S6 | 崩溃根因链闭合 | panic 日志 vs `sysctl -n kern.boottime` | panic `14:02:02` / boot `14:02:16`;`userspace watchdog timeout: no successful checkins from WindowServer (2 induced crashes) in 123 seconds`;`Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)`;90 swapfiles | 内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog 强制 panic |
 | S7 | 告警不是没有,是太晚 | 中枢 13:58 采集 | `swap_used_pct=97.2% (>= 90) crit` | 距 panic 仅 4 分钟 ⇒ 需要前置量与自动处置 |
-| S8 | Tailscale 形态普查 | `ps -Ao comm= \| grep -x tailscaled` | unit-mac-01 = **App Store(依赖 GUI)**;unit-mac-02 / unit-mac-03 / unit-net-01 = **standalone**;unit-mac-04 = 无 standalone(离线不可直查) | 同一类风险至少 2 台(unit-mac-01、unit-mac-04) |
+| S8 | Tailscale 形态普查 | `ps -Ao comm= \| grep -x tailscaled` | unit-mac-01 = **App Store(依赖 GUI)**;unit-mac-02 / unit-mac-03 / unit-net-01 = **standalone**;unit-mac-04 = 无 standalone(离线不可直查) | 同一类风险至少 2 台(unit-mac-01、unit-mac-04);⚠ 采集面 `ts_mode` 的取值只描述【检测到了什么】(`daemon`=有 tailscaled 守护进程 / `app`=只有应用进程), **不判定商店包** —— 见 A3 |
 | S9 | standalone 的正确形态 | `cat /Library/LaunchDaemons/com.tailscale.tailscaled.plist`(unit-mac-03) | `/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`,KeepAlive+RunAtLoad;CLI 包装 `~/.local/bin/tailscale` 补 `--socket` | B4 有可直接复用的模板 |
 | S10 | 带宽天花板在中继机 | 5–25 MB 拉取实测 | bd-bj(901)`0.0998 MB/s`;derp.fshwjw.top(900)`0.452 MB/s`;直连成立时 `4.000 MB/s`(推 `5.333 MB/s`);DERP 基线 `0.075 MB/s` | DERP 宿主带宽是兜底层上限;直连成立时提升 53×/71× |
 | S11 | 单位侧两层 NAT 且对称 | netcheck + 网关实测 | 飞鱼星 `192.168.77.1`(WAN `192.168.1.179`)→ 随身 WiFi `192.168.1.1` → 运营商 `172.21.1.1` → 公网 `39.144.78.132`;`MappingVariesByDestIP=true`;PCP/NAT-PMP/UPnP 全灭;两端无公网 IPv6 | 直连靠打洞成功;端口映射与 IPv6 都需网关侧授权 |
@@ -63,7 +63,7 @@
 | G2 崩溃可发现 | 任意 macOS 机器崩过 ⇒ 采集面 `panic_count_24h ≥ 1` 并告警 | A1 |
 | G3 失联可诊断 | 任何 `reach=noaccess` 都能在 ≤10 分钟内定位到「授权层/网络层/宕机」三分支 | A2 / A6 / B1 |
 | G4 带外可用 | unit-mac-04 从中枢 `ssh -o BatchMode=yes` 成功且 ≤10s;`sshkey_perm_bad=0` | B1 / A2 |
-| G5 Tailscale 常驻 | 目标机重启后**不登录桌面**,≤120s 内 tailnet online 且 `ts_mode=standalone` | B4 / A3 |
+| G5 Tailscale 常驻 | 目标机重启后**不登录桌面**,≤120s 内 tailnet online 且 `ts_mode=daemon`(=检测到 `tailscaled` 守护进程;取值语义见 A3) | B4 / A3 |
 | G6 带宽可预期 | 直连成立时跨网 ≥2 MB/s;直连失败时 DERP ≥0.4 MB/s(tencent-sh 基线) | B5 |
 | G7 口径一致 | 同一数值在采集器与面板上判定相同(阈值点不再分歧) | A5 |
 
@@ -516,8 +516,8 @@ git commit -m "feat(采集): 新增 SSH 授权层健康守卫(sshd 静默忽略 
 ```python
 """probes.d/ts_health.sh 的口径契约。
 
-背景: 2026-12-05 unit-mac-04 重启后 Tailscale 没起来 —— App Store 版依赖图形登录会话,
-没人登录桌面它就不在; 而 unit-mac-03 用 standalone tailscaled(LaunchDaemon)所以没事。
+背景: 2026-12-05 unit-mac-04 重启后 Tailscale 没起来 —— 只在图形登录会话里跑的形态,
+没人登录桌面它就不在; 而 unit-mac-03 有 tailscaled 守护进程(LaunchDaemon)所以没事。
 ⇒ 把"运行形态"变成可见指标, 让"重启后会失联"在重启之前就能看见。
 """
 import pathlib
@@ -540,16 +540,17 @@ class TsHealthProbeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_probe_reports_mode_and_gui_dependency(self):
-        proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True, timeout=20)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        out = {line.split("=", 1)[0]: line.split("=", 1)[1]
-               for line in proc.stdout.splitlines() if "=" in line}
+        out = _run_probe_with_ps(["/usr/local/bin/tailscaled"])
         self.assertIn("ts_mode", out)
-        self.assertIn(out["ts_mode"], {"standalone", "appstore", "none"})
+        self.assertIn(out["ts_mode"], {"daemon", "app", "none"})
         self.assertIn(out["ts_running"], {"0", "1"})
         self.assertIn(out["ts_gui_only"], {"0", "1"})
-        self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "appstore" else "0")
+        self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "app" else "0")
 ```
+
+> ⚠ 修复轮 1/5 改动(I-1): 原契约直接断言 `out["ts_mode"]` 必然存在, 而"读不到进程表"
+> 与"确实没有 tailscale"在旧实现里同码 ⇒ 违反仓规"拿不到值就整行不输出"。
+> 新契约: **要么三键齐全且自洽, 要么一行都不出**(读不到 ⇒ 面板显示"未采集")。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -566,32 +567,44 @@ Expected: FAIL —— 缺少探针
 #!/bin/sh
 # Tailscale 运行形态(只读)。
 #
-# 2026-12-05 unit-mac-04 的教训: App Store 版 tailscale 依赖图形登录会话 ——
+# 2026-12-05 unit-mac-04 的教训: 只在图形登录会话里跑的 Tailscale ——
 # 机器重启后没人登录桌面, 守护进程就不起, tailnet 永远 offline, 而面板只会看到
-# "down"; unit-mac-03 用 standalone tailscaled(LaunchDaemon, 常驻)所以没这个问题。
+# "down"; unit-mac-03 有 tailscaled 守护进程(LaunchDaemon, 常驻)所以没这个问题。
 # ⇒ 把"跑的是哪种形态"变成可采集指标, 让"重启后会失联"在重启之前就能看见。
 #
-# 形态判据: 存在名为 tailscaled 的进程 ⇒ standalone(LaunchDaemon 常驻);
-#           否则存在名为 Tailscale 的进程 ⇒ appstore(依赖 GUI 会话);
-#           都没有 ⇒ none。
-# 输出: ts_running(0/1) / ts_mode(standalone|appstore|none) / ts_gui_only(0/1)
+# 形态判据(取值只描述【检测到了什么】, 不判定商店包 —— 见修复轮 1/5 I-2):
+#   存在名为 tailscaled 的进程 ⇒ daemon(开源守护进程形态, 系统级常驻);
+#   否则存在 Tailscale 应用/扩展进程 ⇒ app(没有 tailscaled 守护进程);
+#   都没有 ⇒ none。
+# ⚠ 读不到就整段不输出: ps 不可用 ⇒ 一行都不出(不拿 none/0 冒充"确实没在跑");
+#   ps 可用但没有 tailscale 进程 ⇒ 有效测量, 照常输出 none/0/0。
+# 输出: ts_running(0/1) / ts_mode(daemon|app|none) / ts_gui_only(0/1)
 case "$(uname -s)" in
   Linux|Darwin)
-    _ps=$(ps -Ao comm= 2>/dev/null | sed 's#.*/##')
-    if printf '%s\n' "$_ps" | grep -qx 'tailscaled'; then
-      _mode=standalone
-    elif printf '%s\n' "$_ps" | grep -qx 'Tailscale'; then
-      _mode=appstore
-    else
-      _mode=none
+    _ps=$(ps -Ao comm= 2>/dev/null)
+    _rc=$?
+    _names=""
+    if [ "$_rc" = 0 ]; then
+      _names=$(printf '%s\n' "$_ps" | sed 's#.*/##')
+      _rc=$?
     fi
-    _running=0
-    [ "$_mode" != none ] && _running=1
-    _gui=0
-    [ "$_mode" = appstore ] && _gui=1
-    echo "ts_running=$_running"
-    echo "ts_mode=$_mode"
-    echo "ts_gui_only=$_gui"
+    if [ "$_rc" = 0 ]; then
+      if printf '%s\n' "$_names" | grep -qx 'tailscaled'; then
+        _mode=daemon
+      elif printf '%s\n' "$_names" | grep -qx 'Tailscale' ||
+           printf '%s\n' "$_names" | grep -qx 'io.tailscale.ipn.macsys.network-extension'; then
+        _mode=app
+      else
+        _mode=none
+      fi
+      _running=0
+      [ "$_mode" != none ] && _running=1
+      _gui=0
+      [ "$_mode" = app ] && _gui=1
+      echo "ts_running=$_running"
+      echo "ts_mode=$_mode"
+      echo "ts_gui_only=$_gui"
+    fi
     ;;
 esac
 ```
@@ -620,10 +633,11 @@ history = false
 `config/thresholds.toml` 追加:
 
 ```toml
-# Tailscale 是否依赖图形登录会话(0=不依赖, 1=依赖)。
-# App Store 版依赖 GUI 会话 ⇒ 机器重启后没人登录桌面就永远离线(2026-12-05 unit-mac-04)。
+# Tailscale 是否处于"只有应用形态、没有 tailscaled 守护进程"的状态(0=否, 1=是)。
+# 探针检测到的是【形态】, 不是商店包: 只有 Tailscale 应用/扩展进程、没有 tailscaled
+# 守护进程 ⇒ 机器重启后没人登录桌面就可能永远离线(2026-12-05 unit-mac-04)。
 # 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
-# 其余单位机已经是 standalone(LaunchDaemon)形态, 全局告警只会变成噪声。
+# 其余单位机已经是 tailscaled 守护进程形态, 全局告警只会变成噪声。
 [ts_gui_only]
 warn = 0.5
 crit = 1.5
@@ -640,10 +654,12 @@ alert_hosts = ["unit-mac-01", "unit-mac-04"]
 
 ```python
     # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
+    # 文案只陈述【我们观察到的事实】+ 处置建议, 不断言装的是哪个商店包(探针分辨不了)。
     tg = thr.get("ts_gui_only", {})
     if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
         out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
-            "warn", "Tailscale 依赖图形登录会话(App Store 版)—— 重启后无人登录即失联")
+            "warn", "Tailscale 只有应用进程、没有 tailscaled 守护进程 —— 图形登录会话依赖风险"
+                    "(重启后无人登录即失联); 建议改装 standalone tailscaled(计划 B4)")
 ```
 
 - [ ] **Step 6: 运行测试确认通过**
@@ -1146,7 +1162,7 @@ ps -Ao rss,pid,comm | sort -rn | head -15
 
 ## 3. Tailscale 常驻化(不依赖图形登录)
 
-standalone 形态的标准件已在 unit-mac-03 验证过(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`):
+`daemon` 形态(= 采集面 `ts_mode=daemon`, 即存在名为 `tailscaled` 的进程)的标准件已在 unit-mac-03 验证过(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`):
 
 ```xml
 <key>ProgramArguments</key>
@@ -1174,7 +1190,13 @@ tailscale status | grep unit-mac-04
 tailscale ping --c 3 unit-mac-04
 ```
 
-期望: `direct` 或 `relay` 且 **不是** offline;`ts_mode=standalone`(由仓内探针 `probes.d/ts_health.sh` 采集)。
+期望: `direct` 或 `relay` 且 **不是** offline;`ts_mode=daemon`(由仓内探针 `probes.d/ts_health.sh` 采集)。
+
+⚠ **必须是 open-source `tailscaled`(brew + LaunchDaemon),不能用官方 .pkg GUI 形态** ——
+官方在 macOS 上的两种 GUI 形态(App Store 的 `IPNExtension`、.pkg 的
+`io.tailscale.ipn.macsys.network-extension`)都不产生名为 `tailscaled` 的进程
+(官方原文: "they're not technically tailscaled")⇒ 那种包装不出 `ts_mode=daemon`,
+采集面只会判成 `app`,G5 无法达成。
 
 ## 4. 内存与推理上限
 
@@ -1451,7 +1473,7 @@ git commit -m "fix(omlx): 收紧常驻集与内存地板(resident=[coding], idle
 
 ## Task B4: Tailscale 常驻化(unit-mac-04 优先,unit-mac-01 次之)
 
-**Why:** S8 普查出 unit-mac-01 与 unit-mac-04 两台是 App Store 形态(依赖图形登录);unit-mac-04 已经因此失联过一次。
+**Why:** S8 普查出 unit-mac-01 与 unit-mac-04 两台是 App Store 形态(依赖图形登录,采集面即 `ts_mode=app`);unit-mac-04 已经因此失联过一次。
 
 - [ ] **Step 1: 装 standalone tailscaled**
 
@@ -1514,7 +1536,7 @@ sudo shutdown -r now
 tailscale status | grep unit-mac-04
 tailscale ping --c 3 unit-mac-04
 ```
-期望: ≤120s 内上线,且不是 offline;采集面 `ts_mode=standalone`、`ts_gui_only=0`。
+期望: ≤120s 内上线,且不是 offline;采集面 `ts_mode=daemon`、`ts_gui_only=0`。
 
 - [ ] **Step 7: 同样处理 unit-mac-01**(端口 41643,其余步骤相同)
 
@@ -1628,7 +1650,7 @@ A7 既有红灯清零(只碰无人改动的文件)
 | D1 崩溃可发现 | 采集面 `panic_count_24h` | 崩过的机器 ≥1 且告警 | A1 |
 | D2 带外被拒 | `ssh -F generated/ssh_config.fleet unit-mac-03 'ssh -o BatchMode=yes 192.168.77.204 "echo SSH_OK"'` | `SSH_OK`,≤10s | B1 |
 | D2 提前可见 | 采集面 `sshkey_perm_bad` | 全队 0 | A2 |
-| D3 重启失联 | 重启后 `tailscale status \| grep unit-mac-04` | 非 offline;`ts_mode=standalone` | B4 + A3 |
+| D3 重启失联 | 重启后 `tailscale status \| grep unit-mac-04` | 非 offline;`ts_mode=daemon` | B4 + A3 |
 | D4 带宽 | `dd if=/dev/zero bs=1M count=8` 计时 | DERP ≥0.4 MB/s;直连 ≥2 MB/s | B5 |
 | D4 期望值不漂移 | `uv run --script tools/derp_map_check.py` | 退出码 0 | A4 |
 | D5 口径一致 | 面板与采集器对同一阈值点 | 判定相同 | A5 |

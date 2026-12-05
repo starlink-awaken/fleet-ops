@@ -1,9 +1,19 @@
 """probes.d/ts_health.sh 的口径契约。
 
-背景: 2026-12-05 unit-mac-04 重启后 Tailscale 没起来 —— App Store 版依赖图形登录会话,
-没人登录桌面它就不在; 而 unit-mac-03 用 standalone tailscaled(LaunchDaemon)所以没事。
+背景: 2026-12-05 unit-mac-04 重启后 Tailscale 没起来 —— 只在图形登录会话里跑的
+Tailscale, 没人登录桌面它就不在; 而 unit-mac-03 用 standalone tailscaled(LaunchDaemon)所以没事。
 ⇒ 把"运行形态"变成可见指标, 让"重启后会失联"在重启之前就能看见。
+
+口径(修复轮 1/5 按评审 I-1/I-2 收紧, 与计划文档同步):
+  · ts_mode 的取值只描述【我们检测到了什么】, 不判定装的是哪个商店包:
+      daemon = 存在名为 tailscaled 的进程(开源守护进程形态, 系统级常驻)
+      app    = 存在 Tailscale 应用/扩展进程, 但没有 tailscaled 守护进程
+      none   = 两者都没有
+  · 读不到进程表(ps 不可用 / 执行失败)⇒ **整段不输出**(不拿 none/0 冒充"确实没在跑");
+    面板据此显示"未采集", 而不是谎报一个值(仓规: 拿不到值就整行不输出)。
+  · ts_gui_only = 1 当且仅当 ts_mode=app(只有应用形态、没有守护进程)。
 """
+import os
 import pathlib
 import subprocess
 import sys
@@ -23,6 +33,9 @@ from hawkui import domains, thresholds  # noqa: E402
 THRESHOLDS = ROOT / "config" / "thresholds.toml"
 METRICS = ROOT / "config" / "metrics.toml"
 
+TS_KEYS = ("ts_running", "ts_mode", "ts_gui_only")
+TS_MODES = {"daemon", "app", "none"}
+
 
 class TsHealthProbeTests(unittest.TestCase):
     def test_probe_exists(self):
@@ -37,35 +50,53 @@ class TsHealthProbeTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_probe_reports_mode_and_gui_dependency(self):
+        """形态与 GUI 依赖必须自洽: ts_gui_only=1 当且仅当 ts_mode=app。
+
+        修复轮 1/5: 原来这条断言直接依赖环境里"一定有 ps、且断言 ts_mode 必然存在",
+        在没有 ps 的机器上会 KeyError; 现在用假 ps(退出 0)造出确定形态 ⇒ 两平台都成立。
+        """
+        out = _run_probe_with_ps(["/usr/local/bin/tailscaled"])
+        self.assertIn("ts_mode", out)
+        self.assertIn(out["ts_mode"], TS_MODES)
+        self.assertIn(out["ts_running"], {"0", "1"})
+        self.assertIn(out["ts_gui_only"], {"0", "1"})
+        self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "app" else "0")
+
+    def test_probe_output_is_all_or_nothing(self):
+        """要么三键齐全且自洽, 要么一行都不出(读不到就整段不输出, 不许半截)。"""
         proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True, timeout=20)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = {line.split("=", 1)[0]: line.split("=", 1)[1]
                for line in proc.stdout.splitlines() if "=" in line}
-        self.assertIn("ts_mode", out)
-        self.assertIn(out["ts_mode"], {"standalone", "appstore", "none"})
-        self.assertIn(out["ts_running"], {"0", "1"})
-        self.assertIn(out["ts_gui_only"], {"0", "1"})
-        self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "appstore" else "0")
+        if out:
+            self.assertEqual(set(out), set(TS_KEYS))
+            self.assertIn(out["ts_mode"], TS_MODES)
+            self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "app" else "0")
 
 
-# ── 形态判据(用 PATH 影子造假 ps, 让三种形态各自能单独红) ─────────────
+# ── 形态判据(用 PATH 影子造假 ps, 让各种形态各自能单独红) ─────────────
 
-def _fake_ps(root, names):
-    """造假 ps: 输出若干进程名(带路径前缀 —— 顺带验证探针会剥掉路径前缀)。"""
+def _fake_ps(root, names, fail=False):
+    """造假 ps: 输出若干进程名(带路径前缀 —— 顺带验证探针会剥掉路径前缀)。
+
+    fail=True ⇒ 以非 0 退出(模拟"ps 不可用/被拦掉")。
+    """
     bin_dir = pathlib.Path(root) / "fakebin"
     bin_dir.mkdir(exist_ok=True)
     script = bin_dir / "ps"
-    quoted = " ".join(f"'{n}'" for n in names)
-    script.write_text(f"#!/bin/sh\nprintf '%s\\n' {quoted}\n")
+    if fail:
+        script.write_text("#!/bin/sh\nprintf 'ps: not usable\\n' >&2\nexit 127\n")
+    else:
+        quoted = " ".join(f"'{n}'" for n in names)
+        script.write_text(f"#!/bin/sh\nprintf '%s\\n' {quoted}\n")
     script.chmod(0o755)
     return bin_dir
 
 
-def _run_probe_with_ps(names):
+def _run_probe_with_ps(names=None, ps_fails=False):
     """在假 ps 的 PATH 下跑探针, 返回 key=value 字典。"""
-    import os
     with tempfile.TemporaryDirectory() as tmp:
-        bin_dir = _fake_ps(tmp, names)
+        bin_dir = _fake_ps(tmp, names or [], fail=ps_fails)
         env = dict(os.environ)
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
         proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
@@ -76,31 +107,66 @@ def _run_probe_with_ps(names):
 
 
 class TsHealthModeTests(unittest.TestCase):
-    """形态判据: 有 tailscaled ⇒ standalone; 只有 Tailscale ⇒ appstore; 都没有 ⇒ none。"""
+    """形态判据: 有 tailscaled ⇒ daemon; 只有应用/扩展进程 ⇒ app; 都没有 ⇒ none。"""
 
-    def test_tailscaled_process_means_standalone(self):
+    def test_tailscaled_process_means_daemon(self):
         out = _run_probe_with_ps(["/usr/local/bin/tailscaled", "/sbin/launchd"])
-        self.assertEqual(out["ts_mode"], "standalone")
+        self.assertEqual(out["ts_mode"], "daemon")
         self.assertEqual(out["ts_running"], "1")
         self.assertEqual(out["ts_gui_only"], "0")
 
-    def test_gui_process_only_means_appstore(self):
+    def test_app_process_only_means_app(self):
+        """Tailscale 应用进程(无守护进程)⇒ app 且 ts_gui_only=1。"""
         out = _run_probe_with_ps(["/Applications/Tailscale.app/Contents/MacOS/Tailscale"])
-        self.assertEqual(out["ts_mode"], "appstore")
+        self.assertEqual(out["ts_mode"], "app")
         self.assertEqual(out["ts_running"], "1")
         self.assertEqual(out["ts_gui_only"], "1")
 
+    def test_network_extension_process_means_app(self):
+        """macOS 的 network extension 进程(真机 unit-mac-01 实测)也算应用形态。"""
+        out = _run_probe_with_ps(["io.tailscale.ipn.macsys.network-extension"])
+        self.assertEqual(out["ts_mode"], "app")
+        self.assertEqual(out["ts_gui_only"], "1")
+
     def test_no_tailscale_process_means_none(self):
+        """ps 可用但确实没有 tailscale 进程 ⇒ 有效测量, 照常输出 none/0/0。"""
         out = _run_probe_with_ps(["/sbin/launchd", "/usr/bin/sshd"])
         self.assertEqual(out["ts_mode"], "none")
         self.assertEqual(out["ts_running"], "0")
         self.assertEqual(out["ts_gui_only"], "0")
 
-    def test_standalone_wins_when_both_processes_present(self):
+    def test_daemon_wins_when_both_processes_present(self):
         out = _run_probe_with_ps(["/usr/local/bin/tailscaled",
                                   "/Applications/Tailscale.app/Contents/MacOS/Tailscale"])
-        self.assertEqual(out["ts_mode"], "standalone")
+        self.assertEqual(out["ts_mode"], "daemon")
         self.assertEqual(out["ts_gui_only"], "0")
+
+    def test_process_names_are_matched_exactly(self):
+        """近名进程不得被当成 daemon/app —— 判据必须是整行精确匹配。
+
+        否则 `tailscaled-helper` 之类会命中 daemon 分支 ⇒ ts_gui_only=0 ⇒
+        白名单机器上的告警被静默关掉(漏报方向)。
+        """
+        out = _run_probe_with_ps(["xtailscaled", "tailscaled-extra", "Tailscale Helper",
+                                  "tailscaled.exe"])
+        self.assertNotEqual(out["ts_mode"], "daemon")
+        self.assertNotEqual(out["ts_mode"], "app")
+        self.assertEqual(out["ts_mode"], "none")
+        self.assertEqual(out["ts_gui_only"], "0")
+
+
+class TsHealthUnreadableProbeTests(unittest.TestCase):
+    """读不到进程表 ⇒ 整段不输出(不拿 0 冒充正常值)。"""
+
+    def test_nothing_emitted_when_ps_unavailable(self):
+        out = _run_probe_with_ps(ps_fails=True)
+        self.assertEqual(out, {}, f"ps 不可用时必须整段不输出, 实际: {out}")
+
+    def test_no_key_emitted_when_ps_unavailable(self):
+        for key in TS_KEYS:
+            with self.subTest(key=key):
+                out = _run_probe_with_ps(ps_fails=True)
+                self.assertNotIn(key, out)
 
 
 # ── 指标注册(未在 metrics.toml 注册的键会被 parse_probe 静默丢弃) ────────
@@ -116,9 +182,9 @@ class TsHealthMetricWiring(unittest.TestCase):
                 self.assertFalse(raw[key]["history"])
 
     def test_parse_probe_keeps_registered_ts_keys(self):
-        out = collect.parse_probe("ts_running=1\nts_mode=appstore\nts_gui_only=1\n")
+        out = collect.parse_probe("ts_running=1\nts_mode=app\nts_gui_only=1\n")
         self.assertEqual(out["ts_running"], 1)
-        self.assertEqual(out["ts_mode"], "appstore")
+        self.assertEqual(out["ts_mode"], "app")
         self.assertEqual(out["ts_gui_only"], 1)
 
     def test_parse_probe_keeps_text_mode_none(self):
@@ -159,8 +225,18 @@ class TsHealthThresholdContract(unittest.TestCase):
         self.assertIsNone(out["ts_gui"])
 
     def test_collector_ignores_missing_metric(self):
+        """没测到(指标缺失)⇒ 不判定, 更不能当成"正常"以外的东西发告警。"""
         out = collect.breaches({"ts_running": 1}, self._thr(), "worker", "unit-mac-01")
         self.assertNotIn("ts_gui", out)
+
+    def test_alert_message_states_observation_not_product_form(self):
+        """告警文案只陈述【我们观察到的事实】+ 处置建议, 不断言产品商店包形态。"""
+        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "unit-mac-01")
+        msg = out["ts_gui"][1]
+        self.assertNotIn("App Store", msg)
+        self.assertNotIn("appstore", msg)
+        self.assertIn("tailscaled", msg)
+        self.assertIn("B4", msg)
 
 
 # ── 面板接线(采到了必须看得见) ──────────────────────────────────────
@@ -189,11 +265,11 @@ class TsHealthPanelWiring(unittest.TestCase):
     def test_compute_domain_shows_ts_metrics(self):
         rules = thresholds.flatten(thresholds.parse(THRESHOLDS.read_text()))
         d = domains.compute_domain(
-            {"h": _host(ts_running=1, ts_mode="appstore", ts_gui_only=1)}, {}, rules, now=1000.0)
+            {"h": _host(ts_running=1, ts_mode="app", ts_gui_only=1)}, {}, rules, now=1000.0)
         metrics = d["objects"][0]["metrics"]
         self.assertIn("ts_mode", metrics)
         self.assertTrue(metrics["ts_mode"]["collected"])
-        self.assertEqual(metrics["ts_mode"]["value"], "appstore")
+        self.assertEqual(metrics["ts_mode"]["value"], "app")
         self.assertIn("ts_running", metrics)
         self.assertIn("ts_gui_only", metrics)
         self.assertEqual(metrics["ts_gui_only"]["status"], "warn")

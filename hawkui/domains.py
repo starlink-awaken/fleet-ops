@@ -36,10 +36,16 @@ SOURCE_COLLECTOR = "collector"
 SOURCE_DIRECT = "panel-direct"
 
 # 域定义: 每个域关心的指标与对象来源。
+#
+# ⚠ COMPUTE_METRICS 是**死常量**: 全仓只有这一处定义、没有任何消费方(算力域真正的
+#   指标集是从 thresholds.toml 推导出来的, 见 compute_domain 的 metric_names =
+#   阈值管得到的 ∪ COMPUTE_ALWAYS_METRICS)。它不会自动跟随口径变化 —— 改指标集时
+#   真实口径看下面那个集合, 这里只当"算力域关心什么"的备忘清单, 别拿它当真源。
 COMPUTE_METRICS = ("cpu_used_pct", "load_per_core", "mem_used_pct", "swap_used_pct",
                    "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today",
                    "swap_total_mb", "swap_free_mb", "oom_kills_total",
-                   "sshkey_perm_bad", "sshkey_mode", "sshdir_mode", "sshhome_mode")
+                   "sshkey_perm_bad", "sshkey_mode", "sshdir_mode", "sshhome_mode",
+                   "ts_running", "ts_mode", "ts_gui_only")
 STORAGE_METRICS = ("disk_used_pct",)
 NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx_kbps")
 
@@ -53,7 +59,7 @@ NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx
 #     的八进制权限位)—— 只有 [sshkey_perm_bad] 有阈值组, 权限位本身无阈值组,
 #     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
 #   sshhome_mode: 同上, 家目录的权限位(判定覆盖三处, 显示也要三处齐)。
-#   ts_running/ts_mode: 2026-12-05 Tailscale 运行形态(0/1 与形态文本)——
+#   ts_running/ts_mode: 2026-12-05 Tailscale 运行形态(0/1 与形态文本 daemon|app|none)——
 #     只有 [ts_gui_only] 有阈值组, 形态文本本身无阈值组,
 #     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
 COMPUTE_ALWAYS_METRICS = ("fan_rpm", "probe_ms",

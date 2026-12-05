@@ -236,11 +236,15 @@ render = ""
 history = false
 
 # ---- Tailscale 运行形态(2026-12-05 probes.d/ts_health.sh 采集) ----
-# App Store 版 tailscale 依赖图形登录会话: 机器重启后没人登录桌面, 守护进程就不起,
+# 只在图形登录会话里跑的 Tailscale: 机器重启后没人登录桌面, 守护进程就不起,
 # tailnet 永远 offline, 而面板只看到 "down" ⇒ 把"跑的是哪种形态"变成可采集指标。
-#   ts_running: 是否有 tailscale 进程在跑(0/1)
-#   ts_mode:    运行形态(standalone=LaunchDaemon 常驻 / appstore=依赖 GUI 会话 / none)
-#   ts_gui_only: 是否依赖图形登录会话(0=不依赖 1=依赖)—— 有阈值组, 越线即告警
+#   ts_running: 是否有 tailscale 相关进程在跑(0/1)
+#   ts_mode:    运行形态, 取值只描述【检测到了什么】, 不判定商店包:
+#               daemon = 有 tailscaled 进程(开源守护进程形态, 系统级常驻)
+#               app    = 有 Tailscale 应用/扩展进程, 但没有 tailscaled 守护进程
+#               none   = 两者都没有
+#   ts_gui_only: 只有应用形态、没有守护进程时为 1(= ts_mode=app)—— 有阈值组, 越线即告警
+# ⚠ 读不到进程表(ps 不可用)⇒ 探针整段不输出 ⇒ 面板显示"未采集", 不冒充 none。
 
 [metrics.ts_running]
 type = "int"

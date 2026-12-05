@@ -322,10 +322,13 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
         out["sshkey_perm"] = None if metrics["sshkey_perm_bad"] == 0 else (
             "crit", "~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys(带外与采集通道将断)")
     # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
+    # 文案只陈述【我们观察到的事实】(只有应用进程、没有 tailscaled 守护进程)+ 处置建议,
+    # 不断言装的是哪个商店包(探针分辨不了)—— 见评审 I-2。
     tg = thr.get("ts_gui_only", {})
     if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
         out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
-            "warn", "Tailscale 依赖图形登录会话(App Store 版)—— 重启后无人登录即失联")
+            "warn", "Tailscale 只有应用进程、没有 tailscaled 守护进程 —— 图形登录会话依赖风险"
+                    "(重启后无人登录即失联); 建议改装 standalone tailscaled(计划 B4)")
     return out
 
 

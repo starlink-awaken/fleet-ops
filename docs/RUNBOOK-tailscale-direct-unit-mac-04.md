@@ -1,104 +1,139 @@
-# RUNBOOK · Tailscale 直连: MBP(infer-01) ↔ unit-mac-04
+# RUNBOOK · Tailscale 直连: 家网(MBP/192.168.31.x) ↔ 单位网(192.168.77.0/24)
 
-> 状态：**根因已定性，软件侧无解，需要单位网关做一条 UDP 端口映射**（2026-12-05 实测）
-> 影响：这条链路上带宽极低（0.05–0.09 MB/s），31.87 GiB 级别的大文件传输不可行；
-> 已用「在目标机本地下载」绕开（见 §5）。
+> 状态：**软件侧已穷举排除，唯一变量是单位网关 `192.168.77.1` 的硬 NAT + 无任何自动端口映射协议**（2026-12-05 13:29 复测）
+> 影响：这条链路上带宽 0.05–0.09 MB/s、延迟 58 ms；交互式流量（SSH / 面板 / oMLX 推理）完全可用，
+> 大文件一律走「在目标机本地下载 / 本地处理」（见 §6）。
+> 需求分级与验收清单见 §4；已排除的路径见 §5。
 
 ---
 
 ## 1. 现象
 
 ```bash
-$ tailscale ping --c 3 100.73.85.45
-pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 46ms
-pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 35ms
-pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 39ms
+$ tailscale ping --c 3 unit-mac-04
+pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 58ms
+pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 59ms
+pong from unit-mac-04 (100.73.85.45) via DERP(bjc) in 59ms
 direct connection not established
 ```
 
-**对照组（同一台 unit-mac-04，同网段的 unit-mac-03）直连正常**：
+**同一台 unit-mac-04，同网段的 unit-mac-03 直连正常（LAN 内 1 ms）**
+⇒ **Tailscale 本身没坏**，问题只出在「跨公网 + 硬 NAT」这一组合上。
 
-```bash
-$ tailscale ping --c 2 100.93.88.38
-pong from unit-mac-03 (100.93.88.38) via 192.168.77.203:41642 in 1ms
-```
+⚠ **不是一台机的问题**：单位网**整段**都这样（§2 表）。
 
-⇒ **Tailscale 本身没坏**，问题只出在「跨公网 + 对称 NAT」这一组合上。
+## 2. 根因（两端 netcheck + 网关三协议逐项实测）
 
-## 2. 根因（两端 netcheck 实测）
-
-| 项 | MBP(infer-01) | unit-mac-04 |
+| 项 | 家网侧（MBP / 192.168.31.202） | 单位侧（unit-mac-03 / unit-mac-04） |
 |---|---|---|
-| 出口 IPv4 | 111.193.6.169（家网 192.168.31.202） | 39.144.78.132（单位网 192.168.77.204） |
+| 出口 IPv4 | 111.193.6.169 | 39.144.78.132（单位网关的公网 IP） |
 | UDP | true | true |
-| **MappingVariesByDestIP** | **false**（非对称） | **true（对称 NAT）** |
+| **MappingVariesByDestIP** | false（非对称） | **true（硬 NAT）** |
 | **PortMapping** | UPnP / NAT-PMP / PCP ✅ | **空 ❌** |
-| IPv6 | yes | no |
+| 网关 PCP(5351/udp) | **有响应（16 字节）** ✅ | **超时 ❌** |
+| 网关 NAT-PMP(5351/tcp) | 超时 | **ConnectionRefused ❌** |
+| 网关 UPnP(SSDP 1900) | — | **发现 0 个设备 ❌** |
 
-单位网关 `192.168.77.1` **既不支持 NAT-PMP 也不支持 UPnP**（实测请求超时）⇒
-unit-mac-04 拿不到任何端口映射 ⇒ 对称 NAT 下 Tailscale 无法打洞 ⇒ 只能走 DERP 中继。
+⇒ **家网侧已经是好的**（PCP 可用 ⇒ 端口映射稳定），**只差单位侧**。
+⇒ 单位网关 `192.168.77.1` **三种自动映射协议一个都不支持** ⇒ Tailscale 无法自建映射
+⇒ 硬 NAT 下公网端口随机（unit-mac-03 = 24153、unit-mac-04 = 24134）⇒ 双方打洞对不上 ⇒ 只能 DERP。
 
-Tailscale 的打洞逻辑要求「映射可预测」：对同一目标端口，NAT 的映射结果必须稳定。
-对称 NAT 按目的 IP/端口随机分配端口 ⇒ 打洞包与响应包的映射对不上 ⇒ 直连必然失败。
-**软件侧无法绕过**——这是 NAT 的性质，不是 Tailscale 的缺陷。
+**打洞为何必须"两侧端口都稳定"**：Tailscale 的 disco 靠"我观测到的你的公网 IP:端口"回打。
+硬 NAT 按目的分配端口 ⇒ 观测到的端口不是 tailscaled 真正在用的端口 ⇒ 回打打空。
+家网侧 PCP 把这个端口钉死了，单位侧没有 ⇒ 一侧稳定不够，**两侧都要**。
 
-## 3. 唯一解法：单位网关加一条 UDP 端口映射
+## 3. 设备的真实监听端口（配映射时别踩这个坑）
 
-请单位网络管理员在 `192.168.77.1` 上加：
+| 主机 | Tailscale 形态 | 版本 | **本地 UDP 监听端口** |
+|---|---|---|---|
+| unit-mac-04 | App Store / 系统扩展版 | 1.104.7 | **41641**（`netstat` 实测 `udp4 *.41641`） |
+| unit-mac-03 | standalone `tailscaled --port 41642` | 1.104.5 | **41642**（不是 41641！） |
+
+⇒ 静态映射的**内部端口必须写各自真实监听的端口**：unit-mac-04 → `41641`；
+unit-mac-03 → `41642`。
+
+## 4. 需要单位网络管理员做什么（三级，按省事程度）
+
+单位网关 `192.168.77.1` 有 Web 管理界面（80 / 443，登录页，证书 `Default Company Ltd` 自签），
+⇒ 管理员**可以**手工建静态映射。下面按推荐顺序：
+
+### 甲（首选）—— 开启 UPnP / NAT-PMP / PCP 任一
+
+在网关上打开任一自动端口映射协议 ⇒ **单位网所有节点自动打洞**，将来加机零维护、零后续申请。
+（实测三种现在都没开/不支持。）
+
+### 乙（次选）—— 一条端口段映射覆盖整段
 
 | 项 | 值 |
 |---|---|
-| 协议 | **UDP**（必须是 UDP；TCP 映射对 Tailscale 无效） |
-| 外部（公网）端口 | **41641**（Tailscale 的默认端口，不要改） |
-| 内部 IP | **192.168.77.204**（unit-mac-04 的 en0 地址） |
-| 内部端口 | **41641** |
+| 协议 | **UDP**（TCP 映射对 Tailscale 无效） |
+| 外部端口段 | **41641 – 41660**（一台机一个端口，单位网关整段共用一个公网 IP，外部端口不能重复） |
+| 内部 | `192.168.77.0/24` 内对应主机 |
+| 内部端口 | 各机真实监听端口（见 §3） |
 
-**前提条件**：unit-mac-04 的 tailscaled 必须监听 41641（默认即是，本次实测未改过）。
-若该机内网地址会变，请同时在 Tailscale 后台把该节点的地址固定，或改用 DHCP 保留。
+⇒ 单位网 20 台节点一次到位。
 
-**加完之后怎么确认**：
+### 丙（最小可执行）—— 单机静态映射
+
+| 目标 | 外部 | 内部 IP | 内部端口 | 说明 |
+|---|---|---|---|---|
+| 只要 oMLX 集群直连 | UDP **41641** | 192.168.77.204 | **41641** | unit-mac-04 |
+| 要整条舰队链路直连 | UDP **41641** | 192.168.77.203 | **41642** | unit-mac-03（中枢）；直连后采集/心跳/面板后端整体受益 |
+
+> ⚠ 做端口映射等于把该节点的 Tailscale 端点暴露到公网 UDP 上。Tailscale 的 WireGuard 认证仍然生效
+> （没有正确密钥建不起会话），但请确认单位网的出口策略允许这条映射。
+>
+> ⚠ 若目标机内网地址会变，请同时用 DHCP 保留固定地址。
+
+### 丁（兜底，不等网关）—— 接受 DERP
+
+交互式请求（SSH、面板、tailnet 访问、oMLX 推理）实测够用：
+DERP 58 ms；oMLX 端到端真实回答（MBP → tailscale serve → :4000 → mlx_lm）**1.14 s**。
+大文件一律走「在目标机本地下载 / 本地处理」。
+
+## 5. 已排除的路径（别再重复排查）
+
+| 假设 | 实测结果 | 判据 |
+|---|---|---|
+| 网关支持 PCP | **超时**（192.168.77.1:5351/udp 6 s 无响应） | ❌ |
+| 网关支持 NAT-PMP | **ConnectionRefused**（不是超时，是明确拒绝） | ❌ |
+| 网关支持 UPnP | **SSDP 发现 0 个设备** | ❌ |
+| unit-mac-04 走第二块网卡 en1 就能绕开 | en1 = 192.168.1.75 / 网关 192.168.1.1；该网关 NAT-PMP refused、PCP 超时；**MBP → 192.168.1.75 全 timeout** | ❌ |
+| 家网 ↔ 单位网 有 LAN 直连 | 双向 TCP 全 timeout（MBP→192.168.77.203/204；中枢→192.168.31.202/184） | ❌ |
+| 经 unit-mac-03 跳板能提速 | 首跳仍是 DERP，实测仍 0.05 MB/s | ❌ |
+| 「单位侧能到家网」所以能直连 | `tailscale status` 里那条 `direct 192.168.31.184:41642` 是**陈旧 endpoint 记录**；实测 `tailscale ping` 对 home-mac-01 同样是 DERP | ❌ |
+
+## 6. 验收清单（映射加好后逐条跑）
 
 ```bash
-tailscale ping --c 3 100.73.85.45
-# 期望看到: pong from unit-mac-04 (100.73.85.45) via 192.168.77.204:41641 in 1ms
-# 而不是:  via DERP(bjc) ... / direct connection not established
+# ① 单位侧：硬 NAT 特征应消失
+ssh unit-mac-04 '/Applications/Tailscale.app/Contents/MacOS/Tailscale netcheck | grep -E "MappingVariesByDestIP|PortMapping"'
+#    期望: MappingVariesByDestIP: false   PortMapping: 有映射
+
+# ② 家网侧：应看到直连端点, 而不是 DERP
+tailscale ping --c 3 unit-mac-04
+#    期望: pong from unit-mac-04 (...) via 39.144.78.132:41641 in 1ms
+#    而不是: via DERP(bjc) ... / direct connection not established
+
+# ③ 带宽复测(映射前 0.05–0.09 MB/s)
+tailscale nc -z 100.73.85.45 41641   # 或用 1 MB × 3 的吞吐脚本
+#    期望: 跳到局域网级
+
+# ④ 面板/推理端到端仍正常
+curl -s --noproxy '*' --max-time 60 http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models
 ```
 
-同时 `tailscale netcheck` 在 unit-mac-04 上的 `MappingVariesByDestIP` 应变为 `false`。
+**回滚**：删掉映射即可，Tailscale 会自动回退 DERP，无残留状态。
 
-> ⚠ 提醒：做端口映射等于把 unit-mac-04 的 Tailscale 端点暴露到公网 UDP 上。
-> Tailscale 自身的 WireGuard 认证仍然生效（没有正确密钥也建不起会话），
-> 但请确认单位网的出口策略允许这条映射。
-
-## 4. 为什么不是「换个网络接入」就能解决
-
-unit-mac-04 有两块网卡：`en0 = 192.168.77.204`（单位网，默认路由）、`en1 = 192.168.1.75`。
-但 **Tailscale 只用默认路由那条（en0）**，`netcheck` 也只测默认出口
-⇒ 换 en1 的接入方式不改变 NAT 性质，除非整台机改接到一个非对称 NAT 的网络。
-
-## 5. 已经绕开的用法（不需要等端口映射）
-
-| 需求 | 原路径 | 现路径 | 实测 |
-|---|---|---|---|
-| 补 2 个断链模型（31.87 GiB） | MBP 下载 → 经 DERP 传过去（≈4.3 天） | **在 unit-mac-04 本地经 hf-mirror 下载** | 20–37 MB/s，≈25 分钟 |
-
-⚠ 关键发现：unit-mac-04 **对 huggingface.co 不通**（http=000），但**对 hf-mirror.com 通**
-（http=200）；`pypi.org` / `github.com` 也都通 ⇒ 那不是「整机没出网」，是 huggingface.co 单站不可达。
-换镜像源后，31.87 GiB 的下载完全在本机完成，**这条慢链路不再是瓶颈**。
-
-## 6. 带宽实测（留证）
+## 7. 带宽实测（留证）
 
 | 路径 | 吞吐 |
 |---|---|
-| MBP → unit-mac-04（DERP 直连） | 0.052 / 0.092 / 0.082 MB/s（1 MB × 3 次） |
+| MBP → unit-mac-04（DERP） | 0.052 / 0.092 / 0.082 MB/s（1 MB × 3 次） |
 | MBP → unit-mac-03 → unit-mac-04（跳板） | 0.05 MB/s（10 MB 实测 195.6 s） |
 | unit-mac-04 → hf-mirror.com（本机） | 20–37 MB/s |
-| MBP 局域网直连（不可行） | MBP 192.168.31.202 vs unit-mac-04 192.168.77.204/192.168.1.75 → 不同广播域，ping 全不通 |
+| MBP ↔ unit-mac-03（DERP） | 40–70 ms 延迟，同样无直连 |
 
-## 7. 备选（若网关不可改）
-
-1. **接受 DERP 现状** —— 交互式请求（SSH、面板、tailnet 访问）完全够用；
-   大文件一律走「在目标机本地下载 / 本地中转」。
-2. **给 unit-mac-04 申请固定公网 IP** —— 彻底摆脱 NAT，直连天然成立。
-3. **在单位网内找一台有公网口的常驻机做中继** —— 但 MBP 侧仍是跨公网，
-   首跳还是 DERP，收益有限（实测跳板后仍 0.05 MB/s）。
+**关键旁证**：unit-mac-04 对 `huggingface.co` 不通（http=000），但对 `hf-mirror.com` 通（http=200），
+`pypi.org` / `github.com` 也通 ⇒ 那不是「整机没出网」，是 huggingface.co 单站不可达。
+换镜像源后 31.87 GiB 的下载完全在本机完成（≈25 分钟），**这条慢链路不再是瓶颈**。

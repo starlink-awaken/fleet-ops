@@ -42,6 +42,8 @@ GROUP_LABELS = {
     "derp_sh_fail": "DERP 上海失败哨兵",
     "dns_poison_fail": "DNS 污染哨兵",
     "intranet_fail": "单位内网可达哨兵",
+    "panic_count_24h": "近 24 小时内核 panic 次数",
+    "sshkey_perm_bad": "SSH 授权层权限/属主哨兵（sshd 会静默忽略 authorized_keys）",
 }
 
 # hub 的 check 名 → 面板的指标维度。只有能落到指标上的告警才进"阈值命中"视图;
@@ -57,6 +59,9 @@ CHECK_TO_METRIC = {
     # 必然单调爬升, 当告警源会让每台公网机天天 crit。
     "sshbrute": "sshbrute_10m",
     "panic": "panic_count_24h",
+    # SSH 授权层(2026-12-05): check 名是 sshkey_perm, 落到指标维度 sshkey_perm_bad。
+    # 不映射 ⇒ project_firing 会把这条告警整个跳过(面板"阈值命中"视图里看不见)。
+    "sshkey_perm": "sshkey_perm_bad",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")

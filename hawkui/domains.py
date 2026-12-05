@@ -39,7 +39,7 @@ SOURCE_DIRECT = "panel-direct"
 COMPUTE_METRICS = ("cpu_used_pct", "load_per_core", "mem_used_pct", "swap_used_pct",
                    "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today",
                    "swap_total_mb", "swap_free_mb", "oom_kills_total",
-                   "sshkey_perm_bad", "sshkey_mode", "sshdir_mode")
+                   "sshkey_perm_bad", "sshkey_mode", "sshdir_mode", "sshhome_mode")
 STORAGE_METRICS = ("disk_used_pct",)
 NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx_kbps")
 
@@ -52,9 +52,10 @@ NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx
 #   sshkey_mode/sshdir_mode: 2026-12-05 SSH 授权层信号(authorized_keys 与 ~/.ssh
 #     的八进制权限位)—— 只有 [sshkey_perm_bad] 有阈值组, 权限位本身无阈值组,
 #     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
+#   sshhome_mode: 同上, 家目录的权限位(判定覆盖三处, 显示也要三处齐)。
 COMPUTE_ALWAYS_METRICS = ("fan_rpm", "probe_ms",
                           "swap_total_mb", "swap_free_mb", "oom_kills_total",
-                          "sshkey_mode", "sshdir_mode")
+                          "sshkey_mode", "sshdir_mode", "sshhome_mode")
 
 # 哨兵类指标(对外连通性/真实性)归网络域, 不占算力域的机器卡。
 SENTINEL_METRICS = ("derp_bj_fail", "derp_sh_fail", "dns_poison_fail", "intranet_fail")
@@ -71,7 +72,7 @@ METRIC_UNITS = {
     "oom_kills_total": "次",
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",
-    "sshkey_perm_bad": "", "sshkey_mode": "", "sshdir_mode": "",
+    "sshkey_perm_bad": "", "sshkey_mode": "", "sshdir_mode": "", "sshhome_mode": "",
 }
 
 # 主机可达性: 采集器写 state, 这里只做展示口径(阈值真源仍是 thresholds.toml 的 [reach])。

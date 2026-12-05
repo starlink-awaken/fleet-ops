@@ -1,0 +1,1663 @@
+# 单位站点可靠性系统性方案 实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 让单位站点(unit-mac-01/02/03/04 + unit-net-01)在 2026-12-05 这类事故之后达成四个可验收目标 —— 崩溃后不复发、失联可诊断、带宽可预期、告警可前置。
+
+**Architecture:** 三层防护。①**主机自愈层**: 推理常驻集/内存地板收紧 + 崩溃前兆指标 + Tailscale 常驻化(不依赖图形登录)。②**带外诊断层**: SSH 授权层健康守卫(把"sshd 静默忽略 authorized_keys"变成可见指标) + Tailscale 运行形态探测 + 面板与采集器阈值口径对齐。③**链路兜底层**: DERP 零成本改法(901 → `derp.fshwjw.top`)落仓成可校验的期望值 + 网关端口映射(待授权)。A 类任务(仓内)由 agent 直接实施并推送;B 类任务(现场/需授权)以「逐条命令 + 判读表 + 验收标准」交付,用户回来按序执行。
+
+**Tech Stack:** Python 3.12(`uv run --script` + unittest) · POSIX sh 探针(`probes.d/`) · TOML 单一真源(`config/thresholds.toml` / `config/metrics.toml` / `inventory/hosts.toml`) · launchd(LaunchDaemon) · macOS sshd(StrictModes) · Tailscale(standalone `tailscaled`)
+
+## Global Constraints
+
+1. 仓内改动一律走**隔离 worktree**:`git worktree add --detach <path> origin/main` → commit → `git push origin HEAD:main`;**不得**触碰 MBP 主工作区的 peer 在制品(当前 37 项未提交改动,`main` 停在 `2a9011e`)。
+2. 阈值唯一真源 = `config/thresholds.toml`;面板**不得**再持有第二份阈值(`hawkui/thresholds.py` 已在 2026-12-04 收敛,禁止回退)。
+3. 新指标三步法(依据 `config/metrics.toml` 头注 + `tools/collect.py:161-172` 实证):**采集片段** → **`config/metrics.toml` 注册** → 需要告警才在 `config/thresholds.toml` 加同名段。**未注册的键会被 `parse_probe` 静默丢弃**。
+4. `probes.d/*.sh` 片段:只输出 `key=value`、POSIX sh、**绝不能用 `exit`**(片段按字母序拼进同一段远端 sh,`exit` 会吞掉后续片段);拿不到值就整行不输出,不许用 0 冒充正常值。
+5. 联网/测速必须 `curl --noproxy '*'`;ssh 必须带 `-F generated/ssh_config.fleet`(屏蔽 `~/.ssh/config`);跨机 SSH 一律 `BatchMode=yes`。
+6. 设施设备「不登录不猜口令」;面板/仓库只读探测,不写 `state.json` / `history.jsonl` / `alerts.json`。
+7. 不得把密钥、口令、authkey 写进仓库(`tests/test_no_secrets.py` 会拦)。
+8. 单位侧地址/端口基线:unit-mac-03 = `192.168.77.203` / `100.93.88.38`(中枢, standalone tailscaled `:41642`);unit-mac-04 = `192.168.77.204` / `100.73.85.45`(原 App Store 版 `:41641`);unit-mac-01 = `100.64.244.58` 段(见 `inventory/hosts.toml`);单位出口 = `39.144.78.132`(AS56048 中国移动 北京)。
+9. 报告口径:每条结论必须带「事实 + 证明它的命令 + 结果」;自己读错字段造成的结论要**显式订正并推仓**(先例:`98d909c` / `b531930` 订正 authorized_keys `from=` 误判)。
+10. 现状只以**有时间戳的核验报告**为准;本方案 §0 基线取自 2026-12-05 15:23–16:12 实测。
+
+---
+
+## 0. 现状基线(2026-12-05 15:23–16:12 实测,非推测)
+
+| # | 事实 | 复现命令 | 结果 | 结论 |
+|---|---|---|---|---|
+| S1 | unit-mac-04 在 tailnet 离线 | `tailscale status \| grep unit-mac-04` | `active; relay "bjc"; offline, last seen 29m ago, tx 4524 rx 0` | Tailscale 进程没起,**不是**网络不通 |
+| S2 | 主机活着 | 中枢 `ping -c 3 -W 1000 192.168.77.204` | 0.0% loss,avg 0.853 ms | 机器在运行 |
+| S3 | sshd 在监听且秒回 | 中枢 `nc -z -G 3 192.168.77.204 22` ×3 | 3/3 `open` | 带外通道的**传输层**是通的 |
+| S4 | 认证被拒(3/3 稳定) | 中枢 `ssh -o BatchMode=yes 192.168.77.204 true` ×3 | `Permission denied (publickey,password,keyboard-interactive)`,real 0.07s | 断点在**授权层**,不在网络层 |
+| S5 | 两把公钥都在文件里、无 `from=` 限制 | `grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIKmzqedLio1iKpo3ccQxsxee7K6dpAVUacwGgzWVNWjs' ~/.ssh/authorized_keys` | 中枢 `AAAAC3Nza…NWjs`(注释 `fleet-ops-M6`)、MBP `AAAAC3Nza…ex0k` 均在 | 不是授权策略问题 ⇒ sshd **静默忽略**该文件(权限/属主) |
+| S6 | 崩溃根因链闭合 | panic 日志 vs `sysctl -n kern.boottime` | panic `14:02:02` / boot `14:02:16`;`userspace watchdog timeout: no successful checkins from WindowServer (2 induced crashes) in 123 seconds`;`Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)`;90 swapfiles | 内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog 强制 panic |
+| S7 | 告警不是没有,是太晚 | 中枢 13:58 采集 | `swap_used_pct=97.2% (>= 90) crit` | 距 panic 仅 4 分钟 ⇒ 需要前置量与自动处置 |
+| S8 | Tailscale 形态普查 | `ps -Ao comm= \| grep -x tailscaled` | unit-mac-01 = **App Store(依赖 GUI)**;unit-mac-02 / unit-mac-03 / unit-net-01 = **standalone**;unit-mac-04 = 无 standalone(离线不可直查) | 同一类风险至少 2 台(unit-mac-01、unit-mac-04) |
+| S9 | standalone 的正确形态 | `cat /Library/LaunchDaemons/com.tailscale.tailscaled.plist`(unit-mac-03) | `/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`,KeepAlive+RunAtLoad;CLI 包装 `~/.local/bin/tailscale` 补 `--socket` | B4 有可直接复用的模板 |
+| S10 | 带宽天花板在中继机 | 5–25 MB 拉取实测 | bd-bj(901)`0.0998 MB/s`;derp.fshwjw.top(900)`0.452 MB/s`;直连成立时 `4.000 MB/s`(推 `5.333 MB/s`);DERP 基线 `0.075 MB/s` | DERP 宿主带宽是兜底层上限;直连成立时提升 53×/71× |
+| S11 | 单位侧两层 NAT 且对称 | netcheck + 网关实测 | 飞鱼星 `192.168.77.1`(WAN `192.168.1.179`)→ 随身 WiFi `192.168.1.1` → 运营商 `172.21.1.1` → 公网 `39.144.78.132`;`MappingVariesByDestIP=true`;PCP/NAT-PMP/UPnP 全灭;两端无公网 IPv6 | 直连靠打洞成功;端口映射与 IPv6 都需网关侧授权 |
+| S12 | oMLX 常驻机制与内存杠杆 | `cat hosts/unit-mac-04/omlx/conf/models.json` | `autopilot.resident=["coding","reasoning"]`(≈32GB)、`idle_ttl_sec=900`、`mem_free_pct_floor=15`;24 个槽位;注释载明「128GB 机器同时常驻 7 个模型会把内存压到 66GB 压缩态(实测)」 | B3 有现成可调杠杆,不必改 oMLX 代码 |
+| S13 | 仓内测试基线不是全绿 | `make test`(在 `origin/main` = `b531930` 的隔离 worktree) | `Ran 440 tests` → **5 处红灯**:`test_derp_tls_check` 4 个 ERROR(测试的 `fake_probe(host, port, timeout)` 签名接不住工具新增的 `cert_sha256` 关键字)+ `test_inventory` 1 个 FAIL(pilot 端点 `source` 期望 `unit-mac-03`、实际 `control-01`) | 与本次改动无关的**既有红灯**;其中第 2 条落在 peer 在制品的文件上 ⇒ 见 Task A7 的边界说明 |
+
+---
+
+## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
+
+| ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |
+|---|---|---|---|---|---|
+| D1 | unit-mac-04 崩溃并失联 | 内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog panic(S6) | 15:35 那次失联是否**第二份** panic | 主机 | B2 → B3 |
+| D2 | 带外/采集通道被拒 | sshd 静默忽略 `authorized_keys`(S4+S5) | **哪个路径**权限/属主不合规(需 sshd 日志原文) | 授权层 | B1 → A2 |
+| D3 | 重启后 tailnet 不起 | App Store 版依赖图形登录会话(S1+S8) | unit-mac-04 具体是 App Store 还是完全没装 | 主机 | B4 → A3 |
+| D4 | 中继带宽 0.8 Mbps | DERP 宿主 bd-bj 出口带宽(S10) | 单位出口是否 CGNAT(决定端口映射是否可行) | 云 + 网关 | B5 / B6 |
+| D5 | 监控滞后 | crit 在崩溃前 4 分钟才越线;无自动处置(S7) | swap 增长速度未采集 | 监控 | A1 / A2 / A5 |
+
+---
+
+## 2. 目标与验收标准(DoD)
+
+| 目标 | 量化验收 | 对应任务 |
+|---|---|---|
+| G1 崩溃不复发 | swap_used_pct 越 `warn=60` 时告警在 ≤5 分钟内到达;受控压测期间 swap 不越 `warn` | A1 / B3 |
+| G2 崩溃可发现 | 任意 macOS 机器崩过 ⇒ 采集面 `panic_count_24h ≥ 1` 并告警 | A1 |
+| G3 失联可诊断 | 任何 `reach=noaccess` 都能在 ≤10 分钟内定位到「授权层/网络层/宕机」三分支 | A2 / A6 / B1 |
+| G4 带外可用 | unit-mac-04 从中枢 `ssh -o BatchMode=yes` 成功且 ≤10s;`sshkey_perm_bad=0` | B1 / A2 |
+| G5 Tailscale 常驻 | 目标机重启后**不登录桌面**,≤120s 内 tailnet online 且 `ts_mode=standalone` | B4 / A3 |
+| G6 带宽可预期 | 直连成立时跨网 ≥2 MB/s;直连失败时 DERP ≥0.4 MB/s(tencent-sh 基线) | B5 |
+| G7 口径一致 | 同一数值在采集器与面板上判定相同(阈值点不再分歧) | A5 |
+
+---
+
+## 3. 任务总览
+
+| ID | 任务 | 类别 | 依赖 | 产出 |
+|---|---|---|---|---|
+| A1 | 崩溃前兆与内存现场入采集面 | A · 仓内 | — | `probes.d/host_mem.sh` + 阈值 + 告警 + 测试 |
+| A2 | SSH 授权层健康守卫 | A · 仓内 | — | `probes.d/ssh_auth_guard.sh` + 阈值 + 告警 + 测试 |
+| A3 | Tailscale 运行形态探测 | A · 仓内 | — | `probes.d/ts_health.sh` + 阈值 + 告警 + 测试 |
+| A4 | derpMap 期望值落仓 + 一致性校验器 | A · 仓内 | — | `config/derp_map.toml` + `tools/derp_map_check.py` + 测试 |
+| A5 | 阈值判定口径对齐(面板 ↔ 采集器) | A · 仓内 | — | `hawkui/thresholds.py` + `hawkui/domains.py` + 测试 |
+| A6 | 现场恢复手册 + 索引登记 | A · 仓内 | A1–A5 | `docs/RUNBOOK-unit-mac-04-recovery.md` + `docs/INDEX.md` |
+| A7 | 仓内既有红灯清零(只碰无人改动文件) | A · 仓内 | — | `tests/test_derp_tls_check.py` 签名对齐;`test_inventory` 红灯标注归 peer |
+| B1 | unit-mac-04 授权层取证与修复 | B · 现场 | — | sshd 日志原文 + 权限合规 + 采集恢复 |
+| B2 | 崩溃取证与第二份 panic 确认 | B · 现场 | — | 两份 panic 判定 + 内存画像 |
+| B3 | 推理服务内存/并发上限 | B · 现场 | B2 | `models.json` 收紧 + 受控压测 |
+| B4 | Tailscale 常驻化(unit-mac-04 + unit-mac-01) | B · 现场 + 授权 | B1 | 重启后自动上线 |
+| B5 | derpMap 控制台改动 | B · 授权 | A4 | 901 → `derp.fshwjw.top` + 复测 |
+| B6 | 网关侧映射 / CGNAT / IPv6 判定 | B · 授权 | — | 映射或明确判定结论 |
+
+---
+
+# A 类:仓内任务(agent 可立即自动执行)
+
+## Task A1: 崩溃前兆与内存现场入采集面
+
+**Files:**
+- Create: `probes.d/host_mem.sh`
+- Modify: `config/metrics.toml`(注册 4 个指标)
+- Modify: `config/thresholds.toml`(新增 `[panic_count_24h]` 组)
+- Modify: `tools/collect.py:192-196`(check 映射表新增 `panic`)
+- Modify: `hawkui/thresholds.py:52-62`(`CHECK_TO_METRIC` 新增 `"panic"`)
+- Modify: `hawkui/domains.py:49-57`(`METRIC_UNITS` 新增 4 个单位)
+- Test: `tests/test_probes_host_mem.py`
+
+**Interfaces:**
+- Consumes: 无(本计划第一个任务)
+- Produces: 指标键 `panic_count_24h` / `swap_total_mb` / `swap_free_mb` / `oom_kills_total`;阈值组 `[panic_count_24h]`;告警 check 名 `panic`
+
+- [ ] **Step 1: 写失败测试**
+
+`tests/test_probes_host_mem.py`:
+
+```python
+"""probes.d/host_mem.sh 的口径契约。
+
+背景: 2026-12-05 unit-mac-04 崩溃时, 采集面只有 swap_used_pct 越线(97.2%),
+距内核 panic 只有 4 分钟, 而 panic 里的关键现场(compressor segments 100%、
+90 个 swapfile)完全采不到 ⇒ 补三个只读信号。
+"""
+import pathlib
+import subprocess
+import unittest
+
+PROBE = pathlib.Path(__file__).resolve().parent.parent / "probes.d" / "host_mem.sh"
+
+
+class HostMemProbeTests(unittest.TestCase):
+    def test_probe_exists(self):
+        self.assertTrue(PROBE.is_file(), f"缺少探针: {PROBE}")
+
+    def test_probe_never_uses_exit(self):
+        """片段按字母序拼进同一段远端 sh, exit 会吞掉后面的片段(见 _template.sh)。"""
+        body = PROBE.read_text()
+        self.assertNotIn("exit", body.replace("exit_code", ""), "probes.d 片段禁止使用 exit")
+
+    def test_probe_is_posix_sh(self):
+        proc = subprocess.run(["sh", "-n", str(PROBE)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_probe_outputs_expected_keys(self):
+        proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        keys = {line.split("=", 1)[0] for line in proc.stdout.splitlines() if "=" in line}
+        # macOS 上 swap 可能为 0 ⇒ 没有 swap 就不输出 swap_*;panic 计数必须始终有值
+        self.assertIn("panic_count_24h", keys)
+        for key in keys:
+            self.assertRegex(key, r"^[a-z0-9_]+$", f"非法指标名: {key}")
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_host_mem -v
+```
+Expected: FAIL —— `AssertionError: 缺少探针: .../probes.d/host_mem.sh`
+
+- [ ] **Step 3: 实现探针**
+
+`probes.d/host_mem.sh`:
+
+```sh
+#!/bin/sh
+# 内存现场与崩溃前兆(只读; 拿不到就整行不输出)。
+#
+# 为什么加: 2026-12-05 unit-mac-04 崩溃时, 采集面只看到 swap_used_pct 越过 crit(97.2%),
+# 距内核 panic 只有 4 分钟; 而 panic 日志里的关键现场(compressor segments 100%、90 个
+# swapfile)在采集面根本看不到 ⇒ 这里补三个只读信号, 让"崩过"与"内存现状"可被采集:
+#   panic_count_24h : 近 24 小时内核 panic 报告数(0 = 没崩过; ≥1 ⇒ 必须人工取证)
+#   swap_total_mb   : swap 绝对容量(百分比在"总容量小"的机器上会误导)
+#   swap_free_mb    : swap 剩余(百分比口径的补数)
+#   oom_kills_total : Linux /proc/vmstat 的 oom_kill 累计(自启动以来)
+#
+# 约定见 probes.d/_template.sh: 只输出 key=value, POSIX sh, 绝不用 exit。
+case "$(uname -s)" in
+  Linux)
+    awk '/^SwapTotal/{t=$2} /^SwapFree/{f=$2} END{
+      if (t+0 > 0) { printf "swap_total_mb=%.0f\n", t/1024; printf "swap_free_mb=%.0f\n", f/1024 }
+    }' /proc/meminfo
+    awk '/^oom_kill /{print "oom_kills_total="$2}' /proc/vmstat
+    ;;
+  Darwin)
+    _s=$(/usr/sbin/sysctl -n vm.swapusage 2>/dev/null) || _s=""
+    if [ -n "$_s" ]; then
+      echo "$_s" | awk -F'[= ]+' '{
+        for (i = 1; i <= NF; i++) {
+          if ($i == "total") t = $(i+1);
+          if ($i == "free")  f = $(i+1);
+        }
+        gsub(/M/, "", t); gsub(/M/, "", f);
+        if (t+0 > 0) { printf "swap_total_mb=%.0f\n", t; printf "swap_free_mb=%.0f\n", f }
+      }'
+    fi
+    # panic 报告: 用户级与系统级两个目录都要(2026-12-05 那次落在用户级目录)
+    _n=$(find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
+              -name '*.panic' -mtime -1 2>/dev/null | wc -l | tr -d ' ')
+    [ -n "$_n" ] && echo "panic_count_24h=$_n"
+    ;;
+esac
+```
+
+- [ ] **Step 4: 注册指标**
+
+在 `config/metrics.toml` 的「子菜单/差分类」段追加:
+
+```toml
+[metrics.panic_count_24h]
+type = "int"
+render = ""           # 只在告警与子菜单出现(发生 panic 才有意义)
+history = false
+
+[metrics.swap_total_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.swap_free_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.oom_kills_total]
+type = "int"
+render = ""
+history = false
+```
+
+- [ ] **Step 5: 加阈值组**
+
+在 `config/thresholds.toml` 的 `[swap_used_pct]` 之后追加:
+
+```toml
+# 近 24 小时内核 panic 报告数(0=没崩过)。发生即意味着"这台机器已经崩过"——
+# 2026-12-05 unit-mac-04 崩了两次才发现;计数是事后取证的第一入口。
+# 语义:≥1 次 ⇒ warn;≥3 次 ⇒ crit(反复崩溃)。
+[panic_count_24h]
+warn = 0.5
+crit = 2
+```
+
+- [ ] **Step 6: 接告警(check 名 → 指标)**
+
+`tools/collect.py:192-196` 的元组里追加一项:
+
+```python
+    for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
+                             ("load", "load_per_core", "x"),
+                             ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
+                             ("swap", "swap_used_pct", "%"),
+                             ("sshbrute", "sshbrute_10m", "次"),
+                             ("panic", "panic_count_24h", "次")):
+```
+
+`hawkui/thresholds.py` 的 `CHECK_TO_METRIC` 追加:
+
+```python
+    "panic": "panic_count_24h",
+```
+
+`hawkui/domains.py` 的 `METRIC_UNITS` 追加:
+
+```python
+    "panic_count_24h": "次", "swap_total_mb": "MB", "swap_free_mb": "MB",
+    "oom_kills_total": "次",
+```
+
+- [ ] **Step 7: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_host_mem -v && make test
+```
+Expected: `Ran N tests ... OK`
+
+- [ ] **Step 8: 提交**
+
+```bash
+git add probes.d/host_mem.sh config/metrics.toml config/thresholds.toml tools/collect.py hawkui/thresholds.py hawkui/domains.py tests/test_probes_host_mem.py
+git commit -m "feat(采集): 新增崩溃前兆与内存现场探针(panic_count_24h/swap_*_mb/oom_kills)"
+```
+
+---
+
+## Task A2: SSH 授权层健康守卫
+
+**Files:**
+- Create: `probes.d/ssh_auth_guard.sh`
+- Modify: `config/metrics.toml`
+- Modify: `config/thresholds.toml`
+- Modify: `tools/collect.py`(`breaches()` 追加显式判定)
+- Modify: `hawkui/domains.py`(`METRIC_UNITS`)
+- Test: `tests/test_probes_ssh_auth_guard.py`
+
+**Interfaces:**
+- Consumes: 无
+- Produces: 指标键 `sshkey_perm_bad` / `sshkey_mode` / `sshdir_mode`;阈值组 `[sshkey_perm_bad]`;告警 check 名 `sshkey_perm`
+
+- [ ] **Step 1: 写失败测试**
+
+`tests/test_probes_ssh_auth_guard.py`:
+
+```python
+"""probes.d/ssh_auth_guard.sh 的口径契约。
+
+背景: 2026-12-05 unit-mac-04 的带外/采集通道就是这样断的 —— 两把公钥都在
+~/.ssh/authorized_keys 且没有 from= 限制, sshd 仍然 Permission denied:
+sshd 会**静默忽略**权限/属主不合规的 authorized_keys(StrictModes),
+症状只有一句 "Permission denied"。⇒ 把权限/属主变成可采集指标。
+"""
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+PROBE = pathlib.Path(__file__).resolve().parent.parent / "probes.d" / "ssh_auth_guard.sh"
+
+
+class SshAuthGuardProbeTests(unittest.TestCase):
+    def test_probe_exists(self):
+        self.assertTrue(PROBE.is_file(), f"缺少探针: {PROBE}")
+
+    def test_probe_never_uses_exit(self):
+        body = PROBE.read_text()
+        self.assertNotIn("exit", body.replace("exit_code", ""), "probes.d 片段禁止使用 exit")
+
+    def test_probe_is_posix_sh(self):
+        proc = subprocess.run(["sh", "-n", str(PROBE)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def _run_with_home(self, home):
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
+                              env=env, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return {line.split("=", 1)[0]: line.split("=", 1)[1]
+                for line in proc.stdout.splitlines() if "=" in line}
+
+    def test_compliant_permissions_report_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            ak = ssh_dir / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAA test\n")
+            ak.chmod(0o600)
+            ssh_dir.chmod(0o700)
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "0")
+        self.assertEqual(out.get("sshkey_mode"), "600")
+        self.assertEqual(out.get("sshdir_mode"), "700")
+
+    def test_group_or_world_writable_is_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            ak = ssh_dir / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAA test\n")
+            ak.chmod(0o666)          # 其他可写 ⇒ sshd StrictModes 拒绝
+            ssh_dir.chmod(0o700)
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "1")
+
+    def test_missing_authorized_keys_emits_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self._run_with_home(tmp)
+        self.assertNotIn("sshkey_perm_bad", out)
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_ssh_auth_guard -v
+```
+Expected: FAIL —— `AssertionError: 缺少探针: .../probes.d/ssh_auth_guard.sh`
+
+- [ ] **Step 3: 实现探针**
+
+`probes.d/ssh_auth_guard.sh`:
+
+```sh
+#!/bin/sh
+# SSH 授权层健康(只读)。
+#
+# 2026-12-05 unit-mac-04 的带外与采集通道就是这样断的: 两把公钥都在
+# ~/.ssh/authorized_keys 里、也没有 from= 限制, sshd 依然只回一句
+# "Permission denied" —— 因为 sshd 会**静默忽略**权限/属主不合规的
+# authorized_keys(StrictModes 默认开), 现场没有任何线索指向是哪个路径坏了。
+# ⇒ 把 ~/.ssh / authorized_keys 的权限与属主变成可采集指标, 在它坏掉之前就看见。
+#
+# 判定口径与 sshd StrictModes 对齐:
+#   · 目录与文件都不能被组/其他**可写**(组/其他位是 2/3/6/7 即判不合规);
+#   · 属主必须是登录用户或 root;
+#   · 文件必须存在(不存在 ⇒ 整段不输出, 不冒充"合规")。
+#
+# 输出: sshkey_perm_bad(0=合规 1=不合规) / sshkey_mode / sshdir_mode
+case "$(uname -s)" in
+  Linux|Darwin)
+    AK="$HOME/.ssh/authorized_keys"
+    DIR="$HOME/.ssh"
+    if [ -d "$DIR" ] && [ -f "$AK" ]; then
+      if [ "$(uname -s)" = Darwin ]; then
+        dmode=$(stat -f '%Lp' "$DIR" 2>/dev/null)
+        fmode=$(stat -f '%Lp' "$AK" 2>/dev/null)
+        downer=$(stat -f '%Su' "$DIR" 2>/dev/null)
+        fowner=$(stat -f '%Su' "$AK" 2>/dev/null)
+      else
+        dmode=$(stat -c '%a' "$DIR" 2>/dev/null)
+        fmode=$(stat -c '%a' "$AK" 2>/dev/null)
+        downer=$(stat -c '%U' "$DIR" 2>/dev/null)
+        fowner=$(stat -c '%U' "$AK" 2>/dev/null)
+      fi
+      me=$(id -un)
+      bad=0
+      for m in "$dmode" "$fmode"; do
+        case "$m" in
+          ""|*[!0-7]*) bad=1 ;;
+          *)
+            g=$(printf '%s' "$m" | awk '{print substr($0, length($0)-1, 1)}')
+            o=$(printf '%s' "$m" | awk '{print substr($0, length($0), 1)}')
+            case "$g$o" in
+              *[2367]*) bad=1 ;;
+            esac
+            ;;
+        esac
+      done
+      case "$fowner" in "$me"|root) ;; *) bad=1 ;; esac
+      case "$downer" in "$me"|root) ;; *) bad=1 ;; esac
+      echo "sshkey_mode=$fmode"
+      echo "sshdir_mode=$dmode"
+      echo "sshkey_perm_bad=$bad"
+    fi
+    ;;
+esac
+```
+
+- [ ] **Step 4: 注册指标与阈值**
+
+`config/metrics.toml` 追加:
+
+```toml
+[metrics.sshkey_perm_bad]
+type = "int"
+render = ""           # 只在告警与子菜单出现
+history = false
+
+[metrics.sshkey_mode]
+type = "int"
+render = ""
+history = false
+
+[metrics.sshdir_mode]
+type = "int"
+render = ""
+history = false
+```
+
+`config/thresholds.toml` 追加:
+
+```toml
+# ~/.ssh 与 authorized_keys 是否会被 sshd StrictModes 忽略(0=合规, 1=不合规)。
+# 2026-12-05 unit-mac-04: 两把公钥都在文件里且无 from= 限制, sshd 仍然 Permission denied
+# —— 根因是 sshd 静默忽略权限/属主不合规的文件, 而面板只看到一句 "Permission denied"。
+[sshkey_perm_bad]
+warn = 0.5
+crit = 0.5
+```
+
+- [ ] **Step 5: 接告警(显式文案)**
+
+`tools/collect.py` 的 `breaches()` 里,在 `pwauth` 判定之后追加:
+
+```python
+    if "sshkey_perm_bad" in metrics:
+        out["sshkey_perm"] = None if metrics["sshkey_perm_bad"] == 0 else (
+            "crit", "~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys(带外与采集通道将断)")
+```
+
+`hawkui/domains.py` 的 `METRIC_UNITS` 追加:
+
+```python
+    "sshkey_perm_bad": "", "sshkey_mode": "", "sshdir_mode": "",
+```
+
+- [ ] **Step 6: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_ssh_auth_guard -v && make test
+```
+Expected: `OK`
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add probes.d/ssh_auth_guard.sh config/metrics.toml config/thresholds.toml tools/collect.py hawkui/domains.py tests/test_probes_ssh_auth_guard.py
+git commit -m "feat(采集): 新增 SSH 授权层健康守卫(sshd 静默忽略 authorized_keys 可被提前看见)"
+```
+
+---
+
+## Task A3: Tailscale 运行形态探测
+
+**Files:**
+- Create: `probes.d/ts_health.sh`
+- Modify: `config/metrics.toml`
+- Modify: `config/thresholds.toml`
+- Modify: `tools/collect.py`(`breaches()` 追加按主机名单告警)
+- Test: `tests/test_probes_ts_health.py`
+
+**Interfaces:**
+- Consumes: 无
+- Produces: 指标键 `ts_running` / `ts_mode`(text) / `ts_gui_only`;阈值组 `[ts_gui_only]`(带 `alert_hosts` 白名单);告警 check 名 `ts_gui`
+
+- [ ] **Step 1: 写失败测试**
+
+`tests/test_probes_ts_health.py`:
+
+```python
+"""probes.d/ts_health.sh 的口径契约。
+
+背景: 2026-12-05 unit-mac-04 重启后 Tailscale 没起来 —— App Store 版依赖图形登录会话,
+没人登录桌面它就不在; 而 unit-mac-03 用 standalone tailscaled(LaunchDaemon)所以没事。
+⇒ 把"运行形态"变成可见指标, 让"重启后会失联"在重启之前就能看见。
+"""
+import pathlib
+import subprocess
+import unittest
+
+PROBE = pathlib.Path(__file__).resolve().parent.parent / "probes.d" / "ts_health.sh"
+
+
+class TsHealthProbeTests(unittest.TestCase):
+    def test_probe_exists(self):
+        self.assertTrue(PROBE.is_file(), f"缺少探针: {PROBE}")
+
+    def test_probe_never_uses_exit(self):
+        body = PROBE.read_text()
+        self.assertNotIn("exit", body.replace("exit_code", ""), "probes.d 片段禁止使用 exit")
+
+    def test_probe_is_posix_sh(self):
+        proc = subprocess.run(["sh", "-n", str(PROBE)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_probe_reports_mode_and_gui_dependency(self):
+        proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = {line.split("=", 1)[0]: line.split("=", 1)[1]
+               for line in proc.stdout.splitlines() if "=" in line}
+        self.assertIn("ts_mode", out)
+        self.assertIn(out["ts_mode"], {"standalone", "appstore", "none"})
+        self.assertIn(out["ts_running"], {"0", "1"})
+        self.assertIn(out["ts_gui_only"], {"0", "1"})
+        self.assertEqual(out["ts_gui_only"], "1" if out["ts_mode"] == "appstore" else "0")
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_ts_health -v
+```
+Expected: FAIL —— 缺少探针
+
+- [ ] **Step 3: 实现探针**
+
+`probes.d/ts_health.sh`:
+
+```sh
+#!/bin/sh
+# Tailscale 运行形态(只读)。
+#
+# 2026-12-05 unit-mac-04 的教训: App Store 版 tailscale 依赖图形登录会话 ——
+# 机器重启后没人登录桌面, 守护进程就不起, tailnet 永远 offline, 而面板只会看到
+# "down"; unit-mac-03 用 standalone tailscaled(LaunchDaemon, 常驻)所以没这个问题。
+# ⇒ 把"跑的是哪种形态"变成可采集指标, 让"重启后会失联"在重启之前就能看见。
+#
+# 形态判据: 存在名为 tailscaled 的进程 ⇒ standalone(LaunchDaemon 常驻);
+#           否则存在名为 Tailscale 的进程 ⇒ appstore(依赖 GUI 会话);
+#           都没有 ⇒ none。
+# 输出: ts_running(0/1) / ts_mode(standalone|appstore|none) / ts_gui_only(0/1)
+case "$(uname -s)" in
+  Linux|Darwin)
+    _ps=$(ps -Ao comm= 2>/dev/null | sed 's#.*/##')
+    if printf '%s\n' "$_ps" | grep -qx 'tailscaled'; then
+      _mode=standalone
+    elif printf '%s\n' "$_ps" | grep -qx 'Tailscale'; then
+      _mode=appstore
+    else
+      _mode=none
+    fi
+    _running=0
+    [ "$_mode" != none ] && _running=1
+    _gui=0
+    [ "$_mode" = appstore ] && _gui=1
+    echo "ts_running=$_running"
+    echo "ts_mode=$_mode"
+    echo "ts_gui_only=$_gui"
+    ;;
+esac
+```
+
+- [ ] **Step 4: 注册指标与阈值**
+
+`config/metrics.toml` 追加:
+
+```toml
+[metrics.ts_running]
+type = "int"
+render = ""
+history = false
+
+[metrics.ts_mode]
+type = "text"
+render = ""
+history = false
+
+[metrics.ts_gui_only]
+type = "int"
+render = ""
+history = false
+```
+
+`config/thresholds.toml` 追加:
+
+```toml
+# Tailscale 是否依赖图形登录会话(0=不依赖, 1=依赖)。
+# App Store 版依赖 GUI 会话 ⇒ 机器重启后没人登录桌面就永远离线(2026-12-05 unit-mac-04)。
+# 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
+# 其余单位机已经是 standalone(LaunchDaemon)形态, 全局告警只会变成噪声。
+[ts_gui_only]
+warn = 0.5
+crit = 1.5
+alert_hosts = ["unit-mac-01", "unit-mac-04"]
+```
+
+(取值说明: 该指标只有 0/1 两个值,`crit = 1.5` 意味着"永远只到 warn" —— 与采集器
+`breaches()` 里 `ts_gui` 判定发出的 warn 严重度一致, 面板与采集器不打架;若将来
+要升成 crit, 把 `crit` 改成 `0.5` 并同步采集器判定。)
+
+- [ ] **Step 5: 接告警(按主机名单,避免全队噪声)**
+
+`tools/collect.py` 的 `breaches()` 里,在 `pwauth` 判定之后追加:
+
+```python
+    # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
+    tg = thr.get("ts_gui_only", {})
+    if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
+        out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
+            "warn", "Tailscale 依赖图形登录会话(App Store 版)—— 重启后无人登录即失联")
+```
+
+- [ ] **Step 6: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_probes_ts_health -v && make test
+```
+Expected: `OK`
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add probes.d/ts_health.sh config/metrics.toml config/thresholds.toml tools/collect.py tests/test_probes_ts_health.py
+git commit -m "feat(采集): 新增 Tailscale 运行形态探测(GUI 会话依赖隐患显式化)"
+```
+
+---
+
+## Task A4: derpMap 期望值落仓 + 一致性校验器
+
+**Files:**
+- Create: `config/derp_map.toml`
+- Create: `tools/derp_map_check.py`
+- Create: `tests/test_derp_map_check.py`
+- Modify: `docs/RUNBOOK-tailscale-direct-unit-mac-04.md`(§4.2 指向本工具)
+
+**Interfaces:**
+- Consumes: 无
+- Produces: `config/derp_map.toml`([[region]] 列表);`tools/derp_map_check.py` 的 `compare(expected, effective) -> list[dict]` 与 `load_expected(path) -> list[dict]`;CLI `derp_map_check.py [--json] [--config PATH] [--tailscale PATH]`,退出码 0=一致 / 1=有漂移
+
+- [ ] **Step 1: 写失败测试**
+
+`tests/test_derp_map_check.py`:
+
+```python
+"""derpMap 期望值与生效值的一致性核对。
+
+背景: 改 Tailscale 控制台的 derpMap 要同批同步四处(derp_tls_check.py 的
+DERP_ENDPOINTS、probes.d/derp_tcp.sh、inventory/hosts.toml、config/expiry.toml),
+漏一处就出现"仓里说 A、控制台是 B"的静默漂移 ⇒ 把期望值落成一份仓内声明,
+用工具对着本机生效值核对。
+"""
+import pathlib
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import derp_map_check
+
+# 2026-12-05 实测的本机生效值(tailscale debug derp-map)
+EFFECTIVE = {
+    "Regions": {
+        "900": {
+            "RegionID": 900, "RegionCode": "shanghai", "RegionName": "Shanghai",
+            "Nodes": [{"Name": "sh1", "RegionID": 900, "HostName": "derp.fshwjw.top",
+                       "STUNPort": 3478, "DERPPort": 8443}],
+        },
+        "901": {
+            "RegionID": 901, "RegionCode": "bjc", "RegionName": "Beijing",
+            "Nodes": [{"Name": "bj", "RegionID": 901, "HostName": "120.48.23.127",
+                       "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+                       "IPv4": "120.48.23.127", "STUNPort": 3478, "DERPPort": 8443}],
+        },
+    }
+}
+
+
+class DerpMapCompareTests(unittest.TestCase):
+    def test_matching_region_has_no_drift(self):
+        expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        self.assertEqual(derp_map_check.compare(expected, EFFECTIVE), [])
+
+    def test_hostname_drift_is_reported(self):
+        expected = [{"region_id": 901, "hostname": "derp.fshwjw.top", "ipv4": "",
+                     "cert_name": "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3"}]
+        drift = derp_map_check.compare(expected, EFFECTIVE)
+        self.assertTrue(drift)
+        self.assertEqual(drift[0]["region_id"], 901)
+        self.assertIn("hostname", drift[0]["field"])
+
+    def test_missing_region_is_reported(self):
+        expected = [{"region_id": 902, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        drift = derp_map_check.compare(expected, EFFECTIVE)
+        self.assertEqual(len(drift), 1)
+        self.assertEqual(drift[0]["field"], "region")
+
+
+class DerpMapConfigTests(unittest.TestCase):
+    def test_repo_config_exists_and_covers_900_and_901(self):
+        expected = derp_map_check.load_expected(ROOT / "config" / "derp_map.toml")
+        ids = {row["region_id"] for row in expected}
+        self.assertEqual(ids, {900, 901})
+        for row in expected:
+            self.assertTrue(row["hostname"])
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_derp_map_check -v
+```
+Expected: FAIL —— `ModuleNotFoundError: No module named 'derp_map_check'`
+
+- [ ] **Step 3: 落期望值**
+
+`config/derp_map.toml`:
+
+```toml
+# DERP 映射的【期望值】—— 唯一真源仍在 Tailscale 控制台(Access Controls → Edit file)。
+# 本文件是"我们认为它应该长什么样"的仓内声明, 由 tools/derp_map_check.py 对着本机
+# 生效值(tailscale debug derp-map)逐字段核对: 控制台改了、仓里没改 ⇒ 漂移被抓到,
+# 不再靠人记"改 derpMap 要同批同步四处"。
+#
+# 2026-12-05 实测出口带宽: 901/bd-bj(120.48.23.127) 0.0998 MB/s;
+#                          900/derp.fshwjw.top(43.142.115.242) 0.452 MB/s;
+#                          直连成立时 4.000 MB/s(相对 DERP 基线 0.075 MB/s 提升 53×)。
+# ⇒ 零成本改法: 901 改指 derp.fshwjw.top(证书 CN=derp.fshwjw.top, notAfter 2027-02-21,
+#   raw sha256 bd17d60d…58b3)。直连一旦成立, DERP 只是兜底层。
+
+[[region]]
+region_id = 901
+code = "bjc"
+name = "Beijing"
+hostname = "derp.fshwjw.top"
+ipv4 = ""                        # 用主机名解析(43.142.115.242), 不写死 IP
+cert_name = "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3"
+note = "2026-12-05 决策: 901 从 bd-bj(0.0998 MB/s) 换到 tencent-sh 宿主(0.452 MB/s)"
+
+[[region]]
+region_id = 900
+code = "shanghai"
+name = "Shanghai"
+hostname = "derp.fshwjw.top"
+ipv4 = ""
+cert_name = ""
+note = "官方备用(上海), 保持不动"
+```
+
+- [ ] **Step 4: 实现校验器**
+
+`tools/derp_map_check.py`:
+
+```python
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""derpMap 期望值 vs 本机生效值的一致性核对。
+
+  derp_map_check.py [--json] [--config config/derp_map.toml] [--tailscale PATH]
+
+读 config/derp_map.toml 的期望值, 与 `tailscale debug derp-map` 的生效值逐字段比对:
+region 是否存在 / HostName / IPv4 / CertName。退出码 0 = 一致, 1 = 有漂移。
+
+为什么要有它: 改控制台的 derpMap 以前要同批同步四处仓内文件, 漏一处就是静默漂移;
+现在期望值只有一份(config/derp_map.toml), 漂移由本工具当场抓出来。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
+DEFAULT_TAILSCALE = shutil.which("tailscale") or str(Path.home() / ".local/bin/tailscale")
+
+
+def load_expected(path) -> list[dict]:
+    """config/derp_map.toml → [{region_id, code, name, hostname, ipv4, cert_name, note}]。"""
+    data = tomllib.loads(Path(path).read_text())
+    out = []
+    for row in data.get("region") or ():
+        out.append({
+            "region_id": int(row["region_id"]),
+            "code": row.get("code", ""),
+            "name": row.get("name", ""),
+            "hostname": row.get("hostname", ""),
+            "ipv4": row.get("ipv4", ""),
+            "cert_name": row.get("cert_name", ""),
+            "note": row.get("note", ""),
+        })
+    return out
+
+
+def _nodes(effective: dict, region_id: int) -> list[dict]:
+    regions = (effective or {}).get("Regions") or {}
+    region = regions.get(str(region_id)) or {}
+    return region.get("Nodes") or []
+
+
+def compare(expected: list[dict], effective: dict) -> list[dict]:
+    """期望值 vs 生效值 → 漂移列表[{region_id, field, expected, actual}]。"""
+    drift: list[dict] = []
+    for row in expected or ():
+        rid = row["region_id"]
+        nodes = _nodes(effective, rid)
+        if not nodes:
+            drift.append({"region_id": rid, "field": "region",
+                          "expected": row.get("hostname", ""), "actual": "(缺失)"})
+            continue
+        node = nodes[0]
+        for field, key in (("hostname", "HostName"), ("ipv4", "IPv4"), ("cert_name", "CertName")):
+            want = row.get(field, "") or ""
+            got = node.get(key, "") or ""
+            if want != got:
+                drift.append({"region_id": rid, "field": field, "expected": want, "actual": got})
+    return drift
+
+
+def effective_map(binary: str = DEFAULT_TAILSCALE, timeout: int = 15) -> dict:
+    proc = subprocess.run([binary, "debug", "derp-map"], capture_output=True, text=True,
+                          timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"tailscale debug derp-map 失败: {proc.stderr.strip()[:200]}")
+    return json.loads(proc.stdout)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="derpMap 期望值 vs 生效值核对")
+    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    ap.add_argument("--tailscale", default=DEFAULT_TAILSCALE)
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+
+    expected = load_expected(args.config)
+    try:
+        effective = effective_map(args.tailscale)
+    except (OSError, subprocess.SubprocessError, RuntimeError, json.JSONDecodeError) as exc:
+        print(f"读取生效 derp-map 失败: {exc}", file=sys.stderr)
+        return 2
+
+    drift = compare(expected, effective)
+    if args.json:
+        print(json.dumps({"drift": drift, "ok": not drift}, ensure_ascii=False, indent=2))
+    else:
+        for row in expected:
+            rid = row["region_id"]
+            if any(d["region_id"] == rid for d in drift):
+                print(f"DRIFT {rid} {row.get('code', '')} {row['hostname']}")
+            else:
+                print(f"OK    {rid} {row.get('code', '')} {row['hostname']}")
+        for item in drift:
+            print(f"  · region {item['region_id']} 字段 {item['field']}: "
+                  f"期望 {item['expected']!r} / 实际 {item['actual']!r}")
+    return 1 if drift else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+- [ ] **Step 5: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_derp_map_check -v && make test
+```
+Expected: `OK`
+
+- [ ] **Step 6: 对着真机跑一次(此刻 901 仍是 bd-bj ⇒ 应当报 DRIFT)**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --script tools/derp_map_check.py; echo "rc=$?"
+```
+Expected: `DRIFT 901 bjc derp.fshwjw.top` + 字段级差异,退出码 `1` —— 这正是 B5 尚未执行的客观证据。
+
+- [ ] **Step 7: 更新 runbook 的 §4.2 指向**
+
+在 `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` 的 §4.2 开头插入:
+
+```markdown
+> **本节的目标值已落仓**:`config/derp_map.toml` 是唯一的期望值声明,
+> 改完控制台后跑 `uv run --script tools/derp_map_check.py` 核对(退出码 0 = 一致,
+> 1 = 漂移并列出字段级差异)。下面这段 JSON 仍是"直接复制的成品", 但改完必须跑上面那条命令。
+```
+
+- [ ] **Step 8: 提交**
+
+```bash
+git add config/derp_map.toml tools/derp_map_check.py tests/test_derp_map_check.py docs/RUNBOOK-tailscale-direct-unit-mac-04.md
+git commit -m "feat(derp): derpMap 期望值落仓 + 生效值一致性校验器"
+```
+
+---
+
+## Task A5: 阈值判定口径对齐(面板 ↔ 采集器)
+
+**Files:**
+- Modify: `hawkui/thresholds.py`(`flatten()` 的 op 由 `">"` 改为 `">="`)
+- Modify: `hawkui/domains.py`(`_metric_status()` 按 op 比较)
+- Modify: `tests/test_hawkui_thresholds.py`(op 断言)
+- Modify: `tests/test_hawkui_domains.py`(op 断言 + 新增边界用例)
+- Test: 同一批文件
+
+**Interfaces:**
+- Consumes: 无
+- Produces: 规则 op 语义统一为 `>=`(采集器 `tools/collect.py:204` 已是 `>=`)
+
+- [ ] **Step 1: 写失败测试(在 `tests/test_hawkui_domains.py` 追加)**
+
+```python
+    def test_threshold_point_uses_same_comparison_as_collector(self):
+        """采集器用 >=(tools/collect.py breaches()), 面板此前用 > —— 值恰等于阈值时两边打架。
+
+        2026-12-05: swap_used_pct 恰好 90 时, 采集器判 crit, 面板判 ok。
+        """
+        rules = [{"metric": "swap_used_pct", "op": ">=", "value": 90, "severity": "crit"}]
+        status, hit = domains._metric_status(90, rules)
+        self.assertEqual(status, "crit")
+        self.assertIsNotNone(hit)
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_hawkui_domains -v
+```
+Expected: FAIL —— 当前实现只接受 `op == ">"`,该规则被跳过 ⇒ status 为 `ok`
+
+- [ ] **Step 3: 改 `flatten()` 的 op**
+
+`hawkui/thresholds.py`:
+
+```python
+        out.append({"metric": group, "op": ">=", "value": value, "severity": severity})
+```
+
+并在 `flatten()` 的 docstring 末尾补一句:
+
+```python
+    op 语义统一为 ">=": 采集器 tools/collect.py 的 breaches() 用的就是 >=,
+    面板若用 ">" 会出现"值恰等于阈值时采集器判 crit、面板判 ok"的分歧。
+```
+
+- [ ] **Step 4: 改 `_metric_status()` 的比较**
+
+`hawkui/domains.py`:
+
+```python
+    hit = None
+    for rule in metric_rules or ():
+        op = rule.get("op", ">=")
+        if op not in (">", ">="):
+            continue
+        limit = rule.get("value")
+        if not isinstance(limit, (int, float)):
+            continue
+        crossed = value > limit if op == ">" else value >= limit
+        if crossed:
+```
+
+并把该函数 docstring 里的「只判 ">"」改成:
+
+```python
+    """按阈值判一个指标 → (status, 命中的规则)。
+
+    op 语义: 规则自带 op; 默认 ">="。">=" 与采集器 tools/collect.py 的 breaches() 一致,
+    避免"值恰等于阈值"时两边判定分歧(2026-12-05 修正)。
+    """
+```
+
+- [ ] **Step 5: 同步既有测试里的 op 断言**
+
+`tests/test_hawkui_thresholds.py`:
+
+```python
+        self.assertEqual({r["op"] for r in disk}, {">="})
+```
+
+`tests/test_hawkui_domains.py` 里所有 `"op": ">"` 改成 `"op": ">="`(第 23–34 行一带)。
+
+- [ ] **Step 6: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_hawkui_domains tests.test_hawkui_thresholds -v && make test
+```
+Expected: `OK`
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add hawkui/thresholds.py hawkui/domains.py tests/test_hawkui_domains.py tests/test_hawkui_thresholds.py
+git commit -m "fix(面板): 阈值判定口径对齐采集器(> → >=),消除阈值点分歧"
+```
+
+---
+
+## Task A6: 现场恢复手册 + 索引登记
+
+**Files:**
+- Create: `docs/RUNBOOK-unit-mac-04-recovery.md`
+- Modify: `docs/INDEX.md`(登记本手册与本计划)
+
+**Interfaces:**
+- Consumes: A1–A5 的指标与工具名
+- Produces: `docs/RUNBOOK-unit-mac-04-recovery.md`(B 类任务的现场执行手册);`docs/INDEX.md` 两行登记
+
+- [ ] **Step 1: 写手册**
+
+`docs/RUNBOOK-unit-mac-04-recovery.md` 全文:
+
+````markdown
+# RUNBOOK · unit-mac-04 恢复手册(带外 → 采集 → Tailscale → 内存)
+
+> 适用: unit-mac-04 处于「主机活着但带外/采集通道被拒」或「重启后 tailnet 离线」。
+> 证据基线: 2026-12-05 15:23–16:12 实测(见 `docs/PLAN-2026-12-05-unit-site-reliability.md` §0)。
+> 纪律: 设施设备「不登录不猜口令」;本手册每一步都给出**判读表**,判读结论以系统原话为准。
+
+## 0. 三分诊:先判断断在哪一层
+
+| 现象 | 断点 | 去哪一步 |
+|---|---|---|
+| `ping` 通、22 端口开、SSH 回 `Permission denied` | 授权层 | §1 |
+| `ping` 通、22 端口开、SSH 回 `Connection refused` | sshd 没监听 | §1.3 |
+| `ping` 不通 | 网络层 | §1.3 |
+| SSH 正常但 `tailscale status` 显示 offline | Tailscale 形态 | §3 |
+| 采集正常但 `swap_used_pct > 60` | 内存 | §4 |
+
+现场一条命令跑完三分诊(在**中枢 unit-mac-03** 上执行):
+
+```bash
+ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ping -c 2 -W 1000 192.168.77.204 | tail -2; nc -z -G 3 192.168.77.204 22 && echo tcp22_OPEN || echo tcp22_CLOSED; ssh -o BatchMode=yes -o ConnectTimeout=6 192.168.77.204 "echo SSH_OK" 2>&1 | tail -1'
+```
+
+## 1. 授权层修复(最优先:没有它,采集与带外全断)
+
+### 1.1 取证 —— sshd 日志是唯一真源
+
+```bash
+sudo log show --last 15m --predicate 'process == "sshd"' | tail -40
+```
+
+| 日志原文关键字 | 含义 | 处置 |
+|---|---|---|
+| `Authentication refused: bad ownership or modes for file .../authorized_keys` | 文件权限/属主不合规 | §1.2 |
+| `Authentication refused: bad ownership or modes for directory .../.ssh` | 目录权限/属主不合规 | §1.2 |
+| `Authentication refused: bad ownership or modes for directory /Users/<user>` | 家目录权限/属主不合规 | §1.2 的第 ③ 步 |
+| `Could not open authorized keys` / `no authorized keys` | 文件被清空/写坏 | §1.4 |
+| 无相关行 | 不是 sshd 拒绝的原因 | 换 §1.3 排查 |
+
+### 1.2 修复权限与属主(不改密钥内容)
+
+```bash
+ls -ld "$HOME" "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
+stat -f '%Sp %Su:%Sg %OLp %N' "$HOME" "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
+cp -p "$HOME/.ssh/authorized_keys" "$HOME/.ssh/authorized_keys.bak-$(date +%s)"
+chmod 700 "$HOME/.ssh"
+chmod 600 "$HOME/.ssh/authorized_keys"
+chown "$USER" "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
+chmod go-w "$HOME"        # 仅当日志指向家目录时才需要这一步
+sudo sshd -T | grep -E 'strictmodes|authorizedkeysfile'
+```
+
+### 1.3 校验两把公钥还在(逐字比对,不要用 awk 的 $3)
+
+```bash
+grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIKmzqedLio1iKpo3ccQxsxee7K6dpAVUacwGgzWVNWjs' "$HOME/.ssh/authorized_keys"
+grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIOzzfP802CFB+iqRZeCGUbdyXp6cvoXqQ5peZBHTex0k' "$HOME/.ssh/authorized_keys"
+```
+
+期望两行都是 `1`。
+
+### 1.4 若文件被清空:从备份恢复
+
+```bash
+ls -lt "$HOME/.ssh/"authorized_keys.bak-* | head -3
+cp -p "$(ls -t "$HOME/.ssh/"authorized_keys.bak-* | head -1)" "$HOME/.ssh/authorized_keys"
+chmod 600 "$HOME/.ssh/authorized_keys"
+```
+
+### 1.5 验证(在中枢执行)
+
+```bash
+ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ssh -o BatchMode=yes -o ConnectTimeout=6 192.168.77.204 "echo SSH_OK; uptime"'
+```
+
+期望: `SSH_OK` 且耗时 ≤10s;随后中枢下一轮采集的 `reach` 应回到 `ok`。
+
+## 2. 崩溃取证(在 unit-mac-04 本机执行)
+
+```bash
+ls -lt "$HOME/Library/Logs/DiagnosticReports/"*.panic 2>/dev/null | head -5
+ls -lt /Library/Logs/DiagnosticReports/*.panic 2>/dev/null | head -5
+sysctl -n kern.boottime
+sysctl -n hw.memsize
+sysctl vm.swapusage
+vm_stat | head -6
+ps -Ao rss,pid,comm | sort -rn | head -15
+```
+
+| panic 时间 | 与 `kern.boottime` 差 | 结论 |
+|---|---|---|
+| `2026-12-05 14:02:02` | ±60s | 已知事件(内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog panic) |
+| 另有一份,时间 < 15:35 | — | 15:35 失联 = **第二次崩溃**,坐实 |
+| 没有第二份 | — | 15:35 是网络/服务层问题,不是崩溃 |
+
+## 3. Tailscale 常驻化(不依赖图形登录)
+
+standalone 形态的标准件已在 unit-mac-03 验证过(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`):
+
+```xml
+<key>ProgramArguments</key>
+<array>
+  <string>/opt/homebrew/bin/tailscaled</string>
+  <string>--state=/var/lib/tailscale/tailscaled.state</string>
+  <string>--socket=/var/run/tailscale.brew.sock</string>
+  <string>--port</string>
+  <string>41641</string>
+</array>
+<key>KeepAlive</key><true/>
+<key>RunAtLoad</key><true/>
+```
+
+要点:
+1. 必须用 **LaunchDaemon(系统级)**, 不用 LaunchAgent —— LaunchAgent 只在图形登录会话里跑, 那正是本次事故的成因;
+2. `--port` 保留原端口(41641), 避免 tailnet 里出现两个节点;
+3. App Store 版必须先停用, 否则两个实例抢同一台机器;
+4. 首次接入需要一次交互授权(`tailscale up` 的授权 URL 或 tailnet authkey) —— 这一步需要人在场。
+
+验证(重启后, **不要登录桌面**):
+
+```bash
+tailscale status | grep unit-mac-04
+tailscale ping --c 3 unit-mac-04
+```
+
+期望: `direct` 或 `relay` 且 **不是** offline;`ts_mode=standalone`(由仓内探针 `probes.d/ts_health.sh` 采集)。
+
+## 4. 内存与推理上限
+
+```bash
+sysctl vm.swapusage
+cat /Volumes/Model/omlx/conf/models.json | python3 -c "import json,sys;print(json.load(sys.stdin)['autopilot'])"
+```
+
+可用杠杆(都在 `hosts/unit-mac-04/omlx/conf/models.json` 的 `autopilot`):
+`resident`(常驻集)、`idle_ttl_sec`(空闲回收)、`mem_free_pct_floor`(内存地板)。
+
+收紧方向: `resident` 减项、`idle_ttl_sec` 调小、`mem_free_pct_floor` 抬高 ⇒ 在压测中 swap 不越过 `warn=60` 即达标。
+
+## 5. 事后取证与留证
+
+- 每次现场动作都要留「命令 + 原话输出」;本仓惯例见 `docs/PLAN-2026-12-05-unit-site-reliability.md` §9。
+- 结论写进 `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` 与本手册,并附时间戳。
+````
+
+- [ ] **Step 2: 登记索引**
+
+`docs/INDEX.md` 的「三、Runbook 与排障手册」表格末尾追加一行:
+
+```markdown
+| [`RUNBOOK-unit-mac-04-recovery.md`](RUNBOOK-unit-mac-04-recovery.md) | unit-mac-04 带外/采集通道被拒、重启后 tailnet 离线、内存告警的现场恢复手册(三分诊 + 判读表) |
+```
+
+在「二、现行架构真源(V6.2)」表格末尾追加一行:
+
+```markdown
+| [`PLAN-2026-12-05-unit-site-reliability.md`](PLAN-2026-12-05-unit-site-reliability.md) | 单位站点可靠性系统性方案(崩溃自愈 / 带外诊断 / 链路兜底 / 监控前置;A 类仓内 + B 类现场与授权) |
+```
+
+- [ ] **Step 3: 校验文档与索引**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && make gen && make check && make test
+```
+Expected: `make gen` 无 diff(`git status --porcelain` 不出现 `generated/`),`make check` 通过,`make test` 全绿。
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add docs/RUNBOOK-unit-mac-04-recovery.md docs/INDEX.md
+git commit -m "docs(单位站): 现场恢复手册(带外/采集/tailscale/内存三分诊)+ 索引登记"
+```
+
+---
+
+## Task A7: 仓内既有红灯清零(只碰没人改的文件)
+
+**Why:** S13 —— `origin/main` 上 `make test` 本来就有 5 处红灯。不先分清归属,后面每个任务跑测试都要重新解释一遍"这 5 条是不是我干的";而且 A4 要改的 `tools/derp_tls_check.py` 正好在这 4 个 ERROR 的现场。
+
+**边界(重要):** MBP 主工作区的 peer 在制品**正在修改** `inventory/hosts.toml` 与 `tests/test_inventory.py` ⇒ 本任务**不碰这两个文件**,也不碰 peer 改过的任何文件(完整清单见主工作区 `git status --porcelain`)。这条 FAIL 交给 peer 分支自己收敛。
+
+**Files:**
+- Modify: `tests/test_derp_tls_check.py`(仅 fake_probe 签名)
+- Test: 同上
+
+**Interfaces:**
+- Consumes: 无
+- Produces: `make test` 从 5 红灯降到 1 红灯,且剩下那条明确归属 peer
+
+- [ ] **Step 1: 复现基线红灯**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && make test 2>&1 | grep -E '^(FAIL|ERROR):' | sort
+```
+Expected(在 `origin/main` 上):
+```
+ERROR: test_all_healthy_resolves_alerts_and_writes_state (test_derp_tls_check.DerpTlsCheckTests.test_all_healthy_resolves_alerts_and_writes_state)
+ERROR: test_expiring_cert_warns_while_tls_stays_resolved (test_derp_tls_check.DerpTlsCheckTests.test_expiring_cert_warns_while_tls_stays_resolved)
+ERROR: test_single_failure_sends_warn_and_resolves_healthy_peers (test_derp_tls_check.DerpTlsCheckTests.test_single_failure_sends_warn_and_resolves_healthy_peers)
+ERROR: test_two_failures_escalate_to_crit (test_derp_tls_check.DerpTlsCheckTests.test_two_failures_escalate_to_crit)
+FAIL: test_pilot_endpoints_use_registered_bindings_and_health (test_inventory.EndpointLedger.test_pilot_endpoints_use_registered_bindings_and_health)
+```
+
+- [ ] **Step 2: 对齐 fake_probe 签名**
+
+根因:`tools/derp_tls_check.py` 的 `probe_endpoint(host, port=8443, timeout=5.0, *, cert_sha256=None)` 加了证书钉扎关键字,而 `run()` 会把它透传给 `probe_fn`;测试里的 fake 还是三参数签名 ⇒ `TypeError: fake_probe() got an unexpected keyword argument 'cert_sha256'`。
+
+把 `tests/test_derp_tls_check.py` 里的 4 处
+
+```python
+        def fake_probe(host, port, timeout):
+```
+
+统一改成
+
+```python
+        def fake_probe(host, port, timeout, *, cert_sha256=None):
+```
+
+(4 处分别在 `test_all_healthy_resolves_alerts_and_writes_state`、`test_expiring_cert_warns_while_tls_stays_resolved`、`test_single_failure_sends_warn_and_resolves_healthy_peers`、`test_two_failures_escalate_to_crit` 里。)
+
+- [ ] **Step 3: 运行测试确认通过**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --python 3.12 python -m unittest tests.test_derp_tls_check -v
+```
+Expected: `OK`;`make test` 里剩下 1 个 FAIL 且是 `test_inventory` 那条。
+
+- [ ] **Step 4: 记录归属(写进本手册,不动 peer 的文件)**
+
+在 `docs/RUNBOOK-unit-mac-04-recovery.md` 末尾追加:
+
+```markdown
+## 6. 仓内测试基线(2026-12-05)
+
+`origin/main`(`b531930`)上 `make test` = 440 条 / 5 红灯:
+
+| 红灯 | 归属 | 处理 |
+|---|---|---|
+| `test_derp_tls_check` × 4 ERROR | 本仓(测试 fake 签名接不住工具新增的 `cert_sha256` 关键字) | Task A7 已修 |
+| `test_inventory.test_pilot_endpoints_use_registered_bindings_and_health` × 1 FAIL | **peer 在制品**(peer 正在改 `inventory/hosts.toml` 与 `tests/test_inventory.py`) | 不在本方案范围内,由 peer 分支收敛 |
+```
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add tests/test_derp_tls_check.py docs/RUNBOOK-unit-mac-04-recovery.md
+git commit -m "fix(test): 对齐 derp_tls_check 测试 fake 签名(接住 cert_sha256 关键字)+ 记录测试基线归属"
+```
+
+**验收:** `make test` ≤1 红灯,且那条明确归属 peer。
+
+---
+
+# B 类:现场与授权任务(用户回来后执行)
+
+> B 类不给"猜"的口令或路径:每一步都给出**判读表**,结论以系统原话为准。
+> B1–B4 全部在 unit-mac-04 本机(或经它的屏幕)执行;B5 在 Tailscale 控制台;B6 需要单位网管授权。
+
+## Task B1: unit-mac-04 授权层取证与修复
+
+**Why:** S4/S5 显示 sshd 监听正常、密钥齐全却一律 `Permission denied` —— 唯一可能的解释是 sshd 静默忽略了 `authorized_keys`(权限/属主), 而**没有任何其他通道**能进这台机器(oMLX 只提供推理 HTTP API, 不提供 shell)。
+
+**Files:** 无仓内改动(证据写进 `docs/RUNBOOK-unit-mac-04-recovery.md` 与本计划 §9)。
+
+- [ ] **Step 1: 取证 —— 拿到 sshd 的原话**
+
+在 unit-mac-04 本机:
+
+```bash
+sudo log show --last 15m --predicate 'process == "sshd"' | tail -40
+```
+
+- [ ] **Step 2: 按判读表处置**
+
+按 `docs/RUNBOOK-unit-mac-04-recovery.md` §1.1 的表选分支,执行 §1.2 / §1.4 的对应命令。
+
+- [ ] **Step 3: 验证远程可达**
+
+在中枢(unit-mac-03):
+
+```bash
+ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ssh -o BatchMode=yes -o ConnectTimeout=6 192.168.77.204 "echo SSH_OK; uptime"'
+```
+Expected: `SSH_OK` + `uptime` 输出,耗时 ≤10s。
+
+- [ ] **Step 4: 验证采集恢复**
+
+等待中枢下一轮采集(≤5 分钟),检查面板 `unit-mac-04` 的 `reach` 与 `sshkey_perm_bad`。
+
+- [ ] **Step 5: 留证**
+
+把 §1 的命令与原话输出贴进 `docs/RUNBOOK-unit-mac-04-recovery.md` 的「2026-12-05 处置记录」小节,并注明时间戳。
+
+**验收:** G4 达成(带外可用 + `sshkey_perm_bad=0`)。
+**回滚:** 只改权限与属主、不改内容;`authorized_keys.bak-<ts>` 是回滚点(§1.2 第 3 行已先备份)。
+
+---
+
+## Task B2: 崩溃取证与第二份 panic 确认
+
+**Why:** 15:35 的整机失联至今没定性 —— 是第二次 panic,还是网络/服务层?这个答案决定 B3 的力度。
+
+- [ ] **Step 1: 列 panic 报告**
+
+```bash
+ls -lt "$HOME/Library/Logs/DiagnosticReports/"*.panic 2>/dev/null | head -5
+ls -lt /Library/Logs/DiagnosticReports/*.panic 2>/dev/null | head -5
+```
+
+- [ ] **Step 2: 对齐开机时间**
+
+```bash
+sysctl -n kern.boottime
+```
+判读: `panic 时间 ≈ boot 时间 ±60s` ⇒ 这份 panic 就是本次重启的原因。
+
+- [ ] **Step 3: 内存画像**
+
+```bash
+sysctl -n hw.memsize; sysctl vm.swapusage; vm_stat | head -6
+ps -Ao rss,pid,comm | sort -rn | head -15
+```
+
+- [ ] **Step 4: 判定并记录**
+
+| panic 份数 | 结论 | 后续 |
+|---|---|---|
+| 2 份(14:02 前后 + 15:35 前后) | 15:35 是第二次崩溃 | B3 全量收紧 |
+| 仅 1 份 | 15:35 是网络/服务层 | B3 只做加地板 + 告警前置 |
+
+**验收:** 15:35 的性质有明确结论并写入文档。
+
+---
+
+## Task B3: 推理服务内存/并发上限
+
+**Why:** 崩溃机制已闭合(内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog panic),而 `models.json` 注释写明「128GB 机器同时常驻 7 个模型会把内存压到 66GB 压缩态(实测)」。
+
+**Files:**
+- Modify: `hosts/unit-mac-04/omlx/conf/models.json`(`autopilot.resident` / `autopilot.idle_ttl_sec` / `autopilot.mem_free_pct_floor`)
+
+**Interfaces:**
+- Consumes: B2 的结论(是否反复崩溃)
+- Produces: 收紧后的 `autopilot` 三参数 + 压测结论
+
+- [ ] **Step 1: 记录基线**
+
+```bash
+sysctl vm.swapusage
+cat /Volumes/Model/omlx/conf/models.json | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['autopilot'],ensure_ascii=False,indent=2))"
+```
+
+- [ ] **Step 2: 收紧三个杠杆(在仓内改 `hosts/unit-mac-04/omlx/conf/models.json`,再按 §3 同步到机器)**
+
+目标值:
+
+```json
+{
+  "resident": ["coding"],
+  "idle_ttl_sec": 300,
+  "mem_free_pct_floor": 25
+}
+```
+
+理由: 常驻只留主力模型(原 2 个 ≈32GB → 1 个);空闲回收从 15 分钟缩到 5 分钟;内存地板从 15% 抬到 25%(崩溃时压缩态吃掉的是地板以下的空间)。
+
+- [ ] **Step 3: 同步到机器并生效**
+
+```bash
+scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
+  unit-mac-04:/Volumes/Model/omlx/conf/models.json
+```
+(在 unit-mac-04 本机执行时, 注意 `/Volumes/Model` 的 TCC 限制:必须经 ssh 会话执行,不能在 launchd 上下文里做。)
+
+- [ ] **Step 4: 受控压测(一次拉起 3 个不同槽位,观察 swap)**
+
+```bash
+curl -s --noproxy '*' -m 120 http://127.0.0.1:9000/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"coding","messages":[{"role":"user","content":"ping"}],"max_tokens":16}'
+```
+依次对 `coding` / `reasoning` / `vision` 各发一次,每次之后执行:
+
+```bash
+sysctl vm.swapusage
+```
+判读: `used` 不得超过 `swap_used_pct` 的 `warn=60`(128GB 机器上即 ≤1.2GB);若越线,继续减 `resident` 或把 `mem_free_pct_floor` 提到 30。
+
+- [ ] **Step 5: 留证并提交仓内改动**
+
+```bash
+git add hosts/unit-mac-04/omlx/conf/models.json
+git commit -m "fix(omlx): 收紧常驻集与内存地板(resident=[coding], idle_ttl=300, floor=25%)"
+```
+
+**验收:** G1 —— 压测期间 `swap_used_pct` 不越 warn。
+
+---
+
+## Task B4: Tailscale 常驻化(unit-mac-04 优先,unit-mac-01 次之)
+
+**Why:** S8 普查出 unit-mac-01 与 unit-mac-04 两台是 App Store 形态(依赖图形登录);unit-mac-04 已经因此失联过一次。
+
+- [ ] **Step 1: 装 standalone tailscaled**
+
+```bash
+brew install tailscale
+ls -l /opt/homebrew/bin/tailscaled /opt/homebrew/bin/tailscale
+```
+
+- [ ] **Step 2: 停用 App Store 版(避免两个实例抢同一台机器)**
+
+从「系统设置 → 通用 → 登录项与扩展」里退出/卸载 Tailscale App Store 版;确认 GUI 进程消失:
+
+```bash
+ps -Ao comm= | grep -x Tailscale || echo "GUI 版已退出"
+```
+
+- [ ] **Step 3: 装 LaunchDaemon(照抄 unit-mac-03 的模板,端口改成 41641)**
+
+```bash
+sudo cp /Library/LaunchDaemons/com.tailscale.tailscaled.plist /tmp/com.tailscale.tailscaled.plist.bak 2>/dev/null || true
+sudo cp <仓内模板> /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+sudo chown root:wheel /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+sudo chmod 644 /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+```
+模板内容以 unit-mac-03 的 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 为准(§3 的 XML 块),`--port` 用 `41641`(unit-mac-01 用 `41643`,避开 unit-mac-03 的 `41642`)。
+
+- [ ] **Step 4: 一次性交互授权(需要人在场)**
+
+```bash
+sudo /opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41641
+# 另开一个终端:
+/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock up --hostname unit-mac-04
+```
+按提示打开授权 URL 登录(或用 tailnet 的 authkey)。完成后:
+
+```bash
+/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock status | head -5
+```
+
+- [ ] **Step 5: 装 CLI 包装(与 unit-mac-03 一致)**
+
+```bash
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/tailscale" <<'WRAP'
+#!/bin/sh
+exec /opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock "$@"
+WRAP
+chmod 755 "$HOME/.local/bin/tailscale"
+```
+
+- [ ] **Step 6: 重启验证(关键:不要登录桌面)**
+
+```bash
+sudo shutdown -r now
+```
+重启后(**不要登录图形桌面**),在别的机器上:
+
+```bash
+tailscale status | grep unit-mac-04
+tailscale ping --c 3 unit-mac-04
+```
+期望: ≤120s 内上线,且不是 offline;采集面 `ts_mode=standalone`、`ts_gui_only=0`。
+
+- [ ] **Step 7: 同样处理 unit-mac-01**(端口 41643,其余步骤相同)
+
+**验收:** G5 达成。
+**回滚:** 卸载 LaunchDaemon、恢复 App Store 版(`open -a Tailscale`),端口不变。
+
+---
+
+## Task B5: derpMap 控制台改动(用户在控制台手动)
+
+**Why:** S10 —— 直连成立时带宽已经有 4.000 MB/s,但 DERP 兜底层只有 0.0998 MB/s(0.8 Mbps);单位 5G 上行实测 1.07 MB/s,一旦打洞失败,业务就掉到 0.8 Mbps 这条线上。
+
+**Files:** 改控制台后,仓内期望值已在 `config/derp_map.toml`(A4),用工具核对。
+
+- [ ] **Step 1: 控制台改 derpMap**
+
+Tailscale 控制台 → Access Controls → Edit file,把 901 节点的:
+
+```
+"HostName": "derp.fshwjw.top",
+"CertName": "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3"
+```
+
+并**去掉** `IPv4` 字段(用主机名解析,不要写死 IP)。完整 JSON 见 `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` §4.2。
+
+- [ ] **Step 2: 核对生效值**
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops && uv run --script tools/derp_map_check.py; echo "rc=$?"
+```
+Expected: `OK 901 bjc derp.fshwjw.top` 且退出码 `0`。
+
+- [ ] **Step 3: 带宽复测(先在 unit-mac-03 等效测)**
+
+```bash
+ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'dd if=/dev/zero bs=1M count=8 2>/dev/null' | wc -c
+```
+同时计时;基线: DERP 状态 ≈0.075–0.10 MB/s,改后目标 ≥0.4 MB/s。
+
+- [ ] **Step 4: 同步四处(改 derpMap 的老规矩,现在由 A4 的期望值兜底)**
+
+| 位置 | 改什么 |
+|---|---|
+| `tools/derp_tls_check.py` | `DERP_ENDPOINTS` 里 901 的 hostname/cert_sha256 |
+| `probes.d/derp_tcp.sh` | `derp_bj_fail` / `derp_sh_fail` 的目标地址 |
+| `inventory/hosts.toml` | `bd-bj` 的 notes(它不再是 901 的宿主) |
+| `config/expiry.toml` | DERP 证书登记(CN=derp.fshwjw.top, notAfter 2027-02-21) |
+
+```bash
+git add tools/derp_tls_check.py probes.d/derp_tcp.sh inventory/hosts.toml config/expiry.toml
+git commit -m "chore(derp): derpMap 切到 tencent-sh 宿主后的四处同步"
+```
+
+**验收:** G6 —— DERP 路径 ≥0.4 MB/s,且 `derp_map_check.py` 退出码 0。
+
+---
+
+## Task B6: 网关侧端口映射 / CGNAT / IPv6 判定(需单位网管)
+
+**Why:** S11 —— 单位侧两层 NAT 且对称(`MappingVariesByDestIP=true`),飞鱼星的 PCP / NAT-PMP / UPnP 三协议全灭;两端都没有公网 IPv6。打洞能成功是运气,不是机制。
+
+- [ ] **Step 1: 判定随身 WiFi 是否 CGNAT(单位网管操作)**
+
+登录随身 WiFi 后台(`192.168.1.1`,标题「5G后台管理系统」)查看拨号获得的 IP:
+- 若落在 `10.0.0.0/8`、`100.64.0.0/10`、`172.16.0.0/12`、`192.168.0.0/16` ⇒ **CGNAT**,端口映射无解,只能靠打洞;
+- 若是公网 IP ⇒ 可做端口映射(飞鱼星 → 随身 WiFi 两级都要配)。
+
+- [ ] **Step 2: 飞鱼星上配置端口映射(仅当 Step 1 判定非 CGNAT)**
+
+把随身 WiFi 的 `41641/udp` 映射到单位机的 `41641/udp`;飞鱼星上的 PCP / NAT-PMP / UPnP 三协议全灭 ⇒ 只能手工静态映射。
+
+- [ ] **Step 3: IPv6 判定(随身 WiFi 是否下发 PDN)**
+
+若随身 WiFi 支持 IPv6 PDN 且分配到全球单播 IPv6,则单位侧可获得 IPv6 直连能力(百度云 EIP 侧需 VPC /56 → 子网 /64 → IPv6 EIP → 绑定 → 重启/dhclient -6,详见 `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` §4.4)。
+判定方法:随身 WiFi 后台看 IPv6 分配;单位机上 `ipconfig getifaddr en0` / `netstat -rn -f inet6 | grep default`。
+
+- [ ] **Step 4: 结论落仓**
+
+把判定结果(是/否 CGNAT、是否做了映射、是否启用 IPv6)写进 `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` §4,并同步 `inventory/hosts.toml` 里 `unit-mac-04` 的 notes。
+
+**验收:** 结论明确(要么有映射,要么明确写"因 CGNAT 无解,只能打洞")。
+
+---
+
+## 6. 执行顺序与阶段门
+
+```
+P0(今天,不需要任何人)          P1(你回来后 30 分钟)        P2(当周)
+─────────────────────         ──────────────────────       ───────────────────
+A1 崩溃前兆指标               B1 授权层取证与修复 ★        B5 derpMap 改法(需控制台)
+A2 授权层守卫                 B2 崩溃取证                 B6 网关侧判定(需网管)
+A3 Tailscale 形态探测          B3 内存/并发上限            ← 复测全套验收
+A4 derpMap 校验器             B4 Tailscale 常驻化(unit-mac-04 → unit-mac-01)
+A5 阈值口径对齐
+A6 手册 + 索引
+A7 既有红灯清零(只碰无人改动的文件)
+```
+
+- **★ 最高优先级 = B1**:在 B1 完成前,unit-mac-04 对我们**完全没有带外通道**(采集走 LAN 且被授权层挡住;oMLX 只给推理 API,不给 shell)。
+- **A 类全部可立即执行**,与 B 类无依赖;建议 A 类先合,这样你回来时现场动作的"看见效果"已经就位。
+- **B2 的结论决定 B3 的力度**,两者必须连着做。
+- **B4 先做 unit-mac-04**(现在正失联),再做 unit-mac-01**(同类风险)。
+
+---
+
+## 7. 验收矩阵(每条缺陷 → 验收命令 → 期望输出)
+
+| 缺陷 | 验收命令 | 期望 | 任务 |
+|---|---|---|---|
+| D1 崩溃 | `sysctl vm.swapusage` + 压测期间采样 | `used` 不越 `warn=60` | B3 |
+| D1 崩溃可发现 | 采集面 `panic_count_24h` | 崩过的机器 ≥1 且告警 | A1 |
+| D2 带外被拒 | `ssh -F generated/ssh_config.fleet unit-mac-03 'ssh -o BatchMode=yes 192.168.77.204 "echo SSH_OK"'` | `SSH_OK`,≤10s | B1 |
+| D2 提前可见 | 采集面 `sshkey_perm_bad` | 全队 0 | A2 |
+| D3 重启失联 | 重启后 `tailscale status \| grep unit-mac-04` | 非 offline;`ts_mode=standalone` | B4 + A3 |
+| D4 带宽 | `dd if=/dev/zero bs=1M count=8` 计时 | DERP ≥0.4 MB/s;直连 ≥2 MB/s | B5 |
+| D4 期望值不漂移 | `uv run --script tools/derp_map_check.py` | 退出码 0 | A4 |
+| D5 口径一致 | 面板与采集器对同一阈值点 | 判定相同 | A5 |
+| D5 可诊断 | `docs/RUNBOOK-unit-mac-04-recovery.md` §0 | 三分诊表覆盖全部症状 | A6 |
+| 仓内基线 | `make test` | ≤1 红灯,且归属明确(S13) | A7 |
+
+---
+
+## 8. 风险与回滚
+
+| 任务 | 风险 | 回滚 |
+|---|---|---|
+| A1–A3 探针 | 探针自身拖慢采集(每台多几毫秒) | 删除探针文件即可;片段无副作用 |
+| A4 校验器 | 误报漂移(控制台改了没同步仓里) | 只读工具,不影响流量 |
+| A5 口径对齐 | 面板与历史判定口径不同,趋势图上出现台阶 | `git revert` 该提交即可回到 `>` |
+| B1 权限修复 | 家目录 `chmod go-w` 影响共享 | 先看 sshd 日志再决定是否动家目录;改前有 `authorized_keys.bak-<ts>` |
+| B3 内存收紧 | 推理首请求延迟变大(模型被回收后要重载) | 把 `idle_ttl_sec` 调回 900、`resident` 调回 2 个 |
+| B4 常驻化 | 新旧实例抢机器 / 端口冲突 | 卸载 LaunchDaemon、恢复 App Store 版;端口保持不变 |
+| B5 derpMap | 写错导致 DERP 全挂 | 控制台改回原 901 节点(JSON 原文已在 runbook §4.2) |
+
+---
+
+## 9. 交接清单(你回来后的 30 分钟)
+
+1. **先看这台机器**:物理到 unit-mac-04,执行 `docs/RUNBOOK-unit-mac-04-recovery.md` §1.1 的取证命令,把 sshd 原话发我 —— 我据此给 B1 的处置分支。
+2. **执行 B1 的修复**(§1.2)与验证(§1.5)。
+3. **执行 B2 的取证**(§2 全部命令),把两份 panic 的结论发我。
+4. **决定 B4 的授权方式**:走 `tailscale up` 授权 URL(你在浏览器点一次),还是生成 tailnet authkey(一次性、可复用)。
+5. **B5**:控制台改 derpMap(§4.2 的 JSON),改完跑 `uv run --script tools/derp_map_check.py` 确认退出码 0。
+6. **告诉我执行方式**:A 类要我直接做完(已在仓内 worktree 里可提交),还是先看 diff 再决定。
+
+**当前不需要你做任何事的状态**:A 类七项可立即执行;B 类全部等你或等现场;CGNAT/IPv6 判定不阻塞任何其他任务。

@@ -23,6 +23,7 @@
 |---|---|
 | [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、38 节点分类与 SLA 分级、OS/无头服务基线 |
 | [`PLAN-five-node-onboarding.md`](PLAN-five-node-onboarding.md) | **5 台待纳管设备方案**：`unit-nas-01`（Docker TS + 备份库）、X99（`unit-hv-05`）、2× Mac mini 2011（`unit-bot-09/10`）、国产化电脑（`unit-bot-11`） |
+| [`PLAN-2026-12-05-unit-site-reliability.md`](PLAN-2026-12-05-unit-site-reliability.md) | **单位站点可靠性系统性方案**（2026-12-05 事故后）：崩溃自愈 / 带外诊断 / 链路兜底 / 监控前置四条线，A 类仓内任务 + B 类现场与授权任务 + 验收矩阵 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 采集与监控架构（`collect.py`、`notify.py`、`heartbeat.py`、HawkUI、SwiftBar、外部看门狗） |
 | [`NETWORK-ARCHITECTURE.md`](NETWORK-ARCHITECTURE.md) | 全景网络架构（传输三通道、DERP 中继、DNS 链路、证书生命周期、单点与故障推演矩阵） |
 | [`SECURITY.md`](SECURITY.md) | 零密钥入仓边界、SSH 密钥平面与凭据保存规范 |
@@ -40,6 +41,7 @@
 | [`RECOVERY-PLAYBOOK.md`](RECOVERY-PLAYBOOK.md) | 实验网停电/断网恢复操作手册 |
 | [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01`（12-15 到期）零中断撤收手册（DERP-903 / 看门狗 / 凭据清理） |
 | [`RUNBOOK-derp-bj-migrate-to-bd-bj.md`](RUNBOOK-derp-bj-migrate-to-bd-bj.md) | `derp-bj`（Region 901）从阿里云北京 `bj-aly` 零中断迁至百度云 `bd-bj` 手册 |
+| [`RUNBOOK-unit-mac-04-recovery.md`](RUNBOOK-unit-mac-04-recovery.md) | unit-mac-04 现场恢复手册：带外/采集通道被拒、重启后 tailnet 离线、内存告警的三分诊 + 判读表 |
 | [`MACOS-BASELINE.md`](MACOS-BASELINE.md) | macOS CLI 基线与 `Brewfile.common` 对齐规范 |
 | [`runbooks/rb-001-launchagent-background-session.md`](runbooks/rb-001-launchagent-background-session.md) | macOS LaunchAgent `gui/501` vs LaunchDaemon 无头自启坑 |
 | [`runbooks/rb-002-macos-disk-df-pitfall.md`](runbooks/rb-002-macos-disk-df-pitfall.md) | macOS `df /` vs `/System/Volumes/Data` 容量口径坑 |

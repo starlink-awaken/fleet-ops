@@ -811,3 +811,36 @@ scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
 | 4 | tailnet 常驻 | 重启后不登录桌面,≤120s 内 `ts_mode=daemon`、`ts_gui_only=0`、tailnet 非 offline |
 | 5 | 内存不复发 | 受控压测期间 `swap_used_pct` 不越 `warn=60` |
 | 6 | 中继兜底一致 | `uv run --script tools/derp_map_check.py` 退出码 0(控制台尚未改动时 `DRIFT 901` 属预期) |
+
+---
+
+## 6. 仓内测试基线(2026-12-05)
+
+`origin/main`(`6a36c40`)上 `make test` = **514 条 / 5 红灯**(2026-12-05 实跑):
+
+| 红灯 | 归属 | 处理 |
+|---|---|---|
+| `tests/test_derp_tls_check.py` × 4 ERROR(测试的 fake 探针签名接不住工具新增的 `cert_sha256` 关键字) | 本仓 | 本任务已修 |
+| `tests/test_inventory.py::EndpointLedger::test_pilot_endpoints_use_registered_bindings_and_health` × 1 FAIL | **peer 在制品**(peer 正在改 `inventory/hosts.toml` 与 `tests/test_inventory.py`) | 不在本方案范围内,由 peer 分支收敛 |
+| 其它红灯 | — | 本任务修完后**无其它红灯**:实跑 `make test` = 514 条 / **1 红灯**,即上表第 2 行那 1 处 FAIL |
+
+### 6.1 修这 4 处 ERROR 时暴露的第二层根因(同在本仓,已一并修)
+
+`tools/derp_tls_check.py` 的 `run()` 除了探针,还要读**本机生效的 DERP 地图**(`map_reader` 默认 `read_effective_map`
+⇒ 调本机 `tailscale debug derp-map`),并据此产生 `derp-map` 告警。原测试没注入地图,结果**随机器变**:
+
+| 机器 | `map_status` | 原测试的表现 |
+|---|---|---|
+| 装了 tailscale 的 macOS 开发机 | `OK` | 多出一条 `derp-map` 恢复 ⇒ 3 条断言失败 |
+| 没装 tailscale 的 Linux/CI 容器 | `UNAVAILABLE` | 端点集合为空(`ok_count=0`)⇒ **4 条全部失败** |
+
+⇒ 测试改为注入仓内夹具地图(`EFFECTIVE_MAP`)与固定告警主机(`MAP_HOST`),用工具本来就提供的
+`map_reader` / `map_alert_host` 两个注入点;断言改为**精确钉住**多出来的那条 `derp-map` 动作
+(集合相等 / 调用次数相等,不是放宽成 `assertIn`)。
+`tests/test_derp_tls_check.py` 在 macOS 与 `python:3.12-slim` 容器内均为 **4/4 OK**。
+
+> 📌 容器口径注:在 worktree 里跑全量套件时,`tests/test_no_secrets.py::test_no_secret_patterns` 可能报 ERROR
+> —— 它内部要 `git ls-files`,而 worktree 的 `.git` 是指向主仓 `worktrees/` 的**文件**,
+> 只挂载 worktree 子树时解析不到 gitdir(`fatal: not a git repository`)。
+> 这是**挂载口径**问题,不是仓内红灯:把主仓 `.git` 一起挂进容器后,
+> 容器内的失败集合与 macOS 一致(514 条 / 仅 peer 那 1 处 FAIL)。

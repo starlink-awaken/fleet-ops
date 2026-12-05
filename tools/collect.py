@@ -76,7 +76,7 @@ VPS_OBSERVER_TARGETS = {
 VPS_OBSERVER_USER = "fleet-vps-observer"
 VPS_OBSERVER_COMMAND = "fleet-vps-probe-v1"
 VPS_DERP_FIELDS = {"derp_bj_fail", "derp_sh_fail", "derp_light_fail"}
-VPS_SECURITY_FIELDS = {"f2b", "sshbrute_today"}
+VPS_SECURITY_FIELDS = {"f2b", "sshbrute_today", "sshbrute_10m"}
 VPS_OBSERVATION_SOURCE = {
     "collector": I9_COLLECTOR, "transport": "ssh", "probe": VPS_OBSERVER_COMMAND,
 }
@@ -1333,10 +1333,11 @@ def parse_vps_observer(text: str) -> dict:
         raise ValueError("invalid DERP status")
     if "f2b" in raw and raw["f2b"] not in {"up", "down"}:
         raise ValueError("invalid fail2ban status")
-    sshbrute = raw.get("sshbrute_today")
-    if sshbrute is not None and (
-            not re.fullmatch(r"0|[1-9][0-9]{0,19}", sshbrute) or int(sshbrute) > 2**64 - 1):
-        raise ValueError("invalid failed SSH login count")
+    for counter in ("sshbrute_today", "sshbrute_10m"):
+        value = raw.get(counter)
+        if value is not None and (
+                not re.fullmatch(r"0|[1-9][0-9]{0,19}", value) or int(value) > 2**64 - 1):
+            raise ValueError("invalid failed SSH login count")
     linux = "\n".join(
         f"{key}={value}" for key, value in raw.items()
         if key not in VPS_DERP_FIELDS | VPS_SECURITY_FIELDS
@@ -1348,8 +1349,9 @@ def parse_vps_observer(text: str) -> dict:
     result.update({key: int(raw[key]) for key in sorted(VPS_DERP_FIELDS)})
     if "f2b" in raw:
         result["f2b"] = raw["f2b"]
-    if sshbrute is not None:
-        result["sshbrute_today"] = int(sshbrute)
+    for counter in ("sshbrute_today", "sshbrute_10m"):
+        if counter in raw:
+            result[counter] = int(raw[counter])
     return result
 
 
@@ -1466,7 +1468,8 @@ def parse_worker_observer(text, parse_linux_security, *, require_f2b=True):
     result = parse_linux_security("\n".join(base))
     if require_f2b and "f2b" not in result:
         raise ValueError("missing bot-01 Fail2ban state")
-    if not require_f2b and ("f2b" in result or "sshbrute_today" in result):
+    if not require_f2b and ("f2b" in result or "sshbrute_today" in result
+                             or "sshbrute_10m" in result):
         raise ValueError("unexpected unavailable worker security metric")
     return {**result, **worker}
 

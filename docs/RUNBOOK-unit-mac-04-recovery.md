@@ -120,12 +120,19 @@ ls -l "$HOME/.ssh/authorized_keys"; stat -f '%Sp %Su:%Sg %OLp %N' "$HOME/.ssh/au
 # 备份(回滚点):先复制,再动权限
 cp -p "$HOME/.ssh/authorized_keys" "$HOME/.ssh/authorized_keys.bak-$(date +%s)"
 
-# ④ 取【台账里的 ssh_user】——不是当前控制台用户(见下方判读表第 4 行)
-#    在有仓库副本的机器上执行:
-SSH_USER=$(python3 -c "import tomllib;print([h['ssh_user'] for h in tomllib.load(open('inventory/hosts.toml','rb'))['host'] if h['id']=='unit-mac-04'][0])")
+# ④ 取【台账里的 ssh_user】——不是当前控制台用户(见下方判读表)
+#    §1.2 在 unit-mac-04 本机执行,那台机【通常没有 fleet-ops 仓副本】⇒ 下面这条命令
+#    会先报 FileNotFoundError。所以先按"有/无仓副本"二选一:
+#
+#    (a) 本机有仓副本(路径按实际调整;仓根目录):
+#        SSH_USER=$(python3 -c "import tomllib;print([h['ssh_user'] for h in tomllib.load(open('inventory/hosts.toml','rb'))['host'] if h['id']=='unit-mac-04'][0])")
+#    (b) 本机【没有】仓副本 —— 直接手写台账值(unit-mac-04 = xiamingxing):
+#        SSH_USER=xiamingxing
+#
+#    ⚠ 绝对不要用 $USER 顶替 $SSH_USER(见判读表第 5 行)
 echo "台账 ssh_user = $SSH_USER"          # unit-mac-04 应为 xiamingxing
 echo "当前登录用户   = $USER"
-#    若这台机没有仓库副本,直接手写台账里的账号(unit-mac-04 = xiamingxing),不要用 $USER 顶替
+[ "$SSH_USER" = "$USER" ] || echo "⚠ 两者不同:chown 目标必须是台账值 $SSH_USER,不是 $USER"
 
 # ⑤ 修复(只改权限与属主,不改密钥内容)
 sudo chmod 700 "$HOME/.ssh"
@@ -264,20 +271,23 @@ sudo /usr/sbin/sshd -D -p 22                               # 前台起一个(排
 > sshd 是**系统域**服务(`system/com.openssh.sshd`),要用 `sudo launchctl print system/com.openssh.sshd` 看。
 > 📌 **真实 plist 路径是 `ssh.plist`,不是 `sshd.plist`**(实测 `/System/Library/LaunchDaemons/ssh.plist`,
 > Label = `com.openssh.sshd`)。抄错名字会让 bootstrap 必然失败。
+> 🔴 **`lsof -sTCP:LISTEN` 必须带 `sudo`**:22 端口的监听 socket 归 launchd/root,
+> **非 root 的 `lsof` 在 22 正常服务时仍然返回空**(实测:非 root `lsof -nP -iTCP:22 -sTCP:LISTEN` 为空,
+> 但 `nc -z -G 3 127.0.0.1 22` 报 `tcp22_OPEN`)⇒ 不带 `sudo` 会**误判"没人听 22"**。
 
 **判读表**
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
-| `launchctl print` 显示 **`state = not running`** | **这是 macOS 的常态,不是故障** | sshd 是 **inetd 按需拉起**(plist 里有 `inetdCompatibility`):有连接来才起。⇒ **先看 22 有没有人听**(`lsof -nP -iTCP:22 -sTCP:LISTEN`),有人听就**不用管** |
-| `state = not running` **且** `lsof` 显示 22 没人听 | 按需拉起没被触发 | 用 `nc -z -G 3 127.0.0.1 22` 探一下;有连接仍不出现 ⇒ `sudo launchctl kickstart -k system/com.openssh.sshd` |
-| `state = running` 但 `lsof` 显示 22 不在 | socket 绑定/防火墙问题 | `sudo launchctl print system/com.openssh.sshd \| grep -A5 Sockets` 看监听配置;查防火墙 |
+| `launchctl print` 显示 **`state = not running`** | **这是 macOS 的常态,不是故障** | sshd 是 **inetd 按需拉起**(plist 里有 `inetdCompatibility`):有连接来才起。⇒ **先看 22 有没有人听**(`sudo lsof -nP -iTCP:22 -sTCP:LISTEN`),有人听就**不用管** |
+| `state = not running` **且** `sudo lsof` 显示 22 没人听 | 按需拉起没被触发 | 用 `nc -z -G 3 127.0.0.1 22` 探一下;有连接仍不出现 ⇒ `sudo launchctl kickstart -k system/com.openssh.sshd` |
+| `state = running` 但 `sudo lsof` 显示 22 不在 | socket 绑定/防火墙问题 | `sudo launchctl print system/com.openssh.sshd \| grep -A5 Sockets` 看监听配置;查防火墙 |
 | `launchctl print` 报 `Could not find service` | sshd 服务没加载 | `sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist` |
 | `sshd -t` 报配置错误 | 配置坏了 | 修 `/etc/ssh/sshd_config` 后 `sudo launchctl kickstart -k system/com.openssh.sshd` |
 | `sshd -t` 报 `no hostkeys available` | **不是配置错**,是没用 root 跑 | 补 `sudo` 重跑 |
 | `sshd -t` / `bootstrap` 报 `Operation not permitted` | 权限不够(没 root) | 补 `sudo` 重跑 |
 | `sshd -D` 能起来且 22 开始监听 | 服务本身没问题,只是没加载 | `sudo launchctl kickstart -k system/com.openssh.sshd` |
-| `sudo` 报 `a password is required` | 没有免密 sudo | 需人工输入口令;拿不到 root 就先做只读判据(`nc`/`lsof`/`launchctl print`) |
+| `sudo` 报 `a password is required` | 没有免密 sudo | 需人工输入口令;拿不到 root 就先用**不依赖 root 的只读判据**:`nc -z -G 3 127.0.0.1 22` 探 22 通不通、`launchctl print system/com.openssh.sshd` 看服务状态。⚠ **别用非 root 的 `lsof` 判断"没人听 22"** —— 它会返回空而造成误判 |
 
 ---
 
@@ -334,20 +344,24 @@ ps -Ao rss,pid,comm | sort -rn | head -15     # ⚠ macOS 的 comm 打印【全�
 # ⚠ macOS 的 `ps -Ao comm=` 打印【全路径】(实测 `/opt/homebrew/bin/tailscaled`),
 #   所以必须先 sed 去掉目录再精确匹配 —— 与仓内探针 `probes.d/ts_health.sh:40-44` 同口径。
 #   不 sed 的后果:恒不命中 ⇒ 形态误判 / 谎报"GUI 版已退出" / 打不出 `MODE=daemon`。
-ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "no tailscaled process"
-ps -Ao comm= | sed 's#.*/##' | grep -qx 'Tailscale' && echo "app-process-present"
-ps -Ao comm= | sed 's#.*/##' | grep -qx 'io.tailscale.ipn.macsys.network-extension' && echo "network-extension-present"
+# 三条命令各自【必定打印且只打印一行】,输出形状与下面的判读表一一对应。
+# ① 先确认 ps 本身可用(ps 不可用时下面三行会全部落到 "=not-daemon/=absent",那是假读数)
+ps -Ao comm= >/dev/null 2>&1 && echo "PS=ok" || echo "PS=unavailable"
+# ② 形态判定
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "MODE=not-daemon"
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'Tailscale' && echo "APP=present" || echo "APP=absent"
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'io.tailscale.ipn.macsys.network-extension' && echo "NETEXT=present" || echo "NETEXT=absent"
 ```
 
-**判读表**
+**判读表**(按上面四行的**实际输出组合**读)
 
-| 看到 | 采集面 `ts_mode` | 结论 | 下一步 |
+| 实际输出 | 采集面 `ts_mode` | 结论 | 下一步 |
 |---|---|---|---|
-| 打出 `MODE=daemon` | `daemon` | 已是守护进程形态,重启自启 | → §3.4 验证 |
-| 打出 `app-process-present` 或 `network-extension-present`,**且没有** `MODE=daemon` | `app` | 用户态 App 形态,依赖图形登录 | → §3.2 装 open-source tailscaled |
-| 三条命令**都没有**输出 | `none` | Tailscale 没装/没跑 | 先确认是否安装,再 → §3.2 |
-| `MODE=daemon` 与 `app-process-present` **同时**出现 | 两者并存 | **两个实例并存**(抢 utun 与网络扩展) | → §3.2 先停用用户态 App,再装 daemon |
-| 三条命令都"没输出",但 `ps -Ao comm= \| wc -l` 也很小 | `ps` 读不到 | 探针口径拿不到值 ≠ 没装 | 换 `pgrep -x tailscaled` 复核(见下) |
+| `PS=unavailable` | **拿不到值** | `ps` 读不到进程表 ⇒ 下面三行是**假读数**,不能据此判断形态 | 先解决 `ps`(`command -v ps`);或换 `pgrep -x tailscaled` 复核 |
+| `PS=ok` + `MODE=daemon`(无论 APP/NETEXT 是什么) | `daemon` | 已是守护进程形态,重启自启 | → §3.4 验证 |
+| `PS=ok` + `MODE=not-daemon` + `APP=present` 或 `NETEXT=present` | `app` | 用户态 App 形态,依赖图形登录 | → §3.2 装 open-source tailscaled |
+| `PS=ok` + `MODE=not-daemon` + `APP=absent` + `NETEXT=absent` | `none` | Tailscale 没装/没跑 | 先确认是否安装,再 → §3.2 |
+| `PS=ok` + `MODE=daemon` + `APP=present`(或 `NETEXT=present`) | 两者并存 | ⚠ **两个实例并存**(抢 utun 与网络扩展) | → §3.2 先停用用户态 App,再装 daemon |
 
 > 📌 **取值只有这三个**:`daemon`(有 `tailscaled` 守护进程)/ `app`(只有用户态 App 或网络扩展)/
 > `none`(两者都没有)。**采集面不判定商店包**——App Store 用户态版这种形态只会读成 `app`;
@@ -358,9 +372,21 @@ ps -Ao comm= | sed 's#.*/##' | grep -qx 'io.tailscale.ipn.macsys.network-extensi
 
 标准件已在 unit-mac-03 验证过(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`),
 unit-mac-04 **沿用同一形态、只把端口换成自己的 `41641`**。
-关键参数(unit-mac-03 的原样,只有 `--port` 不同):
+下面这份 plist 与 unit-mac-03 真机件**逐字同源**,只有 `--port` 不同(41642 → 41641):
 
 ```xml
+<key>EnvironmentVariables</key>
+<dict>
+  <key>ALL_PROXY</key><string>http://192.168.77.10:17890</string>
+  <key>HTTPS_PROXY</key><string>http://192.168.77.10:17890</string>
+  <key>HTTP_PROXY</key><string>http://192.168.77.10:17890</string>
+  <key>NO_PROXY</key><string>localhost,127.0.0.1,::1,192.168.77.0/24,100.64.0.0/10,.local,.ts.net</string>
+  <key>all_proxy</key><string>http://192.168.77.10:17890</string>
+  <key>http_proxy</key><string>http://192.168.77.10:17890</string>
+  <key>https_proxy</key><string>http://192.168.77.10:17890</string>
+  <key>no_proxy</key><string>localhost,127.0.0.1,::1,192.168.77.0/24,100.64.0.0/10,.local,.ts.net</string>
+</dict>
+<key>ProcessType</key><string>Background</string>
 <key>ProgramArguments</key>
 <array>
   <string>/opt/homebrew/bin/tailscaled</string>
@@ -371,7 +397,22 @@ unit-mac-04 **沿用同一形态、只把端口换成自己的 `41641`**。
 </array>
 <key>KeepAlive</key><true/>
 <key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>/var/log/tailscaled.log</string>
+<key>StandardErrorPath</key><string>/var/log/tailscaled.log</string>
 ```
+
+> 🔴 **为什么必须带 `EnvironmentVariables` 代理块**(这是 O-1,已修):
+> 单位站在国内,`tailscaled` 访问**控制面(controlplane.tailscale.com)与 DERP** 的出站
+> 要走**实验室控制面代理 `192.168.77.10:17890`**。
+> **这不是可选项** —— 仓内已有两个专门干这件事的工具:
+> `tools/enable-unit-tailscale-proxy.sh`(Linux 单位节点)与
+> `tools/enable-macos-tailscale-proxy.sh`(macOS Homebrew tailscaled LaunchDaemon)。
+> ⇒ **少了这块代理环境变量,守护进程可能起得来但连不上控制面/DERP**,
+> 表现为 **tailnet 一直 offline** —— 现场很容易误判成"装错了/没装好"而白拆重装。
+> 装完若 `tailscale status` 仍 offline,**先看代理环境有没有生效**(见 §3.4 的判读表),别急着重装。
+> `NO_PROXY` 里必须放行 `192.168.77.0/24`(单位内网)与 `100.64.0.0/10`(tailnet CGNAT 段),
+> 否则同网段互访与 tailnet 内部流量也会被绕去代理。
+> (依据:unit-mac-03 真机 plist(2026-12-05 ssh 只读);`tools/enable-macos-tailscale-proxy.sh`)
 
 安装步骤:
 
@@ -392,6 +433,7 @@ sudo tee /Library/LaunchDaemons/com.tailscale.tailscaled.plist >/dev/null <<'PLI
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.tailscale.tailscaled</string>
+  <key>ProcessType</key><string>Background</string>
   <key>ProgramArguments</key>
   <array>
     <string>/opt/homebrew/bin/tailscaled</string>
@@ -400,6 +442,17 @@ sudo tee /Library/LaunchDaemons/com.tailscale.tailscaled.plist >/dev/null <<'PLI
     <string>--port</string>
     <string>41641</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ALL_PROXY</key><string>http://192.168.77.10:17890</string>
+    <key>HTTPS_PROXY</key><string>http://192.168.77.10:17890</string>
+    <key>HTTP_PROXY</key><string>http://192.168.77.10:17890</string>
+    <key>NO_PROXY</key><string>localhost,127.0.0.1,::1,192.168.77.0/24,100.64.0.0/10,.local,.ts.net</string>
+    <key>all_proxy</key><string>http://192.168.77.10:17890</string>
+    <key>http_proxy</key><string>http://192.168.77.10:17890</string>
+    <key>https_proxy</key><string>http://192.168.77.10:17890</string>
+    <key>no_proxy</key><string>localhost,127.0.0.1,::1,192.168.77.0/24,100.64.0.0/10,.local,.ts.net</string>
+  </dict>
   <key>KeepAlive</key><true/>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>/var/log/tailscaled.log</string>
@@ -415,6 +468,18 @@ sudo plutil -lint /Library/LaunchDaemons/com.tailscale.tailscaled.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.plist
 # 已加载过(再 bootstrap 会失败)时用 kickstart 重启:
 sudo launchctl kickstart -k system/com.tailscale.tailscaled
+
+# 代理自检(只读;在 unit-mac-04 本机执行)—— 控制面出站能不能走代理
+curl -sS -o /dev/null -w 'proxy_http=%{http_code}\n' --max-time 5 \
+  -x http://192.168.77.10:17890 https://controlplane.tailscale.com/
+
+# 代理环境有没有真的进到守护进程里(只读)
+sudo launchctl print system/com.tailscale.tailscaled 2>&1 | grep -iE 'ALL_PROXY|HTTP_PROXY|HTTPS_PROXY|NO_PROXY'
+
+# 日志轮转规则自检(只读;unit-mac-03 的标准件)
+ls -l /etc/newsyslog.d/tailscaled.conf 2>&1
+cat /etc/newsyslog.d/tailscaled.conf 2>&1
+ls -l /var/log/tailscaled.log* 2>&1 | head -8
 ```
 
 > 📌 **端口纪律**:unit-mac-04 用 `41641`(保持它自己的原端口),
@@ -424,6 +489,22 @@ sudo launchctl kickstart -k system/com.tailscale.tailscaled
 > 而 §3.4 的排障要看日志 ⇒ 没有这两个键就没有日志可看。
 > 同族参照:unit-mac-03 的 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 也有这两项
 > (本机实测 `/Library/LaunchDaemons/com.tailscale.brew.plist` 指向 `/var/log/tailscaled-brew.log`)。
+> 📌 **日志文件会持续增长 —— 装完请确认轮转规则覆盖它**:
+> unit-mac-03 上 `/var/log/tailscaled.log` 由 **newsyslog** 规则管着
+> (`/etc/newsyslog.d/tailscaled.conf`:`/var/log/tailscaled.log root:wheel 644 3 1024 * J`
+> —— 保留 3 份、1024KB 阈值、`J` = bzip2 压缩),
+> 实测轮转件齐备:`tailscaled.log` + `.0.bz2 … .3.bz2`。
+> ⇒ **unit-mac-04 装完要确认同一个规则存在**(见下面的只读自检);
+> 没有轮转规则的话,日志会一路涨大(本机未轮转的同族件已实测涨到 **672MB**)。
+> 📌 **代理不可达时怎么办**(不要自己另编地址):
+> ① 先在**同一台机**上用仓内既有工具核对,它是同一件事的既有实现:
+>    `tools/enable-macos-tailscale-proxy.sh`(macOS LaunchDaemon 注入)/
+>    `tools/enable-unit-tailscale-proxy.sh`(Linux systemd drop-in);
+>    它们内置了**预检**(先 `curl -x <proxy> https://controlplane.tailscale.com/`,失败就中止不动文件);
+> ② 代理地址 `http://192.168.77.10:17890` 是**实验室控制面代理**的既有地址
+>    (exec-host-01,见两个工具的 `DEFAULT_PROXY_URL`)。
+>    **不要临时另编一个地址** —— 换一个不受控的代理等于给 tailnet 开了条来路不明的出口;
+> ③ 若代理本身坏了,那是**实验室侧**的问题,走单位站既有的人工授权流程,不在本手册里自行处置。
 
 **判读表**
 
@@ -438,6 +519,11 @@ sudo launchctl kickstart -k system/com.tailscale.tailscaled
 | bootstrap 报 `Bootstrap failed: 5` 且 print 显示服务已在但状态异常 | 残留的半加载状态 | `sudo launchctl bootout system/com.tailscale.tailscaled` 后再 `bootstrap` |
 | `sudo launchctl print system/com.tailscale.tailscaled` 有 `state = running` | 守护进程已起 | → §3.3 首次授权 |
 | `sudo launchctl print` 报 `Could not find service` | 服务没加载 | 回到上面的 bootstrap 分支 |
+| `launchctl print` 里**看不到** `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` | ⚠ **代理环境没进到守护进程** | 回去把 §3.2 plist 的 `EnvironmentVariables` 块补上 → `bootout` + `bootstrap` 重载 |
+| `curl -x http://192.168.77.10:17890 ...` 打出 `proxy_http=000` / 超时 | **代理不可达** | 先在同机用 `tools/enable-unit-tailscale-proxy.sh` 核对;**不要自己另编地址** → 判读表下一行 |
+| `curl -x ...` 打出 `proxy_http=2xx/3xx` | 代理通 | 继续 §3.3 授权 |
+| `/etc/newsyslog.d/tailscaled.conf` 不存在 | **日志没有轮转规则** | 按 unit-mac-03 的标准件补一份(见上面的 `cat` 输出格式)⇒ 否则日志会一路涨大 |
+| `ls /var/log/tailscaled.log*` 只有 `.log`、没有 `.0.bz2` | 轮转规则没生效或还没到阈值 | 查 newsyslog 规则与 `1024` 阈值;别等它涨到几百 MB |
 
 ### 3.3 首次接入(需要人在场,一次性)
 
@@ -503,6 +589,7 @@ tailscale ping --c 3 unit-mac-04
 本机(看采集面口径):
 
 ```bash
+ps -Ao comm= >/dev/null 2>&1 && echo "PS=ok" || echo "PS=unavailable"
 ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "MODE=not-daemon"
 lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
 ```
@@ -513,18 +600,23 @@ lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
 > (有输出 = 有人在听;无输出 = 没人听)。
 > (依据:2026-12-05 本机实测)
 
-**判读表**
+**判读表**(按上面三行的**实际输出**读)
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
-| `tailscale ping` 出 `direct` 或 `relay`,且**不是** offline | tailnet 在线 | 看下面的 `ts_mode` |
-| `offline` 且 `MODE=daemon` | 守护进程在,但节点没连上 tailnet | 查日志:`sudo tail -40 /var/log/tailscaled.log`(路径与 §3.2 plist 的 `StandardErrorPath` 一致) |
-| `MODE=daemon`、`ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
+| `tailscale ping` 出 `direct` 或 `relay`,且**不是** offline | tailnet 在线 | 看下面的 `MODE` |
+| `PS=unavailable` | `ps` 读不到进程表 ⇒ 下面两行是**假读数** | 先解决 `ps`;别据此判断形态 |
+| `MODE=not-daemon` | ⚠ **守护进程没在跑**(本该常驻却没起) | 回 §3.2 查 `launchctl print` 的状态与日志;这正是"重启后没自启"的复发形态 |
+| `MODE=daemon` + `tailscale status` 显示 **offline** | 守护在,但节点没连上 tailnet | **先看代理环境有没有生效**(见下一行),再查日志 |
+| `launchctl print` 里**看不到** `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` | ⚠ **代理环境没进到守护进程** | 回 §3.2 补 `EnvironmentVariables` 块 → `bootout` + `bootstrap` 重载 ⇒ 别急着重装 |
+| `curl -x http://192.168.77.10:17890 https://controlplane.tailscale.com/` 打出 `000`/超时 | **代理不可达** | 在同机用 `tools/enable-unit-tailscale-proxy.sh` 核对;**不要自己另编地址** |
+| `MODE=daemon` + tailnet 在线 + `ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
 | `ts_mode=app` | 还在用户态 App 形态(用户态 App 未真正退出,或装错了东西) | 回 §3.2 |
 | `lsof -nP -iUDP:41641` 显示 41641 被**别的**进程占着 | 端口冲突(常见:用户态 App 还在) | 先停用户态 App,再起 daemon |
 | `lsof` 显示 41641 由 `tailscaled` 占着 | 端口正确 | 端口无冲突 |
 | 端口变成 41642 等 | 端口被改过 | 改回 `--port 41641`(unit-mac-03 用 41642,不要混) |
 | `/var/log/tailscaled.log` 不存在 | plist 缺 `StandardOutPath`/`StandardErrorPath`,或还没跑过 | 回 §3.2 把这两个键补上再重载 |
+| `/var/log/tailscaled.log` 涨到几百 MB、且没有 `.0.bz2` 等轮转件 | **日志没被轮转** | 补 newsyslog 规则(见 §3.2 的轮转自检) |
 
 > ⚠ **采集面「整机不可达」不一定是机器死了 —— 也可能是探针卡住**:
 > 采集器把 `probes.d/*.sh` 全部片段拼成**一段远端 sh** 一起跑(`tools/collect.py` `_load_extra_probes()`),

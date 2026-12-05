@@ -68,6 +68,39 @@ B3 ⬜ 仍未做,但杠杆已由 S12 的"假定"变成 F9 的"实测两份" · B
 
 ---
 
+## 0.2 现场复测(2026-12-06 07:1x–07:3x,oMLX 服务栈常驻化)
+
+> **为什么有这一节**:§0.1 把 B3 的杠杆定成"上限收口 + 加载预算守卫 + 服务栈系统域常驻",
+> 但**服务栈常驻化这一项在真机上当场翻车**:三个系统域作业全部 spawn 失败,
+> 服务栈整体是暗的。本节记下这一轮的**取证链**(每条带命令带结果)与由此产生的四处修复,
+> 免得下一轮把"装上了"当成"跑起来了"。
+
+| # | 事实 | 复现命令 | 结果 | 对基线的影响 |
+|---|---|---|---|---|
+| F11 | **服务栈整体是暗的**:三个系统域作业全部 spawn 失败 | `sudo -n launchctl print system/com.omlx.autostart` | `last exit code = 78: EX_CONFIG`;`job state = spawn failed`;`state = spawn scheduled`(KeepAlive 反复重试);`sudo -n launchctl list` 三行 PID 均为 `-` | ⚠ "作业已 LOADED"**不等于**"服务在跑"。原先的 `--check` 只验"已加载",漏掉这一类 ⇒ 校验口径必须看 PID 与退出码 |
+| F12 | **根因:日志目录属主不对**(降权后才开日志文件) | `sudo -n ls -ld /var/log/omlx`;`sudo -n -u xiamingxing touch /var/log/omlx/_x` | 目录 `root:wheel 755`;降权写入 → **`Permission denied`** | launchd 在**降权到 `UserName` 之后**才打开 `StandardOutPath/StandardErrorPath` ⇒ 用户在 other 位只有 r-x ⇒ `open()` EACCES ⇒ **78: EX_CONFIG**。**铁证**: `/var/log/omlx/` 里**一个日志文件都没生成**(目录空)—— 若只是脚本自己失败,日志会有内容 |
+| F13 | **单变量实验证实根因** | 只做 `chown xiamingxing:staff /var/log/omlx`,其余不动,然后 `sudo -n launchctl kickstart -k system/com.omlx.autostart` | 三个作业**立刻**起来(PID 28039 / 27917 / 27932);`lsof` 看到 `127.0.0.1:4000`(litellm)与 `127.0.0.1:9000`(omlx-autostart 代理)LISTEN | 根因闭合,无第二个变量 ⇒ 修复写成"部署脚本负责把日志目录属主设成作业的 `UserName`" |
+| F14 | **:9000 的 API 形状不是 OpenAI 风格** | `curl -s http://127.0.0.1:9000/v1/models` | `{"error": "自启失败: unknown key v1"}` | :9000 是**按需自启代理**,路径形状是 `/<key>/v1/...`(`/v1/models` 被解析成 key=`v1`)⇒ 先前那句"探针报错"是**探针用错了**,不是服务坏。部署脚本的验证提示同步改成 `http://127.0.0.1:9000/coding/v1/models` |
+| F15 | **`omlx health` 恒返回 0 —— 探活命令说谎** | `omlx health coding; echo "rc=$?"` | 打印 `coding: 端口未开`,`rc=0` | 常驻守护 `run-resident.sh` 的**保活**分支永远判"健康" ⇒ **常驻模型(coding/reasoning)从来没被拉起来**;**回收**分支也永远判"健康" ⇒ 每 60 秒对 8 个槽位重复喊"卸载"。日志里看不出异常 ⇒ 空转是"静默"的。修 `cmd_health`:被查 key 全部健康 ⇒ 0,否则 1 |
+| F16 | **常驻守护是第二条加载路径**(会绕过预算守卫) | 读 `hosts/unit-mac-04/omlx/launchd/run-resident.sh` | 它自己执行 `omlx serve "$key"` ⇒ **不经**代理里的 `plan_load` 判定 | 与 panic 根因同型:"多路并发加载"里漏了一条。⇒ 给 `omlx_loadplan.py` 加 CLI 薄壳,常驻守护拉起前**用同一把尺子**问一次预算(72GB,与机侧 80GB 上限对齐) |
+| F17 | 常驻守护的**回收**行为本身是对的 | `tail /var/log/omlx/launchd-resident.out` | `coding-fast 空闲 45219s > 900s, 卸载` —— 正是"按需拉起的东西自己下去"的设计 | 回收逻辑无需改;要改的只是 `health` 的退出码(F15)与拉起前的预算闸门(F16) |
+| F18 | work-agent 那个 oMLX 作业与本套**互不干扰** | `sudo -n lsof -nP -a -p 10511 -iTCP -sTCP:LISTEN`;读 `run-local-omlx.py` | 它是 `com.local.work-agent.studio-omlx-headless`,跑原生 `omlx-cli` + 自有 4B 模型 + `127.0.0.1:8000`,模型根在 `~/.local/share/work-agent/models` | 两套控制面**端口不重叠、模型不重叠** ⇒ 改 `cmd_health` 退出码没有外溢面(全机只有我们自己的 `run-resident.sh` 调 `omlx health`) |
+
+**由本节产生的四处修复(全部落在仓内)**:
+
+| 修复 | 落点 | 性质 |
+|---|---|---|
+| 日志目录属主 = 作业 `UserName` | `scripts/sync_omlx_volume.sh`(`install -d -o/-g`)+ `--check` 增 `BADLOG` 判定 | 根因修复(F12/F13) |
+| 装完当场验 PID 与退出码 | 同上(`校验作业状态(system 域)`,78 给出定向提示)+ `--check` 增 `DARK` 判定 | 校验口径修复(F11) |
+| `cmd_health` 退出码说实话 | `hosts/unit-mac-04/omlx/bin/omlx` | 根因修复(F15) |
+| 常驻拉起也过预算闸门 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py`(加 CLI 薄壳)+ `launchd/run-resident.sh` | 守卫补全(F16) |
+
+**B 类状态(截至 2026-12-06 07:3x)**:B1 ✅ · B2 ✅ · B4 ✅ ·
+**B3 ✅ 三件套全部落地**(80GB 上限收口 + 72GB 加载预算守卫 + 服务栈系统域常驻)·
+B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |
@@ -107,7 +140,7 @@ B3 ⬜ 仍未做,但杠杆已由 S12 的"假定"变成 F9 的"实测两份" · B
 | A7 | 仓内既有红灯清零(只碰无人改动文件) | A · 仓内 | — | `tests/test_derp_tls_check.py` 签名对齐;`test_inventory` 红灯标注归 peer |
 | B1 | unit-mac-04 授权层取证与修复 | B · 现场 | — | sshd 日志原文 + 权限合规 + 采集恢复 |
 | B2 | 崩溃取证与第二份 panic 确认 | B · 现场 | — | 两份 panic 判定 + 内存画像 |
-| B3 | 推理服务内存/并发上限 | B · 现场 | B2 | `models.json` 收紧 + 受控压测 |
+| B3 | 推理服务内存/并发上限 | B · 现场 | B2 | ~~`models.json` 收紧 + 受控压测~~ ⇒ **计划假定被现场证据推翻,改为「oMLX 上限收口 + 按需加载预算守卫 + 服务栈系统域常驻」**(见 §0.2 F11–F18;2026-12-06 已落地) |
 | B4 | Tailscale 常驻化(unit-mac-04 + unit-mac-01) | B · 现场 + 授权 | B1 | 重启后自动上线 |
 | B5 | derpMap 控制台改动 | B · 授权 | A4 | 901 → `derp.fshwjw.top` + 复测 |
 | B6 | 网关侧映射 / CGNAT / IPv6 判定 | B · 授权 | — | 映射或明确判定结论 |
@@ -1437,6 +1470,26 @@ ps -Ao rss,pid,comm | sort -rn | head -15
 ---
 
 ## Task B3: 推理服务内存/并发上限
+
+> **⚠ 2026-12-06 现场改写(本节以下 Step 1–5 的前提已被推翻,保留作为"计划假定"留档)**
+>
+> 计划假定"改 `models.json` 的 `autopilot` 三参数 + 受控压测"就能收住内存;**现场证据否定了这个假定**:
+>
+> - **杠杆在别处**:真正绑定内存的是 oMLX 自己的 `memory_guard`(机侧 `~/.omlx/settings.json`:
+>   tier `balanced` → `custom`、`memory_guard_custom_ceiling_gb` `0.0` → `80.0`),
+>   硬上限从 107.7GB(Apple Metal cap)收到 **80GB**;`autopilot` 那套是**旧 schema**,改了也不绑定。
+> - **`autopilot.resident` / `idle_ttl_sec` 保持不动**:那是用户的工作流策略
+>   (常驻集 = 主力模型、900s 空闲回收),80GB 上限已在其之下兜底。
+> - **真正的缺口是"加载闸门"**:8 个后端同时按需拉起 ⇒ 128GB 被打干 ⇒ panic。
+>   ⇒ 落成 `bin/omlx_loadplan.py`(72GB 预算守卫)+ 代理全局加载锁 + **常驻守护也过同一把尺子**。
+> - **服务栈还得常驻**:机器重启后无图形登录 ⇒ `gui/501` 域不存在 ⇒ 三个 LaunchAgent 起不来
+>   ⇒ 改成系统域 LaunchDaemon(参照用户已跑通的 `com.tailscale.tailscaled`)。
+>
+> 证据与逐条修复见 **§0.2(F11–F18)**;仓内改动:`bin/omlx_loadplan.py`(新)、`bin/omlx-autostart`、
+> `bin/omlx`(health 退出码)、`launchd/run-resident.sh`、`launchd-daemon/*.plist`(新)、`scripts/sync_omlx_volume.sh`。
+>
+> **Step 4 的压测 URL 也随之订正**(:9000 是按需自启代理,形状是 `/<key>/v1/...`,见 §0.2 F14):
+> `http://127.0.0.1:9000/coding/v1/chat/completions`。
 
 **Why:** 崩溃机制已闭合(内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog panic),而 `models.json` 注释写明「128GB 机器同时常驻 7 个模型会把内存压到 66GB 压缩态(实测)」。
 

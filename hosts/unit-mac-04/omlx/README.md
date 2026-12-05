@@ -10,12 +10,13 @@
 | `bin/omlx` | `/Volumes/Model/omlx/bin/omlx` | CLI 主程序(serve/stop/gw/cluster/link/doctor…) |
 | `bin/omlx-python-shim.sh` | 同上 | Python 入口 = oMLX.app 自带解释器 + `HF_HUB_CACHE` 等环境 |
 | `bin/omlx-autostart` | 同上 | **:9000 按需自启代理** —— 网关指过来，没起的后端自动拉起 |
+| `bin/omlx_loadplan.py` | 同上 | **加载预算守卫**(纯函数 + CLI)—— 代理与常驻守护共用的同一把尺子 |
 | `bin/omlx-embed-server` | 同上 | mlx_embeddings 的 OpenAI 兼容 `/v1/embeddings` |
 | `bin/omlx-guard` | 同上 | 外接盘挂载守卫(盘不在就安静退出，避免 launchd 刷崩溃日志) |
 | `conf/models.json` | `/Volumes/Model/omlx/conf/models.json` | **单一数据源**：23 个模型槽位 + 端口 + 集群拓扑 |
 | `gateway/litellm-config.template.yaml` | 渲染成 `/Volumes/Model/omlx/gateway/litellm-config.yaml` | 网关路由表(**模板**，云端 key 是占位符) |
-| `launchd/com.omlx.autostart.plist` | `~/Library/LaunchAgents/` | :9000 常驻作业 |
-| `launchd/com.omlx.gateway.plist` | `~/Library/LaunchAgents/` | :4000 网关常驻作业 |
+| `launchd/run-*.sh` | `~/.local/share/omlx/run-*.sh` | 三个作业的**真实启动脚本**(由 sshd 以 forced command 调起) |
+| `launchd-daemon/com.omlx.*.plist` | `/Library/LaunchDaemons/` | 三个**系统域**常驻作业(:9000 代理 / :4000 网关 / 常驻模型守护) |
 
 ## 端口分工（两层，别混）
 
@@ -34,6 +35,47 @@
 
 **不要 23 个槽位全常驻** —— 128 GB 内存装不下（`coding` 24 GB、`coding-fast` 35 GB、
 其余每个 8-10 GB）。按需拉起才是这套设计的用意。
+
+## 三个常驻作业：为什么是系统域 LaunchDaemon（2026-12-06 改）
+
+`launchd-daemon/com.omlx.{autostart,gateway,resident}.plist` 装成
+**`/Library/LaunchDaemons/` 下的系统域作业**，不是 `~/Library/LaunchAgents/`：
+
+- 图形域 `gui/<uid>` **只在有图形登录会话时存在**。2026-12-06 实测该机重启后只有 SSH
+  会话（`/dev/console` 属主是 root），`launchctl bootstrap gui/501` 直接报
+  `Domain does not support specified action` ⇒ 图形域作业**永远起不来** ⇒
+  整个服务栈在无人登录桌面时是**暗的**。这与 Tailscale 当初「App Store 版依赖图形登录」
+  是同一种病（参见单位站计划 §0.2）。
+- 作业用 `UserName` 指向登录用户：真实进程经 **localhost ssh** 拉起（launchd 直生的进程
+  读不了外接卷内容 —— macOS TCC「可移除卷」限制），要用该用户 `~/.ssh` 里的
+  forced-command 私钥。
+
+### ⚠ 日志目录的属主必须等于作业的 UserName
+
+`launchd` 在**降权到 `UserName` 之后**才打开 `StandardOutPath` / `StandardErrorPath`。
+目录若是 `root:wheel 0755`，登录用户在 other 位只有 `r-x` ⇒ `open()` EACCES ⇒
+launchd 报 **`last exit code = 78: EX_CONFIG`** + `job state = spawn failed`，
+而且**日志文件一个都不会被创建**（目录空 = 铁证）。
+
+`sync_omlx_volume.sh` 负责这件事（`install -d -o <用户> -g <组> /var/log/omlx`），
+`--check` 会验它（`BADLOG`）。**别手工 `mkdir` 这个目录** —— 那正是 2026-12-06
+三个作业全灭的原因。
+
+### ⚠ 装完要验「在跑」，不是验「已加载」
+
+`launchctl print` 只说明作业注册了。判据是 `launchctl list` 的**第一列 PID 非空**
+（第二列是上次退出码）。`sync_omlx_volume.sh` 装完当场打印 PID，`--check` 会把
+「已加载但没在跑」判成 `DARK` 漂移。
+
+## 内存：两道闸门
+
+1. **机侧硬上限** —— `~/.omlx/settings.json` 的 `memory_guard_custom_ceiling_gb = 80`
+   （tier=`custom`）。它只能**兜底驱逐**，拦不住「同一时刻开 8 个」。
+2. **加载预算守卫** —— `bin/omlx_loadplan.py`：**加载之前**先算账
+   （已在内存的权重 + 要加的这一个 ≤ 72 GB），超了就拒绝（503）。
+   两条加载路径共用这一把尺子：`:9000` 按需代理与 `launchd/run-resident.sh` 常驻守护。
+
+这直接对应 2026-12-04/05 那七次内核 panic（`watchdog timeout` + `100% of segments limit`）。
 
 ## 2026-12-05 修过的两处致命失效
 
@@ -84,10 +126,20 @@ scripts/sync_omlx_volume.sh --render-gateway
 ## 验证
 
 ```bash
+# 三个作业是不是真的在跑(第一列 PID 非空)
+ssh unit-mac-04 'sudo -n launchctl list | grep com.omlx'
+
+# 端口
 ssh unit-mac-04 'lsof -nP -iTCP -sTCP:LISTEN | egrep ":(4000|9000|808[0-9]|818[0-9])"'
-ssh unit-mac-04 'curl -s http://127.0.0.1:9000/v1/models'   # 按需代理
-ssh unit-mac-04 'curl -s http://127.0.0.1:4000/v1/models'   # 网关
-ssh unit-mac-04 'launchctl print gui/$(id -u)/com.omlx.gateway | head -20'
+
+# 网关(:4000 是标准 OpenAI 形状)
+ssh unit-mac-04 'curl -s http://127.0.0.1:4000/v1/models'
+
+# 按需代理(:9000 的路径形状是 /<key>/v1/... —— 不是 /v1/models!)
+ssh unit-mac-04 'curl -s http://127.0.0.1:9000/coding/v1/models'
+
+# 漂移检查(退出码 1 = 有漂移)
+scripts/sync_omlx_volume.sh --check
 ```
 
 ## 拓扑（已按当前车队校正，2026-12-05）

@@ -6,7 +6,12 @@
 >    该机公网出口实测 **0.0998 MB/s ≈ 0.8 Mbps**，与 MBP→unit 实测 0.078 MB/s 吻合（§4）；
 > ③ ⇒ **改中继一处即可拿 ≈ 5.8×**，不必等网关管理员（轨道 A）；直连仍需网关两层映射（轨道 B）。
 >
-> 影响：交互式流量（SSH / 面板 / oMLX 推理）完全可用；大文件一律走「在目标机本地下载」（轨道 C）。
+> **✅ 2026-12-05 15:2x 更新：直连已恢复** —— `tailscale ping unit-mac-04` = `via 39.144.78.132:51478`（**direct，非 DERP**），
+> 速率 **4.0 MB/s（拉）/ 5.3 MB/s（推）**，比 DERP 基线 0.075 MB/s **快 53 倍**；面板 unit-mac-03/04 双双 `status=ok / issues=[]`。
+> 根因：**unit-mac-04 在 14:02:16 整机重启**（`kern.boottime` 实证），Tailscale 随重启未自启 ⇒ 离线 80 分钟；
+> 恢复后 NAT 映射重建，打洞一次成功。**但 NAT 仍对称（`MappingVariesByDestIP=true`），直连是"当前成立"而非"机制上稳定"**
+> ⇒ DERP 仍须保持可用（升配 derpMap 变成**防复发的保险**，不再是当前瓶颈）。
+> 影响：交互式流量与跨网大文件此刻均正常；大文件仍建议走「在目标机本地下载」（轨道 C）。
 > 需求分级与验收清单见 §6；已排除的路径见 §7；待你裁决的 3 件事见 §9。
 
 ---
@@ -258,6 +263,25 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 
 
 
+### 4.5 直连恢复实录（2026-12-05 14:02 → 15:23）
+
+| 时刻 | 事件 | 证据 |
+|---|---|---|
+| 13:58 | unit-mac-04 netcheck 正常，MBP↔04 走 DERP(901/bd-bj) 0.075 MB/s | netcheck / 8MB 拉取实测 |
+| **14:02:16** | **unit-mac-04 整机重启** | `sysctl kern.boottime` = Sat Dec 5 14:02:16 2026 |
+| 14:02:22 | 中继侧见该节点 DERP 会话 read timeout | `journalctl -u derper`（bd-bj） |
+| 14:02–15:1x | 机器活着、局域网正常（中枢 ping 0.8 ms、22 端口开），但 **Tailscale 未随之自启** ⇒ 离线 80 分钟 | 中枢 LAN 探测 + `tailscale status`（online=False, CurAddr 空） |
+| 15:1x | Tailscale 被拉起 ⇒ **打洞一次成功，路径变 direct** | `tailscale status`：direct 39.144.78.132:51478 |
+| 15:23 | 复测：拉 8 MB **4.000 MB/s**；推 16 MB **5.333 MB/s**；oMLX `/v1/models` **HTTP 200 / 0.22 s**；面板 unit-mac-03/04 双绿 | 同口径对照基线 0.075 MB/s ⇒ **53×** |
+
+**⚠ 为什么说"脆弱"**：`netcheck` 仍报 `MappingVariesByDestIP=true`（对称 NAT）、`PortMapping` 空、无 IPv6。
+直连成立是因为**当前这组 NAT 映射对两端恰好一致**；上游一次重拨/NAT 表刷新就可能退回 DERP。
+⇒ **DERP 侧仍应把带宽补上**（升配 EIP 或改 derpMap），作为"下一次退回中继时不至于 0.075 MB/s"的保险。
+⇒ **另一条必修项**：给 unit-mac-04 的 `~/.ssh/authorized_keys` 增加一条允许**局域网来源**的公钥行，
+避免"机器活着但全网带外失联"再次发生（本次根因是重启后 Tailscale 没起，不是密钥问题；
+但当时中枢→unit-mac-04 登不进去的**真实原因**是：该机上唯一授权给 `192.168.77.203` 的密钥是
+**forced-command** 专用行（oMLX 集群 runner），普通交互式 SSH 自然被拒）。
+
 ## 5. 三条处置轨道
 
 ### 轨道 A —— 中继侧（**不碰网关，我方可控，推荐先做**）
@@ -369,7 +393,7 @@ curl -s --noproxy '*' --max-time 60 http://unit-mac-04.starling-lungfish.ts.net:
 
 ## 9. 事故与待决（2026-12-05）
 
-### 9.1 unit-mac-04 于 14:02 前后从 tailnet 掉线（**未恢复**）
+### 9.1 unit-mac-04 于 14:02 前后从 tailnet 掉线（**已于 15:1x 恢复**，详见 §4.5）
 
 | 事实 | 判据 |
 |---|---|
@@ -379,7 +403,7 @@ curl -s --noproxy '*' --max-time 60 http://unit-mac-04.starling-lungfish.ts.net:
 | 中枢 / unit-mac-02 / unit-nas-01 均无法登入它 | 三跳 `ssh 192.168.77.204` 全 `Permission denied` |
 | 推断：`authorized_keys` 带 `from=` 限制，只放行 tailnet 段来源；LAN 来源被拒 | ⚠ 推测（无法进机读原文） |
 
-⇒ **当前唯一解**：现场重启该机 Tailscale（或恢复 tailnet 通路）后才谈得上其它处置。
+⇒ **已恢复**：Tailscale 被拉起后打洞成功，路径转 direct、速率 4.0–5.3 MB/s（§4.5）。
 ⇒ 由此**推断性补一条运维规范**：给单位侧节点的 `authorized_keys` 增加 `from="192.168.77.0/24"`
 （LAN 兜底），避免 tailnet 掉线时彻底失去带外通道。
 

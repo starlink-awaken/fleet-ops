@@ -4,7 +4,7 @@
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 > UDP 通配监听按地址族登记。全部接口描述绑定范围，实际可达性由网络策略决定。
 
-共 **65** 条端点。
+共 **67** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -53,6 +53,8 @@
 | `unit-studio-01-omlx` | `unit-studio-01` | 8000 | omlx | `*` | 全部接口 | omlx-app | active |
 | `unit-mac-04-omlx` | `unit-mac-04` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
 | `control-01-omlx-embed` | `control-01` | 18700 | omlx-embed | `*` | 全部接口 | none | active |
+| `unit-mac-04-omlx-gateway` | `unit-mac-04` | 4000 | omlx-gateway | `100.73.85.45` | 跨网(tailnet) | openai-v1 | active |
+| `unit-mac-04-omlx-router` | `unit-mac-04` | 9000 | omlx-router | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-smart-gateway` | `infer-01` | 18080 | omlx-smart-gateway | `127.0.0.1` | 仅本机 | lm-studio-native | active |
 | `infer-01-omlx-tunnel-unit` | `infer-01` | 18081 | omlx-tunnel-unit | `127.0.0.1` | 仅本机 | none | active |
 | `infra-net-01-ops-https` | `infra-net-01` | 9443 | ops-https | `*` | 全部接口 | none | active |
@@ -113,6 +115,8 @@
 - **`unit-studio-01-mihomo-controller`** —— ⚠ 2026-11-08/09 mini 侧实测(netstat): 127.0.0.1.9090 在听 ⇒ mihomo 外部控制器; ⚠ 只绑本机 ⇒ 不跨机可达。
 - **`unit-studio-01-omlx`** —— ⚠⚠⚥ 2026-11-08/09 mini 侧实测: omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】⇒ ⇒ 按 fleet-ops 的既有口径登记为 planned(不是 active); ⚠ 端口不听的成因(监管者未查明)归批次 3 的只读诊断; ⚠ 该机两把凭据与 studio-01 同指纹(见 hosts 表 notes)。⚠ 计划口径: hosts.toml 原 note 写 oMLX :8000 在役, 本条按实测改判。⚠⚠⚥ 2026-11-10 06:27 二次订正: 【planned 已过期】—— ⚠ 2026-11-10 实测 lsof ⇒ python3.1 PID 79460 TCP *:8000 LISTEN(绑全接口)⇒ curl 100.124.50.75:8000/v1/models = 401(要 key ⇒ 服务在应答)⇒ ⇒ 改回 active, bind 改回 *。⚠ 该机也有【同名 system LaunchDaemon】com.local.work-agent.studio-omlx(runs=3 ⇒ 被重启过 2 次; ⚠ 谁写的、为什么重启仍未知)⇒ ⇒ 11-08 那条「该机由谁监管」的缺口算有了答案(但因果未查明)。⚠ 该机无哨兵 ⇒ ~/Library/Logs/WorkAgent/sentinel.log 读数是 absent(⇒ 不许折成「它坏了」)。
 - **`unit-studio-01-code-server`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。⚠⚠⚥ 2026-11-10 06:27 订正: 【绑全部接口】已过期 —— ⚠ lsof 实测 node PID 78519 TCP 100.124.50.75:3000 LISTEN(只绑 tailnet)。⚠⚠⚥ 更要紧: 【端口在 ≠ 服务在应答】—— ⚠ 2026-11-10 06:27 实测 curl 100.124.50.75:3000/ = http=000(8s 超时, 0 字节)⇒ curl 127.0.0.1:3000/ = 000(0.0002s ⇒ 连不上, 因它只绑 tailnet)⇒ ⇒ A-D30(code-server TCP 通但 HTTP 0 字节)【二次复现】: ⚠ 2026-11-10 06:00:44 它又自动起了一次(PID 78519, ps lstart 实测)⇒ 仍然 0 字节 ⇒ ⇒ 从「可疑」变成「可稳定复现」⇒ ⇒ 根因仍未查明(Extension host agent 仍不启动)。⚠ status 保留 active(进程在、端口在听)⇒ ⇒ ⚠ 但【应用层不应答】这一面记在这里 ⇒ ⇒ 不许把两层折成一句「在跑」。
+- **`unit-mac-04-omlx-gateway`** —— 2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。
+- **`unit-mac-04-omlx-router`** —— 2026-12-05 正式上线: oMLX 按需自启代理, launchd 作业 com.omlx.autostart。网关把 oMLX 路由指到 http://127.0.0.1:9000/<key>/v1; 代理收到请求时若对应模型后端没起就自动 omlx serve <key> 并等加载好(冷启动 60-90 s)。⚠ 23 个槽位的实际端口是 8081-8089 / 8181-8194(由 models.json 的 models.<key>.port 定义), 全部按需拉起不常驻(128 GB 装不下全常驻); 常驻集 = coding + reasoning(约 32 GB, 由 com.omlx.resident 保活)。⚠ 只绑回环 ⇒ 仅本机可达(不登记为对外服务端口)。
 - **`compute-i9-01-lm-studio`** —— ⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。
 - **`compute-i9-01-respire-origin`** —— unit-node-04 的 Respire 本地 HTTP 源站，现场 /ready 返回数据库就绪。
 - **`compute-i9-01-lb-worker`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。

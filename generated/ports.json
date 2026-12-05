@@ -756,6 +756,19 @@
       "transport": "http"
     },
     {
+      "api": "openai-v1",
+      "bind": "100.73.85.45",
+      "host": "unit-mac-04",
+      "id": "unit-mac-04-omlx-gateway",
+      "kind": null,
+      "note": "2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。",
+      "port": 4000,
+      "reach": "tailnet",
+      "service": "omlx-gateway",
+      "status": "active",
+      "transport": "http"
+    },
+    {
       "api": "omlx-app",
       "bind": "127.0.0.1",
       "host": "unit-mac-04",
@@ -765,6 +778,19 @@
       "port": 8000,
       "reach": "local",
       "service": "omlx",
+      "status": "active",
+      "transport": "http"
+    },
+    {
+      "api": "openai-v1",
+      "bind": "127.0.0.1",
+      "host": "unit-mac-04",
+      "id": "unit-mac-04-omlx-router",
+      "kind": null,
+      "note": "2026-12-05 正式上线: oMLX 按需自启代理, launchd 作业 com.omlx.autostart。网关把 oMLX 路由指到 http://127.0.0.1:9000/<key>/v1; 代理收到请求时若对应模型后端没起就自动 omlx serve <key> 并等加载好(冷启动 60-90 s)。⚠ 23 个槽位的实际端口是 8081-8089 / 8181-8194(由 models.json 的 models.<key>.port 定义), 全部按需拉起不常驻(128 GB 装不下全常驻); 常驻集 = coding + reasoning(约 32 GB, 由 com.omlx.resident 保活)。⚠ 只绑回环 ⇒ 仅本机可达(不登记为对外服务端口)。",
+      "port": 9000,
+      "reach": "local",
+      "service": "omlx-router",
       "status": "active",
       "transport": "http"
     },

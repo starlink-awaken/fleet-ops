@@ -146,6 +146,21 @@
       "uuid": "69B4517B-C234-404A-B774-2D693E87EB33"
     },
     {
+      "deps": [],
+      "former_mount": null,
+      "host": "unit-mac-04",
+      "host_aliases": [],
+      "id": "unit-mac-04-aux",
+      "mount": "/Volumes/TimeMachine",
+      "note": "⚠ 2026-12-05 实测（unit-mac-04 · disk4 物理盘 EZEX-60WN4A2 · 1.0 TB USB 固定盘 · 非磁带 → APFS 容器 disk5 → 卷 TimeMachine · UUID 123E6409-F3CC-4154-B5C3-94952AF1DCDF）。⚠ 实测占用仅 964 KiB（只有 .Spotlight-V100 索引与 .fseventsd, 无任何备份数据）⇒ ⇒ 它【不是】Time Machine 目标盘, 只是卷名恰为 TimeMachine：tmutil destinationinfo = 'No destinations configured' + /Library/Preferences/com.apple.TimeMachine 仅 PreferencesVersion=6。⚠ 接入痕迹 = 12-04 14:28（Spotlight 索引）/ 16:11（fseventsd）⇒ 与 2026-12-04 模型盘迁往 unit-mac-04 同日。⚠ 登记它是为了消解面板『现场多出未登记卷(TIMEMACHINE)』告警（该告警为真：台账确实漏登记了现场在挂的外置盘）⇒ ⇒ 登记 ≠ 承认它有业务角色。⚠ 若日后拿它做备份目标盘, 需先 tmutil destinationinfo 确认已配置, 再改 capacity_managed。",
+      "protocol": "USB",
+      "purpose": "单位 Studio 的 1 TB USB 外置盘（EZEX-60WN4A2）—— ⚠ 空盘, 非 Time Machine 目标盘",
+      "role": "aux",
+      "size_bytes": 999995129856,
+      "state": "mounted",
+      "uuid": "123E6409-F3CC-4154-B5C3-94952AF1DCDF"
+    },
+    {
       "deps": [
         {
           "kind": "dir",

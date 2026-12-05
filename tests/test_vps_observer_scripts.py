@@ -62,6 +62,11 @@ class VpsObserverScriptTests(unittest.TestCase):
                       "thresholds.toml 必须有 sshbrute_10m 阈值组")
         match = re.search(r"printf 'sshbrute_10m=%s", body)
         self.assertIsNotNone(match, "read-security 必须按 sshbrute_10m=<n> 输出")
+        # 窗口内 0 次也必须输出: 字段消失会让中枢的 breaches() 少一项,
+        # notify.resolve() 遍历不到 ⇒ 旧告警永远停在 firing(口径切换后的残影)。
+        block = body[body.index("sshbrute_10m"):]
+        self.assertNotIn('-gt 0 ]; then printf \'sshbrute_10m', block,
+                         "sshbrute_10m 不得只在 >0 时输出")
 
     def test_sync_script_uses_inventory_as_host_list(self):
         body = SYNC.read_text()

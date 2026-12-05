@@ -56,6 +56,7 @@ CHECK_TO_METRIC = {
     # 告警源是"近 10 分钟失败数"(2026-12-05 口径订正): 今日累计在公网 VPS 上
     # 必然单调爬升, 当告警源会让每台公网机天天 crit。
     "sshbrute": "sshbrute_10m",
+    "panic": "panic_count_24h",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")

@@ -90,6 +90,31 @@ type = "int"
 render = ""
 history = false
 
+# ---- 崩溃前兆与内存现场(2026-12-05 probes.d/host_mem.sh 采集) ----
+# panic_count_24h: 近 24 小时内核 panic 报告数(0=没崩过; ≥1 ⇒ 事后取证的第一入口)
+# swap_total_mb/swap_free_mb: swap 绝对容量与剩余(百分比口径在"总容量小"的机器上会误导)
+# oom_kills_total: Linux /proc/vmstat 的 oom_kill 累计(自启动以来)
+
+[metrics.panic_count_24h]
+type = "int"
+render = ""           # 只在告警与子菜单出现(发生 panic 才有意义)
+history = false
+
+[metrics.swap_total_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.swap_free_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.oom_kills_total]
+type = "int"
+render = ""
+history = false
+
 # ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
 
 [metrics.sshbrute_today]

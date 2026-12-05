@@ -53,9 +53,13 @@ NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx
 #     的八进制权限位)—— 只有 [sshkey_perm_bad] 有阈值组, 权限位本身无阈值组,
 #     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
 #   sshhome_mode: 同上, 家目录的权限位(判定覆盖三处, 显示也要三处齐)。
+#   ts_running/ts_mode: 2026-12-05 Tailscale 运行形态(0/1 与形态文本)——
+#     只有 [ts_gui_only] 有阈值组, 形态文本本身无阈值组,
+#     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
 COMPUTE_ALWAYS_METRICS = ("fan_rpm", "probe_ms",
                           "swap_total_mb", "swap_free_mb", "oom_kills_total",
-                          "sshkey_mode", "sshdir_mode", "sshhome_mode")
+                          "sshkey_mode", "sshdir_mode", "sshhome_mode",
+                          "ts_running", "ts_mode")
 
 # 哨兵类指标(对外连通性/真实性)归网络域, 不占算力域的机器卡。
 SENTINEL_METRICS = ("derp_bj_fail", "derp_sh_fail", "dns_poison_fail", "intranet_fail")
@@ -200,7 +204,10 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
 
 def _metric_view(value, metric_rules, metric: str, source: str | None = None) -> dict:
     status, hit = _metric_status(value, metric_rules)
-    collected = isinstance(value, (int, float)) and not isinstance(value, bool)
+    # 文本型指标(形态类, 如 ts_mode)也是有效读数: 非空字符串就算采到了,
+    # 原样显示; 它没有数值阈值 ⇒ status 保持 none(不参与判定)。
+    is_text = isinstance(value, str) and value != ""
+    collected = (isinstance(value, (int, float)) and not isinstance(value, bool)) or is_text
     view = {
         "metric": metric,
         "value": value if collected else None,

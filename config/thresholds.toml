@@ -113,3 +113,15 @@ crit = 0.5
 [sshkey_perm_bad]
 warn = 0.5
 crit = 0.5
+
+# Tailscale 是否依赖图形登录会话(0=不依赖, 1=依赖)。
+# App Store 版依赖 GUI 会话 ⇒ 机器重启后没人登录桌面就永远离线(2026-12-05 unit-mac-04)。
+# 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
+# 其余单位机已经是 standalone(LaunchDaemon)形态, 全局告警只会变成噪声。
+# 取值说明: 该指标只有 0/1 两个值, crit = 1.5 意味着"永远只到 warn" —— 与采集器
+# breaches() 里 ts_gui 判定发出的 warn 严重度一致, 面板与采集器不打架;
+# 若将来要升成 crit, 把 crit 改成 0.5 并同步采集器判定。
+[ts_gui_only]
+warn = 0.5
+crit = 1.5
+alert_hosts = ["unit-mac-01", "unit-mac-04"]

@@ -234,3 +234,25 @@ history = false
 type = "int"
 render = ""
 history = false
+
+# ---- Tailscale 运行形态(2026-12-05 probes.d/ts_health.sh 采集) ----
+# App Store 版 tailscale 依赖图形登录会话: 机器重启后没人登录桌面, 守护进程就不起,
+# tailnet 永远 offline, 而面板只看到 "down" ⇒ 把"跑的是哪种形态"变成可采集指标。
+#   ts_running: 是否有 tailscale 进程在跑(0/1)
+#   ts_mode:    运行形态(standalone=LaunchDaemon 常驻 / appstore=依赖 GUI 会话 / none)
+#   ts_gui_only: 是否依赖图形登录会话(0=不依赖 1=依赖)—— 有阈值组, 越线即告警
+
+[metrics.ts_running]
+type = "int"
+render = ""
+history = false
+
+[metrics.ts_mode]
+type = "text"
+render = ""
+history = false
+
+[metrics.ts_gui_only]
+type = "int"
+render = ""
+history = false

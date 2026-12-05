@@ -44,6 +44,7 @@ GROUP_LABELS = {
     "intranet_fail": "单位内网可达哨兵",
     "panic_count_24h": "近 24 小时内核 panic 次数",
     "sshkey_perm_bad": "SSH 授权层权限/属主哨兵（sshd 会静默忽略 authorized_keys）",
+    "ts_gui_only": "Tailscale 运行形态哨兵（1=依赖图形登录会话，重启后无人登录即失联）",
 }
 
 # hub 的 check 名 → 面板的指标维度。只有能落到指标上的告警才进"阈值命中"视图;
@@ -62,6 +63,8 @@ CHECK_TO_METRIC = {
     # SSH 授权层(2026-12-05): check 名是 sshkey_perm, 落到指标维度 sshkey_perm_bad。
     # 不映射 ⇒ project_firing 会把这条告警整个跳过(面板"阈值命中"视图里看不见)。
     "sshkey_perm": "sshkey_perm_bad",
+    # Tailscale 运行形态(2026-12-05): check 名是 ts_gui, 落到指标维度 ts_gui_only。
+    "ts_gui": "ts_gui_only",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")

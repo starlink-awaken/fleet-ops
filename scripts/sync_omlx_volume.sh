@@ -49,6 +49,9 @@ FILES=(
   "bin/omlx|$REMOTE_ROOT/bin/omlx"
   "bin/omlx-python-shim.sh|$REMOTE_ROOT/bin/omlx-python-shim.sh"
   "bin/omlx-autostart|$REMOTE_ROOT/bin/omlx-autostart"
+  # ⚠ 必须与 omlx-autostart 同步下发 —— 代理缺了它会 fail-closed 拒绝一切加载
+  #   (见 bin/omlx_loadplan.py 与 2026-12-05 unit-mac-04 七次内核 panic 的根因)。
+  "bin/omlx_loadplan.py|$REMOTE_ROOT/bin/omlx_loadplan.py"
   "bin/omlx-embed-server|$REMOTE_ROOT/bin/omlx-embed-server"
   "bin/omlx-guard|$REMOTE_ROOT/bin/omlx-guard"
   "conf/models.json|$REMOTE_ROOT/conf/models.json"

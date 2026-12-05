@@ -47,6 +47,8 @@ ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ping -c 2 -W 100
 | `Connection refused` | sshd 没监听(同上,换个说法) | → §1.6 |
 | ping 不通 | 网络层 / 机器已死 | 现场确认电源与网线;ping 通再回 §0 |
 | `Permission denied` 且**耗时 0.07s** | sshd 秒回 ⇒ 已连上但认证被拒 | → §1(这正是 2026-12-05 的形态) |
+| ping 通 + 22 开,但**采集面报整机 `down`** | ⚠ 探针卡住,不是机器死了 | 见 §3.4 末的「整机不可达」说明;**别重启机器** |
+| ping 通 + 22 开,但采集面报 `noaccess` | 授权层(与手工 ssh 的结论一致) | → §1 |
 
 > 📌 **面板上怎么看**:`tools/collect.py` 的 `classify_failure()` 把 `Permission denied` / `Connection refused` 归为
 > **`reach=noaccess`**(不是 `down`),阈值组 `[reach].noaccess = "warn"`。
@@ -97,8 +99,11 @@ sudo /usr/sbin/sshd -T | grep -E 'strictmodes|authorizedkeysfile'
 | `Authentication refused: bad ownership or modes for directory .../.ssh` | `.ssh` 目录权限/属主不合规 | → §1.2 第 ② 行 |
 | `Authentication refused: bad ownership or modes for directory /Users/<user>` | 家目录权限/属主不合规 | → §1.2 第 ① 行 |
 | `Could not open authorized keys` / `no authorized keys` | 文件缺失/被清空/写坏 | → §1.4 |
+| `Connection closed by ...` / `Connection reset` | 连接被中断(网络层) | 回 §0 三分诊 |
 | 有 `Accepted publickey` | 认证其实是通的,问题在别处 | 回 §0 重新判读 |
 | 无相关行 | 不是 sshd 拒绝的原因 | → §1.3 |
+| `log show` 报 `Operation not permitted` | 没有 root | 补 `sudo`;拿不到 root 就只能用 §1.2 的只读判据(`stat`/`ls`)先看权限 |
+| `log show` 输出为空(时间窗内没记录) | 事件发生在 `--last` 窗口之外 | 把窗口放大(`--last 2h`),或用 `--start` 指定时刻 |
 
 ### 1.2 修复权限与属主(只改权限与属主,**不改密钥内容**)
 
@@ -115,10 +120,17 @@ ls -l "$HOME/.ssh/authorized_keys"; stat -f '%Sp %Su:%Sg %OLp %N' "$HOME/.ssh/au
 # 备份(回滚点):先复制,再动权限
 cp -p "$HOME/.ssh/authorized_keys" "$HOME/.ssh/authorized_keys.bak-$(date +%s)"
 
-# 修复(目标账号 = 当前登录用户;台账 ssh_user 见 inventory/hosts.toml,unit-mac-04 = xiamingxing)
+# ④ 取【台账里的 ssh_user】——不是当前控制台用户(见下方判读表第 4 行)
+#    在有仓库副本的机器上执行:
+SSH_USER=$(python3 -c "import tomllib;print([h['ssh_user'] for h in tomllib.load(open('inventory/hosts.toml','rb'))['host'] if h['id']=='unit-mac-04'][0])")
+echo "台账 ssh_user = $SSH_USER"          # unit-mac-04 应为 xiamingxing
+echo "当前登录用户   = $USER"
+#    若这台机没有仓库副本,直接手写台账里的账号(unit-mac-04 = xiamingxing),不要用 $USER 顶替
+
+# ⑤ 修复(只改权限与属主,不改密钥内容)
 sudo chmod 700 "$HOME/.ssh"
 sudo chmod 600 "$HOME/.ssh/authorized_keys"
-sudo chown "$USER" "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
+sudo chown "$SSH_USER" "$HOME/.ssh" "$HOME/.ssh/authorized_keys"
 sudo chmod go-w "$HOME"        # 仅当日志指向家目录时才需要这一步
 ```
 
@@ -126,10 +138,12 @@ sudo chmod go-w "$HOME"        # 仅当日志指向家目录时才需要这一�
 
 | 复核看到 | 结论 | 下一步 |
 |---|---|---|
-| `~/.ssh` = `drwx------`、属主是登录用户 | 目录合规 | 继续看 ③ |
-| `authorized_keys` = `-rw-------`、属主是登录用户 | 文件合规 | → §1.5 验证 |
+| `~/.ssh` = `drwx------`、属主是台账 `ssh_user` | 目录合规 | 继续看 ③ |
+| `authorized_keys` = `-rw-------`、属主是台账 `ssh_user` | 文件合规 | → §1.5 验证 |
 | 家目录组/其他**可写**(如 `drwxrwxr-x`、组位 `w`) | sshd 会静默忽略该文件 | 执行 `sudo chmod go-w "$HOME"` 后复核 |
-| 属主不是登录用户也不是 root | sshd 同样会忽略 | 执行 `sudo chown` 后复核 |
+| 属主不是台账 `ssh_user` 也不是 root | sshd 同样会忽略 | 执行 `sudo chown "$SSH_USER" ...` 后复核 |
+| **当前登录用户 ≠ 台账 `ssh_user`** | ⚠ **不能用 `$USER` 当 chown 目标** | 目标账号必须取台账值(unit-mac-04 = `xiamingxing`);`$USER` 只是你此刻坐在这台机前用的账号 —— 拿它去 chown 会**修错家目录、把正确属主改坏**,结果 §1.5 仍然 `Permission denied`,形成死循环 |
+| 根本拿不到台账 `ssh_user` | 无从判断正确属主 | 用 §1.1 的 sshd 日志原话反推(日志里会写明它拒绝的是哪个路径),或让该账号本人登录后自查;**不要猜** |
 
 > 📌 **判定口径与仓内探针一致**:OpenSSH 的 `safe_path()` 逐级向上遍历规范化路径、**检查到家目录才停下**,
 > 三处(`$HOME` / `$HOME/.ssh` / `$HOME/.ssh/authorized_keys`)**都不能被组或其他可写**,属主按 **uid** 比
@@ -187,12 +201,13 @@ ssh-keygen -lf ~/.ssh/id_ed25519.pub
 ls -lt "$HOME/.ssh/"authorized_keys.bak-* | head -3
 cp -p "$(ls -t "$HOME/.ssh/"authorized_keys.bak-* | head -1)" "$HOME/.ssh/authorized_keys"
 chmod 600 "$HOME/.ssh/authorized_keys"
-chown "$USER" "$HOME/.ssh/authorized_keys"
+chown "$SSH_USER" "$HOME/.ssh/authorized_keys"    # ⚠ 同 §1.2:目标取【台账 ssh_user】,不是 $USER
 ```
 
+> `$SSH_USER` 的取法见 §1.2 第 ④ 步(从 `inventory/hosts.toml` 解析;unit-mac-04 = `xiamingxing`)。
 > 没有备份时的兜底:**不要手写公钥**。在客户端上取公钥原文
 > (`cat ~/.ssh/id_ed25519.pub`,或 `ssh-keygen -y -f ~/.ssh/id_ed25519`)逐行追加到 `authorized_keys`,
-> 追加完再 `chmod 600` + `chown`。
+> 追加完再 `chmod 600` + `chown "$SSH_USER"`。
 > 认证密钥(authkey)属凭据,**不得写入本仓**(`tests/test_no_secrets.py` 会扫)。
 
 **判读表**
@@ -201,7 +216,10 @@ chown "$USER" "$HOME/.ssh/authorized_keys"
 |---|---|---|
 | `ls` 列出了带时间戳的 `.bak-*` | 有回滚点 | 执行恢复命令 → §1.3 复核指纹 |
 | `ls` 报 `No such file` | 从来没备份过 | 走上面的客户端取公钥兜底 |
+| `cp` 报 `No such file or directory`(中途被删) | 备份文件也消失了 | 走客户端兜底追加 |
+| `chown` 报 `illegal user name` | `$SSH_USER` 是空变量(没跑 §1.2 第 ④ 步) | 先取到台账 `ssh_user` 再重跑,**别用 `$USER` 顶替** |
 | 恢复后指纹表仍缺一把 | 备份本身就不全 | 走客户端兜底追加 |
+| 追加公钥后 `ssh-keygen -lf` 打出的是**不认识的**指纹 | 追加错了公钥 | 用 §1.3 的指纹比对复核,删掉错的行 |
 
 ### 1.5 验证(在中枢执行,远程可做)
 
@@ -216,7 +234,13 @@ ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ssh -o BatchMode
 | `SSH_OK` + `uptime` 输出,整段 ≤10s | 带外通道恢复 | → 等中枢下一轮采集(≤5 分钟)看 `reach` |
 | 仍 `Permission denied` | 权限没修对(回 §1.2 复核)或密钥不在位(回 §1.3) | 回到 §1.2 |
 | `Host key verification failed` | 主机密钥变了(重装/换机) | 人工确认后 `ssh-keygen -R 192.168.77.204` 再试 |
+| `Connection timed out` / `No route to host` | **网络层**断了(不是授权层) | 回 §0 三分诊:ping 通吗?22 开吗? |
+| `Connection refused` | sshd 没监听 | → §1.6 |
+| `ssh: Could not resolve hostname unit-mac-03` | 中枢别名解析不到 | 确认在中枢上跑、`-F generated/ssh_config.fleet` 路径对;见 §0.2 的执行位置说明 |
+| `Permission denied (publickey)` 但**秒回**(real 0.07s) | sshd 已连上、认证被拒 | 这正是 2026-12-05 的形态 → §1.2 |
 | 中枢采集恢复后 `reach=ok` | 采集通道恢复 | 查 `sshkey_perm_bad=0` 即本层收口 |
+| 中枢采集仍是 `noaccess`,但手工 ssh 已通 | 采集用的账号/路径与手工不同 | 核对 `inventory/hosts.toml` 里 unit-mac-04 的 `ssh_user` 与 §1.2 修的账号**是否同一个** |
+| 采集面报整机 `down`,但手工 ping/ssh 都通 | ⚠ **探针卡住**,不是机器死了 | 见 §3.4 末的「整机不可达」说明;**别重启机器** |
 
 > 📌 **仓内自带的守卫(A2)**:采集面会同时量出
 > `sshkey_perm_bad`(0=合规 / 1=不合规)、`sshkey_mode`、`sshdir_mode`、`sshhome_mode`
@@ -230,23 +254,30 @@ ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ssh -o BatchMode
 ### 1.6 sshd 没监听时的兜底(§0 判到 `tcp22_CLOSED` 才走)
 
 ```bash
-sudo /usr/sbin/sshd -t                                  # 配置语法自检(必须 root)
-sudo launchctl print system/com.openssh.sshd 2>&1 | head  # 看系统级 sshd 是否加载
-sudo /usr/sbin/sshd -D -p 22                            # 前台起一个(排障用,确认能起再 Ctrl-C)
+sudo /usr/sbin/sshd -t                                     # 配置语法自检(必须 root)
+sudo launchctl print system/com.openssh.sshd 2>&1 | head -20  # 看系统级 sshd 的加载状态
+sudo lsof -nP -iTCP:22 -sTCP:LISTEN                       # 22 到底有没有人在听
+sudo /usr/sbin/sshd -D -p 22                               # 前台起一个(排障用,确认能起再 Ctrl-C)
 ```
 
 > 📌 **别用 `launchctl list | grep sshd` 判断 sshd 是否在跑**:用户域里只有 `com.openssh.ssh-agent`;
 > sshd 是**系统域**服务(`system/com.openssh.sshd`),要用 `sudo launchctl print system/com.openssh.sshd` 看。
+> 📌 **真实 plist 路径是 `ssh.plist`,不是 `sshd.plist`**(实测 `/System/Library/LaunchDaemons/ssh.plist`,
+> Label = `com.openssh.sshd`)。抄错名字会让 bootstrap 必然失败。
 
 **判读表**
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
-| `launchctl print system/com.openssh.sshd` 显示 `state = running` 但 22 不在 | socket 绑定/防火墙问题 | `sudo lsof -nP -iTCP:22 -sTCP:LISTEN` |
-| `launchctl print` 报 `Could not find service` | sshd 服务没加载 | `sudo launchctl bootstrap system /System/Library/LaunchDaemons/sshd.plist` |
+| `launchctl print` 显示 **`state = not running`** | **这是 macOS 的常态,不是故障** | sshd 是 **inetd 按需拉起**(plist 里有 `inetdCompatibility`):有连接来才起。⇒ **先看 22 有没有人听**(`lsof -nP -iTCP:22 -sTCP:LISTEN`),有人听就**不用管** |
+| `state = not running` **且** `lsof` 显示 22 没人听 | 按需拉起没被触发 | 用 `nc -z -G 3 127.0.0.1 22` 探一下;有连接仍不出现 ⇒ `sudo launchctl kickstart -k system/com.openssh.sshd` |
+| `state = running` 但 `lsof` 显示 22 不在 | socket 绑定/防火墙问题 | `sudo launchctl print system/com.openssh.sshd \| grep -A5 Sockets` 看监听配置;查防火墙 |
+| `launchctl print` 报 `Could not find service` | sshd 服务没加载 | `sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist` |
 | `sshd -t` 报配置错误 | 配置坏了 | 修 `/etc/ssh/sshd_config` 后 `sudo launchctl kickstart -k system/com.openssh.sshd` |
 | `sshd -t` 报 `no hostkeys available` | **不是配置错**,是没用 root 跑 | 补 `sudo` 重跑 |
+| `sshd -t` / `bootstrap` 报 `Operation not permitted` | 权限不够(没 root) | 补 `sudo` 重跑 |
 | `sshd -D` 能起来且 22 开始监听 | 服务本身没问题,只是没加载 | `sudo launchctl kickstart -k system/com.openssh.sshd` |
+| `sudo` 报 `a password is required` | 没有免密 sudo | 需人工输入口令;拿不到 root 就先做只读判据(`nc`/`lsof`/`launchctl print`) |
 
 ---
 
@@ -261,7 +292,7 @@ sysctl -n kern.boottime
 sysctl -n hw.memsize
 sysctl vm.swapusage
 vm_stat | head -6
-ps -Ao rss,pid,comm | sort -rn | head -15
+ps -Ao rss,pid,comm | sort -rn | head -15     # ⚠ macOS 的 comm 打印【全路径】,看名字要 sed 去目录
 ```
 
 **判读表**
@@ -271,9 +302,13 @@ ps -Ao rss,pid,comm | sort -rn | head -15
 | panic `2026-12-05 14:02:02`,`kern.boottime` = `14:02:16`(±60s) | 已知事件:内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog 强制 panic | → §4 收紧内存;并按下方原话核对机制 |
 | 另有一份 panic,时间 < 15:35 | 15:35 失联 = **第二次崩溃**,坐实 | → §4 全量收紧(减常驻集) |
 | 只有一份 panic | 15:35 是网络/服务层问题,不是崩溃 | → §4 只做加地板 + 告警前置 |
+| 两条 `ls` 都没有输出、且 `/Library/Logs/DiagnosticReports` 目录不存在 | 这台机没留 panic 报告 | 崩溃证据缺失 ⇒ 结论只能靠 `kern.boottime` + 采集面的 `panic_count_24h` 反推 |
+| `kern.boottime` 明显晚于 15:35 | 15:35 之后又重启过 | 与 §5.2 处置记录对齐时间线 |
 | panic 报告里出现 `userspace watchdog timeout: no successful checkins from WindowServer (2 induced crashes) in 123 seconds` | 机制确认:WindowServer 无响应被 watchdog 强杀 | 与 §4 的内存结论合并记录 |
 | panic 报告里出现 `Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)`;90 swapfiles | 机制确认:压缩态段耗尽 = swap 打满 | → §4 |
-| `vm.swapusage` 的 `used` 远高于 `total` 的 60% | swap 越 `warn=60` | → §4 |
+| `swap_used_pct`(按 §4 的 awk 算出的百分比)已越 `warn=60` | swap 越过关注线 | → §4 |
+| `ps` 前几名里出现 `omlx` / `mlx_lm` 且 RSS 很大 | 推理作业吃掉了常驻内存 | → §4 减 `resident`;必要时先停作业 |
+| `/Volumes/Model` 没挂载(`ls /Volumes/` 里没有) | 模型盘缺失,oMLX 起不来 | 先处理挂载;**否则调 `models.json` 无意义** |
 
 > 📌 **仓内自带的崩溃前兆(A1)**:探针 `probes.d/host_mem.sh` 产出
 > `panic_count_24h`(近 24 小时内核 panic 报告数)、`swap_total_mb`、`swap_free_mb`(swap 绝对容量),
@@ -296,18 +331,23 @@ ps -Ao rss,pid,comm | sort -rn | head -15
 ### 3.1 先判形态(采集面口径,见 §3.2)
 
 ```bash
-ps -Ao comm= | grep -x tailscaled && echo "MODE=daemon" || echo "no tailscaled process"
-ps -Ao comm= | sed 's#.*/##' | grep -x 'Tailscale' && echo "app-process-present"
-ps -Ao comm= | sed 's#.*/##' | grep -x 'io.tailscale.ipn.macsys.network-extension' && echo "network-extension-present"
+# ⚠ macOS 的 `ps -Ao comm=` 打印【全路径】(实测 `/opt/homebrew/bin/tailscaled`),
+#   所以必须先 sed 去掉目录再精确匹配 —— 与仓内探针 `probes.d/ts_health.sh:40-44` 同口径。
+#   不 sed 的后果:恒不命中 ⇒ 形态误判 / 谎报"GUI 版已退出" / 打不出 `MODE=daemon`。
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "no tailscaled process"
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'Tailscale' && echo "app-process-present"
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'io.tailscale.ipn.macsys.network-extension' && echo "network-extension-present"
 ```
 
 **判读表**
 
 | 看到 | 采集面 `ts_mode` | 结论 | 下一步 |
 |---|---|---|---|
-| 有 `tailscaled` 进程 | `daemon` | 已是守护进程形态,重启自启 | → §3.4 验证 |
-| 有 `Tailscale` / `io.tailscale.ipn.macsys.network-extension`,**没有** `tailscaled` | `app` | 用户态 App 形态,依赖图形登录 | → §3.2 装 open-source tailscaled |
-| 两个都没有 | `none` | Tailscale 没装/没跑 | 先确认是否安装,再 → §3.2 |
+| 打出 `MODE=daemon` | `daemon` | 已是守护进程形态,重启自启 | → §3.4 验证 |
+| 打出 `app-process-present` 或 `network-extension-present`,**且没有** `MODE=daemon` | `app` | 用户态 App 形态,依赖图形登录 | → §3.2 装 open-source tailscaled |
+| 三条命令**都没有**输出 | `none` | Tailscale 没装/没跑 | 先确认是否安装,再 → §3.2 |
+| `MODE=daemon` 与 `app-process-present` **同时**出现 | 两者并存 | **两个实例并存**(抢 utun 与网络扩展) | → §3.2 先停用用户态 App,再装 daemon |
+| 三条命令都"没输出",但 `ps -Ao comm= \| wc -l` 也很小 | `ps` 读不到 | 探针口径拿不到值 ≠ 没装 | 换 `pgrep -x tailscaled` 复核(见下) |
 
 > 📌 **取值只有这三个**:`daemon`(有 `tailscaled` 守护进程)/ `app`(只有用户态 App 或网络扩展)/
 > `none`(两者都没有)。**采集面不判定商店包**——App Store 用户态版这种形态只会读成 `app`;
@@ -341,8 +381,8 @@ ls -l /opt/homebrew/bin/tailscaled /opt/homebrew/bin/tailscale
 
 # 先停用用户态 Tailscale App(否则两个实例抢同一台机器:争 utun 与网络扩展)
 #   系统设置 → 通用 → 登录项与扩展 → 退出/卸载 Tailscale
-# 确认 GUI 进程消失:
-ps -Ao comm= | grep -x Tailscale || echo "GUI 版已退出"
+# 确认 GUI 进程消失(⚠ 必须先 sed 去路径,否则恒不命中 → 谎报"已退出" → 带 GUI App 去装 daemon)
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'Tailscale' && echo "GUI 版仍在运行(要继续退出它)" || echo "GUI 版已退出"
 
 # 写完整的 LaunchDaemon(可直接复制执行;先把旧件备份走)
 sudo cp /Library/LaunchDaemons/com.tailscale.tailscaled.plist /tmp/com.tailscale.tailscaled.plist.bak 2>/dev/null || true
@@ -362,34 +402,63 @@ sudo tee /Library/LaunchDaemons/com.tailscale.tailscaled.plist >/dev/null <<'PLI
   </array>
   <key>KeepAlive</key><true/>
   <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/var/log/tailscaled.log</string>
+  <key>StandardErrorPath</key><string>/var/log/tailscaled.log</string>
 </dict>
 </plist>
 PLIST
 sudo chown root:wheel /Library/LaunchDaemons/com.tailscale.tailscaled.plist
 sudo chmod 644 /Library/LaunchDaemons/com.tailscale.tailscaled.plist
 sudo plutil -lint /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+
+# 加载并拉起(统一用 bootstrap;不要混用 load —— 两者的失败串不同,见判读表)
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+# 已加载过(再 bootstrap 会失败)时用 kickstart 重启:
+sudo launchctl kickstart -k system/com.tailscale.tailscaled
 ```
 
 > 📌 **端口纪律**:unit-mac-04 用 `41641`(保持它自己的原端口),
 > unit-mac-03 用 `41642`;unit-mac-01 若也常驻化则用 `41643`。
 > 三台不要混 —— 混了会让 tailnet 里出现重复端点与错误的打洞目标。
+> 📌 **`StandardOutPath` / `StandardErrorPath` 不能省**:缺了它们,tailscaled 的日志被丢进 `/dev/null`,
+> 而 §3.4 的排障要看日志 ⇒ 没有这两个键就没有日志可看。
+> 同族参照:unit-mac-03 的 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 也有这两项
+> (本机实测 `/Library/LaunchDaemons/com.tailscale.brew.plist` 指向 `/var/log/tailscaled-brew.log`)。
 
 **判读表**
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
 | `brew install` 后两个二进制都在 | open-source tailscaled 就位 | 停用用户态 App → 装 LaunchDaemon |
-| `ps -Ao comm= \| grep -x Tailscale` 仍出得来 | 用户态 App 还在跑 | 从「登录项与扩展」里退出它,再复核 |
-| `launchctl bootstrap` 报 `Load failed: 5` | plist 权限/路径/键名不对 | `sudo plutil -lint /Library/LaunchDaemons/com.tailscale.tailscaled.plist` 后重试 |
-| `launchctl print system/com.tailscale.tailscaled` 有 `state = running` | 守护进程已起 | → §3.3 首次授权 |
+| `ps -Ao comm= \| sed 's#.*/##' \| grep -qx 'Tailscale'` 仍出得来 | 用户态 App 还在跑 | 从「登录项与扩展」里退出它,再复核(别装 daemon) |
+| `plutil -lint` 报 `OK` | plist 语法正确 | 继续 bootstrap |
+| `plutil -lint` 报语法错误 | plist 写坏了 | 改 plist 后重跑 lint(**别**盲目重试 bootstrap) |
+| bootstrap 报 **`Bootstrap failed: 5`** | errno 5 最常见成因是**已经加载过**(不是 plist 写错) | 查 `sudo launchctl print system/com.tailscale.tailscaled`:已存在 ⇒ `sudo launchctl kickstart -k system/com.tailscale.tailscaled` 重启即可 |
+| bootstrap 报 `Bootstrap failed: 5` 且 `print` 显示 `Could not find service` | plist 路径/权限/键名不对 | `sudo plutil -lint` + `sudo ls -l` 复核 plist;**修好再 bootstrap 一次** |
+| bootstrap 报 `Bootstrap failed: 5` 且 print 显示服务已在但状态异常 | 残留的半加载状态 | `sudo launchctl bootout system/com.tailscale.tailscaled` 后再 `bootstrap` |
+| `sudo launchctl print system/com.tailscale.tailscaled` 有 `state = running` | 守护进程已起 | → §3.3 首次授权 |
+| `sudo launchctl print` 报 `Could not find service` | 服务没加载 | 回到上面的 bootstrap 分支 |
 
 ### 3.3 首次接入(需要人在场,一次性)
 
+> ⚠ **先确认守护是否已经在跑,再决定要不要前台起**:
+> §3.2 的 `bootstrap` 带着 `RunAtLoad=true`,**已经把守护拉起来了**。
+> 此时再前台起一个 `tailscaled` 会撞端口(见判读表「address already in use」),
+> 而错误文本建议的 `launchctl stop` 会**把刚装好的守护停掉** ⇒ 越修越坏。
+> ⇒ **默认路径:不前台起,直接用 §3.2 拉起的守护做 `tailscale up`。**
+
 ```bash
-sudo /opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41641
-# 另开一个终端:
+# ① 先查守护状态(只读)
+/bin/ps -Ao comm= | /usr/bin/sed 's#.*/##' | /usr/bin/grep -qx 'tailscaled' && echo "daemon RUNNING" || echo "daemon NOT running"
+sudo launchctl print system/com.tailscale.tailscaled 2>&1 | grep -E "state = |pid = " | head -3
+ls -l /var/run/tailscale*.sock 2>&1
+
+# ② 守护已在跑 ⇒ 直接授权(不要前台再起一个)
 /opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock up --hostname unit-mac-04
+
+# ③ 只有在守护【确实没在跑】时,才前台起一个(排障/首次安装场景)
+sudo /opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41641
+#   前台起时它是【前台进程】:授权做完后用 Ctrl-C 结束它,再走 §3.2 的 bootstrap 让它常驻
 ```
 
 > 首次接入需要一次交互授权(`tailscale up` 给出的授权 URL,或 tailnet authkey)。
@@ -410,8 +479,15 @@ chmod 755 "$HOME/.local/bin/tailscale"
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
+| ① 打出 `daemon RUNNING` | 守护已在跑(§3.2 的 RunAtLoad 拉起的) | **直接走 ② 授权**;**不要**前台再起一个 |
+| ① 打出 `daemon NOT running` 且 `launchctl print` 显示 `state = running` | `ps` 读到了但名字不匹配 | 用 `sudo launchctl print` 的 `pid =` 行为准;再走 ② |
+| ① 打出 `daemon NOT running` 且 print 报 `Could not find service` | 守护没加载 | 回 §3.2 的 bootstrap 分支,加载成功后再来本节 |
+| 前台起 `tailscaled` 报 **`address already in use; tailscaled already running under launchd`** | **守护已经在跑**(撞的是二进制内置端口) | **正常,不要 `launchctl stop`** —— 错误文本建议的 stop 会把刚装好的守护停掉;改走 ② |
+| 前台起 `tailscaled` 报 `failed to create TUN device as non-root user` | 没 root 权限 | 补 `sudo` 重跑 |
+| 前台起 `tailscaled` 报 `failed to open .../tailscaled.state` | state 路径不存在/权限不足 | `sudo ls -l /var/lib/tailscale/` 复核;目录用 `sudo mkdir -p` 建好 |
 | `up` 打印授权 URL,浏览器点完即成功 | 节点已入 tailnet | → §3.4 验证 |
 | `up` 报 `authkey` 相关错误 | 授权方式不对 | 按控制台给的 authkey 重来(**不要写进仓**) |
+| `up` 报 `failed to connect to local tailscaled` | CLI 连不上守护(路径/权限/守护没跑) | 核对 `--socket` 路径与守护的 socket 一致;用 `ls -l /var/run/tailscale*.sock` 看真实路径 |
 | `status` 里 unit-mac-04 的地址是 `100.73.85.45` | 地址正确(与现役 tailnet IP 一致) | → §3.4 |
 | `status` 显示的是别的地址 | 克隆过旧 state 或重复节点 | 换 `--state` 路径重新 `up`,并核对 tailnet 里没有第二个同名节点 |
 
@@ -427,7 +503,7 @@ tailscale ping --c 3 unit-mac-04
 本机(看采集面口径):
 
 ```bash
-ps -Ao comm= | grep -x tailscaled && echo "MODE=daemon"
+ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "MODE=not-daemon"
 lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
 ```
 
@@ -442,12 +518,22 @@ lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
 | 看到 | 结论 | 下一步 |
 |---|---|---|
 | `tailscale ping` 出 `direct` 或 `relay`,且**不是** offline | tailnet 在线 | 看下面的 `ts_mode` |
-| `offline` 且 `ts_mode=daemon` | 守护进程在,但节点没连上 tailnet | 查 `tailscaled` 日志与授权状态 |
-| `ts_mode=daemon`、`ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
+| `offline` 且 `MODE=daemon` | 守护进程在,但节点没连上 tailnet | 查日志:`sudo tail -40 /var/log/tailscaled.log`(路径与 §3.2 plist 的 `StandardErrorPath` 一致) |
+| `MODE=daemon`、`ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
 | `ts_mode=app` | 还在用户态 App 形态(用户态 App 未真正退出,或装错了东西) | 回 §3.2 |
 | `lsof -nP -iUDP:41641` 显示 41641 被**别的**进程占着 | 端口冲突(常见:用户态 App 还在) | 先停用户态 App,再起 daemon |
 | `lsof` 显示 41641 由 `tailscaled` 占着 | 端口正确 | 端口无冲突 |
 | 端口变成 41642 等 | 端口被改过 | 改回 `--port 41641`(unit-mac-03 用 41642,不要混) |
+| `/var/log/tailscaled.log` 不存在 | plist 缺 `StandardOutPath`/`StandardErrorPath`,或还没跑过 | 回 §3.2 把这两个键补上再重载 |
+
+> ⚠ **采集面「整机不可达」不一定是机器死了 —— 也可能是探针卡住**:
+> 采集器把 `probes.d/*.sh` 全部片段拼成**一段远端 sh** 一起跑(`tools/collect.py` `_load_extra_probes()`),
+> 其中 `ts_health.sh` 里的 `ps` 是**唯一没有上界的本地片段**。它一旦卡住,
+> **整段远端 sh 都不返回** ⇒ 采集面把**整机**判成 `down` 并告警,
+> 而**不是**只丢 `ts_running` / `ts_mode` / `ts_gui_only` 这三个键。
+> ⇒ 现场看到「整机不可达」时,先用 §0 的三分诊确认机器是否真的活着;
+> 机器活着但采集说 down ⇒ **先怀疑探针卡住**,别急着重启机器。
+> (依据:`tools/collect.py` `_load_extra_probes()`;`probes.d/ts_health.sh`;`probes.d/_template.sh`)
 
 > 📌 **仓内自带的形态守卫(A3)**:探针 `probes.d/ts_health.sh` 产出 `ts_running` / `ts_mode` / `ts_gui_only`;
 > 阈值组 `[ts_gui_only]`(warn 0.5 / crit 1.5),`alert_hosts = ["unit-mac-01", "unit-mac-04"]`,
@@ -475,6 +561,9 @@ uv run --script tools/derp_map_check.py --json
 | `0` | 控制台生效值与仓内期望值一致 | 收工 |
 | `1` | 有漂移(会打印 `DRIFT <region> <code> <hostname>` 与字段级差异) | 按差异改控制台;改完重跑 |
 | `2` | **读不到**期望值文件/期望值非法/读不到生效值 | 是仓内或环境问题,**不是控制台漂移** —— 别顺着这个方向排查控制台 |
+| 报 `No such file or directory`(找不到脚本) | **不在仓库根目录** | `cd` 到 fleet-ops 仓根再跑(`uv run --script` 相对路径) |
+| 报 `tailscale debug derp-map` 失败 / 找不到 tailscale CLI | 本机没有 tailscale CLI | 换一台装了 CLI 的机器跑;或把工具指向它:`--tailscale /path/to/tailscale` |
+| 报 `期望值文件里没有 [[region]] 条目` | `config/derp_map.toml` 被清空/损坏 | 属仓内问题(退出码 2),找 A4 的产物恢复 |
 
 > 📌 **此刻对真机报 `DRIFT 901` 是正常的**:控制台还没改(用户尚未改 derpMap),
 > 仓内期望值已先落仓在 `config/derp_map.toml`。
@@ -487,12 +576,27 @@ uv run --script tools/derp_map_check.py --json
 
 ## 4. 内存与推理上限
 
-> **执行位置**:unit-mac-04 **本机**。
+> **执行位置**:
+> - **读现状**(swap / oMLX 配置):在 unit-mac-04 **本机**执行。
+> - **改配置并同步**:**二选一** ——
+>   ① **在 unit-mac-04 本机**直接改 `/Volumes/Model/omlx/conf/models.json`(最省事,不用传文件);
+>   ② 在**能连到它的机器**上改仓内副本再传过去(**必须在仓库根目录执行**)。
+>   ⚠ **不要用 `unit-mac-04` 这个别名传**:它解析到 **tailnet IP `100.73.85.45`**(已掉线)⇒ 必失败。
+>   要用 **LAN 别名 `unit-mac-04-lan`**(解析到 `192.168.77.204`,实测见 `generated/ssh_config.fleet`)。
 
 ```bash
+# ① 读现状(本机执行)
 sysctl vm.swapusage
 sysctl -n hw.memsize
 cat /Volumes/Model/omlx/conf/models.json | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['autopilot'],ensure_ascii=False,indent=2))"
+
+# ② 算 swap 占用【百分比】(阈值 warn=60 / crit=90 比的是百分比,不是 MB)
+sysctl vm.swapusage | awk -F'[= ]+' '{
+  for (i=1;i<=NF;i++){ if ($i=="total") t=$(i+1); if ($i=="used") u=$(i+1) }
+  gsub(/M/,"",t); gsub(/M/,"",u);
+  if (t+0 > 0) { printf "swap_used_pct=%.1f%% (used=%.2fMB total=%.2fMB)\n", u*100/t, u, t }
+  else { print "swap 未启用(total=0)⇒ 百分比无定义,不要拿它比阈值" }
+}'
 ```
 
 可用杠杆(都在 `autopilot` 下;仓内真源 `hosts/unit-mac-04/omlx/conf/models.json`,机上副本 `/Volumes/Model/omlx/conf/models.json`):
@@ -503,24 +607,30 @@ cat /Volumes/Model/omlx/conf/models.json | python3 -c "import json,sys;print(jso
 | `idle_ttl_sec` | `900` | 调小 → `300` | 空闲多久后回收 |
 | `mem_free_pct_floor` | `15` | 抬高 → `25` | 内存地板(地板以下的空间被压缩态吃掉) |
 
-同步到机器并生效:
+同步到机器并生效(**路径 ②:在仓库根目录执行;用 LAN 别名**):
 
 ```bash
 scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
-  unit-mac-04:/Volumes/Model/omlx/conf/models.json
+  unit-mac-04-lan:/Volumes/Model/omlx/conf/models.json
 ```
 
 > ⚠ `/Volumes/Model` 有 TCC 限制:**必须经 ssh 会话执行**,不能在 launchd 上下文里做。
+> ⚠ **`unit-mac-04-lan` 只在单位局域网内可达**;从家网等别的网段连过去要改用单位侧的跳板/中枢。
 
 **判读表**
 
 | 看到 | 结论 | 下一步 |
 |---|---|---|
-| `vm.swapusage` 的 `used` 未越 `warn=60` | 内存面达标 | 保持 |
-| `used` 越 `warn=60`(阈值组 `[swap_used_pct]`,warn 60 / crit 90) | swap 越过关注线 | 继续减 `resident`,或把 `mem_free_pct_floor` 提到 30 |
-| `used` 越 `crit=90` | 已到临界(2026-12-05 就是 `97.2%` ⇒ 距 panic 仅 4 分钟) | 立即减 `resident`;必要时停推理作业 |
-| 想知道 `used` 到底是多少 GB | 百分比在"总容量小"的机器上会误导 | 读采集面的 `swap_total_mb` / `swap_free_mb`(探针 `probes.d/host_mem.sh`),用绝对值换算 |
-| 压测中 `swap` 一路涨 | 常驻集 + 地板都没压住 | 按上面顺序收紧,重复压测 |
+| `swap_used_pct` **< 60** | 未越 `[swap_used_pct]` 的 `warn=60` | 内存面达标,保持 |
+| `swap_used_pct` **>= 60** | 越过关注线 | 继续减 `resident`,或把 `mem_free_pct_floor` 提到 30 |
+| `swap_used_pct` **>= 90** | 越过 `crit=90`(2026-12-05 就是 `97.2%` ⇒ 距 panic 仅 4 分钟) | 立即减 `resident`;必要时停推理作业 |
+| awk 打出 `swap 未启用(total=0)` | 这台机没开 swap | 百分比无定义,**不要拿它比阈值**;此时改看 `mem_used_pct`(`[mem_used_pct]` warn 90 / crit 97) |
+| 只看了 `used` 的 **MB 绝对值**就想比 60/90 | ⚠ **口径错误** | 阈值比的是**百分比**;2GB swap 的机器用到 25% 就会被误读成"越 warn 线"⇒ 误减 resident、误停作业。**必须先算百分比** |
+| 想知道 swap 的绝对容量 | 百分比在"总容量小"的机器上会误导 | 读采集面的 `swap_total_mb` / `swap_free_mb`(探针 `probes.d/host_mem.sh`),用绝对值换算 |
+| `scp` 报 `Connection timed out` / `No route to host` | 用的是 `unit-mac-04`(tailnet IP,已掉线) | 改用 **`unit-mac-04-lan`**;仍不通说明你不在单位局域网内 → 改走路径 ①(在机器上直接改) |
+| `scp` 报 `No such file or directory`(目标侧) | `/Volumes/Model` 没挂载 | `ls /Volumes/` 确认卷在不在;没挂载就先处理挂载,别改配置 |
+| `scp` 报 `Permission denied` | 目标路径写权限不足 | 确认是用能写该卷的账号;`/Volumes/Model` 下的文件需要该卷的属主权限 |
+| 压测中 swap 一路涨 | 常驻集 + 地板都没压住 | 按上面顺序收紧,重复压测 |
 
 > 📌 **阈值口径**:全仓判定统一为 **`>=`**(采集器 `tools/collect.py` 与面板 `hawkui/thresholds.py` 一致),
 > 阈值唯一真源是 `config/thresholds.toml`——现场若发现面板与告警打架,先查这一条。

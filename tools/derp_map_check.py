@@ -7,7 +7,11 @@
   derp_map_check.py [--json] [--config config/derp_map.toml] [--tailscale PATH]
 
 读 config/derp_map.toml 的期望值, 与 `tailscale debug derp-map` 的生效值逐字段比对:
-region 是否存在 / HostName / IPv4 / CertName。退出码 0 = 一致, 1 = 有漂移。
+region 是否存在 / HostName / IPv4 / CertName。
+
+退出码: 0 = 一致, 1 = 有漂移(控制台与期望值不一致),
+2 = 读不到期望值文件 / 期望值文件非法 / 期望集为空 / 读不到生效值(全是仓内或环境问题,
+绝不报成"控制台漂移", 否则运维会被引到错误的方向去排查)。
 
 为什么要有它: 改控制台的 derpMap 以前要同批同步四处仓内文件, 漏一处就是静默漂移;
 现在期望值只有一份(config/derp_map.toml), 漂移由本工具当场抓出来。
@@ -30,23 +34,50 @@ import tomllib
 from pathlib import Path
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
-DEFAULT_TAILSCALE = shutil.which("tailscale") or str(Path.home() / ".local/bin/tailscale")
+
+
+class ExpectedConfigError(Exception):
+    """期望值文件读不到 / 非法 —— 仓内配置问题, 不是控制台漂移(主流程退出码 2)。"""
+
+
+def resolve_tailscale() -> str:
+    """调用时解析 tailscale CLI 路径(不在导入期定死)。
+
+    CLI 可能事后才装、PATH 也可能变 ⇒ 导入期求值会留下过时的默认值。
+    两种情形都覆盖: PATH 上的 tailscale; 本机 wrapper ~/.local/bin/tailscale。
+    """
+    return shutil.which("tailscale") or str(Path.home() / ".local/bin/tailscale")
 
 
 def load_expected(path) -> list[dict]:
-    """config/derp_map.toml → [{region_id, code, name, hostname, ipv4, cert_name, note}]。"""
-    data = tomllib.loads(Path(path).read_text())
+    """config/derp_map.toml → [{region_id, code, name, hostname, ipv4, cert_name, note}]。
+
+    读不到 / TOML 非法 / 字段非法 ⇒ 抛 ExpectedConfigError, 由主流程按"读不到期望值"
+    退出 2 —— 绝不把仓内文件的毛病报成"控制台漂移"。
+    """
+    p = Path(path)
+    try:
+        text = p.read_text()
+    except OSError as exc:
+        raise ExpectedConfigError(f"期望值文件读不到: {p} ({exc})") from exc
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ExpectedConfigError(f"期望值文件 TOML 非法: {p} ({exc})") from exc
     out = []
     for row in data.get("region") or ():
-        out.append({
-            "region_id": int(row["region_id"]),
-            "code": row.get("code", ""),
-            "name": row.get("name", ""),
-            "hostname": row.get("hostname", ""),
-            "ipv4": row.get("ipv4", ""),
-            "cert_name": row.get("cert_name", ""),
-            "note": row.get("note", ""),
-        })
+        try:
+            out.append({
+                "region_id": int(row["region_id"]),
+                "code": row.get("code", ""),
+                "name": row.get("name", ""),
+                "hostname": row.get("hostname", ""),
+                "ipv4": row.get("ipv4", ""),
+                "cert_name": row.get("cert_name", ""),
+                "note": row.get("note", ""),
+            })
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ExpectedConfigError(f"期望值文件字段非法: {p} ({exc})") from exc
     return out
 
 
@@ -75,7 +106,9 @@ def compare(expected: list[dict], effective: dict) -> list[dict]:
     return drift
 
 
-def effective_map(binary: str = DEFAULT_TAILSCALE, timeout: int = 15) -> dict:
+def effective_map(binary: str | None = None, timeout: int = 15) -> dict:
+    """读本机生效 derp-map。binary=None ⇒ 调用时解析 tailscale CLI 路径。"""
+    binary = binary or resolve_tailscale()
     proc = subprocess.run([binary, "debug", "derp-map"], capture_output=True, text=True,
                           timeout=timeout)
     if proc.returncode != 0:
@@ -86,11 +119,23 @@ def effective_map(binary: str = DEFAULT_TAILSCALE, timeout: int = 15) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="derpMap 期望值 vs 生效值核对")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
-    ap.add_argument("--tailscale", default=DEFAULT_TAILSCALE)
+    ap.add_argument("--tailscale", default=None,
+                    help="tailscale CLI 路径(默认调用时按 PATH / ~/.local/bin 解析)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
 
-    expected = load_expected(args.config)
+    # 期望值侧的问题(读不到 / TOML 非法 / 字段非法 / 期望集为空)都是仓内配置问题,
+    # 退出码 2 —— 绝不能报成"控制台漂移"(那是 1), 否则排查方向会被带偏。
+    try:
+        expected = load_expected(args.config)
+    except ExpectedConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not expected:
+        print(f"期望值文件里没有 [[region]] 条目(什么都没检查却报一致 = 假绿灯): {args.config}",
+              file=sys.stderr)
+        return 2
+
     try:
         effective = effective_map(args.tailscale)
     except (OSError, subprocess.SubprocessError, RuntimeError, json.JSONDecodeError) as exc:

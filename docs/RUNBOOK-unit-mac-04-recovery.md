@@ -37,6 +37,11 @@
 ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ping -c 2 -W 1000 192.168.77.204 | tail -2; nc -z -G 3 192.168.77.204 22 && echo tcp22_OPEN || echo tcp22_CLOSED; ssh -o BatchMode=yes -o ConnectTimeout=6 192.168.77.204 "echo SSH_OK" 2>&1 | tail -1'
 ```
 
+> ℹ️ **内层**那跳 ssh(`unit-mac-03` → `192.168.77.204`)**故意不带 `-F`**:
+> 仓副本里的 `generated/ssh_config.fleet` 是**相对路径**,在 unit-mac-03 上指向不存在的
+> 位置 ⇒ `ssh -F` 指向不存在的文件会直接报错。代价是该机上 `~/.ssh/config` 仍然生效 ——
+> 这是有意为之(外层那跳带 `-F`,正是为了屏蔽调用方的 `~/.ssh/config`)。
+
 ### 0.3 判读表
 
 | 看到什么 | 结论 | 下一步 |
@@ -233,6 +238,10 @@ chown "$SSH_USER" "$HOME/.ssh/authorized_keys"    # ⚠ 同 §1.2:目标取【�
 ```bash
 ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 'ssh -o BatchMode=yes -o ConnectTimeout=6 192.168.77.204 "echo SSH_OK; uptime"'
 ```
+
+> ℹ️ **内层**那跳 ssh 同样**故意不带 `-F`**(理由同 §0.2): 仓副本里的
+> `generated/ssh_config.fleet` 在 unit-mac-03 上是相对路径、指向不存在的文件,
+> `ssh -F` 指向不存在的文件会直接报错; 因此该机上的 `~/.ssh/config` 仍然生效。
 
 **判读表**
 
@@ -493,6 +502,9 @@ sudo launchctl print system/com.tailscale.tailscaled 2>&1 | grep -iE 'ALL_PROXY|
 # ② 代理【连通】自检 —— ⚠ 只能在【单位网内】执行!
 #    在 unit-mac-04 本机跑,或经 unit-mac-04-lan 从能到它的机器跑。
 #    从家网跑必然超时/000 —— 那是【预期】,不能据此判断代理状态(见下面的提示)。
+#    ⚠ 这条**故意不带** --noproxy '*': 此处 -x 就是【要测的那个代理】,
+#      而 --noproxy 会把目标排除在代理之外(curl 里 -x 优先于环境变量,
+#      --noproxy 只作用于"不走代理"的那部分目标)⇒ 加了 --noproxy 就测不到代理了。
 curl -sS -o /dev/null -w 'proxy_http=%{http_code}\n' --max-time 5 \
   -x http://192.168.77.10:17890 https://controlplane.tailscale.com/
 
@@ -833,7 +845,8 @@ scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
    但 Linux/CI 上仍是 4 条 FAIL(端点集合仍为空,拨测没被调用)。
 2. **改成 hermetic**:注入 `map_reader` / `map_alert_host` —— 只做这层,CI 上仍然 4 条 FAIL。
 
-两层都做之后:`make test` = 514 条 / **1 红灯**,即上表第 3 行那 1 处 FAIL(归属 peer)。
+两层都做之后:`make test` = **541 条** / **1 红灯**(A7 交付时是 517 条,最终评审的 fix wave
+又补了 24 条用例),即上表第 3 行那 1 处 FAIL(归属 peer)。
 
 ### 6.2 为什么基线在两个平台上表现不同
 

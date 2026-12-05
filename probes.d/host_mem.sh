@@ -60,8 +60,10 @@ case "$(uname -s)" in
       [ -n "$_d" ] || continue
       [ -d "$_d" ] || continue
       # 封顶范式(照 probes.d/vol_usage.sh): 后台起 find + (sleep 5; kill -TERM) + wait。
-      # ⚠ 外面套一层子 shell 并把它的 stderr 丢掉: 否则 bash 会在"杀掉看门狗进程"时
-      #   往 stderr 写一行 "Terminated: 15" —— 那是 shell 的作业通知, 不是探针的诊断。
+      # ⚠ 外面套一层子 shell 并把它的 stderr 丢掉: 看门狗/作业通知随 shell 而异
+      #   (bash / dash / POSIX sh 的作业通知行为各不相同, 是否出现"Terminated: 15"
+      #   取决于 shell 与竞态, 无法一概而论), 统一丢弃最省事 ——
+      #   采集器把 stderr 当失败原因, 作业通知混进去会被当成探针的诊断噪音。
       # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
       #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
       if ! (

@@ -33,7 +33,7 @@ class ThresholdSource(unittest.TestCase):
         rules = thresholds.flatten(thresholds.parse(TEXT))
         disk = [r for r in rules if r["metric"] == "disk_used_pct"]
         self.assertEqual({r["severity"] for r in disk}, {"warn", "crit"})
-        self.assertEqual({r["op"] for r in disk}, {">"})
+        self.assertEqual({r["op"] for r in disk}, {">="})
 
     def test_groups_view_separates_editable_from_collector_only(self):
         rows = {r["group"]: r for r in thresholds.groups_view(thresholds.parse(TEXT))}

@@ -183,8 +183,8 @@ def _rules_for_metric(by_metric: dict, metric: str) -> list[dict]:
 def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
     """按阈值判一个指标 → (status, 命中的规则)。
 
-    只判 ">": 阈值语义就是"越大越糟"(thresholds.toml 头注)。
-    没有规则 ⇒ 无从判定 ⇒ "none"(不是 ok)。采不到值 ⇒ "none" + 未采集。
+    op 语义: 规则自带 op; 默认 ">="。">=" 与采集器 tools/collect.py 的 breaches() 一致,
+    避免"值恰等于阈值"时两边判定分歧(2026-12-05 修正)。
     """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "none", None
@@ -193,12 +193,14 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
         return "none", None
     hit = None
     for rule in metric_rules or ():
-        if rule.get("op", ">") != ">":
+        op = rule.get("op", ">=")
+        if op not in (">", ">="):
             continue
         limit = rule.get("value")
         if not isinstance(limit, (int, float)):
             continue
-        if value > limit:
+        crossed = value > limit if op == ">" else value >= limit
+        if crossed:
             # 取最严重的一条(crit 优先; 同级取更小的阈值)
             if hit is None or (rule.get("severity") == "crit") or (
                     hit.get("severity") != "crit" and limit < hit.get("value", 1e18)):

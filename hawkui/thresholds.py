@@ -85,6 +85,9 @@ def flatten(raw: dict) -> list[dict]:
 
     两档 warn/crit 展开成两条规则: 面板的刻度线取同指标里最小的阈值(最先越线的那条),
     与既有 thresholdFor 语义一致。
+
+    op 语义统一为 ">=": 采集器 tools/collect.py 的 breaches() 用的就是 >=,
+    面板若用 ">" 会出现"值恰等于阈值时采集器判 crit、面板判 ok"的分歧。
     """
     out: list[dict] = []
     for group, body in (raw or {}).items():
@@ -94,7 +97,7 @@ def flatten(raw: dict) -> list[dict]:
             value = body.get(severity)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
-            out.append({"metric": group, "op": ">", "value": value, "severity": severity})
+            out.append({"metric": group, "op": ">=", "value": value, "severity": severity})
     return out
 
 

@@ -13,13 +13,14 @@
 1. 仓内改动一律走**隔离 worktree**:`git worktree add --detach <path> origin/main` → commit → `git push origin HEAD:main`;**不得**触碰 MBP 主工作区的 peer 在制品(当前 37 项未提交改动,`main` 停在 `2a9011e`)。
 2. 阈值唯一真源 = `config/thresholds.toml`;面板**不得**再持有第二份阈值(`hawkui/thresholds.py` 已在 2026-12-04 收敛,禁止回退)。
 3. 新指标三步法(依据 `config/metrics.toml` 头注 + `tools/collect.py:161-172` 实证):**采集片段** → **`config/metrics.toml` 注册** → 需要告警才在 `config/thresholds.toml` 加同名段。**未注册的键会被 `parse_probe` 静默丢弃**。
-4. `probes.d/*.sh` 片段:只输出 `key=value`、POSIX sh、**绝不能用 `exit`**(片段按字母序拼进同一段远端 sh,`exit` 会吞掉后续片段);拿不到值就整行不输出,不许用 0 冒充正常值。
+4. `probes.d/*.sh` 片段:只输出 `key=value`、POSIX sh、**绝不能用 `exit`**(片段按字母序拼进同一段远端 sh,`exit` 会吞掉后续片段);拿不到值就整行不输出,不许用 0 冒充正常值;**每个片段调用的外部命令都必须封顶**(沿用 `probes.d/vol_usage.sh` 的 bg+kill 范式,否则一个卡住的片段会拖死整段 40s 共享脚本并把整机判成 down)。
 5. 联网/测速必须 `curl --noproxy '*'`;ssh 必须带 `-F generated/ssh_config.fleet`(屏蔽 `~/.ssh/config`);跨机 SSH 一律 `BatchMode=yes`。
 6. 设施设备「不登录不猜口令」;面板/仓库只读探测,不写 `state.json` / `history.jsonl` / `alerts.json`。
 7. 不得把密钥、口令、authkey 写进仓库(`tests/test_no_secrets.py` 会拦)。
-8. 单位侧地址/端口基线:unit-mac-03 = `192.168.77.203` / `100.93.88.38`(中枢, standalone tailscaled `:41642`);unit-mac-04 = `192.168.77.204` / `100.73.85.45`(原 App Store 版 `:41641`);unit-mac-01 = `100.64.244.58` 段(见 `inventory/hosts.toml`);单位出口 = `39.144.78.132`(AS56048 中国移动 北京)。
+8. 单位侧地址/端口基线:unit-mac-03 = `192.168.77.203` / `100.93.88.38`(中枢, standalone tailscaled `:41642`);unit-mac-04 = `192.168.77.204` / `100.73.85.45`(原 App Store 版 `:41641`);unit-mac-01 = `100.74.244.58` 段(见 `inventory/hosts.toml`);单位出口 = `39.144.78.132`(AS56048 中国移动 北京)。
 9. 报告口径:每条结论必须带「事实 + 证明它的命令 + 结果」;自己读错字段造成的结论要**显式订正并推仓**(先例:`98d909c` / `b531930` 订正 authorized_keys `from=` 误判)。
 10. 现状只以**有时间戳的核验报告**为准;本方案 §0 基线取自 2026-12-05 15:23–16:12 实测。
+11. `alert_hosts` / `alert_roles` 一律按 `inventory/hosts.toml` 的 **host id** 取值(不是 `access_name`、不是别名)。⚠ 台账里 unit-mac-01 是 `access_name`, 它的 host id 是 `studio-01` —— 写错口径会让那台机器的告警永远匹配不上(2026-12-05 最终评审 I-1);守卫见 `tests/test_thresholds_alert_hosts.py`。
 
 ---
 

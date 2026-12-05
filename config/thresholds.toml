@@ -119,10 +119,14 @@ crit = 0.5
 # 守护进程 ⇒ 机器重启后没人登录桌面就可能永远离线(2026-12-05 unit-mac-04)。
 # 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
 # 其余单位机已经是 tailscaled 守护进程形态, 全局告警只会变成噪声。
+# ⚠ alert_hosts 一律按 inventory/hosts.toml 的 **host id** 取值(不是 access_name):
+#   unit-mac-01 是那台机的 access_name, 它的 host id 是 studio-01 ——
+#   写 access_name 会让这台机器永远匹配不到 ⇒ 它的 ts_gui_only=1 永远不告警
+#   (2026-12-05 最终评审 I-1; 守卫见 tests/test_thresholds_alert_hosts.py)。
 # 取值说明: 该指标只有 0/1 两个值, crit = 1.5 意味着"永远只到 warn" —— 与采集器
 # breaches() 里 ts_gui 判定发出的 warn 严重度一致, 面板与采集器不打架;
 # 若将来要升成 crit, 把 crit 改成 0.5 并同步采集器判定。
 [ts_gui_only]
 warn = 0.5
 crit = 1.5
-alert_hosts = ["unit-mac-01", "unit-mac-04"]
+alert_hosts = ["studio-01", "unit-mac-04"]

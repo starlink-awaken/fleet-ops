@@ -331,9 +331,15 @@ createApp({
       return options;
     });
 
-    /* 阈值刻度：只取该指标"最先越线"的规则（op 恒为 >） */
+    /* 阈值刻度：只取该指标"最先越线"的规则。
+       op 口径 = 后端 hawkui/thresholds.py flatten() 产出的 op（值恰等于阈值即越线，
+       与采集器 tools/collect.py 的 breaches() 同口径）。
+       THRESHOLD_OP 是前端**唯一**的 op 出处：不写死在内联比较里，改后端 op 时
+       同步改这一处即可；漏改会被 tests/test_hawkui_ui_contract.py 的静态守卫打红
+       （否则本过滤器恒空 ⇒ 阈值刻度线/越线说明/余量读数静默消失，无其它测试能发现）。*/
+    const THRESHOLD_OP = ">=";
     const thresholdFor = metric => {
-      const rules = (thresholds.value || []).filter(r => r.metric === metric && r.op === ">");
+      const rules = (thresholds.value || []).filter(r => r.metric === metric && r.op === THRESHOLD_OP);
       if (!rules.length) return null;
       return rules.reduce((a, b) => (b.value < a.value ? b : a));
     };

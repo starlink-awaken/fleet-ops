@@ -72,6 +72,20 @@ _SECTION_RE = re.compile(r"^\[([A-Za-z0-9_]+)\]\s*(#.*)?$")
 _ASSIGN_RE = re.compile(r"^(\s*)(warn|crit)(\s*=\s*)(.+?)\s*$")
 
 
+# 规则算子 —— 面板判定阈值用的比较符, 是仓内**唯一**的 op 出处。
+#
+# 口径: v >= 阈值 ⇒ 越线(与采集器 tools/collect.py 的 breaches() 完全一致)。
+# 2026-12-05: 此前是 ">" —— 值恰等于阈值时采集器判 crit、面板判 ok, 两边打架。
+#
+# 消费方:
+#   · flatten()      —— 产出规则行, 面板与前端都读它;
+#   · project_firing() —— 投影行的 op 必须与触发它的规则同口径(否则面板显示
+#                        "CPU 已用 % > 90", 而实际是 ">= 90" 触发的);
+#   · hawkui/web/app.js 的 THRESHOLD_OP —— 前端过滤器用的 op, 必须与本常量一致;
+#     该一致性由 tests/test_hawkui_ui_contract.py 的静态守卫强制(失配即测试红)。
+OP = ">="
+
+
 def parse(text: str) -> dict:
     """thresholds.toml 原文 → 原始 dict。"""
     try:
@@ -97,7 +111,7 @@ def flatten(raw: dict) -> list[dict]:
             value = body.get(severity)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
-            out.append({"metric": group, "op": ">=", "value": value, "severity": severity})
+            out.append({"metric": group, "op": OP, "value": value, "severity": severity})
     return out
 
 
@@ -234,7 +248,9 @@ def project_firing(alerts: dict, rules: list[dict], hosts: dict | None = None) -
         rows.append({
             "host": alert.get("host"),
             "metric": metric,
-            "op": ">",
+            # op 与触发这条告警的规则同口径(规则行自带 op, 来自 flatten()) ——
+            # 面板显示的 ">= 90" 必须就是真判据, 不能与实际比较符打架。
+            "op": (rule or {}).get("op", OP),
             "value": sample if isinstance(sample, (int, float)) else None,
             "threshold": rule["value"] if rule else None,
             "for_minutes": 0,

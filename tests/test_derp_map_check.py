@@ -12,6 +12,7 @@ DERP_ENDPOINTS、probes.d/derp_tcp.sh、inventory/hosts.toml、config/expiry.tom
 import contextlib
 import io
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -247,6 +248,78 @@ class DerpMapExitCodeTests(unittest.TestCase):
         self.assertIn("[[region]]", err)
         self.assertNotIn("DRIFT", out)
         self.assertEqual(out, "")
+
+
+class DerpMapCliExitCodeTests(unittest.TestCase):
+    """CLI 级回归(2026-12-05 最终评审 I-3 / A4-4): 真的跑一次**进程**, 断言退出码。
+
+    工具契约: 0 = 一致, 1 = 控制台漂移(去改控制台), 2 = 读不到(仓内/环境问题,
+    别顺着控制台排查)。非 UTF-8 的期望值文件与类型非法的字段都必须落在 2 ——
+    落进 1 正好是这个工具被造出来要消灭的那件事: 运维被引到控制台去改没坏的东西。
+
+    ⚠ 用一个假 tailscale CLI(--tailscale 指过去)把"读生效值"这一步变成确定的:
+      没有它, CI 上没有 tailscale ⇒ 所有用例都会返回 2, 这条守卫就成了假绿。
+    """
+
+    SCRIPT = ROOT / "tools" / "derp_map_check.py"
+
+    def _fake_tailscale(self, root):
+        bindir = pathlib.Path(root) / "bin"
+        bindir.mkdir(exist_ok=True)
+        script = bindir / "tailscale"
+        # 空的 Regions ⇒ 期望值里的每个 region 都会被判成漂移 ⇒ 退出码 1
+        script.write_text("#!/bin/sh\nprintf '%s\\n' '{\"Regions\": {}}'\n")
+        script.chmod(0o755)
+        return script
+
+    def _run_cli(self, config_path, tailscale):
+        proc = subprocess.run(
+            [sys.executable, str(self.SCRIPT), "--config", str(config_path),
+             "--tailscale", str(tailscale)],
+            capture_output=True, text=True, timeout=60)
+        return proc
+
+    def test_non_utf8_expected_file_exits_two(self):
+        """非 UTF-8 的期望值文件 ⇒ 退出码 2(不是 1, 也不是 traceback)。"""
+        with tempfile.TemporaryDirectory() as td:
+            fake_ts = self._fake_tailscale(td)
+            bad = pathlib.Path(td) / "gbk.toml"
+            bad.write_bytes('[[region]]\nregion_id = 900\nnote = "中文"\n'.encode("gbk"))
+            proc = self._run_cli(bad, fake_ts)
+        self.assertEqual(proc.returncode, 2,
+                         f"期望退出码 2, 实际 {proc.returncode}; stderr={proc.stderr!r}")
+        self.assertIn("UTF-8", proc.stderr)
+        self.assertNotIn("DRIFT", proc.stdout)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_invalid_field_type_exits_two(self):
+        """字段类型非法(ipv4 = 5)⇒ 退出码 2, 绝不能报成"控制台漂移"。"""
+        with tempfile.TemporaryDirectory() as td:
+            fake_ts = self._fake_tailscale(td)
+            bad = pathlib.Path(td) / "badtype.toml"
+            bad.write_text(
+                '[[region]]\nregion_id = 900\nhostname = "derp.example"\nipv4 = 5\n',
+                encoding="utf-8")
+            proc = self._run_cli(bad, fake_ts)
+        self.assertEqual(proc.returncode, 2,
+                         f"期望退出码 2, 实际 {proc.returncode}; stderr={proc.stderr!r}")
+        self.assertIn("字段非法", proc.stderr)
+        self.assertNotIn("DRIFT", proc.stdout)
+
+    def test_valid_config_reaches_compare_stage(self):
+        """对照组: 期望值合法 ⇒ CLI 走到比对阶段(退出码 1 = 控制台漂移)。
+
+        没有这条, 上两条的"退出码 2"可能只是因为读不到生效值 —— 守卫就成了假绿。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            fake_ts = self._fake_tailscale(td)
+            good = pathlib.Path(td) / "good.toml"
+            good.write_text(
+                '[[region]]\nregion_id = 900\nhostname = "derp.example"\nipv4 = ""\n',
+                encoding="utf-8")
+            proc = self._run_cli(good, fake_ts)
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("DRIFT", proc.stdout)
 
 
 class DerpMapTailscalePathTests(unittest.TestCase):

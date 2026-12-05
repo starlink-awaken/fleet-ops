@@ -35,6 +35,11 @@ from pathlib import Path
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
 
+# 期望值文件的字段类型契约: region_id 必须是整数, 其余字段必须是字符串。
+# 类型非法 ⇒ ExpectedConfigError(退出码 2)—— 绝不报成"控制台漂移"(退出码 1):
+# 那种字段会在 compare() 里被当成一次**假漂移**, 把运维引到控制台去改没坏的东西。
+STR_FIELDS = ("code", "name", "hostname", "ipv4", "cert_name", "note")
+
 
 class ExpectedConfigError(Exception):
     """期望值文件读不到 / 非法 —— 仓内配置问题, 不是控制台漂移(主流程退出码 2)。"""
@@ -52,14 +57,19 @@ def resolve_tailscale() -> str:
 def load_expected(path) -> list[dict]:
     """config/derp_map.toml → [{region_id, code, name, hostname, ipv4, cert_name, note}]。
 
-    读不到 / TOML 非法 / 字段非法 ⇒ 抛 ExpectedConfigError, 由主流程按"读不到期望值"
-    退出 2 —— 绝不把仓内文件的毛病报成"控制台漂移"。
+    读不到 / 不是 UTF-8 / TOML 非法 / 字段类型非法 ⇒ 抛 ExpectedConfigError, 由主流程
+    按"读不到期望值"退出 2 —— 绝不把仓内文件的毛病报成"控制台漂移"(那是 1)。
     """
     p = Path(path)
     try:
-        text = p.read_text()
+        # 显式 UTF-8: 期望值文件里有中文注释, 编码必须确定 —— 否则非 UTF-8 的文件
+        # 会以 UnicodeDecodeError 穿透 main(), Python 以退出码 1 结束, 正好撞上
+        # "控制台漂移"的语义(2026-12-05 最终评审 I-3)。
+        text = p.read_text(encoding="utf-8")
     except OSError as exc:
         raise ExpectedConfigError(f"期望值文件读不到: {p} ({exc})") from exc
+    except UnicodeDecodeError as exc:
+        raise ExpectedConfigError(f"期望值文件不是合法的 UTF-8 文本: {p} ({exc})") from exc
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
@@ -67,17 +77,21 @@ def load_expected(path) -> list[dict]:
     out = []
     for row in data.get("region") or ():
         try:
-            out.append({
-                "region_id": int(row["region_id"]),
-                "code": row.get("code", ""),
-                "name": row.get("name", ""),
-                "hostname": row.get("hostname", ""),
-                "ipv4": row.get("ipv4", ""),
-                "cert_name": row.get("cert_name", ""),
-                "note": row.get("note", ""),
-            })
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            rid = row["region_id"]
+        except (AttributeError, KeyError, TypeError) as exc:
             raise ExpectedConfigError(f"期望值文件字段非法: {p} ({exc})") from exc
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            raise ExpectedConfigError(
+                f"期望值文件字段非法: {p} (region_id 必须是整数, 实际 {type(rid).__name__})")
+        item = {"region_id": rid}
+        for field in STR_FIELDS:
+            value = row.get(field, "")
+            if not isinstance(value, str):
+                raise ExpectedConfigError(
+                    f"期望值文件字段非法: {p} "
+                    f"(字段 {field} 必须是字符串, 实际 {type(value).__name__})")
+            item[field] = value
+        out.append(item)
     return out
 
 

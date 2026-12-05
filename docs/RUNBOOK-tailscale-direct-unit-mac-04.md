@@ -274,6 +274,13 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 | 15:1x | Tailscale 被拉起 ⇒ **打洞一次成功，路径变 direct** | `tailscale status`：direct 39.144.78.132:51478 |
 | 15:23 | 复测：拉 8 MB **4.000 MB/s**；推 16 MB **5.333 MB/s**；oMLX `/v1/models` **HTTP 200 / 0.22 s**；面板 unit-mac-03/04 双绿 | 同口径对照基线 0.075 MB/s ⇒ **53×** |
 
+**⚠ 根因链（15:18 补证闭合）**：整机重启后 **App Store 版 Tailscale 依赖图形登录会话**——
+`who` 显示 console 登录时刻 = **Dec 5 15:18**，而 Tailscale 进程启动时刻 = **Sat Dec 5 15:18:58**（登录后 58 秒）；
+系统扩展本身是 `[activated enabled]`，机器上**没有** standalone `tailscaled`。
+⇒ 完整因果链：**14:02:16 重启 → 无人登录图形界面 → 用户态 Tailscale 不启动 → 离线 76 分钟 →
+15:18 有人登录桌面 → 15:18:58 Tailscale 起来 → 重新 disco → 打洞一次成功 → 直连 + 4.0 MB/s**。
+⇒ **结构性缺陷：unit-mac-04 每次重启/断电，只要没人登录图形界面，它就会失联**，这个坑会重复踩。
+
 **⚠ 为什么说"脆弱"**：`netcheck` 仍报 `MappingVariesByDestIP=true`（对称 NAT）、`PortMapping` 空、无 IPv6。
 直连成立是因为**当前这组 NAT 映射对两端恰好一致**；上游一次重拨/NAT 表刷新就可能退回 DERP。
 ⇒ **DERP 侧仍应把带宽补上**（升配 EIP 或改 derpMap），作为"下一次退回中继时不至于 0.075 MB/s"的保险。
@@ -281,6 +288,25 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 避免"机器活着但全网带外失联"再次发生（本次根因是重启后 Tailscale 没起，不是密钥问题；
 但当时中枢→unit-mac-04 登不进去的**真实原因**是：该机上唯一授权给 `192.168.77.203` 的密钥是
 **forced-command** 专用行（oMLX 集群 runner），普通交互式 SSH 自然被拒）。
+
+### 4.6 防复发：让 unit-mac-04 的 Tailscale 常驻（不依赖图形登录）
+
+现状：unit-mac-04 用 **App Store 版**（用户态 App + 网络扩展 `io.tailscale.ipn.macsys.network-extension` 1.104.7），
+**没有** standalone `tailscaled`；而同 fleet 的 unit-mac-03 走的是 root 下的 launchd daemon
+（`/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`），
+**重启即起、不依赖 GUI**。⇒ 两条修法：
+
+| # | 方案 | 做法 | 代价 |
+|---|---|---|---|
+| 甲（**推荐，与 fleet 对齐**） | **换 standalone tailscaled** | 装 homebrew/pkgs 版 tailscaled → 以 root daemon 常驻（照 unit-mac-03 的 `--state/--socket/--port` 参数）→ 迁状态或用 auth key 重新 `tailscale up` → 停用/卸载 App Store 版（两者会争 utun 与扩展） | 需一次维护窗口；注意**端口要与现有一致**（unit-mac-04 现为 41641，unit-mac-03 为 41642） |
+| 乙 | **开图形界面自动登录** | System Settings → Users & Groups → 自动登录 | 存口令；FileVault 环境下需另做开机解锁，否则重启后仍进不了系统 |
+| 丙 | LaunchDaemon 包装 App Store 版 | —— | **不建议**：App Store 版设计上就是用户态，套 daemon 不解决依赖 GUI 的问题 |
+
+配套（两项都待你点头）：
+- **带外通道**：给 unit-mac-04 的 `~/.ssh/authorized_keys` 加一条允许**局域网来源**（`192.168.77.0/24`）的普通公钥行。
+  现状核实：该机上唯一授权给 `192.168.77.203` 的行是 **forced-command** 专用行（oMLX 集群 runner），
+  所以中枢用普通 SSH 登它必然被拒 ⇒ 这不是密钥缺失，是**没有普通 shell 授权行**。
+- **端口**：换 standalone 时保留 **41641**，别和 unit-mac-03 的 41642 混。
 
 ## 5. 三条处置轨道
 

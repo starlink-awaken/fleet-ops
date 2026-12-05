@@ -318,9 +318,14 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 | 丙 | LaunchDaemon 包装 App Store 版 | —— | **不建议**：App Store 版设计上就是用户态，套 daemon 不解决依赖 GUI 的问题 |
 
 配套（两项都待你点头）：
-- **带外通道**：给 unit-mac-04 的 `~/.ssh/authorized_keys` 加一条允许**局域网来源**（`192.168.77.0/24`）的普通公钥行。
-  现状核实：该机上唯一授权给 `192.168.77.203` 的行是 **forced-command** 专用行（oMLX 集群 runner），
-  所以中枢用普通 SSH 登它必然被拒 ⇒ 这不是密钥缺失，是**没有普通 shell 授权行**。
+- **带外通道 / 采集通道（⚠ 2026-12-05 15:52 订正）**：读 unit-mac-04 的 `~/.ssh/authorized_keys` 原文后确认——
+  **中枢的公钥（`SHA256:BFxp0lh…`，注释 `fleet-ops-M6`）与 MBP 的公钥（`SHA256:OEfesj1…`）都在文件里、且都没有 `from=` 限制**
+  （此前用 awk 打印时把 `$3` 误读成 `from=`，已订正）。
+  ⇒ 中枢/采集器 SSH 报 `Permission denied` **不是授权策略问题**，最可能是 **sshd 静默忽略了该文件**：
+  `~/.ssh` 或 `~/.ssh/authorized_keys` 的权限/属主不合规（sshd 要求属主为本人、其它人不可写），
+  或开机脚本重写该文件时写坏了权限。
+  ⇒ 现场 10 秒修复：`chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys && chown xiamingxing ~/.ssh/authorized_keys`，
+    然后中枢 `ssh 192.168.77.204 hostname` 应立即可用（**不必新增任何公钥行**）。
 - **端口**：换 standalone 时保留 **41641**，别和 unit-mac-03 的 41642 混。
 
 ## 5. 三条处置轨道

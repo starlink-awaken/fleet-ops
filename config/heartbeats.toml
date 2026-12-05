@@ -22,9 +22,9 @@ note = "每天 03:15 的配置快照(目录 mtime 随新文件变化)"
 
 [[heartbeat]]
 name = "fleet-collect"
-host = "control-01"
+host = "unit-mac-03"
 ttl = 600
-note = "hub 上的采集器,每次运行结束写心跳。上线后由 VPS 看门狗盯它。"
+note = "hub 上的采集器,每次运行结束写心跳。上线后由 VPS 看门狗盯它。2026-12-03 起写在单位 M4 (unit-mac-03)。"
 
 [[heartbeat]]
 name = "logrotate"

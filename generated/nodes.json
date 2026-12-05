@@ -39,8 +39,7 @@
       "tier": "T0",
       "writer_of": [
         "magpie-library",
-        "magpie-providers",
-        "fleet-ops-state"
+        "magpie-providers"
       ],
       "zone": "home"
     },
@@ -362,11 +361,12 @@
       "id": "bot-05",
       "lan_ip": "192.168.77.25",
       "node_types": [
-        "bot"
+        "bot",
+        "storage"
       ],
       "os": "linux",
       "reach": "tailnet",
-      "role": "worker",
+      "role": "backup",
       "ssh_alias": "bot-05",
       "status": "active",
       "tailnet_ip": "100.71.54.25",
@@ -621,12 +621,11 @@
       "id": "bot-06",
       "lan_ip": "192.168.77.26",
       "node_types": [
-        "bot",
-        "storage"
+        "bot"
       ],
       "os": "linux",
       "reach": "tailnet",
-      "role": "backup",
+      "role": "worker",
       "ssh_alias": "bot-06",
       "status": "active",
       "tailnet_ip": "100.75.196.93",
@@ -719,6 +718,9 @@
       "tailnet_ip": "100.93.88.38",
       "tailnet_name": "unit-mac-03",
       "tier": "T1",
+      "writer_of": [
+        "fleet-ops-state"
+      ],
       "zone": "lab"
     },
     {

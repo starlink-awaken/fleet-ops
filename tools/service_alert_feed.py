@@ -23,13 +23,15 @@ from pathlib import Path
 from fleetlib import INVENTORY, load_toml, local_config_dir, state_dir
 
 HUB = "control-01"
+M4_HUB = "unit-mac-03"
 CHECKPOINT_DIR = "service-incidents-accepted"
-PROTOCOL_SHA = "babdcf128d538e7c777cdc48d5eabee9194bfeade5f35329bc01697b470df730"
+PROTOCOL_SHA = "de435baf2195108980c6a7592d4bc380fabf49c889d21ed9126a73fe449741f6"
 READER_HOST = "ops@100.111.221.105"
 ROUTES = {"dns": {"udp", "tcp", "address"}, "https-summary": {"https", "tls_expiry", "address"}}
 SOURCE_FIELDS = {"seq", "sha256", "host", "check"}
 LISTENER_ALERT_CHECK = "svc:listener-registration"
-SERVICE_CHECK = re.compile(r"svc:(?:feed-source|listener-registration|[a-z0-9][a-z0-9-]{0,79}:[a-z_]{1,24})")
+RESPIRE_CURSOR_CHECK = "svc:respire-readiness"
+SERVICE_CHECK = re.compile(r"svc:(?:feed-source|listener-registration|respire-readiness|[a-z0-9][a-z0-9-]{0,79}:[a-z_]{1,24})")
 ACKNOWLEDGED = {"OPEN": {"sent", "silenced", "cooldown", "duplicate"},
                 "RESOLVE": {"resolved", "no_change", "duplicate"}}
 
@@ -57,7 +59,7 @@ def _private_dir(path: Path) -> None:
         raise IngressError("UNSAFE_DIRECTORY")
 
 
-def _config(path: Path) -> Path:
+def _reader_config(path: Path) -> tuple[Path, str]:
     def single_keys(pairs):
         value = dict(pairs)
         if len(value) != len(pairs):
@@ -65,14 +67,25 @@ def _config(path: Path) -> Path:
         return value
 
     config = json.loads(_owned_file(path, (0o600,), 4096), object_pairs_hook=single_keys)
-    if (not isinstance(config, dict) or config.keys() != {"schema", "reader_dir"}
-            or type(config["schema"]) is not int or config["schema"] != 1
-            or not isinstance(config["reader_dir"], str)):
+    if (not isinstance(config, dict) or type(config.get("schema")) is not int
+            or not isinstance(config.get("reader_dir"), str)):
+        raise IngressError("INVALID_CONFIG")
+    if config["schema"] == 1 and config.keys() == {"schema", "reader_dir"}:
+        collector = HUB
+    elif (config["schema"] == 2 and config.keys() == {"schema", "reader_dir", "collector"}
+          and config["collector"] == M4_HUB):
+        collector = M4_HUB
+    else:
         raise IngressError("INVALID_CONFIG")
     path = Path(config["reader_dir"])
     if not path.is_absolute() or ".." in path.parts:
         raise IngressError("INVALID_CONFIG")
     _private_dir(path)
+    return path, collector
+
+
+def _config(path: Path) -> Path:
+    path, _ = _reader_config(path)
     return path
 
 
@@ -86,13 +99,15 @@ def _load_protocol(reader: Path):
     return protocol
 
 
-def _verify_hub(config: Path) -> None:
+def _verify_hub(config: Path) -> Path:
     base = local_config_dir()
     if config != base / "service-incidents.json":
         raise IngressError("NOT_ENABLED")
-    if any(_owned_file(base / name, (0o600, 0o644), 128).strip() != HUB.encode()
+    reader, collector = _reader_config(config)
+    if any(_owned_file(base / name, (0o600, 0o644), 128).strip() != collector.encode()
            for name in ("host", "hub")):
         raise IngressError("NOT_OFFICIAL_HUB")
+    return reader
 
 
 def _ssh_feed(reader: Path, size_limit: int) -> io.BytesIO:
@@ -165,6 +180,7 @@ def _checkpoint(protocol, directory_fd: int) -> dict | None:
         or not protocol.matches(protocol.ENDPOINT, pending["host"])
         or not protocol.matches(SERVICE_CHECK, pending["check"])
         or (pending["check"] == LISTENER_ALERT_CHECK and pending["host"] not in protocol.LISTENER_HOSTS)
+        or (pending["check"] == RESPIRE_CURSOR_CHECK and pending["host"] != protocol.RESPIRE_HOST)
     ):
         raise protocol.Rejected("INVALID_CHECKPOINT")
     return previous
@@ -173,6 +189,10 @@ def _checkpoint(protocol, directory_fd: int) -> dict | None:
 def _target(protocol, inventory: dict, event: dict) -> tuple[str, str]:
     if event["kind"] == "SOURCE":
         host, check = protocol.PRODUCER, "svc:feed-source"
+    elif event["check"] == protocol.RESPIRE_CHECK:
+        host, check = event["endpoint"], RESPIRE_CURSOR_CHECK
+        if host != protocol.RESPIRE_HOST:
+            raise protocol.Rejected("UNKNOWN_ENDPOINT")
     elif event["check"] == protocol.LISTENER_CHECK:
         host, check = event["endpoint"], LISTENER_ALERT_CHECK
         if host not in protocol.LISTENER_HOSTS:
@@ -216,15 +236,17 @@ def accept_feed(protocol, handle, directory: Path, inventory: dict, apply_event,
                 protocol.write_checkpoint(directory_fd, checkpoint)
             elif checkpoint["pending"] != pending:
                 raise protocol.Rejected("PENDING_CHANGED")
-            event_id = f"{protocol.PRODUCER}:{feed['stream_id']}:{event['seq']}"
-            try:
-                reason = event["reason"]
-                message = "服务已退役" if reason == protocol.RETIRED_REASON else f"服务检查 {reason}"
-                answer = apply_event(host, check, event["action"], message, event_id, now=now)
-                if answer.get("action") not in ACKNOWLEDGED[event["action"]]:
-                    raise ValueError("event was not accepted")
-            except (OSError, ValueError, TypeError, AttributeError) as error:
-                raise protocol.Rejected("APPLY_FAILED") from error
+            # Respire notifications are owned by the M4 readiness sampler.
+            if check != RESPIRE_CURSOR_CHECK:
+                event_id = f"{protocol.PRODUCER}:{feed['stream_id']}:{event['seq']}"
+                try:
+                    reason = event["reason"]
+                    message = "服务已退役" if reason == protocol.RETIRED_REASON else f"服务检查 {reason}"
+                    answer = apply_event(host, check, event["action"], message, event_id, now=now)
+                    if answer.get("action") not in ACKNOWLEDGED[event["action"]]:
+                        raise ValueError("event was not accepted")
+                except (OSError, ValueError, TypeError, AttributeError) as error:
+                    raise protocol.Rejected("APPLY_FAILED") from error
             checkpoint = {**checkpoint, "last_seq": event["seq"], "last_event_sha256": digest,
                           "ledger_updated_at": feed["updated_at"], "pending": None}
             protocol.write_checkpoint(directory_fd, checkpoint)
@@ -252,9 +274,9 @@ def main() -> int:
         base = state_dir()
         if args.stdin:
             _isolated_state(base)
+            reader = _config(args.config)
         else:
-            _verify_hub(args.config)
-        reader = _config(args.config)
+            reader = _verify_hub(args.config)
         protocol = _load_protocol(reader)
         handle = sys.stdin.buffer if args.stdin else _ssh_feed(reader, protocol.MAX_FEED_BYTES)
         directory = base / CHECKPOINT_DIR

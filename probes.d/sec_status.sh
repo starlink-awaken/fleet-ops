@@ -12,7 +12,17 @@ case "$(uname -s)" in
     # 密码认证生效面(加固基线 drift 检测)。root 才能跑 sshd -T; rocky 系有双 sshd
     # 二进制, /usr/sbin/sshd 才读磁盘真值(hosts.toml tencent-sv 踩过); 读不到就整行不输出
     if [ "$(id -u)" = 0 ] && [ -x /usr/sbin/sshd ]; then
-      pa=$(/usr/sbin/sshd -T 2>/dev/null | awk 'tolower($1)=="passwordauthentication"{print tolower($2); exit}')
+      if ! policy=$(LC_ALL=C /usr/sbin/sshd -T 2>&1); then
+        case "$policy" in
+          *'not in connection test specification'*)
+            policy=$(LC_ALL=C /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22 2>/dev/null) || policy=
+            ;;
+          *) policy= ;;
+        esac
+      fi
+      pa=$(printf '%s\n' "$policy" | awk '
+        tolower($1)=="passwordauthentication" && NF==2 { value=tolower($2); count++ }
+        END { if (count==1) print value }')
       if [ "$pa" = "no" ]; then echo "pwauth=0"; elif [ "$pa" = "yes" ]; then echo "pwauth=1"; fi
     fi
     ;;

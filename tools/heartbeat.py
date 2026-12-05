@@ -38,6 +38,17 @@ def beat(name: str, host: str | None = None, *, now: float | None = None) -> dic
 
 def push(rec: dict, ssh_alias: str) -> bool:
     """推给外部看门狗:远端只是落一个文件,判断逻辑在看门狗自己那边(tools/watchdog.sh)。"""
+    if rec.get("host") == "unit-mac-03" and rec.get("name") == "fleet-collect" and ssh_alias in ("tencent-sv", "bd-bj"):
+        identity_dir = {"tencent-sv": '/Users/xiamingxing/.ssh/work-agent-hb-tencent-sv.BHAk8PVs', "bd-bj": '/Users/xiamingxing/.ssh/work-agent-hb-bd-bj.NlP4FSzq'}[ssh_alias]
+        sender = '/Users/xiamingxing/.local/share/work-agent/vps-heartbeat-writers.Rz9Bb1TP/fleet_heartbeat_sender.py'
+        cmd = ["/opt/homebrew/bin/python3.13", "-I", "-B", sender, ssh_alias,
+               str(_hb_dir() / "fleet-collect.json"),
+               "--identity", identity_dir + "/id_ed25519",
+               "--known-hosts", identity_dir + "/known_hosts"]
+        try:
+            return subprocess.run(cmd, timeout=22, check=False).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
     cmd = "mkdir -p ~/.fleet-ops/hb && cat > ~/.fleet-ops/hb/%s.json" % rec["name"]
     try:
         return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_alias, cmd],

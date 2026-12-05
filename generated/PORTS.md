@@ -2,8 +2,9 @@
 
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
+> UDP 通配监听按地址族登记。全部接口描述绑定范围，实际可达性由网络策略决定。
 
-共 **50** 条端点。
+共 **65** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -22,6 +23,11 @@
 | `infra-ops-01-coredns` | `infra-ops-01` | 53 | coredns | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `infer-01-decision-svc` | `infer-01` | 8890 | decision-svc | `127.0.0.1` | 仅本机 | dash | active |
 | `compute-i9-01-lb-worker` | `compute-i9-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-01-lb-worker` | `bot-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-02-lb-worker` | `bot-02` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-03-lb-worker` | `bot-03` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-04-lb-worker` | `bot-04` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-06-lb-worker` | `bot-06` | 8080 | lb-worker | `*` | 全部接口 | none | active |
 | `vm-code-01-lb-worker` | `vm-code-01` | 8080 | lb-worker | `192.168.77.11` | 同网段 | none | active |
 | `vm-browser-01-lb-worker` | `vm-browser-01` | 8080 | lb-worker | `192.168.77.12` | 同网段 | none | active |
 | `control-01-llm-gateway` | `control-01` | 9290 | llm-gateway | `100.64.110.118` | 跨网(tailnet) | openai-v1 | active |
@@ -40,21 +46,31 @@
 | `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | active |
 | `nas-admin-api` | `nas` | 5000 | nas-admin-api | `192.168.31.180` | 同网段 | none | planned |
 | `nas-web` | `nas` | 80 | nas-web | `192.168.31.180` | 同网段 | none | planned |
-| `control-01-ollama` | `control-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
+| `control-01-ollama` | `control-01` | 11434 | ollama | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-ollama` | `infer-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-server` | `infer-01` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
 | `studio-01-omlx` | `studio-01` | 8000 | omlx | `100.74.244.58` | 跨网(tailnet) | omlx-app | active |
 | `unit-studio-01-omlx` | `unit-studio-01` | 8000 | omlx | `*` | 全部接口 | omlx-app | active |
+| `unit-mac-04-omlx` | `unit-mac-04` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
 | `control-01-omlx-embed` | `control-01` | 18700 | omlx-embed | `*` | 全部接口 | none | active |
 | `infer-01-omlx-smart-gateway` | `infer-01` | 18080 | omlx-smart-gateway | `127.0.0.1` | 仅本机 | lm-studio-native | active |
 | `infer-01-omlx-tunnel-unit` | `infer-01` | 18081 | omlx-tunnel-unit | `127.0.0.1` | 仅本机 | none | active |
 | `infra-net-01-ops-https` | `infra-net-01` | 9443 | ops-https | `*` | 全部接口 | none | active |
 | `infra-ops-01-ops-origin` | `infra-ops-01` | 18080 | ops-origin | `100.111.221.105` | 跨网(tailnet) | none | active |
+| `infra-ops-01-ops-origin-lan` | `infra-ops-01` | 18080 | ops-origin | `192.168.77.31` | 同网段 | none | active |
+| `bot-05-pbs` | `bot-05` | 8007 | pbs-api | `*` | 全部接口 | none | active |
 | `infer-01-preseed-http` | `infer-01` | 8088 | preseed-http | `192.168.77.2` | 同网段 | none | active |
 | `exec-host-01-pve-web-ui` | `exec-host-01` | 8006 | pve-web-ui | `192.168.77.10` | 同网段 | none | active |
+| `compute-i9-01-respire-origin` | `compute-i9-01` | 8787 | respire-origin | `127.0.0.1` | 仅本机 | none | active |
 | `studio-01-splash` | `studio-01` | 8001 | splash | `*` | 全部接口 | openai-v1 | active |
 | `unit-studio-01-splash` | `unit-studio-01` | 8001 | splash | `100.124.50.75` | 跨网(tailnet) | openai-v1 | active |
 | `bot-01-ssh` | `bot-01` | 22 | ssh | `100.99.63.14` | 跨网(tailnet) | none | active |
+| `infra-ops-01-controlplane-proxy-local` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `127.0.0.1` | 仅本机 | none | active |
+| `infra-ops-01-controlplane-proxy-lan` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `192.168.77.31` | 同网段 | none | active |
+| `infra-ops-01-proxy-tunnel-sv` | `infra-ops-01` | 17891 | ts-proxy-tunnel-sv | `127.0.0.1` | 仅本机 | none | active |
+| `infra-ops-01-proxy-tunnel-wg-hk` | `infra-ops-01` | 17893 | ts-proxy-tunnel-wg-hk | `127.0.0.1` | 仅本机 | none | active |
+| `infra-ops-01-wireguard-v4` | `infra-ops-01` | 52513 | wireguard | `0.0.0.0` | 全部接口 | none | active |
+| `infra-ops-01-wireguard-v6` | `infra-ops-01` | 52513 | wireguard | `::` | 全部接口 | none | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-zg-server` | `infer-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 
@@ -65,7 +81,7 @@
 - **`control-01-magpie`** —— magpie 网关, 绑全部接口(家里与单位同用)。
 - **`control-01-magpie-webdav`** —— rclone serve webdav, 只绑 tailnet 地址 ⇒ 【不要用 127.0.0.1 测, 会得 000】。⚠⚠⚥ 2026-11-09 20:2x~21:1x 实测【订正】: 原记 status=active 是【过期登记】—— 【服务当前没在跑】: ⚠⚠⚥ 【但它不是『一直没跑』】—— ⚠ ~/.local/log/clash-publish-webdav.log 实录 2026-11-09 09:05:02~09:05:04 三个场景【已发布并回读校验一致】⇒ ⇒ 【11-09 09:05 它还在服役】⇒ ⇒ 是【跑过之后停了、且现在没人管它】⇒ ⇒ 【重建成本极低】: ⚠ ① mini 本机 PROPFIND http://100.64.110.118:8090 = http=000(⚠ 是【真绑定口】, 不是 127.0.0.1 ⇒ ⇒ 排除『地址写错』); ② 无 rclone 进程; ③ launchctl list 里【无 com.local.magpie-webdav 作业】; ④ ~/Library/LaunchAgents/ 里【无该 plist】(⚠ 注意: 该 plist 的【源】在 local-ops/launchd/mini/com.local.magpie-webdav.plist, ⚠ install.sh 只做【软链】⇒ ⇒ 软链没了 ＝ 没装); ⑤ ~/.local/log/magpie-webdav.log 【最后一行 2026-11-08 10:54:54】(⚠ 此前 11-08 01:0x 有每 30 秒一次的 'address already in use' ⇒ ⇒ 那正是本 plist 的 KeepAlive+ThrottleInterval=30 重试 ⇒ ⇒ 【11-08 它确实在跑, 之后停了】)。⚠ 依赖件【都还在】: rclone 已装(/opt/homebrew/bin/rclone)· htpasswd 在 ~/.config/magpie-webdav/htpasswd(600)· 数据目录 ~/.local/share/magpie-webdav 在 ⇒ ⇒ 【只是没装 plist / 没加载作业】⇒ ⇒ 【重建成本极低】(⚠ 装 plist + launchctl bootstrap gui/501)。⚠⚠⚥ 连带影响: work-agent 的 config/runtime-snapshot.json 仍把 com.local.magpie-webdav 列入 Mac-mini 的『已声明 LaunchAgent』名单 ⇒ ⇒ 【声明 ≠ 在跑】⇒ ⇒ 这正是工作台账治理要治的那类漂移(⚠ 快照只登记名字, 不登记在跑面)。⚠ 消费面: dotfiles/sharedconf/ClashConfig/scripts/clash-publish-webdav.sh 把 Clash 配置推到本端点(⚠ 推不上去 ⇒ ⇒ SSOT 分发链在 mini 这一环是断的)· menubar/nightly-patrol.sh 用 curl -u magpie:*** 读本端点(⚠ 读不到)。⚠ 另: magpie webdav 自报最后同步 = 2026-10-31 21:58 ⇒ ⇒ 与『11-08 在跑、之后停』不冲突(⚠ 那是【客户端侧】的同步记录, 不是服务端存活)。⚠ 处置待裁决(⚠ 归批次 4; ⚠ 重建 = 装 launchd 作业 ⇒ 属写动作 ⇒ 需放行)。⚠⚠⚥ 【2026-11-10 05:42 已重建 ⇒ ⇒ status 回填 active】(⚠ 用户裁决『重建』): ① 按 local-ops 的 install.sh 口径建软链 ~/Library/LaunchAgents/com.local.magpie-webdav.plist → local-ops/launchd/mini/com.local.magpie-webdav.plist; ② launchctl bootstrap gui/501 ⚠ 【bootstrap 后 runs=0 / not running ⇒ ⇒ 手动 kickstart -k 才起来】; ③ 日志实录 2026/11/10 05:42:29 WebDav Server started ⇒ ⇒ rclone PID 35628 · TCP 100.64.110.118:8090 (LISTEN)。⚠ 实测验收: 本机 PROPFIND(真实凭据) = http=207 Multi-Status · 3285B ⇒ ⇒ 返回 /clash/ /magpie/ /backups/ /nightly-patrol.json; 无鉴权 = 401; 错口令 = 401; 两台 studio(unit-studio-01 / studio-01)到 100.64.110.118:8090 = TCP OPEN + HTTP 401(⚠ 服务在应答)。⚠⚠⚥ 【但端到端还没通】: 两台 studio 都【没有】~/.config/clash.meta/webdav.creds(⚠ unit-studio-01 连 clash-pull-webdav.sh 都不在) ⇒ ⇒ 消费端还没接上 ⇒ ⇒ 属批次 4 层 B 分发链(T-B10 · 依赖 P-3 裁决)。⚠⚠⚥ 【两条必须记账的脆弱面】: ① plist 注释说『数据在内置盘』但实物是符号链接 ~/.local/share/magpie-webdav → **/Volumes/Data/magpie-webdav** ⇒ ⇒ /Volumes/Data = USB 协议 APFS SSD · 2.0TB · UUID 69B4517B-C234-404A-B774-2D693E87EB33(⚠ 与 unit-studio-01 的 /Volumes/Model 同类) ⇒ ⇒ 『USB 卷掉了就死』的面还在(⚠ 注释待改) · ⚠⚠⚥ **2026-11-10 14:47 原地改名**: ⚠ 用户拍板『原地改卷名, 内容不动』⇒ ⇒ /Volumes/Lex ⇒ /Volumes/Data(⚠ **UUID 不变** · ⚠ 数据指纹逐项相同: 759,099 文件 / 19,540,128 KB)⇒ ⇒ **软链已改指** ⇒ ⇒ **服务复验**: rclone 在听 100.64.110.118:8090 + PROPFIND=401 + 日志 14:48:06 启动 ⇒ ⇒ **本条改名的脆弱面(①)已处理**; ⚠ **但那条卷上还有 116G 推理权重(唯一副本, 无备份)** ⇒ ⇒ 腾空该卷的前置条件【不成立】 ⇒ ⇒ 见 work-agent docs/2026-11-10-FLEET-VOLUME-ROLE-INVENTORY.md; ② 它当初怎么停的仍未查明(⚠ 历史日志最后一次成功启动 = 11-08 10:54:54; ⚠ 11-08 00:52~01:02 那段每 30 秒一次的 address already in use = 本 plist 的 KeepAlive+ThrottleInterval=30 重试 ⇒ ⇒ 与 A-D20 同族; ⚠ 与 11-09 20:38 那次 plist 迁移是否同源仍未决)。
 - **`control-01-lm-studio`** —— LM Studio 本机服务面。
-- **`control-01-ollama`** —— Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。
+- **`control-01-ollama`** —— Ollama.app 实机监听 *:11434，2026-12-05 回环及 MBP 经 Tailnet 的 /api/version 均通过。LAN 和公网可达性未测。
 - **`control-01-zg-server`** —— zg server(0.3.0); 2026-11-08 --check-ready rc=0。
 - **`control-01-magpie-plugin-host`** —— magpie 插件宿主(bun)。
 - **`control-01-aetherforge`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.64.110.118:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
@@ -98,9 +114,16 @@
 - **`unit-studio-01-omlx`** —— ⚠⚠⚥ 2026-11-08/09 mini 侧实测: omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】⇒ ⇒ 按 fleet-ops 的既有口径登记为 planned(不是 active); ⚠ 端口不听的成因(监管者未查明)归批次 3 的只读诊断; ⚠ 该机两把凭据与 studio-01 同指纹(见 hosts 表 notes)。⚠ 计划口径: hosts.toml 原 note 写 oMLX :8000 在役, 本条按实测改判。⚠⚠⚥ 2026-11-10 06:27 二次订正: 【planned 已过期】—— ⚠ 2026-11-10 实测 lsof ⇒ python3.1 PID 79460 TCP *:8000 LISTEN(绑全接口)⇒ curl 100.124.50.75:8000/v1/models = 401(要 key ⇒ 服务在应答)⇒ ⇒ 改回 active, bind 改回 *。⚠ 该机也有【同名 system LaunchDaemon】com.local.work-agent.studio-omlx(runs=3 ⇒ 被重启过 2 次; ⚠ 谁写的、为什么重启仍未知)⇒ ⇒ 11-08 那条「该机由谁监管」的缺口算有了答案(但因果未查明)。⚠ 该机无哨兵 ⇒ ~/Library/Logs/WorkAgent/sentinel.log 读数是 absent(⇒ 不许折成「它坏了」)。
 - **`unit-studio-01-code-server`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.112:3000 = OPEN ⇒ code-server 在跑。绑全部接口 ⇒ 只在实验网内可达(家庭网 192.168.31.x 不可达)。⚠⚠⚥ 2026-11-10 06:27 订正: 【绑全部接口】已过期 —— ⚠ lsof 实测 node PID 78519 TCP 100.124.50.75:3000 LISTEN(只绑 tailnet)。⚠⚠⚥ 更要紧: 【端口在 ≠ 服务在应答】—— ⚠ 2026-11-10 06:27 实测 curl 100.124.50.75:3000/ = http=000(8s 超时, 0 字节)⇒ curl 127.0.0.1:3000/ = 000(0.0002s ⇒ 连不上, 因它只绑 tailnet)⇒ ⇒ A-D30(code-server TCP 通但 HTTP 0 字节)【二次复现】: ⚠ 2026-11-10 06:00:44 它又自动起了一次(PID 78519, ps lstart 实测)⇒ 仍然 0 字节 ⇒ ⇒ 从「可疑」变成「可稳定复现」⇒ ⇒ 根因仍未查明(Extension host agent 仍不启动)。⚠ status 保留 active(进程在、端口在听)⇒ ⇒ ⚠ 但【应用层不应答】这一面记在这里 ⇒ ⇒ 不许把两层折成一句「在跑」。
 - **`compute-i9-01-lm-studio`** —— ⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。
+- **`compute-i9-01-respire-origin`** —— unit-node-04 的 Respire 本地 HTTP 源站，现场 /ready 返回数据库就绪。
 - **`compute-i9-01-lb-worker`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。
 - **`y7000p-lm-studio`** —— 2026-11-08 实测 /v1/models 200 ⇒ 推理可用(ollxc 的 y7000p 后端正是它)。
 - **`bot-01-ssh`** —— 2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。
+- **`bot-01-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-01 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-02-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-02 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-03-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-03 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-04-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-04 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-06-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-06 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-05-pbs`** —— 2026-12-04 单位有线核验：TCP *:8007 监听，固定 bot-05 证书和地址验证 TLS 后，受保护的 PBS API 返回 HTTP 401。UM870 仍通过既有访问使用 backup1。
 - **`exec-host-01-pve-web-ui`** —— ⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。
 - **`vm-code-01-lb-worker`** —— 单位实验 LAN 内的代码工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-code-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
 - **`vm-browser-01-lb-worker`** —— 单位实验 LAN 内的浏览器工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-browser-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
@@ -109,4 +132,12 @@
 - **`infra-net-01-coredns`** —— 235H 试点权威 DNS 主节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。
 - **`infra-ops-01-coredns`** —— 235H 试点权威 DNS 副节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。
 - **`infra-ops-01-ops-origin`** —— 运维中枢摘要源站。网络中枢经 Tailnet 读取 /healthz 与 /summary，并在现有私有 HTTPS 上提供 /readyz 和 /ops/summary。源站按来源限制，消费端使用代理入口。
-- **`infra-net-01-ops-https`** —— 235H 私有运维入口。control-01 校验系统解析、登记证书、网关存活、中央采集就绪和摘要内容。
+- **`infra-ops-01-ops-origin-lan`** —— 运维中枢的单位 LAN 只读摘要源站，提供 /healthz 和 /summary，沿用现役来源限制。
+- **`infra-ops-01-controlplane-proxy-local`** —— Tailscale 控制面代理回环前端，仅供本机使用。
+- **`infra-ops-01-controlplane-proxy-lan`** —— Tailscale 控制面代理单位 LAN 前端，按现役来源白名单限制访问。
+- **`infra-ops-01-proxy-tunnel-sv`** —— 控制面代理的本机回环隧道，由 ts-proxy-tunnel-sv.service 管理。
+- **`infra-ops-01-proxy-tunnel-wg-hk`** —— 控制面代理的本机回环隧道，由 ts-proxy-tunnel-wg-hk.service 管理。
+- **`unit-mac-04-omlx`** —— oMLX 原生 API 仅监听本机回环。现场未认证请求返回 401，认证成功返回 200。外置 Model 卷未接入时已验证由内置模型提供备用推理。
+- **`infra-ops-01-wireguard-v4`** —— A 现有 WireGuard 的 IPv4 UDP 监听，由本机监听审计核对。
+- **`infra-ops-01-wireguard-v6`** —— A 现有 WireGuard 的 IPv6 UDP 监听，由本机监听审计核对。
+- **`infra-net-01-ops-https`** —— 235H 私有运维入口。健康检查校验系统解析、登记证书、网关存活、中央采集就绪和摘要来源 unit-mac-03。

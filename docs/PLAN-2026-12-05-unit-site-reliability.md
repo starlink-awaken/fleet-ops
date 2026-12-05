@@ -35,12 +35,36 @@
 | S5 | 两把公钥都在文件里、无 `from=` 限制 | `grep -c 'AAAAC3NzaC1lZDI1NTE5AAAAIKmzqedLio1iKpo3ccQxsxee7K6dpAVUacwGgzWVNWjs' ~/.ssh/authorized_keys` | 中枢 `AAAAC3Nza…NWjs`(注释 `fleet-ops-M6`)、MBP `AAAAC3Nza…ex0k` 均在 | 不是授权策略问题 ⇒ sshd **静默忽略**该文件(权限/属主) |
 | S6 | 崩溃根因链闭合 | panic 日志 vs `sysctl -n kern.boottime` | panic `14:02:02` / boot `14:02:16`;`userspace watchdog timeout: no successful checkins from WindowServer (2 induced crashes) in 123 seconds`;`Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)`;90 swapfiles | 内存耗尽 ⇒ WindowServer 挂死 ⇒ watchdog 强制 panic |
 | S7 | 告警不是没有,是太晚 | 中枢 13:58 采集 | `swap_used_pct=97.2% (>= 90) crit` | 距 panic 仅 4 分钟 ⇒ 需要前置量与自动处置 |
-| S8 | Tailscale 形态普查 | `ps -Ao comm= \| grep -x tailscaled` | unit-mac-01 = **App Store(依赖 GUI)**;unit-mac-02 / unit-mac-03 / unit-net-01 = **standalone**;unit-mac-04 = 无 standalone(离线不可直查) | 同一类风险至少 2 台(unit-mac-01、unit-mac-04);⚠ 采集面 `ts_mode` 的取值只描述【检测到了什么】(`daemon`=有 tailscaled 守护进程 / `app`=只有应用进程), **不判定商店包** —— 见 A3 |
+| S8 | Tailscale 形态普查 | `ps -Ao comm= \| grep -x tailscaled` | unit-mac-01 = **App Store(依赖 GUI)**;unit-mac-02 / unit-mac-03 / unit-net-01 = **standalone**;unit-mac-04 = 无 standalone(离线不可直查) | 同一类风险至少 2 台(unit-mac-01、unit-mac-04);⚠ 采集面 `ts_mode` 的取值只描述【检测到了什么】(`daemon`=有 tailscaled 守护进程 / `app`=只有应用进程), **不判定商店包** —— 见 A3;**2026-12-05 21:3x 复测:unit-mac-04 已装 open-source tailscaled(daemon),该机风险已消 —— 见 §0.1** |
 | S9 | standalone 的正确形态 | `cat /Library/LaunchDaemons/com.tailscale.tailscaled.plist`(unit-mac-03) | `/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`,KeepAlive+RunAtLoad;CLI 包装 `~/.local/bin/tailscale` 补 `--socket` | B4 有可直接复用的模板 |
 | S10 | 带宽天花板在中继机 | 5–25 MB 拉取实测 | bd-bj(901)`0.0998 MB/s`;derp.fshwjw.top(900)`0.452 MB/s`;直连成立时 `4.000 MB/s`(推 `5.333 MB/s`);DERP 基线 `0.075 MB/s` | DERP 宿主带宽是兜底层上限;直连成立时提升 53×/71× |
 | S11 | 单位侧两层 NAT 且对称 | netcheck + 网关实测 | 飞鱼星 `192.168.77.1`(WAN `192.168.1.179`)→ 随身 WiFi `192.168.1.1` → 运营商 `172.21.1.1` → 公网 `39.144.78.132`;`MappingVariesByDestIP=true`;PCP/NAT-PMP/UPnP 全灭;两端无公网 IPv6 | 直连靠打洞成功;端口映射与 IPv6 都需网关侧授权 |
-| S12 | oMLX 常驻机制与内存杠杆 | `cat hosts/unit-mac-04/omlx/conf/models.json` | `autopilot.resident=["coding","reasoning"]`(≈32GB)、`idle_ttl_sec=900`、`mem_free_pct_floor=15`;24 个槽位;注释载明「128GB 机器同时常驻 7 个模型会把内存压到 66GB 压缩态(实测)」 | B3 有现成可调杠杆,不必改 oMLX 代码 |
+| S12 | oMLX 常驻机制与内存杠杆 | `cat hosts/unit-mac-04/omlx/conf/models.json` | `autopilot.resident=["coding","reasoning"]`(≈32GB)、`idle_ttl_sec=900`、`mem_free_pct_floor=15`;24 个槽位;注释载明「128GB 机器同时常驻 7 个模型会把内存压到 66GB 压缩态(实测)」 | B3 有现成可调杠杆,不必改 oMLX 代码;**该文件的落地副本是机上的 `/Volumes/Model/omlx/conf/models.json`(2026-12-05 21:3x 核对:autopilot 段与仓内镜像逐字一致)—— 改杠杆要改机上的那一份 —— 见 §0.1** |
 | S13 | 仓内测试基线不是全绿 | `make test`(在 `origin/main` = `b531930` 的隔离 worktree) | `Ran 440 tests` → **5 处红灯**:`test_derp_tls_check` 4 个 ERROR(测试的 `fake_probe(host, port, timeout)` 签名接不住工具新增的 `cert_sha256` 关键字)+ `test_inventory` 1 个 FAIL(pilot 端点 `source` 期望 `unit-mac-03`、实际 `control-01`) | 与本次改动无关的**既有红灯**;其中第 2 条落在 peer 在制品的文件上 ⇒ 见 Task A7 的边界说明 |
+
+---
+
+## 0.1 现场复测(2026-12-05 21:3x–21:4x,SSH 通道恢复后)
+
+> **为什么有这一节**:§0 的基线取自 15:23–16:12,那时 unit-mac-04 带外全断、采集面看不到它。
+> 21:3x 该机恢复登录后,带外通道重新打开 ⇒ **A 类新探针第一次在真机上跑通**,
+> **B1/B2/B4 的状态被实测改写**。按 Global Constraint 9/10,以下每条都带「事实 + 命令 + 结果」。
+
+| # | 事实 | 复现命令 | 结果 | 对基线的影响 |
+|---|---|---|---|---|
+| F1 | unit-mac-04 已在 tailnet 上,且有**两个节点身份** | `tailscale status` | `100.106.3.109 unit-mac-04`(tagged-devices,direct `39.144.78.132:65381`)+ `100.73.85.45 unit-mac-04-1`(`xiamingxing725@` 用户节点,direct);`tailscale ping unit-mac-04` → `via DERP(bjc) in 31ms`,直连未建立 | ⚠ 台账 `inventory/hosts.toml` 的 `tailnet_ip = 100.73.85.45` 指向的是**旧的用户节点**;新装的 open-source tailscaled 注册为 tagged 节点 `unit-mac-04` = `100.106.3.109` ⇒ **节点身份漂移**,须订正台账 |
+| F2 | **B1 已达成**:SSH 授权层恢复 | `ssh -F generated/ssh_config.fleet -o HostName=100.106.3.109 unit-mac-04 'echo SSH_OK'` | `SSH_OK` / hostname `unit-mac-04` / user `xiamingxing` / `sw_vers -productVersion` = `27.2.1` | D2 的"授权层断"已闭环;§0 S4 的"3/3 Permission denied"是**已消失的历史状态** |
+| F3 | A2 探针真机读数合规 | `ssh … 'sh -s' < probes.d/ssh_auth_guard.sh` | `sshhome_mode=750` / `sshdir_mode=700` / `sshkey_mode=644` / **`sshkey_perm_bad=0`** | `sshkey_mode=644` 是**世界可读**,但 OpenSSH `StrictModes` 只禁**组/其他可写**(`st_mode & 022`)⇒ 判合规正确 |
+| F4 | **B4 已达成**:Tailscale 常驻化 | `ssh … 'sh -s' < probes.d/ts_health.sh`;`sudo -n launchctl print system/com.tailscale.tailscaled`;`ls -l /Library/LaunchDaemons/com.tailscale.tailscaled.plist` | `ts_running=1` / **`ts_mode=daemon`** / `ts_gui_only=0`;`state = running`、`type = LaunchDaemon`;plist mtime **Dec 5 21:24**(root/wheel) | D3 的机制(App Store 版依赖图形登录)被真机坐实,而**风险已消除** —— 该机不再受"重启后无人登录即失联"影响;⚠ 但 **App Store 扩展进程仍在跑**(`io.tailscale.ipn.macsys.network-extension`,61MB)⇒ **同一台机两个 Tailscale 实例并存**,建议只留一个 |
+| F5 | **B2 升级:24 小时内真崩 3 次**(不是 1 次) | `find /Library/Logs/DiagnosticReports -name '*.panic' -mtime -1` | `panic-full-2026-12-05-151854` / `-183256` / `-185708` 三个真报告(另有 12-04 四个);**外加索引文件 `.contents.panic`** | ⚠ §0 S6 只记了 14:02 一次 ⇒ **实际崩溃频次是基线的 3 倍**,D1 严重性上调 |
+| F6 | 崩溃根因与 S6 **同型**(逐字比对) | 读 `panic-full-2026-12-05-185708.0002.panic` 的 `panicString` | `panic(cpu 15 …): watchdog timeout: no checkins from watchdogd in 93 seconds (133 total checkins since monitoring last enabled)`;`Compressor Info: 25% of compressed pages limit (OK) and **100% of segments limit (BAD)** with **100 swapfiles and LOW swap space**` | 根因链闭合:**内存耗尽 → compressor segments 打满 + swap 空间见底 → watchdogd 停止 checkin → 内核 panic**。压缩页百分比(25%)是**误导性低值**,真信号是 **segments 100% + LOW swap space** |
+| F7 | 当前内存宽裕(oMLX 未在跑) | `memory_pressure`(尾部)、`vm_stat`、`sysctl vm.swapusage`、`sysctl hw.memsize` | `System-wide memory free percentage: 95%`;`Pageouts: 0`;`vm.swapusage: total = 0.00M used = 0.00M`;`hw.memsize = 137438953472`(128GB);`uptime 2:43`(boottime `2026-12-05 18:56:37`) | 崩溃**不是**稳态内存不足,而是**特定负载窗口**(常驻模型 + 推理请求)打满;B3 的杠杆要按"负载窗口"设计,不是按常态占用 |
+| F8 | oMLX 当时**没在跑** | `ps -Ao comm= \| grep -iE "omlx\|mx"`;`sudo -n launchctl print system/com.local.work-agent.studio-omlx` | 只有 `audiomxd`(误命中);`Could not find service "com.local.work-agent.studio-omlx" in domain for system` | 该机当前**没有推理服务常驻** ⇒ B3 改 `autopilot.resident` 前要先确认服务由谁拉起(本机无 `com.local.work-agent.studio-omlx` LaunchDaemon) |
+| F9 | 落地配置在 `/Volumes/Model/omlx/conf/models.json` | 读机上的 `autopilot` 段;与仓内镜像逐字比对 | `autopilot = {"enabled": true, "idle_ttl_sec": 900, "resident": ["coding","reasoning"], "mem_free_pct_floor": 15, "remote_resident": [unit-mac-03 ollama gpt-oss:20b, unit-mac-03 lmstudio gemma-4-e4b, y7000p lmstudio qwen3.5-9b]}`;机上次序与仓内镜像**一致** | B3 改杠杆 = 改**机上那一份**;另有**更新的 schema**:`~/.omlx/settings.json`(`memory.soft_threshold=0.85` / `hard_threshold=0.95` / `memory_guard_custom_ceiling_gb=0.0` / `scheduler.max_concurrent_requests=2` / `integrations.splash_max_memory_gb=null` / `idle_timeout.idle_timeout_seconds=null`)⇒ **两套并存的杠杆**,`autopilot` 那套是旧的 |
+| F10 | 探针在真机上暴露一个**计数缺陷**(已修) | `find … -name '*.panic' -mtime -1` vs 排除索引后 | 探针报 `panic_count_24h=4`,真实崩溃 **3** ⇒ 多出来的是 DiagnosticReports 的**索引文件 `.contents.panic`**(`find` 的 `-name` 通配不像 shell glob 那样排除点号) | 计数**恒定虚高 1** ⇒ 阈值 `warn=0.5 / crit=2` 下"崩过 1 次(warn)"被抬成 2 ⇒ **误判 crit**。已在 `probes.d/host_mem.sh` 排除该索引并补精确回归测试(变异实证:去掉排除 ⇒ 新用例变红) |
+
+**由本节改写的 B 类状态**:B1 ✅ 已达成(F2/F3)· B4 ✅ 已达成(F4)· B2 ✅ 已达成且结论**加重**(F5/F6)·
+B3 ⬜ 仍未做,但杠杆已由 S12 的"假定"变成 F9 的"实测两份" · B5 ⬜ 仍需控制台授权 · B6 ⬜ 仍需网关凭据。
 
 ---
 

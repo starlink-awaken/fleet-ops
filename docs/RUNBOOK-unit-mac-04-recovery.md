@@ -850,8 +850,8 @@ scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
    但 Linux/CI 上仍是 4 条 FAIL(端点集合仍为空,拨测没被调用)。
 2. **改成 hermetic**:注入 `map_reader` / `map_alert_host` —— 只做这层,CI 上仍然 4 条 FAIL。
 
-两层都做之后:`make test` = **541 条** / **1 红灯**(A7 交付时是 517 条,最终评审的 fix wave
-又补了 24 条用例),即上表第 3 行那 1 处 FAIL(归属 peer)。
+两层都做之后:`make test` = **556 条** / **1 红灯**(A7 交付时是 517 条,最终评审后的两轮
+fix wave 又补了 39 条用例),即上表第 3 行那 1 处 FAIL(归属 peer)。
 
 ### 6.2 为什么基线在两个平台上表现不同
 

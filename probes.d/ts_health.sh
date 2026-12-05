@@ -3,25 +3,26 @@
 #
 # 2026-12-05 unit-mac-04 的教训: 只在图形登录会话里跑的 Tailscale ——
 # 机器重启后没人登录桌面, 守护进程就不起, tailnet 永远 offline, 而面板只会看到
-# "down"; unit-mac-03 用 standalone tailscaled(LaunchDaemon, 常驻)所以没这个问题。
+# "down"; unit-mac-03 有 tailscaled 守护进程(LaunchDaemon, 常驻)所以没这个问题。
 # ⇒ 把"跑的是哪种形态"变成可采集指标, 让"重启后会失联"在重启之前就能看见。
 #
-# 取值只描述【我们检测到了什么】, 不判定装的是哪个商店包
-# (评审 I-2: 旧取值 appstore 是在给"商店包"打包票 —— Tailscale 官方在 macOS 上的
-#  两种 GUI 形态(App Store 的 IPNExtension 与 standalone .pkg 的 network extension)
-#  都不叫 tailscaled, 官方原文"它们技术上并不是 tailscaled"):
-#   daemon = 存在名为 tailscaled 的进程(开源守护进程形态, 系统级常驻, 不依赖图形登录)
-#   app    = 存在 Tailscale 应用/扩展进程, 但【没有】tailscaled 守护进程
+# 取值只描述【我们检测到了什么】, 不替产品形态打包票:
+#   daemon = 存在名为 tailscaled 的进程(open-source tailscaled, 以 root 常驻, 不依赖图形登录)
+#   app    = 存在 Tailscale 用户态 App / 网络扩展进程, 但【没有】tailscaled 守护进程
 #   none   = 两者都没有
+# 仓内现场取证(docs/RUNBOOK-tailscale-direct-unit-mac-04.md §4.6, 2026-12-05 unit-mac-04 本机实测;
+# 2026-12-05 unit-mac-01 实测同形): App Store 版 = 用户态 App + 网络扩展
+# io.tailscale.ipn.macsys.network-extension, 机器上【没有】名为 tailscaled 的进程
+# ⇒ 这种形态在本探针里只会读成 app, 达不到 daemon(要 daemon 只能装 open-source tailscaled)。
 # ts_gui_only = 1 当且仅当 ts_mode=app(只有应用形态、没有守护进程)。
 #
-# 匹配的是**整行精确名**(grep -qx):
+# 匹配的是**整行精确名**(grep -qx), 只认自家机器上实测见过的这几个名字:
 #   tailscaled                          ⇒ daemon
-#   Tailscale                           ⇒ app(应用本体)
-#   io.tailscale.ipn.macsys.network-extension ⇒ app(macOS 的 network extension;
-#     真机 unit-mac-01 实测就是这个名字)
-# ⚠ 刻意【不】匹配 IPNExtension —— 那是 macOS 上所有 network extension 宿主进程的
-#   通用名(任何 VPN/NE 应用都在跑), 匹配它会把没装 Tailscale 的机器也判成 app。
+#   Tailscale                           ⇒ app(用户态 App 本体)
+#   io.tailscale.ipn.macsys.network-extension ⇒ app(网络扩展; App Store 版实测就是它)
+# ⚠ 只匹配上面这些**自家机器上实测见过**的名字, 不去猜别的扩展进程名:
+#   我们没见过它们, 贸然匹配可能把别的 NE/VPN 应用也当成 Tailscale
+#   (假阳性 ⇒ 白名单机器上误报)。
 #
 # ⚠ 读不到就整段不输出: ps 不可用(没装 / 被拦掉 / PATH 被改写)⇒ 一行都不出,
 #   面板显示"未采集"; 不能拿 none/0 冒充"确实没在跑"(仓规: 拿不到值就整行不输出)。

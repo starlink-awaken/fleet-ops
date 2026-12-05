@@ -659,7 +659,7 @@ alert_hosts = ["unit-mac-01", "unit-mac-04"]
     if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
         out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
             "warn", "Tailscale 只有应用进程、没有 tailscaled 守护进程 —— 图形登录会话依赖风险"
-                    "(重启后无人登录即失联); 建议改装 standalone tailscaled(计划 B4)")
+                    "(重启后无人登录即失联); 建议改装 open-source tailscaled(brew + root LaunchDaemon, 计划 B4)")
 ```
 
 - [ ] **Step 6: 运行测试确认通过**
@@ -1192,11 +1192,13 @@ tailscale ping --c 3 unit-mac-04
 
 期望: `direct` 或 `relay` 且 **不是** offline;`ts_mode=daemon`(由仓内探针 `probes.d/ts_health.sh` 采集)。
 
-⚠ **必须是 open-source `tailscaled`(brew + LaunchDaemon),不能用官方 .pkg GUI 形态** ——
-官方在 macOS 上的两种 GUI 形态(App Store 的 `IPNExtension`、.pkg 的
-`io.tailscale.ipn.macsys.network-extension`)都不产生名为 `tailscaled` 的进程
-(官方原文: "they're not technically tailscaled")⇒ 那种包装不出 `ts_mode=daemon`,
-采集面只会判成 `app`,G5 无法达成。
+⚠ **必须是 open-source `tailscaled`(brew/pkgs 版 + root LaunchDaemon),不能用 App Store 版** ——
+仓内现场取证(`docs/RUNBOOK-tailscale-direct-unit-mac-04.md` §4.6,2026-12-05 unit-mac-04 本机实测;
+2026-12-05 unit-mac-01 实测同形): App Store 版 = **用户态 App + 网络扩展
+`io.tailscale.ipn.macsys.network-extension`**,机器上**没有**名为 `tailscaled` 的进程
+⇒ 这种形态在本探针里只会读成 `app`,永远达不到 `ts_mode=daemon`,G5 无法达成;
+而且它设计上就是用户态,套一层 LaunchDaemon 也不解决依赖图形登录的问题
+(runbook §4.6 的丙方案:"不建议")。
 
 ## 4. 内存与推理上限
 
@@ -1475,7 +1477,7 @@ git commit -m "fix(omlx): 收紧常驻集与内存地板(resident=[coding], idle
 
 **Why:** S8 普查出 unit-mac-01 与 unit-mac-04 两台是 App Store 形态(依赖图形登录,采集面即 `ts_mode=app`);unit-mac-04 已经因此失联过一次。
 
-- [ ] **Step 1: 装 standalone tailscaled**
+- [ ] **Step 1: 装 open-source tailscaled(brew + root 常驻)**
 
 ```bash
 brew install tailscale

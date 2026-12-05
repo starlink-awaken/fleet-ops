@@ -328,7 +328,7 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
     if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
         out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
             "warn", "Tailscale 只有应用进程、没有 tailscaled 守护进程 —— 图形登录会话依赖风险"
-                    "(重启后无人登录即失联); 建议改装 standalone tailscaled(计划 B4)")
+                    "(重启后无人登录即失联); 建议改装 open-source tailscaled(brew + root LaunchDaemon, 计划 B4)")
     return out
 
 

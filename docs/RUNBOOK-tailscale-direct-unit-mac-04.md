@@ -273,6 +273,21 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 | 14:02–15:1x | 机器活着、局域网正常（中枢 ping 0.8 ms、22 端口开），但 **Tailscale 未随之自启** ⇒ 离线 80 分钟 | 中枢 LAN 探测 + `tailscale status`（online=False, CurAddr 空） |
 | 15:1x | Tailscale 被拉起 ⇒ **打洞一次成功，路径变 direct** | `tailscale status`：direct 39.144.78.132:51478 |
 | 15:23 | 复测：拉 8 MB **4.000 MB/s**；推 16 MB **5.333 MB/s**；oMLX `/v1/models` **HTTP 200 / 0.22 s**；面板 unit-mac-03/04 双绿 | 同口径对照基线 0.075 MB/s ⇒ **53×** |
+| 15:23–15:31 | 直连稳定性抽检 **6/6 全 direct**（46–55 ms），tx 61k→237k 持续增长 | 每 100 s 一次 `status`+`ping` |
+| **15:32** | **unit-mac-04 掉回中继**（其余单位节点仍 direct） | `tailscale status` |
+| 15:34 | bd-bj derper 见该节点新连接随即 `readFrameHeader … connection timed out`（同一 client tag `[3Nyta]`） | `journalctl -u derper` |
+| **15:35** | **整机从单位局域网失联**：中枢 ping 5 次 0 回报、22 端口不再开（ARP 表仍有 MAC `bc:89:c1:d8:c4:ba`）；中枢自身 up 1 day、load 1.85 ⇒ **站点网络与 5G 正常，是这台机自己的问题** | 中枢 LAN 探测 |
+
+### 4.5.1 结论更新（15:35）
+
+1. **单位网的直连是整体成立的**：`unit-mac-01 / unit-mac-02 / unit-mac-03 / unit-net-01` 现在全部 **direct**
+   （39.144.78.132:50000/50001/50002），家网↔单位网速率 **4.000 MB/s**。
+   ⇒ **此前讨论的 derpMap 改法 / EIP 升配，当前已无必要**（瓶颈被 NAT 映射重建自行消解，53× 且零花费）。
+   这两条降级为**备用中继的防复发保险**，按需再做。
+2. **unit-mac-04 是唯一例外，且 90 分钟内二次故障**：15:18:58 起直连 → 15:32 掉回中继 → 15:34 中继会话超时 →
+   15:35 **整机从局域网失联**。结合 15:23 采到的 `load averages: 9.97 7.73 4.36`，
+   ⇒ 这不是网络问题，是**该机的主机健康问题**（疑似 oMLX 推理负载把机器压垮 → 崩溃/重启循环）。
+   ⇒ 处置：**现场重启 + 查崩溃原因（oMLX 任务/内存/交换）**，而不是继续调网络参数。
 
 **⚠ 根因链（15:18 补证闭合）**：整机重启后 **App Store 版 Tailscale 依赖图形登录会话**——
 `who` 显示 console 登录时刻 = **Dec 5 15:18**，而 Tailscale 进程启动时刻 = **Sat Dec 5 15:18:58**（登录后 58 秒）；

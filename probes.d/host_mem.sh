@@ -40,6 +40,14 @@ case "$(uname -s)" in
     # ⚠ 任一目录读不到(失败/超时)⇒ 跳过该目录的计数, **且整个 panic_count_24h 不输出**
     #   (不能把"读不到"当成"0 个 panic" —— 那会让"崩过"这个信号静默消失)。
     #   目录压根不存在 ⇒ 该处本来就没有 panic 报告 ⇒ 有效测量, 跳过但不影响结论。
+    # ⚠ 必须排除索引文件 `.contents.panic`(2026-12-05 真机实测 unit-mac-04 抓到的):
+    #   DiagnosticReports 目录里除了 `panic-full-<日期>-<时间>.<序号>.panic` 真报告,
+    #   还有一个 **索引文件** `.contents.panic`(随新报告落盘而更新)。
+    #   find 的 -name '*.panic' 会把隐藏文件也匹配上(find 的通配不像 shell glob 那样
+    #   排除点号)⇒ 索引被当成一次崩溃 ⇒ 计数**恒定虚高 1**。
+    #   后果不是小数点问题: 阈值组 [panic_count_24h] 是 warn=0.5 / crit=2,
+    #   ⇒ 真崩了 1 次(应判 warn)会被抬成 2 ⇒ 判 crit("反复崩溃")。
+    #   实测: 24 小时内真崩溃 3 次, 探针报 4。
     _mt="${TMPDIR:-/tmp}/.fleet-mem-$$"
     _n=0
     _ok=1
@@ -67,7 +75,7 @@ case "$(uname -s)" in
       # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
       #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
       if ! (
-        find "$_d" -name '*.panic' -mtime -1 >"$_mt" 2>/dev/null &
+        find "$_d" -name '*.panic' ! -name '.contents.panic' -mtime -1 >"$_mt" 2>/dev/null &
         _mp=$!
         ( sleep 5; kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
         _mk=$!

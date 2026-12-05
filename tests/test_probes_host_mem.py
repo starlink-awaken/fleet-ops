@@ -89,6 +89,10 @@ def panic_report_count():
     """macOS: 用户级 + 系统级 DiagnosticReports 里近 24 小时的 .panic 报告数。
 
     独立用 Python 数一遍(不复用探针的 shell 逻辑)⇒ 探针数错/漏目录这里就会红。
+
+    ⚠ 必须排除索引文件 `.contents.panic`: DiagnosticReports 目录里它只是
+      **索引**(随新报告落盘而更新), 不是一次崩溃。真机实测(unit-mac-04,
+      2026-12-05): 24 小时内真崩溃 3 次, 把它算进去就报 4 ⇒ 恒定虚高 1。
     """
     dirs = []
     home = os.environ.get("HOME") or ""
@@ -111,6 +115,8 @@ def panic_report_count():
         except OSError:
             continue
         for p in entries:
+            if p.name == ".contents.panic":     # 索引文件, 不是崩溃报告
+                continue
             try:
                 if now - p.stat().st_mtime < DAY_S:
                     total += 1
@@ -192,8 +198,41 @@ class HostMemProbeTests(unittest.TestCase):
             return
         expected = panic_report_count()
         self.assertIn("panic_count_24h", self.keys)
-        # 容差 1: find 的取整边界 + 两次采样之间可能有新报告落盘
+        # 容差 1 只留给"两次采样之间恰好落了新报告"这一个竞态; 口径错误(多算/少算
+        # 一个目录)由 test_panic_count_ignores_diagnostic_reports_index 的精确断言兜住。
         self.assertAlmostEqual(int(self.keys["panic_count_24h"]), expected, delta=1)
+
+    def test_panic_count_ignores_diagnostic_reports_index(self):
+        """`.contents.panic` 是 DiagnosticReports 的**索引文件**, 不是崩溃报告 —— 不许计入。
+
+        2026-12-05 真机实测(unit-mac-04): 24 小时内真崩溃 3 次, 探针报 4 ——
+        多出来的那个就是 `.contents.panic`。计数虚高 1 不是小数点问题:
+        阈值组 `[panic_count_24h]` 是 warn=0.5 / crit=2 ⇒ 真崩 1 次(应 warn)
+        会被抬成 2 ⇒ 判 crit("反复崩溃")。
+
+        做法(hermetic, 不依赖本机真实崩溃数): 换 HOME 指向临时目录, 放一份
+        真报告 + 一份索引; 系统级目录 `/Library/Logs/DiagnosticReports` 两边都算,
+        所以用**差值**断言 ⇒ 与本机状态无关。
+        """
+        if SYSTEM != "Darwin":
+            self.skipTest("panic 计数只在 Darwin 分支产出")
+        self.assertIn("panic_count_24h", self.keys)
+        base = int(self.keys["panic_count_24h"])
+        with tempfile.TemporaryDirectory() as tmp:
+            d = pathlib.Path(tmp) / "Library" / "Logs" / "DiagnosticReports"
+            d.mkdir(parents=True)
+            (d / ".contents.panic").write_text("index")
+            (d / "panic-full-2026-12-05-000000.0001.panic").write_text("report")
+            env = dict(os.environ, HOME=tmp)
+            proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
+                                  timeout=20, env=env)
+            got = parse_keys(proc.stdout).get("panic_count_24h")
+            self.assertIsNotNone(got,
+                                 f"换 HOME 后探针没产出 panic_count_24h: {proc.stdout!r} {proc.stderr!r}")
+            # 临时 HOME 只多贡献 1 份【真报告】; 那份额外的索引必须被忽略。
+            self.assertEqual(int(got), base + 1,
+                             f"索引文件 .contents.panic 被当成了崩溃报告: "
+                             f"换 HOME 后={got}, 原 HOME={base}(应只 +1 份真报告)")
 
 
 # ── 封顶(2026-12-05 最终评审 C-1): find 卡住不能拖死整段远端脚本 ─────────

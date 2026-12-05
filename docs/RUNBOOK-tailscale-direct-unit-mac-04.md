@@ -299,10 +299,12 @@ unit-mac-04 拿到 GUA IPv6 ⇒ Tailscale 走 IPv6 直连，**既不要端口映
 **⚠ 为什么说"脆弱"**：`netcheck` 仍报 `MappingVariesByDestIP=true`（对称 NAT）、`PortMapping` 空、无 IPv6。
 直连成立是因为**当前这组 NAT 映射对两端恰好一致**；上游一次重拨/NAT 表刷新就可能退回 DERP。
 ⇒ **DERP 侧仍应把带宽补上**（升配 EIP 或改 derpMap），作为"下一次退回中继时不至于 0.075 MB/s"的保险。
-⇒ **另一条必修项**：给 unit-mac-04 的 `~/.ssh/authorized_keys` 增加一条允许**局域网来源**的公钥行，
-避免"机器活着但全网带外失联"再次发生（本次根因是重启后 Tailscale 没起，不是密钥问题；
-但当时中枢→unit-mac-04 登不进去的**真实原因**是：该机上唯一授权给 `192.168.77.203` 的密钥是
-**forced-command** 专用行（oMLX 集群 runner），普通交互式 SSH 自然被拒）。
+⇒ **另一条必修项（已订正，见 §4.6）**：中枢/采集器 SSH 报 `Permission denied` 的**真实原因不是授权策略**——
+读 authorized_keys 原文确认：中枢公钥（`SHA256:BFxp0lh…`，注释 `fleet-ops-M6`）与 MBP 公钥（`SHA256:OEfesj1…`）
+**都在文件里且无 `from=` 限制**（此前用 awk 打印时把 `$3` 误读成 `from=`，结论作废）。
+最可能是 **sshd 静默忽略了该文件**：`~/.ssh` / `authorized_keys` 权限或属主不合规，或开机脚本重写时写坏。
+⇒ 现场 `chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys && chown xiamingxing ~/.ssh/authorized_keys`
+即可让采集（走 LAN，不依赖 Tailscale）与带外同时恢复。
 
 ### 4.6 防复发：让 unit-mac-04 的 Tailscale 常驻（不依赖图形登录）
 
@@ -447,11 +449,12 @@ curl -s --noproxy '*' --max-time 60 http://unit-mac-04.starling-lungfish.ts.net:
 | tailnet 侧 `offline, last seen 11m`，计数已重置（tx 1404 rx 0） | `tailscale status`（MBP） |
 | derper 侧 14:02:22 见该节点连接 `read tcp ...->39.144.78.132:41029: connection timed out` | `journalctl -u derper`（bd-bj） |
 | 中枢 / unit-mac-02 / unit-nas-01 均无法登入它 | 三跳 `ssh 192.168.77.204` 全 `Permission denied` |
-| 推断：`authorized_keys` 带 `from=` 限制，只放行 tailnet 段来源；LAN 来源被拒 | ⚠ 推测（无法进机读原文） |
+| ~~推断~~：`authorized_keys` 带 `from=` 限制只放行 tailnet 段 | ❌ **已订正**：15:25 进机读原文，两把公钥都在且无 `from=`；真因疑为 sshd 因权限/属主不合规而忽略该文件（§4.6） |
 
 ⇒ **已恢复**：Tailscale 被拉起后打洞成功，路径转 direct、速率 4.0–5.3 MB/s（§4.5）。
-⇒ 由此**推断性补一条运维规范**：给单位侧节点的 `authorized_keys` 增加 `from="192.168.77.0/24"`
-（LAN 兜底），避免 tailnet 掉线时彻底失去带外通道。
+⇒ 由此**订正运维规范**：单位侧节点的 `authorized_keys` 要保证
+`~/.ssh` = 700、`authorized_keys` = 600、属主为本人（否则 sshd 静默忽略 ⇒ 带外与采集双盲）；
+必要时再补 `from="192.168.77.0/24"`（LAN 兜底）。
 
 ### 9.2 需要你裁决的 3 件事
 

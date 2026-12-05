@@ -816,31 +816,44 @@ scp -F generated/ssh_config.fleet hosts/unit-mac-04/omlx/conf/models.json \
 
 ## 6. 仓内测试基线(2026-12-05)
 
-`origin/main`(`6a36c40`)上 `make test` = **514 条 / 5 红灯**(2026-12-05 实跑):
+`origin/main`(`6a36c40`)上 `make test` = **514 条 / 5 红灯**(2026-12-05 实跑)。
+**同一份基线在 macOS 与 Linux/CI 上表现不同,归因必须分平台写** —— 照单平台的归因去改,
+在 CI 那台红灯的机器上不会有任何变化。
 
-| 红灯 | 归属 | 处理 |
-|---|---|---|
-| `tests/test_derp_tls_check.py` × 4 ERROR(测试的 fake 探针签名接不住工具新增的 `cert_sha256` 关键字) | 本仓 | 本任务已修 |
-| `tests/test_inventory.py::EndpointLedger::test_pilot_endpoints_use_registered_bindings_and_health` × 1 FAIL | **peer 在制品**(peer 正在改 `inventory/hosts.toml` 与 `tests/test_inventory.py`) | 不在本方案范围内,由 peer 分支收敛 |
-| 其它红灯 | — | 本任务修完后**无其它红灯**:实跑 `make test` = 514 条 / **1 红灯**,即上表第 2 行那 1 处 FAIL |
+| 红灯 | 平台 | 归属 | 处理 |
+|---|---|---|---|
+| `tests/test_derp_tls_check.py` × 4 **ERROR**(根因:测试的 fake 探针签名接不住工具新增的 `cert_sha256` 关键字) | **macOS 基线** | 本仓 | 本任务已修 |
+| `tests/test_derp_tls_check.py` × 4 **FAIL**(根因:容器/CI 无 tailscale ⇒ 读不到本机 derp-map ⇒ 端点集合为空、拨测压根没被调用 ⇒ `TypeError` 被掩盖;失败表现为 `ok_count` 0 != 2) | **Linux/CI 基线** | 本仓 | 本任务已修 |
+| `tests/test_inventory.py::EndpointLedger::test_pilot_endpoints_use_registered_bindings_and_health` × 1 FAIL | macOS 与 Linux/CI 相同 | **peer 在制品**(peer 正在改 `inventory/hosts.toml` 与 `tests/test_inventory.py`) | 不在本方案范围内,由 peer 分支收敛 |
+| 其它红灯 | — | — | 除 peer 那条 FAIL 外,仓内测试在 macOS 与 Linux 容器上均无其它红灯(容器口径注见 §6.3) |
 
-### 6.1 修这 4 处 ERROR 时暴露的第二层根因(同在本仓,已一并修)
+### 6.1 本任务的修复是两层,缺一不可
+
+1. **签名对齐**:4 处 fake 接住 `cert_sha256` 关键字 —— 只修这层,macOS 那 4 条 ERROR 消失,
+   但 Linux/CI 上仍是 4 条 FAIL(端点集合仍为空,拨测没被调用)。
+2. **改成 hermetic**:注入 `map_reader` / `map_alert_host` —— 只做这层,CI 上仍然 4 条 FAIL。
+
+两层都做之后:`make test` = 514 条 / **1 红灯**,即上表第 3 行那 1 处 FAIL(归属 peer)。
+
+### 6.2 为什么基线在两个平台上表现不同
 
 `tools/derp_tls_check.py` 的 `run()` 除了探针,还要读**本机生效的 DERP 地图**(`map_reader` 默认 `read_effective_map`
 ⇒ 调本机 `tailscale debug derp-map`),并据此产生 `derp-map` 告警。原测试没注入地图,结果**随机器变**:
 
-| 机器 | `map_status` | 原测试的表现 |
-|---|---|---|
-| 装了 tailscale 的 macOS 开发机 | `OK` | 多出一条 `derp-map` 恢复 ⇒ 3 条断言失败 |
-| 没装 tailscale 的 Linux/CI 容器 | `UNAVAILABLE` | 端点集合为空(`ok_count=0`)⇒ **4 条全部失败** |
+| 机器 | `map_status` | 基线(6a36c40)表现 | 只修签名后的表现 |
+|---|---|---|---|
+| 装了 tailscale 的 macOS 开发机 | `OK` | **4 ERROR**(fake 签名接不住 `cert_sha256`) | 3 FAIL(多出一条 `derp-map` 恢复) |
+| 没装 tailscale 的 Linux/CI 容器 | `UNAVAILABLE` | **4 FAIL**(端点集合为空 ⇒ 拨测没被调用 ⇒ `TypeError` 被掩盖) | 4 FAIL(同上) |
 
 ⇒ 测试改为注入仓内夹具地图(`EFFECTIVE_MAP`)与固定告警主机(`MAP_HOST`),用工具本来就提供的
 `map_reader` / `map_alert_host` 两个注入点;断言改为**精确钉住**多出来的那条 `derp-map` 动作
 (集合相等 / 调用次数相等,不是放宽成 `assertIn`)。
-`tests/test_derp_tls_check.py` 在 macOS 与 `python:3.12-slim` 容器内均为 **4/4 OK**。
+`tests/test_derp_tls_check.py` 在 macOS 与 `python:3.12-slim` 容器内均为 **7/7 OK**。
 
-> 📌 容器口径注:在 worktree 里跑全量套件时,`tests/test_no_secrets.py::test_no_secret_patterns` 可能报 ERROR
-> —— 它内部要 `git ls-files`,而 worktree 的 `.git` 是指向主仓 `worktrees/` 的**文件**,
-> 只挂载 worktree 子树时解析不到 gitdir(`fatal: not a git repository`)。
-> 这是**挂载口径**问题,不是仓内红灯:把主仓 `.git` 一起挂进容器后,
-> 容器内的失败集合与 macOS 一致(514 条 / 仅 peer 那 1 处 FAIL)。
+### 6.3 容器口径注(不是仓内红灯)
+
+在 worktree 里跑全量套件时,`tests/test_no_secrets.py::test_no_secret_patterns` 可能报 ERROR ——
+它内部要 `git ls-files`,而 worktree 的 `.git` 是指向主仓 `worktrees/` 的**文件**,
+只挂载 worktree 子树时解析不到 gitdir(`fatal: not a git repository`);
+`python:3.12-slim` 镜像本身也没有 `git` 二进制。
+把主仓 `.git` 一起挂进容器后该 ERROR 消失 ⇒ **这不是仓内红灯**,不要按红灯追。

@@ -37,7 +37,7 @@ SOURCE_DIRECT = "panel-direct"
 
 # 域定义: 每个域关心的指标与对象来源。
 COMPUTE_METRICS = ("cpu_used_pct", "load_per_core", "mem_used_pct", "swap_used_pct",
-                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_today")
+                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today")
 STORAGE_METRICS = ("disk_used_pct",)
 NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx_kbps")
 
@@ -50,6 +50,7 @@ METRIC_UNITS = {
     "cpu_used_pct": "%", "mem_used_pct": "%", "swap_used_pct": "%",
     "disk_used_pct": "%", "load_per_core": "x", "temp_c": "°C",
     "fan_rpm": "rpm", "probe_ms": "ms", "sshbrute_today": "次",
+    "sshbrute_10m": "次/10m",
     "therm_pressure": "",
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",

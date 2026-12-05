@@ -1,0 +1,106 @@
+# unit-mac-04 的 oMLX 集群 —— 仓库副本
+
+这台机的 oMLX 模型、配置、CLI 全在**外接卷** `/Volumes/Model` 上，卷不在 git 里。
+本目录是这些文件的**仓库真源**，卷上那份是部署产物。
+
+## 这份副本包含什么
+
+| 仓库路径 | 落到卷上 | 作用 |
+|---|---|---|
+| `bin/omlx` | `/Volumes/Model/omlx/bin/omlx` | CLI 主程序(serve/stop/gw/cluster/link/doctor…) |
+| `bin/omlx-python-shim.sh` | 同上 | Python 入口 = oMLX.app 自带解释器 + `HF_HUB_CACHE` 等环境 |
+| `bin/omlx-autostart` | 同上 | **:9000 按需自启代理** —— 网关指过来，没起的后端自动拉起 |
+| `bin/omlx-embed-server` | 同上 | mlx_embeddings 的 OpenAI 兼容 `/v1/embeddings` |
+| `bin/omlx-guard` | 同上 | 外接盘挂载守卫(盘不在就安静退出，避免 launchd 刷崩溃日志) |
+| `conf/models.json` | `/Volumes/Model/omlx/conf/models.json` | **单一数据源**：23 个模型槽位 + 端口 + 集群拓扑 |
+| `gateway/litellm-config.template.yaml` | 渲染成 `/Volumes/Model/omlx/gateway/litellm-config.yaml` | 网关路由表(**模板**，云端 key 是占位符) |
+| `launchd/com.omlx.autostart.plist` | `~/Library/LaunchAgents/` | :9000 常驻作业 |
+| `launchd/com.omlx.gateway.plist` | `~/Library/LaunchAgents/` | :4000 网关常驻作业 |
+
+## 端口分工（两层，别混）
+
+```
+客户端 ──:4000(tailnet)──► LiteLLM 网关 ──:9000(loopback)──► 按需自启代理 ──► 模型后端
+                                                                   │
+                                                                   └─► 8081-8089 / 8181-8194
+                                                                       (23 个槽位, 由 models.json 定义)
+```
+
+- **:4000** = 集群唯一对外端点，客户端只认 `model_name`（`coder` / `reasoner` / `vision` / …）。
+- **:9000** = 按需自启代理。路由 `http://127.0.0.1:9000/<key>/v1`；对应后端没起时自动
+  `omlx serve <key>` 并等加载好（首请求要等几十秒，之后直连一样快）。
+- **8081-8089 / 8181-8194** = 23 个模型槽位的实际监听端口，一个槽位一个模型。
+  `conf/models.json` 的 `models.<key>.port` 是唯一事实源。
+
+**不要 23 个槽位全常驻** —— 128 GB 内存装不下（`coding` 24 GB、`coding-fast` 35 GB、
+其余每个 8-10 GB）。按需拉起才是这套设计的用意。
+
+## 2026-12-05 修过的两处致命失效
+
+修好的版本已经存进本目录，直接同步下去就行：
+
+1. **`bin/omlx` 的 shebang** 原本是 `#!/opt/homebrew/bin/python3` —— unit-mac-04 上
+   没有 homebrew 的 python3（`/opt/homebrew/bin/python3` 不存在）⇒ 任何 `omlx` 命令都
+   `Exec format error`。改成 `#!/Applications/oMLX.app/Contents/MacOS/omlx-cluster-python`。
+2. **`build_cmd()` 的 mlx_lm 分支**原本用裸命令 `["mlx_lm.server", ...]` ——
+   `mlx_lm` 没有 console_scripts（entry_points.txt 是空的），裸命令找不到 ⇒ 后端起不来。
+   改成 `[py, "-m", "mlx_lm.server", ...]`。
+3. **顺带暴露的第二层问题**：修完上面两条，`mlx_lm.server` 能起能监听，但每次
+   `/v1/models` 抛 `CacheNotFound` —— `$HF_HUB_CACHE` 没设，真实缓存在卷上
+   `/Volumes/Model/hf-cache/hub`（124 G）。为此新增 `bin/omlx-python-shim.sh`，
+   把 `HF_HUB_CACHE` / `HF_HUB_DISABLE_TELEMETRY` / `TOKENIZERS_PARALLELISM` 补齐。
+
+## 密钥处理
+
+`gateway/litellm-config.yaml`（卷上那份）里有三个**真实云端 Provider 的 api_key**
+（NVIDIA / 智谱 GLM / LongCat）。因此：
+
+- 仓库里只有 `gateway/litellm-config.template.yaml`，key 写成 `${NVIDIA_API_KEY}` 等占位符。
+- 真值留在机-local 的密钥文件，默认 `~/.config/fleet-ops/omlx-secrets.env`，格式：
+  ```
+  NVIDIA_API_KEY=...
+  ZHIPU_API_KEY=...
+  LONGCAT_API_KEY=...
+  ```
+- 渲染：`scripts/sync_omlx_volume.sh --render-gateway --secrets <文件>`。
+  渲染前会备份原文件为 `*.bak-<时间戳>`，渲染后 `chmod 600`。
+- **同步脚本默认不碰网关配置** —— 没给 `--render-gateway` 就保留卷上现状。
+
+## 同步
+
+```bash
+# 查漂移（只读，退出码 1 = 有漂移）
+scripts/sync_omlx_volume.sh --check
+
+# 同步文件 + 装/刷 launchd 作业
+scripts/sync_omlx_volume.sh
+
+# 连网关配置一起渲染（会写卷上那份含 key 的文件）
+scripts/sync_omlx_volume.sh --render-gateway
+```
+
+同步是"先备份再覆盖"：卷上原文件会被复制成 `<原名>.bak-<时间戳>`。
+
+## 验证
+
+```bash
+ssh unit-mac-04 'lsof -nP -iTCP -sTCP:LISTEN | egrep ":(4000|9000|808[0-9]|818[0-9])"'
+ssh unit-mac-04 'curl -s http://127.0.0.1:9000/v1/models'   # 按需代理
+ssh unit-mac-04 'curl -s http://127.0.0.1:4000/v1/models'   # 网关
+ssh unit-mac-04 'launchctl print gui/$(id -u)/com.omlx.gateway | head -20'
+```
+
+## 拓扑（已按当前车队校正，2026-12-05）
+
+`conf/models.json` 的 `cluster.nodes` 与 `autopilot.remote_resident` 里原来写的
+`mac-mini 100.99.210.78` **在本车队不存在**（那是 2026-06 的旧设计稿）。当前车队的对应节点是：
+
+| 角色 | 主机 | tailnet | 服务 |
+|---|---|---|---|
+| 主力 + 网关 | unit-mac-04 | 100.73.85.45 | oMLX 本机 |
+| 第二节点 | unit-mac-03（Mac mini M4） | 100.93.88.38 | LM Studio :1234 · Ollama :11434 |
+| 第三节点 | y7000p（Windows · RTX4070） | 100.64.43.36 | LM Studio :1234 |
+
+网关路由里的模型 id 也按 `unit-mac-03` 实测的 `/v1/models` 校对过（`google/gemma-4-e4b`、
+`glm-ocr`、`qwen/qwen3-vl-4b`、`gpt-oss:20b`、`bge-m3:latest`），旧稿里的
+`gemma-4-e4b-it-mlx`、`deepseek-ocr`、`qwen3.5:9b` 都不存在。

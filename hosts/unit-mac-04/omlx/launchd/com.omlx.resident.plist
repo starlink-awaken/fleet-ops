@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  常驻模型守护 —— 让主力模型开机就在位。
+
+  为什么需要: 模型冷启动 60-90 s(MLX 加载权重)。首请求才拉起的话, 这个延迟会顶穿
+  网关 request_timeout(实测首请求被网关先放弃)。⇒ 开机常驻, 首请求直接命中。
+
+  常驻清单: models.json 的 autopilot.resident(当前 coding + reasoning, 约 32 GB)。
+  其余槽位由 :9000 按需自启代理负责。
+
+  ⚠ 绕道 localhost ssh 的原因同 com.omlx.autostart.plist:
+    launchd 派生的进程读不了外接卷内容(TCC「可移除卷」), 经 sshd 派生则不受限。
+  模板占位符 __HOME__ 由 scripts/sync_omlx_volume.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.omlx.resident</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>exec ssh -i __HOME__/.ssh/id_ed25519_omlx-resident -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes localhost __HOME__/.local/share/omlx/run-resident.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>WatchPaths</key>
+  <array>
+    <string>__OMLX_ROOT__/conf/models.json</string>
+  </array>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/omlx/launchd-resident.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/omlx/launchd-resident.err</string>
+</dict>
+</plist>

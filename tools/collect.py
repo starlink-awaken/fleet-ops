@@ -189,10 +189,13 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
                              ("load", "load_per_core", "x"),
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
                              ("swap", "swap_used_pct", "%"),
-                             ("sshbrute", "sshbrute_today", "次")):
+                             ("sshbrute", "sshbrute_10m", "次")):
         if key not in metrics:
             continue
-        t = thr[key if key != "load_per_core" else "load_per_core"]
+        # 阈值组缺失不该让整个采集器崩(thresholds.toml 是可编辑的, 有人删掉一组就炸全队)。
+        t = thr.get(key)
+        if not t:
+            continue
         v = metrics[key]
         if v >= t["crit"]:
             out[check] = ("crit", f"{key}={v}{unit} (>= {t['crit']})")

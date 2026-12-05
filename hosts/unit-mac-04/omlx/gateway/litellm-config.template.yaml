@@ -1,0 +1,154 @@
+# oMLX 统一网关 (LiteLLM) — unit-mac-04
+# 落地: /Volumes/Model/omlx/gateway/litellm-config.yaml
+# 启动: omlx gw start   (或 litellm --config <本文件> --host 0.0.0.0 --port 4000)
+# 客户端: http://unit-mac-04.tailnet:4000  ， model 用下面的 model_name
+#
+# 设计: omlx 后端走 127.0.0.1:9000(按需自启代理, 不对外暴露)，网关自身监听 0.0.0.0 供 tailnet 访问。
+#
+# ⚠ 本文件是【模板】—— 云端 Provider 的 api_key 写成环境变量占位符(见文件末尾说明), 真值永不进仓库。
+#   渲染由 scripts/sync_omlx_volume.sh --render-gateway 完成(密钥从机-local 文件读)。
+#   卷上的 litellm-config.yaml 是渲染后的真身, 它不进 git。
+#   占位符变量名: NVIDIA_API_KEY / ZHIPU_API_KEY / LONGCAT_API_KEY
+
+model_list:
+  # ========== unit-mac-04 / omlx (MLX, 本机 loopback :9000 按需自启) ==========
+  - model_name: coder
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/mlx-community/mistralai_Devstral-Small-2-24B-Instruct-2512-MLX-8Bit
+      api_base: http://127.0.0.1:9000/coding/v1
+      api_key: local
+  - model_name: coder-fast
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/fritskarl/Qwen3.6-35B-A3B-Qwable-Holo3-Qwopus-oQ6-mtp
+      api_base: http://127.0.0.1:9000/coding-fast/v1
+      api_key: local
+  - model_name: coder-next
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/mlx-community/Qwen3-Coder-Next-5bit
+      api_base: http://127.0.0.1:9000/coding-next/v1
+      api_key: local
+  - model_name: reasoner
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/lmstudio-community/GLM-4.7-Flash-MLX-8bit
+      api_base: http://127.0.0.1:9000/reasoning/v1
+      api_key: local
+  - model_name: reasoner-lite
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/mlx-community/Nemotron-Cascade-2-30B-A3B-4bit
+      api_base: http://127.0.0.1:9000/reasoning-lite/v1
+      api_key: local
+  - model_name: vision
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/lmstudio-community/Qwen3-VL-8B-Instruct-MLX-4bit
+      api_base: http://127.0.0.1:9000/vision/v1
+      api_key: local
+  - model_name: vision-large
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/lmstudio-community/Qwen3.6-27B-MLX-4bit
+      api_base: http://127.0.0.1:9000/vision-large/v1
+      api_key: local
+  - model_name: mythos
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/xunkutech-ai/Qwythos-9B-Claude-Mythos-5-1M-MLX-oQ8-mtp
+      api_base: http://127.0.0.1:9000/mythos/v1
+      api_key: local
+  - model_name: mythos-fast
+    litellm_params:
+      model: openai//Volumes/Model/LMStudio/sahilchachra/Qwythos-9B-Claude-Mythos-5-1M-mxfp4-mlx
+      api_base: http://127.0.0.1:9000/mythos-fast/v1
+      api_key: local
+  - model_name: embed
+    litellm_params:
+      model: openai/qwen3-embed
+      api_base: http://127.0.0.1:9000/embedding/v1
+      api_key: local
+
+  # ========== unit-mac-03 / LM Studio :1234 (tailnet 100.93.88.38) ==========
+  # 模型 id 均按 unit-mac-03 实测 /v1/models 校对(2026-12-05)
+  - model_name: mini-chat
+    litellm_params:
+      model: openai/google/gemma-4-e4b
+      api_base: http://100.93.88.38:1234/v1
+      api_key: lm-studio
+  - model_name: ocr
+    litellm_params:
+      model: openai/glm-ocr
+      api_base: http://100.93.88.38:1234/v1
+      api_key: lm-studio
+  - model_name: vision-lite
+    litellm_params:
+      model: openai/qwen/qwen3-vl-4b
+      api_base: http://100.93.88.38:1234/v1
+      api_key: lm-studio
+
+  # ========== unit-mac-03 / Ollama :11434 (tailnet 100.93.88.38) ==========
+  - model_name: mini-9b
+    litellm_params:
+      model: openai/gpt-oss:20b
+      api_base: http://100.93.88.38:11434/v1
+      api_key: ollama
+  - model_name: embed-bge
+    litellm_params:
+      model: openai/bge-m3:latest
+      api_base: http://100.93.88.38:11434/v1
+      api_key: ollama
+
+  # ========== Y7000P / LM Studio :1234 CUDA (tailnet 100.64.43.36) ==========
+  - model_name: fast
+    litellm_params:
+      model: openai/qwen/qwen3.5-9b
+      api_base: http://100.64.43.36:1234/v1
+      api_key: lm-studio
+  - model_name: mid
+    litellm_params:
+      model: openai/google/gemma-4-12b-qat
+      api_base: http://100.64.43.36:1234/v1
+      api_key: lm-studio
+
+  # ========== 云端Providers (密钥由机-local 文件渲染注入, 绝不进仓库) ==========
+  - model_name: nvidia
+    litellm_params:
+      model: openai/deepseek-ai/deepseek-v4-flash-0731
+      api_base: https://integrate.api.nvidia.com/v1
+      api_key: ${NVIDIA_API_KEY}
+      # NVIDIA NIM 100+ free models (40 RPM)
+
+  - model_name: glm
+    litellm_params:
+      model: openai/glm-4.7-flash
+      api_base: https://open.bigmodel.cn/api/paas/v4
+      api_key: ${ZHIPU_API_KEY}
+      # GLM-4.7-Flash (needs max_tokens>50, reasoning)
+
+  - model_name: longcat
+    litellm_params:
+      model: openai/LongCat-2.0
+      api_base: https://api.longcat.chat/openai
+      api_key: ${LONGCAT_API_KEY}
+      # LongCat-2.0 (reasoning model, needs max_tokens>50)
+
+# 故障转移 + 重试: 本地主力→本地备→跨节点备
+# ⚠ 只允许引用本文件里真实存在的 model_name —— LiteLLM 会校验, 引用不存在的会直接起不来。
+router_settings:
+  fallbacks:
+    - coder: [coder-fast, mid]
+    - coder-fast: [coder, fast]
+    - coder-next: [coder]
+    - reasoner: [coder]
+    - reasoner-lite: [reasoner]
+    - vision: [vision-lite]
+    - vision-large: [vision]
+    - mythos: [mythos-fast]
+    - mythos-fast: [mythos]
+    - embed: [embed-bge]
+  num_retries: 2
+  timeout: 300
+  allowed_fails: 2
+  cooldown_time: 30
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 300
+
+general_settings:
+  background_health_checks: false

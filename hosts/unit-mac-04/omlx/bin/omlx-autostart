@@ -40,7 +40,13 @@ def ensure(key):
             return port, None
         env = dict(os.environ, PATH="/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", ""))
         cli = os.path.join(OMLX_ROOT, "bin", "omlx")   # 按绝对路径调 CLI, 与命令名解耦
-        subprocess.Popen([cli, "serve", key], stdout=subprocess.DEVNULL,
+        shim = os.path.join(OMLX_ROOT, "bin", "omlx-python-shim.sh")
+        # ⚠ 必须显式给解释器, 不能让内核走 bin/omlx 的 shebang:
+        #   bin/omlx 的 shebang 指向 omlx-cluster-python, 而后者自己也是脚本(#!/bin/sh)
+        #   ⇒ 【嵌套 shebang】。macOS 的 execve 对这种二级脚本会直接返回 ENOEXEC
+        #   (实测: subprocess 报 "Exec format error"; shell 会兜底改用 sh 跑, 于是从终端
+        #    看像是"能跑"其实跑的是垃圾输出)。⇒ 一律走 shim(一级 shebang)显式执行。
+        subprocess.Popen([shim, cli, "serve", key], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, env=env)
         for _ in range(150):           # 最多等 150s 加载
             if healthy(port):

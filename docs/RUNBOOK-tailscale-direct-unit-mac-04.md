@@ -140,6 +140,10 @@ direct connection not established
 
 ### 4.2 可直接复制的 derpMap 改法（控制台 Access Controls → Edit file）
 
+> **本节的目标值已落仓**:`config/derp_map.toml` 是唯一的期望值声明,
+> 改完控制台后跑 `uv run --script tools/derp_map_check.py` 核对(退出码 0 = 一致,
+> 1 = 漂移并列出字段级差异)。下面这段 JSON 仍是"直接复制的成品", 但改完必须跑上面那条命令。
+
 **当前原文**（客户端 `tailscale debug derp-map` 实读，2026-12-05）：
 
 ```json

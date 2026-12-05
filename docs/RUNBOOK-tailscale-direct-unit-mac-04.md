@@ -133,6 +133,68 @@ direct connection not established
 代价：单位侧到 bwg3 是 LA 链路，RTT 明显高于北京/上海；Tailscale 按**延迟**选 DERP，
 901 变成 ~180 ms 后单位会自动改挂 900（0.45 MB/s）⇒ **不迁 900 的话，单位侧拿不到 bwg3 的带宽**。
 
+### 4.2 可直接复制的 derpMap 改法（控制台 Access Controls → Edit file）
+
+**当前原文**（客户端 `tailscale debug derp-map` 实读，2026-12-05）：
+
+```json
+"901": {
+  "RegionID": 901, "RegionCode": "bjc", "RegionName": "Beijing",
+  "Nodes": [
+    { "Name": "bj", "RegionID": 901,
+      "HostName": "120.48.23.127",
+      "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+      "IPv4": "120.48.23.127", "STUNPort": 3478, "DERPPort": 8443 }
+  ]
+}
+```
+
+**改成（901 指向 tencent-sh）** —— 只动 HostName 与 CertName 两处，**必须换掉 CertName 指纹**，
+否则仍按 bd-bj 的证书指纹校验、握手必失败：
+
+```json
+"901": {
+  "RegionID": 901, "RegionCode": "bjc", "RegionName": "Beijing",
+  "Nodes": [
+    { "Name": "bj", "RegionID": 901,
+      "HostName": "derp.fshwjw.top",
+      "CertName": "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3",
+      "STUNPort": 3478, "DERPPort": 8443 }
+  ]
+}
+```
+
+> tencent-sh derper 实测：`derper -hostname derp.fshwjw.top -a :8443 -stun-port 3478 -certmode manual -certdir /etc/derper`，
+> 证书 CN=derp.fshwjw.top，`notAfter=Feb 21 09:49:20 2027`，raw SHA256=`bd17d60d…58b3`，
+> 外部带 SNI 拨测 `https://derp.fshwjw.top:8443/` = **200**（0.177 s）。
+> 嫌指纹麻烦也可以**整段删掉 `CertName` 字段**，客户端会走正常证书链校验。
+
+**可选：把 bd-bj 留成冷备区域 `902`**（保住双宿，bd-bj 进程不动）：
+
+```json
+"902": {
+  "RegionID": 902, "RegionCode": "bjc2", "RegionName": "Beijing-Cold",
+  "Nodes": [
+    { "Name": "bj2", "RegionID": 902,
+      "HostName": "120.48.23.127",
+      "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+      "IPv4": "120.48.23.127", "STUNPort": 3478, "DERPPort": 8443 }
+  ]
+}
+```
+
+**改完立刻验这四条**：
+
+```bash
+tailscale debug derp-map | grep -A8 '"901"'                 # 期望 HostName=derp.fshwjw.top、CertName=bd17d60d…
+ssh unit-mac-03 '/Users/xiamingxing/.local/bin/tailscale netcheck | head -8'   # 期望 bjc 延迟与 shanghai 拉平(~60ms)
+ssh unit-mac-03 'dd if=/dev/zero bs=1M count=8 2>/dev/null' | wc -c     # 期望 ~0.4 MB/s(改前 0.075)
+tailscale status | grep -E 'unit-mac-0[34]'                # 期望 relay 标签落到 tencent-sh 那台
+```
+
+**回滚**：把 `901` 的 `HostName` 改回 `120.48.23.127`、`CertName` 换回 `1b067639…` 即恢复原状。
+
+
 
 ## 5. 三条处置轨道
 

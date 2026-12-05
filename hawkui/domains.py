@@ -37,9 +37,19 @@ SOURCE_DIRECT = "panel-direct"
 
 # 域定义: 每个域关心的指标与对象来源。
 COMPUTE_METRICS = ("cpu_used_pct", "load_per_core", "mem_used_pct", "swap_used_pct",
-                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today")
+                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today",
+                   "swap_total_mb", "swap_free_mb", "oom_kills_total")
 STORAGE_METRICS = ("disk_used_pct",)
 NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx_kbps")
+
+# 算力域"总是显示"的指标 —— 没有阈值组也能出现在机器卡上(作为上下文行, 不参与判定)。
+# 与阈值推导出的指标集并集: 阈值新增一个组会自动多一项, 而这里的成员是【无阈值】
+# 的只读信号 —— 采到了就显示, 采不到就显示"未采集", 但永远不会越线报警。
+#   fan_rpm/probe_ms: 老成员(风扇转速/探测延迟)
+#   swap_total_mb/swap_free_mb/oom_kills_total: 2026-12-05 内存现场信号
+#     (绝对 swap 容量/剩余、Linux oom_kill 累计)—— 无阈值组 ⇒ 只能显示, 不能判定。
+COMPUTE_ALWAYS_METRICS = ("fan_rpm", "probe_ms",
+                          "swap_total_mb", "swap_free_mb", "oom_kills_total")
 
 # 哨兵类指标(对外连通性/真实性)归网络域, 不占算力域的机器卡。
 SENTINEL_METRICS = ("derp_bj_fail", "derp_sh_fail", "dns_poison_fail", "intranet_fail")
@@ -262,7 +272,7 @@ def compute_domain(hosts: dict, inventory: dict, rules, now: float,
     # 存储/网络专属的指标不占算力域(它们在各自的域里有对象), 免得同一件事看两遍。
     excluded = (set(SENTINEL_METRICS) | {EGRESS_METRIC} | set(STORAGE_METRICS)
                 | {VOL_THRESHOLD_GROUP})
-    metric_names = sorted((set(by_metric) - excluded) | {"fan_rpm", "probe_ms"})
+    metric_names = sorted((set(by_metric) - excluded) | set(COMPUTE_ALWAYS_METRICS))
     for hid, host in sorted((hosts or {}).items()):
         inv = (inventory or {}).get(hid) or {}
         fresh = _freshness(host, now)

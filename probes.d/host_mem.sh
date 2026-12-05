@@ -12,10 +12,11 @@
 # 约定见 probes.d/_template.sh: 只输出 key=value, POSIX sh, 绝不用退出语句。
 case "$(uname -s)" in
   Linux)
+    # ⚠ stderr 一律静默: /proc 读不到时不该把诊断噪音写进采集通道
     awk '/^SwapTotal/{t=$2} /^SwapFree/{f=$2} END{
       if (t+0 > 0) { printf "swap_total_mb=%.0f\n", t/1024; printf "swap_free_mb=%.0f\n", f/1024 }
-    }' /proc/meminfo
-    awk '/^oom_kill /{print "oom_kills_total="$2}' /proc/vmstat
+    }' /proc/meminfo 2>/dev/null
+    awk '/^oom_kill /{print "oom_kills_total="$2}' /proc/vmstat 2>/dev/null
     ;;
   Darwin)
     _s=$(/usr/sbin/sysctl -n vm.swapusage 2>/dev/null) || _s=""
@@ -27,11 +28,30 @@ case "$(uname -s)" in
         }
         gsub(/M/, "", t); gsub(/M/, "", f);
         if (t+0 > 0) { printf "swap_total_mb=%.0f\n", t; printf "swap_free_mb=%.0f\n", f }
-      }'
+      }' 2>/dev/null
     fi
     # panic 报告: 用户级与系统级两个目录都要(2026-12-05 那次落在用户级目录)
-    _n=$(find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports \
-              -name '*.panic' -mtime -1 2>/dev/null | wc -l | tr -d ' ')
-    [ -n "$_n" ] && echo "panic_count_24h=$_n"
+    # ⚠ $HOME 未设置时 "$HOME/Library/..." 会退化成 "/Library/..." —— 与系统级目录
+    #   是同一条路径, find 会把同一目录数两遍(计数翻倍)。故先判 HOME, 再逐个目录数。
+    _n=0
+    _pd=""
+    if [ -n "${HOME:-}" ]; then
+      _pd="$HOME/Library/Logs/DiagnosticReports"
+      # 归一化前导斜杠: HOME=/ 时 "$HOME/Library/..." 是 "//Library/..." ——
+      #   与系统级目录其实是同一条路径(字符串不同, 目录相同)⇒ 同样不能重复计
+      while :; do
+        case "$_pd" in
+          //*) _pd=${_pd#/} ;;
+          *) break ;;
+        esac
+      done
+      if [ "$_pd" = "/Library/Logs/DiagnosticReports" ]; then _pd=""; fi
+    fi
+    for _d in "$_pd" "/Library/Logs/DiagnosticReports"; do
+      [ -n "$_d" ] || continue
+      _c=$(find "$_d" -name '*.panic' -mtime -1 2>/dev/null | wc -l | tr -d ' ')
+      if [ -n "$_c" ]; then _n=$((_n + _c)); fi
+    done
+    echo "panic_count_24h=$_n"
     ;;
 esac

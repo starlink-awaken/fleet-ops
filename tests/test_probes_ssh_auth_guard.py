@@ -26,14 +26,20 @@ PROBE = pathlib.Path(__file__).resolve().parent.parent / "probes.d" / "ssh_auth_
 # 假 stat 的模板 —— 探针里的 stat 是走 PATH 查找的(不是绝对路径),
 # 所以可以在 PATH 最前面放一个影子目录把它替换掉。
 # 只认探针实际传的两种格式: %Lp / %a(权限位) 与 %u(属主 uid)。
+# ⚠ 参数解析要认得 -L(跟随软链): 探针给 authorized_keys 传的是 `stat -L -f '%Lp'` ——
+#   -L 夹在方言标志与格式串之间, 不能被当成格式。
 _FAKE_STAT = """#!/bin/sh
 fmt=""
 path=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -f|-c) fmt="$2"; shift 2 ;;
+    -f|-c) fmt="pending"; shift ;;
+    -L) shift ;;
     -*) shift ;;
-    *) path="$1"; shift ;;
+    *)
+      if [ "$fmt" = "pending" ]; then fmt="$1"; else path="$1"; fi
+      shift
+      ;;
   esac
 done
 case "$fmt" in
@@ -187,3 +193,62 @@ class SshAuthGuardProbeTests(unittest.TestCase):
         self.assertNotIn("sshkey_mode", out)
         self.assertNotIn("sshdir_mode", out)
         self.assertNotIn("sshhome_mode", out)
+
+    # ── 评审轮 2(A2-2 / A2-5)补的断言 ─────────────────────────────────
+
+    def test_root_owner_is_allowed(self):
+        """属主是 root(uid 0)⇒ 放行。
+
+        OpenSSH 的 safe_path() 允许属主是登录用户**或 root** —— root 拥有
+        authorized_keys 是正常运维做法(集中下发的公钥文件)。
+        没有 root 权限不能 chown ⇒ 用 PATH 影子造假 stat 把属主报成 0。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            ak = ssh_dir / "authorized_keys"
+            ak.write_text("ssh-ed25519 AAAA test\n")
+            ak.chmod(0o600)
+            ssh_dir.chmod(0o700)
+            bin_dir = self._fake_bin(tmp, uid="0")
+            out = self._run_with_home(tmp, path_prefix=str(bin_dir))
+        self.assertEqual(out.get("sshkey_perm_bad"), "0",
+                         "属主是 root 时必须放行")
+
+    def test_symlinked_authorized_keys_follows_target_permissions(self):
+        """软链指向"组可写文件"的 authorized_keys ⇒ 判不合规。
+
+        sshd 是 open() 之后对 fd 做 fstat() ⇒ 被检查的是软链**指向的那个文件**。
+        ⇒ 探针对 authorized_keys 必须用跟随软链的 stat(-L);
+          目录链($HOME / $HOME/.ssh)相反, 保持不跟随。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            target = pathlib.Path(tmp) / "central_authorized_keys"
+            target.write_text("ssh-ed25519 AAAA test\n")
+            target.chmod(0o660)          # 组可写 ⇒ sshd StrictModes 会拒绝
+            ak = ssh_dir / "authorized_keys"
+            ak.symlink_to(target)
+            ssh_dir.chmod(0o700)
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "1",
+                         "指向组可写文件的 authorized_keys 软链必须判不合规")
+
+    def test_symlinked_authorized_keys_with_compliant_target_is_allowed(self):
+        """软链指向合规文件(0600)⇒ 放行(不能因为"是软链"就一律判不合规)。
+
+        反向也成立: 软链自身在 Linux 上是 777, 若探针不跟随软链, 这一条会误报不合规。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            ssh_dir = pathlib.Path(tmp) / ".ssh"
+            ssh_dir.mkdir()
+            target = pathlib.Path(tmp) / "central_authorized_keys"
+            target.write_text("ssh-ed25519 AAAA test\n")
+            target.chmod(0o600)          # 合规
+            ak = ssh_dir / "authorized_keys"
+            ak.symlink_to(target)
+            ssh_dir.chmod(0o700)
+            out = self._run_with_home(tmp)
+        self.assertEqual(out.get("sshkey_perm_bad"), "0",
+                         "指向合规文件的 authorized_keys 软链必须放行")

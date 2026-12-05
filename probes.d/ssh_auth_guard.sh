@@ -18,6 +18,12 @@
 #   · 文件必须存在(不存在 ⇒ 整段不输出, 不冒充"合规");
 #   · 读不到权限/属主 ⇒ 该项不输出, 且不输出 sshkey_perm_bad
 #     (不把"没读到"谎报成"不合规")。
+#   · **软链口径分两层**(2026-12-05 最终评审 A2-5 订正):
+#     - 目录链($HOME / $HOME/.ssh): 用 stat() 取, **不跟随软链** ——
+#       OpenSSH 的 safe_path() 逐级向上遍历的是**路径分量**本身。
+#     - authorized_keys 文件: 用 stat -L **跟随软链** ——
+#       sshd 是 open() 之后对 fd 做 fstat(), 被检查的是软链**指向的那个文件**。
+#       ⇒ 指向"组可写文件"的软链必须判不合规(否则这个洞就漏过去了)。
 #
 # ⚠ 本片段按字母序拼进同一段远端 sh —— 绝不能用退出语句(会把后面所有片段吞掉)。
 #
@@ -33,15 +39,17 @@ case "$(uname -s)" in
         huid=$(stat -f '%u' "$HDIR" 2>/dev/null)
         dmode=$(stat -f '%Lp' "$DIR" 2>/dev/null)
         duid=$(stat -f '%u' "$DIR" 2>/dev/null)
-        fmode=$(stat -f '%Lp' "$AK" 2>/dev/null)
-        fuid=$(stat -f '%u' "$AK" 2>/dev/null)
+        # ⚠ authorized_keys 跟随软链(-L 必须放在 -f **前面**: BSD stat 的 -f 会把紧跟的
+        #   参数当成格式串, `stat -f -L '%Lp'` 会把 "-L" 当格式 ⇒ 报 "No such file")。
+        fmode=$(stat -L -f '%Lp' "$AK" 2>/dev/null)
+        fuid=$(stat -L -f '%u' "$AK" 2>/dev/null)
       else
         hmode=$(stat -c '%a' "$HDIR" 2>/dev/null)
         huid=$(stat -c '%u' "$HDIR" 2>/dev/null)
         dmode=$(stat -c '%a' "$DIR" 2>/dev/null)
         duid=$(stat -c '%u' "$DIR" 2>/dev/null)
-        fmode=$(stat -c '%a' "$AK" 2>/dev/null)
-        fuid=$(stat -c '%u' "$AK" 2>/dev/null)
+        fmode=$(stat -L -c '%a' "$AK" 2>/dev/null)
+        fuid=$(stat -L -c '%u' "$AK" 2>/dev/null)
       fi
       me=$(id -u)
       bad=0

@@ -344,7 +344,7 @@ ps -Ao rss,pid,comm | sort -rn | head -15     # ⚠ macOS 的 comm 打印【全�
 # ⚠ macOS 的 `ps -Ao comm=` 打印【全路径】(实测 `/opt/homebrew/bin/tailscaled`),
 #   所以必须先 sed 去掉目录再精确匹配 —— 与仓内探针 `probes.d/ts_health.sh:40-44` 同口径。
 #   不 sed 的后果:恒不命中 ⇒ 形态误判 / 谎报"GUI 版已退出" / 打不出 `MODE=daemon`。
-# 三条命令各自【必定打印且只打印一行】,输出形状与下面的判读表一一对应。
+# 四条命令各自【必定打印且只打印一行】,输出形状与下面的判读表一一对应。
 # ① 先确认 ps 本身可用(ps 不可用时下面三行会全部落到 "=not-daemon/=absent",那是假读数)
 ps -Ao comm= >/dev/null 2>&1 && echo "PS=ok" || echo "PS=unavailable"
 # ② 形态判定
@@ -375,6 +375,7 @@ unit-mac-04 **沿用同一形态、只把端口换成自己的 `41641`**。
 下面这份 plist 与 unit-mac-03 真机件**逐字同源**,只有 `--port` 不同(41642 → 41641):
 
 ```xml
+<key>Label</key><string>com.tailscale.tailscaled</string>
 <key>EnvironmentVariables</key>
 <dict>
   <key>ALL_PROXY</key><string>http://192.168.77.10:17890</string>
@@ -413,6 +414,22 @@ unit-mac-04 **沿用同一形态、只把端口换成自己的 `41641`**。
 > `NO_PROXY` 里必须放行 `192.168.77.0/24`(单位内网)与 `100.64.0.0/10`(tailnet CGNAT 段),
 > 否则同网段互访与 tailnet 内部流量也会被绕去代理。
 > (依据:unit-mac-03 真机 plist(2026-12-05 ssh 只读);`tools/enable-macos-tailscale-proxy.sh`)
+>
+> ⚠ **N-6:手册这份 `NO_PROXY` 与仓内工具里的不一样,跑工具会覆盖它**:
+> | 来源 | `NO_PROXY` 值 |
+> |---|---|
+> | **本手册 / unit-mac-03 真机件** | `localhost,127.0.0.1,::1,192.168.77.0/24,100.64.0.0/10,.local,.ts.net` |
+> | `tools/enable-macos-tailscale-proxy.sh` 的 `NO_PROXY_VAL` | `localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top` |
+>
+> 差异:工具的值**更宽**(多放行 `192.168.0.0/16`、`10.0.0.0/8` 与 4 个 DERP 域名/IP)。
+> ⚠ **覆盖后果**:该工具的 `patch_plist()` 是 `env["NO_PROXY"] = no_proxy`(直接赋值,不是合并)
+> ⇒ **跑一次工具,手册给的 `NO_PROXY` 就被替换成工具的值**。
+> ⇒ **以哪一份为准**:
+> - **默认以现场既有配置为准** —— 若 unit-mac-04 上已经有跑过该工具留下的 plist,就别用手册值覆盖它;
+> - **要恢复"与 unit-mac-03 真机件逐字同源"** ⇒ 按本手册这段 XML 重写 `EnvironmentVariables`;
+> - 两份都合理(工具那份更宽,放行了更多内网与自建 DERP),**关键是不让两份混着来**:
+>   改完用 `sudo launchctl print system/com.tailscale.tailscaled | grep -i no_proxy` 确认生效值是哪一份。
+> (依据:`tools/enable-macos-tailscale-proxy.sh` 的 `NO_PROXY_VAL` 与 `patch_plist()` 实现)
 
 安装步骤:
 
@@ -469,18 +486,29 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.
 # 已加载过(再 bootstrap 会失败)时用 kickstart 重启:
 sudo launchctl kickstart -k system/com.tailscale.tailscaled
 
-# 代理自检(只读;在 unit-mac-04 本机执行)—— 控制面出站能不能走代理
+# ① 代理【配置】自检 —— 不依赖单位网,任何地方都能跑(判"配置写没写对")
+#    这条只读守护进程【实际继承到】的代理环境变量,与网络通不通无关。
+sudo launchctl print system/com.tailscale.tailscaled 2>&1 | grep -iE 'ALL_PROXY|HTTP_PROXY|HTTPS_PROXY|NO_PROXY'
+
+# ② 代理【连通】自检 —— ⚠ 只能在【单位网内】执行!
+#    在 unit-mac-04 本机跑,或经 unit-mac-04-lan 从能到它的机器跑。
+#    从家网跑必然超时/000 —— 那是【预期】,不能据此判断代理状态(见下面的提示)。
 curl -sS -o /dev/null -w 'proxy_http=%{http_code}\n' --max-time 5 \
   -x http://192.168.77.10:17890 https://controlplane.tailscale.com/
-
-# 代理环境有没有真的进到守护进程里(只读)
-sudo launchctl print system/com.tailscale.tailscaled 2>&1 | grep -iE 'ALL_PROXY|HTTP_PROXY|HTTPS_PROXY|NO_PROXY'
 
 # 日志轮转规则自检(只读;unit-mac-03 的标准件)
 ls -l /etc/newsyslog.d/tailscaled.conf 2>&1
 cat /etc/newsyslog.d/tailscaled.conf 2>&1
 ls -l /var/log/tailscaled.log* 2>&1 | head -8
 ```
+
+> 🔴 **代理【连通】自检(上面 ②)只能在单位网内跑**:
+> `192.168.77.10:17890` 是**单位实验室网段内**的地址。
+> **从家网执行必然超时**(`curl: (28) Connection timed out` / `proxy_http=000`)——
+> 那是**预期结果**,**不代表代理坏了**。
+> ⇒ **若你此刻不在单位网,这一步的结论是「未知」,不是「不可达」**;
+> 先用上面 ① 的配置自检(任何地方都能跑)确认代理键写对了没有,
+> 连通性留到**有人在单位网内**时再验。**不要因为家网超时就去乱改代理配置。**
 
 > 📌 **端口纪律**:unit-mac-04 用 `41641`(保持它自己的原端口),
 > unit-mac-03 用 `41642`;unit-mac-01 若也常驻化则用 `41643`。
@@ -496,15 +524,28 @@ ls -l /var/log/tailscaled.log* 2>&1 | head -8
 > 实测轮转件齐备:`tailscaled.log` + `.0.bz2 … .3.bz2`。
 > ⇒ **unit-mac-04 装完要确认同一个规则存在**(见下面的只读自检);
 > 没有轮转规则的话,日志会一路涨大(本机未轮转的同族件已实测涨到 **672MB**)。
-> 📌 **代理不可达时怎么办**(不要自己另编地址):
-> ① 先在**同一台机**上用仓内既有工具核对,它是同一件事的既有实现:
->    `tools/enable-macos-tailscale-proxy.sh`(macOS LaunchDaemon 注入)/
->    `tools/enable-unit-tailscale-proxy.sh`(Linux systemd drop-in);
->    它们内置了**预检**(先 `curl -x <proxy> https://controlplane.tailscale.com/`,失败就中止不动文件);
-> ② 代理地址 `http://192.168.77.10:17890` 是**实验室控制面代理**的既有地址
->    (exec-host-01,见两个工具的 `DEFAULT_PROXY_URL`)。
->    **不要临时另编一个地址** —— 换一个不受控的代理等于给 tailnet 开了条来路不明的出口;
-> ③ 若代理本身坏了,那是**实验室侧**的问题,走单位站既有的人工授权流程,不在本手册里自行处置。
+> 📌 **在单位网内确认代理仍不可达时怎么办**(不要自己另编地址):
+> ① **先分清「配置对不对」与「此刻通不通」**:
+>    - **配置**:用上面 ① 的 `launchctl print` 看守护进程**实际继承到**的 8 个代理键
+>      (`ALL_PROXY`/`HTTPS_PROXY`/`HTTP_PROXY` + 3 个小写 + `NO_PROXY`/`no_proxy`)。
+>      键**缺失或值写错** ⇒ 改 plist 的 `EnvironmentVariables` 块 → `bootout` + `bootstrap` 重载;
+>    - **连通**:只能用单位网内的 `curl -x`;**不在单位网时这一项结论是「未知」**。
+> ② **本机能做的只读动作**(不需要仓副本):
+>    ```bash
+>    nc -z -G 3 192.168.77.10 17890 && echo "proxy_port_OPEN" || echo "proxy_port_CLOSED"
+>    ping -c 2 -W 1000 192.168.77.10 | tail -2
+>    ```
+>    端口通但 `curl -x` 不出 HTTP 码 ⇒ 代理进程本身有问题(实验室侧);
+>    端口都不通 ⇒ 路由/网段不通(实验室侧)。
+> ③ **代理地址 `http://192.168.77.10:17890` 是实验室控制面代理的既有地址**
+>    (exec-host-01)。**不要临时另编一个地址** —— 换一个不受控的代理等于给 tailnet
+>    开了条来路不明的出口。
+> ④ **若要跑仓内的 macOS 注入工具** `tools/enable-macos-tailscale-proxy.sh`:
+>    它**需要仓副本 + sudo**,而 **unit-mac-04 本机通常没有仓副本** ⇒
+>    **别指望在那台机上直接跑仓内脚本**;要么把仓副本带过去,要么按上面 ①/② 手工核对。
+>    ⚠ 另注:`tools/enable-unit-tailscale-proxy.sh` 是 **Linux systemd drop-in** 的工具,
+>    **对 macOS 不适用**,别照抄。
+> ⑤ 若代理本身坏了,那是**实验室侧**的问题,走单位站既有的人工授权流程,不在本手册里自行处置。
 
 **判读表**
 
@@ -520,8 +561,10 @@ ls -l /var/log/tailscaled.log* 2>&1 | head -8
 | `sudo launchctl print system/com.tailscale.tailscaled` 有 `state = running` | 守护进程已起 | → §3.3 首次授权 |
 | `sudo launchctl print` 报 `Could not find service` | 服务没加载 | 回到上面的 bootstrap 分支 |
 | `launchctl print` 里**看不到** `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` | ⚠ **代理环境没进到守护进程** | 回去把 §3.2 plist 的 `EnvironmentVariables` 块补上 → `bootout` + `bootstrap` 重载 |
-| `curl -x http://192.168.77.10:17890 ...` 打出 `proxy_http=000` / 超时 | **代理不可达** | 先在同机用 `tools/enable-unit-tailscale-proxy.sh` 核对;**不要自己另编地址** → 判读表下一行 |
-| `curl -x ...` 打出 `proxy_http=2xx/3xx` | 代理通 | 继续 §3.3 授权 |
+| `launchctl print` 里那 8 个代理键**都在**且值正确 | ✅ **代理配置是对的**(与网络通不通无关) | 配置这层收口;**连通性**看下一行(且必须人在单位网内) |
+| 在**单位网内**执行 `curl -x ...` 打出 `proxy_http=2xx/3xx` | 代理通 | 继续 §3.3 授权 |
+| 在**单位网内**执行 `curl -x ...` 仍打出 `proxy_http=000` / 超时 | **代理确实不可达**(前提成立) | 走上面提示块的 ②(本机只读:端口/ping)确认是代理进程问题还是路由问题 |
+| **在单位网外**(家网)执行 `curl -x ...` 打出 `000` / 超时 | ⚠ **结论未知,不是"不可达"** | `192.168.77.10` 是单位网内地址,家网跑必然超时 ⇒ **不要据此改代理配置**;留待有人在单位网内时再验 |
 | `/etc/newsyslog.d/tailscaled.conf` 不存在 | **日志没有轮转规则** | 按 unit-mac-03 的标准件补一份(见上面的 `cat` 输出格式)⇒ 否则日志会一路涨大 |
 | `ls /var/log/tailscaled.log*` 只有 `.log`、没有 `.0.bz2` | 轮转规则没生效或还没到阈值 | 查 newsyslog 规则与 `1024` 阈值;别等它涨到几百 MB |
 
@@ -591,14 +634,18 @@ tailscale ping --c 3 unit-mac-04
 ```bash
 ps -Ao comm= >/dev/null 2>&1 && echo "PS=ok" || echo "PS=unavailable"
 ps -Ao comm= | sed 's#.*/##' | grep -qx 'tailscaled' && echo "MODE=daemon" || echo "MODE=not-daemon"
-lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
+sudo lsof -nP -iUDP:41641        # ⚠ 必须带 sudo(见下方提示);本地 UDP 监听端口应仍是 41641
 ```
 
 > 📌 **端口查占用用 `lsof`,不要只靠 `netstat -an | grep`**:
 > macOS 上 `netstat -an` 的输出里可能**没有 UDP 段**(实测如此),grep 会静默返回空
-> ⇒ 看起来"端口没人占",其实是"没查到"。`lsof -nP -iUDP:41641` 才是可靠口径
+> ⇒ 看起来"端口没人占",其实是"没查到"。`sudo lsof -nP -iUDP:41641` 才是可靠口径
 > (有输出 = 有人在听;无输出 = 没人听)。
-> (依据:2026-12-05 本机实测)
+> 🔴 **`lsof` 必须带 `sudo`**:`tailscaled` 是 **root 守护**,它的 UDP 监听 socket 归 root;
+> **非 root 的 `lsof` 在端口正常监听时仍然返回空**
+> (实测:unit-mac-03 上 `tailscaled` 属主是 `root`、`netstat` 显示 `*.41642`,
+> 但非 root 的 `lsof -nP -iUDP:41642` 为空)⇒ 不带 `sudo` 会**误判"端口没人占"**。
+> (依据:2026-12-05 本机与 unit-mac-03 实测)
 
 **判读表**(按上面三行的**实际输出**读)
 
@@ -609,11 +656,13 @@ lsof -nP -iUDP:41641          # 本地 UDP 监听端口应仍是 41641
 | `MODE=not-daemon` | ⚠ **守护进程没在跑**(本该常驻却没起) | 回 §3.2 查 `launchctl print` 的状态与日志;这正是"重启后没自启"的复发形态 |
 | `MODE=daemon` + `tailscale status` 显示 **offline** | 守护在,但节点没连上 tailnet | **先看代理环境有没有生效**(见下一行),再查日志 |
 | `launchctl print` 里**看不到** `ALL_PROXY` / `HTTP_PROXY` / `HTTPS_PROXY` | ⚠ **代理环境没进到守护进程** | 回 §3.2 补 `EnvironmentVariables` 块 → `bootout` + `bootstrap` 重载 ⇒ 别急着重装 |
-| `curl -x http://192.168.77.10:17890 https://controlplane.tailscale.com/` 打出 `000`/超时 | **代理不可达** | 在同机用 `tools/enable-unit-tailscale-proxy.sh` 核对;**不要自己另编地址** |
-| `MODE=daemon` + tailnet 在线 + `ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
-| `ts_mode=app` | 还在用户态 App 形态(用户态 App 未真正退出,或装错了东西) | 回 §3.2 |
-| `lsof -nP -iUDP:41641` 显示 41641 被**别的**进程占着 | 端口冲突(常见:用户态 App 还在) | 先停用户态 App,再起 daemon |
-| `lsof` 显示 41641 由 `tailscaled` 占着 | 端口正确 | 端口无冲突 |
+| `launchctl print` 里那 8 个代理键**都在**且值正确 | ✅ **代理配置是对的** | 配置这层收口;**连通性**看下一行(且必须人在单位网内) |
+| 在**单位网内**执行 `curl -x http://192.168.77.10:17890 https://controlplane.tailscale.com/` 打出 `000`/超时 | **代理确实不可达**(前提成立) | 走 §3.2 提示块 ② 的本机只读动作(端口/ping);**不要自己另编地址** |
+| **在单位网外**(家网)执行同一条 `curl -x` 打出 `000`/超时 | ⚠ **结论未知,不是"不可达"** | `192.168.77.10` 是单位网内地址,家网跑必然超时 ⇒ **不要据此改代理配置**;留待有人在单位网内时再验 |
+| `MODE=daemon` + tailnet 在线 + 采集面 `ts_gui_only=0` | **达成目标**:重启后不依赖图形登录也会起 | 记录结论并留证(§5) |
+| 采集面 `ts_mode=app`(面板/采集面口径,不是本机命令输出) | 还在用户态 App 形态(用户态 App 未真正退出,或装错了东西) | 回 §3.2 |
+| `sudo lsof -nP -iUDP:41641` 显示 41641 被**别的**进程占着 | 端口冲突(常见:用户态 App 还在) | 先停用户态 App,再起 daemon |
+| `sudo lsof` 显示 41641 由 `tailscaled` 占着 | 端口正确 | 端口无冲突 |
 | 端口变成 41642 等 | 端口被改过 | 改回 `--port 41641`(unit-mac-03 用 41642,不要混) |
 | `/var/log/tailscaled.log` 不存在 | plist 缺 `StandardOutPath`/`StandardErrorPath`,或还没跑过 | 回 §3.2 把这两个键补上再重载 |
 | `/var/log/tailscaled.log` 涨到几百 MB、且没有 `.0.bz2` 等轮转件 | **日志没被轮转** | 补 newsyslog 规则(见 §3.2 的轮转自检) |

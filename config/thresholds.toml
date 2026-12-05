@@ -106,3 +106,10 @@ crit = 0.5
 [intranet_fail]
 warn = 0.5
 crit = 0.5
+
+# ~/.ssh 与 authorized_keys 是否会被 sshd StrictModes 忽略(0=合规, 1=不合规)。
+# 2026-12-05 unit-mac-04: 两把公钥都在文件里且无 from= 限制, sshd 仍然 Permission denied
+# —— 根因是 sshd 静默忽略权限/属主不合规的文件, 而面板只看到一句 "Permission denied"。
+[sshkey_perm_bad]
+warn = 0.5
+crit = 0.5

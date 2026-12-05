@@ -205,3 +205,25 @@ history = true
 type = "float"
 render = ""           # /Volumes/SHAREDMODEL —— studio-01-models
 history = true
+
+# ---- SSH 授权层健康(2026-12-05 probes.d/ssh_auth_guard.sh 采集) ----
+# sshd 会**静默忽略**权限/属主不合规的 authorized_keys(StrictModes),
+# 症状只有一句 "Permission denied" —— unit-mac-04 的带外/采集通道就是这样断的。
+# ⇒ 把 ~/.ssh / authorized_keys 的权限与属主变成可采集指标, 在它坏掉之前就看见。
+#   sshkey_perm_bad: 0=合规 1=不合规(有同名阈值组, 越线即告警)
+#   sshkey_mode / sshdir_mode: 八进制权限位(仅展示, 无阈值 ⇒ 不参与判定)
+
+[metrics.sshkey_perm_bad]
+type = "int"
+render = ""           # 只在告警与子菜单出现
+history = false
+
+[metrics.sshkey_mode]
+type = "int"
+render = ""
+history = false
+
+[metrics.sshdir_mode]
+type = "int"
+render = ""
+history = false

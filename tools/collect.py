@@ -316,6 +316,11 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
         out["f2b"] = ("warn", "fail2ban 不在运行(暴破封禁失效)") if metrics["f2b"] == "down" else None
     if "pwauth" in metrics:
         out["pwauth"] = ("crit", "sshd 密码认证仍开启(加固回退?)") if metrics["pwauth"] == 1 else None
+    # SSH 授权层(2026-12-05): sshd 会**静默忽略**权限/属主不合规的 authorized_keys,
+    # 现场只有一句 "Permission denied" ⇒ 把这个前提本身变成可判定的指标。
+    if "sshkey_perm_bad" in metrics:
+        out["sshkey_perm"] = None if metrics["sshkey_perm_bad"] == 0 else (
+            "crit", "~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys(带外与采集通道将断)")
     return out
 
 

@@ -30,6 +30,9 @@
 │ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 三节点中继:       │
 │    900 derp(tencent-sh) / 901 derp-bj2(bd-bj, 2026-12-02 迁)            │
 │    ★实测(11-09): MBP→mini 走 901 bjc 中继非 P2P —— DERP 是活跃路径       │
+│    ★实测(12-05): 901 宿主 bd-bj 出口仅 0.0998 MB/s(0.8Mbps) ⇒ 单位网带宽  │
+│      天花板在**中继机**而非网关; 候选宿主排名见 RUNBOOK-tailscale-direct  │
+│      §4.1(tencent-sh 0.452 / bwg3 1.000 / bj-aly 0.417 MB/s)              │
 │ ② Clash 代理: SSOT(dotfiles 仓) → mini build → WebDAV :8090 → 各机 pull │
 │    DNS 防污染: 6053 双国外DoH(#智能路由 detour) + policy cn/apple→223    │
 │ ③ 直连 ssh: bwg2 v6 主路(2607:...) + MBP 经 ProxyJump mini + sv 跳板备份 │
@@ -139,6 +142,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×3/dns_poison/f2b/sshbrute/pwauth) 
 | 路径 | 现状 | 实测 |
 |---|---|---|
 | MBP→mini | **derp-bj 中继**(跨运营商打洞失败) | WebDAV 62ms |
+| MBP→unit-mac-04 | **derp(bjc=901/bd-bj) 中继**,非直连 | **0.078 MB/s** ← 撞上 bd-bj 0.8 Mbps 出口上限(12-05 实测) |
 | MBP→国际(智能路由) | 腾讯硅谷 Reality | 1464ms(单位出口拥堵); 家宽对照仅单点 894ms |
 | MBP→AI 服务 | 池-搬瓦工-AI→bwg3 CN2 GIA | 1627-1813ms |
 | MBP→bwg2 | v6 经 ProxyJump mini(单位电信 v6 黑洞) | probe 2367ms |

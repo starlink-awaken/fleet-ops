@@ -33,7 +33,16 @@ case "$(uname -s)" in
     # panic 报告: 用户级与系统级两个目录都要(2026-12-05 那次落在用户级目录)
     # ⚠ $HOME 未设置时 "$HOME/Library/..." 会退化成 "/Library/..." —— 与系统级目录
     #   是同一条路径, find 会把同一目录数两遍(计数翻倍)。故先判 HOME, 再逐个目录数。
+    # ⚠ find 必须封顶(2026-12-05 最终评审 C-1): 诊断报告目录可能在坏盘上卡死。
+    #   片段按字母序拼进**同一段**远端 sh(整段只有 40s 共享预算)—— 一个卡死的
+    #   片段会让整段脚本永远不返回, 采集器把**整台机器**判成 down(活着的机器被报成宕机)。
+    #   ⇒ 照 probes.d/vol_usage.sh 的封顶范式: 后台起 find + (sleep 5; kill -TERM) + wait。
+    # ⚠ 任一目录读不到(失败/超时)⇒ 跳过该目录的计数, **且整个 panic_count_24h 不输出**
+    #   (不能把"读不到"当成"0 个 panic" —— 那会让"崩过"这个信号静默消失)。
+    #   目录压根不存在 ⇒ 该处本来就没有 panic 报告 ⇒ 有效测量, 跳过但不影响结论。
+    _mt="${TMPDIR:-/tmp}/.fleet-mem-$$"
     _n=0
+    _ok=1
     _pd=""
     if [ -n "${HOME:-}" ]; then
       _pd="$HOME/Library/Logs/DiagnosticReports"
@@ -49,9 +58,29 @@ case "$(uname -s)" in
     fi
     for _d in "$_pd" "/Library/Logs/DiagnosticReports"; do
       [ -n "$_d" ] || continue
-      _c=$(find "$_d" -name '*.panic' -mtime -1 2>/dev/null | wc -l | tr -d ' ')
-      if [ -n "$_c" ]; then _n=$((_n + _c)); fi
+      [ -d "$_d" ] || continue
+      # 封顶范式(照 probes.d/vol_usage.sh): 后台起 find + (sleep 5; kill -TERM) + wait。
+      # ⚠ 外面套一层子 shell 并把它的 stderr 丢掉: 否则 bash 会在"杀掉看门狗进程"时
+      #   往 stderr 写一行 "Terminated: 15" —— 那是 shell 的作业通知, 不是探针的诊断。
+      # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
+      #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
+      if ! (
+        find "$_d" -name '*.panic' -mtime -1 >"$_mt" 2>/dev/null &
+        _mp=$!
+        ( sleep 5; kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
+        _mk=$!
+        wait "$_mp" 2>/dev/null
+        _mrc=$?                   # ← 必须先抓住: 后面的 kill 会覆盖 $?
+        kill -TERM "$_mk" 2>/dev/null
+        [ "$_mrc" = 0 ]
+      ) 2>/dev/null; then
+        _ok=0                     # 读不到/超时 ⇒ 跳过该目录的计数, 不当 0 个 panic
+        continue
+      fi
+      _mc=$(wc -l <"$_mt" 2>/dev/null | tr -d ' \t')
+      if [ -n "$_mc" ]; then _n=$((_n + _mc)); fi
     done
-    echo "panic_count_24h=$_n"
+    rm -f "$_mt" 2>/dev/null
+    if [ "$_ok" = 1 ]; then echo "panic_count_24h=$_n"; fi
     ;;
 esac

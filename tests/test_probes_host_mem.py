@@ -18,6 +18,7 @@ import pathlib
 import platform
 import re
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -193,6 +194,88 @@ class HostMemProbeTests(unittest.TestCase):
         self.assertIn("panic_count_24h", self.keys)
         # 容差 1: find 的取整边界 + 两次采样之间可能有新报告落盘
         self.assertAlmostEqual(int(self.keys["panic_count_24h"]), expected, delta=1)
+
+
+# ── 封顶(2026-12-05 最终评审 C-1): find 卡住不能拖死整段远端脚本 ─────────
+#
+# 背景: 探针片段按字母序拼进**同一段**远端 sh(整段只有 40s 共享预算)。诊断报告目录
+# 可能在坏盘上卡死(find 读不动)—— 一个卡死的片段会让整段脚本永远不返回, 采集器只好
+# 把**整台机器**判成 down ⇒ 一台**活着**的机器被报成宕机。
+#
+# ⚠ 用 PATH 影子把 uname 也换成 Darwin: 否则在 Linux CI 上探针根本不会进 Darwin 分支,
+#   这条用例会变成"什么都没测"的假绿。
+
+# 影子 find: 用户级目录上挂死(模拟坏盘), 系统级目录立刻返回。
+_HANGING_FIND = """#!/bin/sh
+case "$1" in
+  /Library/Logs/DiagnosticReports) exit 0 ;;
+  */Library/Logs/DiagnosticReports) exec sleep 600 2>/dev/null ;;
+esac
+exit 0
+"""
+# 影子 uname: 强制走 Darwin 分支(两个平台都能真正跑到 find 那一段)。
+_FAKE_UNAME_DARWIN = "#!/bin/sh\nprintf 'Darwin\\n'\n"
+
+_BOUNDED_S = 25.0
+
+
+def run_probe_with_hanging_find():
+    """PATH 影子造假 find(挂死) + 造假 uname(Darwin) → (proc|None, 耗时秒)。
+
+    ⚠ 影子 find 用 exec: 否则 sleep 会变成孤儿进程继续持有测试的输出管道, 测试自己挂住。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        home = pathlib.Path(tmp) / "home"
+        (home / "Library" / "Logs" / "DiagnosticReports").mkdir(parents=True)
+        bin_dir = pathlib.Path(tmp) / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        find = bin_dir / "find"
+        find.write_text(_HANGING_FIND)
+        find.chmod(0o755)
+        uname = bin_dir / "uname"
+        uname.write_text(_FAKE_UNAME_DARWIN)
+        uname.chmod(0o755)
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
+                                  env=env, timeout=_BOUNDED_S)
+        except subprocess.TimeoutExpired:
+            return None, time.monotonic() - started
+        return proc, time.monotonic() - started
+
+
+class HostMemHangingFindTests(unittest.TestCase):
+    """find 挂死 ⇒ 探针有界返回 + panic_count_24h 整行不输出。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc, cls.elapsed = run_probe_with_hanging_find()
+
+    def test_probe_returns_within_bounded_time(self):
+        self.assertIsNotNone(self.proc,
+                             f"find 挂住时探针没有在 {_BOUNDED_S}s 内返回 —— 封顶失效")
+        self.assertLess(self.elapsed, _BOUNDED_S,
+                        f"探针耗时 {self.elapsed:.1f}s, 超过有界上限")
+
+    def test_probe_exit_code_is_zero(self):
+        """探针是片段, 不能用退出语句 —— 挂死路径也必须正常收尾。"""
+        self.assertIsNotNone(self.proc)
+        self.assertEqual(self.proc.returncode, 0, self.proc.stderr)
+
+    def test_panic_count_not_emitted_when_find_hangs(self):
+        """读不到 ⇒ 整行不输出, 绝不用 0 冒充"确实没崩过"。"""
+        self.assertIsNotNone(self.proc)
+        self.assertNotIn("panic_count_24h", self.proc.stdout,
+                         f"find 挂住时 panic_count_24h 必须整行不输出: {self.proc.stdout!r}")
+
+    def test_probe_writes_nothing_to_stderr(self):
+        """封顶不能靠往 stderr 写噪音实现(sh 的作业通知会混进采集通道)。"""
+        self.assertIsNotNone(self.proc)
+        self.assertEqual(self.proc.stderr.strip(), "",
+                         f"探针往 stderr 写了东西: {self.proc.stderr!r}")
 
 
 if __name__ == "__main__":

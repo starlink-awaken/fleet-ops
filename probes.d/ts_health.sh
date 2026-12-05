@@ -28,13 +28,40 @@
 #   面板显示"未采集"; 不能拿 none/0 冒充"确实没在跑"(仓规: 拿不到值就整行不输出)。
 #   ps 可用但确实没有 tailscale 进程 ⇒ 那是**有效测量**, 照常输出 none/0/0。
 #
+# ⚠ ps 必须封顶(2026-12-05 最终评审 C-1): 被采集主机的进程表可能卡住(内核进程表
+#   锁住、进程卡在不可中断睡眠)。探针片段按字母序拼进**同一段**远端 sh(整段只有
+#   40s 共享预算)—— 一个卡死的片段会让整段脚本永远不返回, 采集器只好把**整台机器**
+#   判成 down(活着的机器被报成宕机, 连续两轮后按 reach=crit 告警)。
+#   ⇒ 照 probes.d/vol_usage.sh 的封顶范式: 后台起 ps + (sleep 5; kill -TERM) + wait;
+#   超时(被 TERM 杀掉 ⇒ wait 返回 143)⇒ 走"读不到"分支 ⇒ 整段不输出。
+#
 # ⚠ 本片段按字母序拼进同一段远端 sh —— 绝不能用退出语句(会把后面所有片段吞掉)。
 #
 # 输出: ts_running(0/1) / ts_mode(daemon|app|none) / ts_gui_only(0/1)
 case "$(uname -s)" in
   Linux|Darwin)
-    _ps=$(ps -Ao comm= 2>/dev/null)
-    _rc=$?
+    _pt="${TMPDIR:-/tmp}/.fleet-ts-$$"
+    # 封顶范式(照 probes.d/vol_usage.sh): 后台起 ps + (sleep 5; kill -TERM) + wait。
+    # ⚠ 外面套一层子 shell 并把它的 stderr 丢掉: 否则 bash 会在"杀掉看门狗进程"时
+    #   往 stderr 写一行 "Terminated: 15" —— 那是 shell 的作业通知, 不是探针的诊断,
+    #   混进采集通道会被当成噪音(采集器把 stderr 当失败原因)。
+    # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
+    #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
+    _rc=0
+    if ! (
+      ps -Ao comm= >"$_pt" 2>/dev/null &
+      _pp=$!
+      ( sleep 5; kill -TERM "$_pp" 2>/dev/null ) >/dev/null 2>&1 &
+      _pk=$!
+      wait "$_pp" 2>/dev/null
+      _prc=$?                    # ← 必须先抓住: 后面的 kill 会覆盖 $?
+      kill -TERM "$_pk" 2>/dev/null
+      [ "$_prc" = 0 ]
+    ) 2>/dev/null; then
+      _rc=1
+    fi
+    _ps=$(cat "$_pt" 2>/dev/null)
+    rm -f "$_pt" 2>/dev/null
     _names=""
     if [ "$_rc" = 0 ]; then
       _names=$(printf '%s\n' "$_ps" | sed 's#.*/##')

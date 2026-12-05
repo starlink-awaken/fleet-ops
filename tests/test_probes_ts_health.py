@@ -18,6 +18,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -169,6 +170,78 @@ class TsHealthUnreadableProbeTests(unittest.TestCase):
                 self.assertNotIn(key, out)
 
 
+# ── 封顶(2026-12-05 最终评审 C-1): ps 卡住不能拖死整段远端脚本 ──────────
+#
+# 背景: 探针片段按字母序拼进**同一段**远端 sh(整段只有 40s 共享预算)。被采集主机的
+# 进程表可能卡住(内核进程表锁住、进程卡在不可中断睡眠)—— 一个卡死的片段会让整段
+# 脚本永远不返回, 采集器只好把**整台机器**判成 down ⇒ 一台**活着**的机器被报成宕机,
+# 连续两轮后按 reach=crit 告警。这正是本分支要消灭的误诊类别。
+
+_HANGING_PS = "#!/bin/sh\nexec sleep 600 2>/dev/null\n"
+# 探针自己的封顶是 5 秒 ⇒ 有界返回必须明显小于这个量级; 上限留足 CI 机器的余量。
+_BOUNDED_S = 25.0
+
+
+def _run_probe_with_hanging_ps():
+    """PATH 影子造假一个永远挂住的 ps → (proc|None, 耗时秒)。
+
+    ⚠ 影子脚本用 exec: 否则 sleep 会变成孤儿进程继续持有测试的输出管道, 测试自己挂住。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = pathlib.Path(tmp) / "fakebin"
+        bin_dir.mkdir(exist_ok=True)
+        script = bin_dir / "ps"
+        script.write_text(_HANGING_PS)
+        script.chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
+                                  env=env, timeout=_BOUNDED_S)
+        except subprocess.TimeoutExpired:
+            return None, time.monotonic() - started
+        return proc, time.monotonic() - started
+
+
+class TsHealthHangingPsTests(unittest.TestCase):
+    """ps 挂死 ⇒ 探针有界返回 + 整段不输出(不许拿 none/0 冒充"确实没在跑")。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.proc, cls.elapsed = _run_probe_with_hanging_ps()
+
+    def test_probe_returns_within_bounded_time(self):
+        self.assertIsNotNone(self.proc,
+                             f"ps 挂住时探针没有在 {_BOUNDED_S}s 内返回 —— 封顶失效")
+        self.assertLess(self.elapsed, _BOUNDED_S,
+                        f"探针耗时 {self.elapsed:.1f}s, 超过有界上限")
+
+    def test_probe_exit_code_is_zero(self):
+        """探针是片段, 不能用退出语句 —— 挂死路径也必须正常收尾。"""
+        self.assertIsNotNone(self.proc)
+        self.assertEqual(self.proc.returncode, 0, self.proc.stderr)
+
+    def test_nothing_emitted_when_ps_hangs(self):
+        """超时不许输出 none/0/0 冒充"确实没在跑"。"""
+        self.assertIsNotNone(self.proc)
+        out = {line.split("=", 1)[0]: line.split("=", 1)[1]
+               for line in self.proc.stdout.splitlines() if "=" in line}
+        self.assertEqual(out, {}, f"ps 挂住时必须整段不输出, 实际: {out}")
+
+    def test_no_ts_key_emitted_when_ps_hangs(self):
+        for key in TS_KEYS:
+            with self.subTest(key=key):
+                self.assertIsNotNone(self.proc)
+                self.assertNotIn(key, self.proc.stdout)
+
+    def test_probe_writes_nothing_to_stderr(self):
+        """封顶不能靠往 stderr 写噪音实现(sh 的作业通知会混进采集通道)。"""
+        self.assertIsNotNone(self.proc)
+        self.assertEqual(self.proc.stderr.strip(), "",
+                         f"探针往 stderr 写了东西: {self.proc.stderr!r}")
+
+
 # ── 指标注册(未在 metrics.toml 注册的键会被 parse_probe 静默丢弃) ────────
 
 class TsHealthMetricWiring(unittest.TestCase):
@@ -207,16 +280,16 @@ class TsHealthThresholdContract(unittest.TestCase):
         group = raw["ts_gui_only"]
         self.assertEqual(group["warn"], 0.5)
         self.assertEqual(group["crit"], 1.5)
-        self.assertEqual(group["alert_hosts"], ["unit-mac-01", "unit-mac-04"])
+        self.assertEqual(group["alert_hosts"], ["studio-01", "unit-mac-04"])
 
     def test_collector_alerts_allowlisted_host(self):
-        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "unit-mac-01")
+        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "studio-01")
         self.assertIsNotNone(out.get("ts_gui"))
         self.assertEqual(out["ts_gui"][0], "warn")
 
     def test_collector_does_not_alert_other_hosts(self):
         """白名单之外的机器只在面板显示 —— 全队告警只会变成噪声。"""
-        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "unit-mac-02")
+        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "unit-studio-01")
         self.assertNotIn("ts_gui", out)
 
     def test_collector_reports_normal_when_not_gui_only(self):
@@ -226,12 +299,12 @@ class TsHealthThresholdContract(unittest.TestCase):
 
     def test_collector_ignores_missing_metric(self):
         """没测到(指标缺失)⇒ 不判定, 更不能当成"正常"以外的东西发告警。"""
-        out = collect.breaches({"ts_running": 1}, self._thr(), "worker", "unit-mac-01")
+        out = collect.breaches({"ts_running": 1}, self._thr(), "worker", "studio-01")
         self.assertNotIn("ts_gui", out)
 
     def test_alert_message_states_observation_not_product_form(self):
         """告警文案只陈述【我们观察到的事实】+ 处置建议, 不断言产品商店包形态。"""
-        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "unit-mac-01")
+        out = collect.breaches({"ts_gui_only": 1}, self._thr(), "worker", "studio-01")
         msg = out["ts_gui"][1]
         self.assertNotIn("App Store", msg)
         self.assertNotIn("appstore", msg)

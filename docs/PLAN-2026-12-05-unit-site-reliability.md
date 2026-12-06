@@ -112,7 +112,7 @@ B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
 |---|---|---|---|---|
 | F19 | **交付物自己引入了一个竞态窗口** | 读 `bin/omlx-autostart` 的 `loaded_keys()` 与 `bin/omlx` 的 `cmd_serve` | 守卫口径是"**端口在听**";而 `omlx serve` 是 Popen 之后**立刻**写 pid 文件, 端口要 60-90 秒后才监听 ⇒ **权重正在加载的那 90 秒里它不占预算**。代理与常驻守护会**同时**放行 ⇒ 内存峰值被低估 | 🔴 高。**已修**:预算口径统一为 `{端口在听} ∪ {有 pid 文件且进程存活}`(`omlx_loadplan.occupied_keys`),代理 / 常驻守护 / CLI 三处共用一份 |
 | F20 | **每次重新部署都会留下一个孤儿守护** | `ps -Ao pid,ppid,etime,args \| egrep run-.*\.sh` | `pid=27937 ppid=1 uptime=1:58` —— launchd 的 bootout 只杀作业的 ssh 客户端, 而 runner 是 sshd 以 forced command 派生的 ⇒ 客户端一死, 进程被 re-parent 到 pid 1 并**继续跑** ⇒ 连续部署两次就有两份常驻守护同时拉起/回收 | 🟡 中。**已修**:① 孤儿自检(父进程=1 ⇒ 退出, 三个 runner 都加)② 常驻守护加单实例锁(mkdir 原子锁) |
-| F21 | **72GB 的权重预算在这台机上仍然会把机器逼进 swap** | `footprint 29764`;`for f in /Volumes/Model/omlx/run/last-*.ts`;`sysctl vm.swapusage` | `phys_footprint=24 GB`(coding 权重 24GB);**09:05:04–09:05:30 的 26 秒内, 网关把 10 个本地后端探测了 9 个**(last-*.ts 时间戳: embedding/reasoning/coding-next/mythos-fast → vision-large → vision → mythos/coding-fast/reasoning-lite)⇒ 守卫放行了 68GB 权重 ⇒ `vm.swapusage: used = 14793M / 16384M`(**90.7%**),压缩页 8.3GB | 🔴 **高(未修, 待裁决)**。D1 那个 panic 触发器(网关探测所有本地后端)**仍然活着**;守卫只是把上限从 128GB 压到 72GB 权重, 而 68GB 权重 ≈ 108GB 实际占用 ⇒ 逼近 panic 签名("100% of segments limit + LOW swap space") |
+| F21 | **72GB 的权重预算在这台机上仍然会把机器逼进 swap** | `footprint 29764`;`for f in /Volumes/Model/omlx/run/last-*.ts`;`sysctl vm.swapusage` | `phys_footprint=24 GB`(coding 权重 24GB);**09:05:04–09:05:30 的 26 秒内, 网关把 10 个本地后端探测了 9 个**(last-*.ts 时间戳: embedding/reasoning/coding-next/mythos-fast → vision-large → vision → mythos/coding-fast/reasoning-lite)⇒ 守卫放行了 68GB 权重 ⇒ `vm.swapusage: used = 14793M / 16384M`(**90.7%**),压缩页 8.3GB | 🔴 **高(未修, 待裁决)**。D1 那个 panic 触发器(网关探测所有本地后端)**仍然活着**;守卫只是把上限从 128GB 压到 72GB 权重, 而 68GB 权重 ≈ 108GB 实际占用 ⇒ 逼近 panic 签名("100% of segments limit + LOW swap space")。**2026-12-06 12:0x 复测:7 个模型在加载、权重占用 68GB、预算余量仅 4GB、swap 94%** —— 见 §0.4 F25 |
 | F22 | **部署脚本依赖一个 5 分钟就过期的 sudo 票据** | `sudo -n /bin/ls /var/log/omlx`;`ls /var/db/sudo/ts/` | 票据目录**是空的** ⇒ macOS 默认 `timestamp_timeout=5`, `sudo -n` 只在票据还在时可用;票据一过期, 装作业那步必然中途失败, 且 `--check` 会把"查不到"误报成"作业不在" | 🟡 中。**已修**:① 预检 `sudo -n true`, 没票据就**把文件同步做完**并明确报出怎么续 ② `--check` 在没票据时报 `SKIP` 而不是假漂移 |
 | F23 | 客户端断连会在代理 stderr 里刷整段 traceback | `grep -c BrokenPipeError /var/log/omlx/launchd-autostart.err` | 网关超时放弃请求是常态 ⇒ 每次都往日志里灌十几行 traceback ⇒ 无意义地撑大日志(日志又没有任何轮转机制) | 🟢 低。**已修**:代理加 `_safe_proxy` 包住 `BrokenPipeError/ConnectionResetError`;同步脚本顺手做一次 32MB 阈值归档 |
 
@@ -124,6 +124,68 @@ B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
 | 孤儿自检 + 单实例锁 | `launchd/run-{autostart,gateway,resident}.sh` |
 | sudo 票据预检 + `--check` 不误报 | `scripts/sync_omlx_volume.sh` |
 | 断连不刷 traceback + 日志归档 | `bin/omlx-autostart` + `scripts/sync_omlx_volume.sh` |
+
+---
+
+## 0.4 收尾轮(2026-12-06 12:0x–13:0x,主分支红灯归因 + 观测层落地)
+
+> **为什么有这一节**:§0.3 的两项遗留经用户裁决后落地 —— ① 内存预算**数值不动**,
+> 只加 swap/加载观测告警;② 主分支红灯由仓内修(改测试常量对齐台账)。
+> 本节记录这两项的**取证过程**与**残留敞口**。
+
+| # | 事实 | 复现命令 | 结果 | 定级 |
+|---|---|---|---|---|
+| F24 | **主分支 CI 长期红灯, 但没人归因** | `git log --oneline` + `gh run list`;`git bisect start <bad> <good>` | CI 连续多个 commit 都是 `FAILED (failures=1, skipped=2)`(逐个 run 的 `--log-failed` 核对: **每一次都是同一个** `test_inventory.EndpointLedger.test_pilot_endpoints_use_registered_bindings_and_health`) ⇒ 台账 `inventory/hosts.toml:1522` 与生成物 `generated/ports.json:543` 都写 `source = "unit-mac-03"`,而测试常量写 `"control-01"`。`git bisect` 首个坏 commit = **`b6b2484`**(peer 的 WIP 快照推上主线时带进去的:改了台账 + 重生成 ports.json,但没同步测试常量),其父 commit `3ab9e40` = CI 绿 ⇒ 边界干净 | 🟡 中。**已修**(`662c6eb`):测试常量对齐台账这个 SSOT,台账侧一个字不动(那是 peer 的在制品文件)。⚠ 连带一个方法论教训:该红灯自 §0 的 S13 就被记为"既有红灯"却一直没修 —— **红灯不归因就会一直红**;而且它**不是**"新改动打破的",是"台账改了、测试没跟" |
+| F25 | **面板看不见"内存被谁占着"** —— 守卫只在**拒绝**时才出声 | 读 `omlx_loadplan.py` 的 `occupied_keys`;真机跑 `--report` | 守卫算的是权重 GB(72 预算),面板上**没有任何一个数字**与之对应 ⇒ 没人被拒时就是一片安静 ⇒ 正是 12-04/05"崩过之后才知道"的成因。同一时刻真机实测:`omlx_loaded_models=7`、`omlx_loaded_gb=68`、`omlx_budget_gb=72`、`omlx_load_headroom_gb=4`、`swap_used_pct=94`、`mem_used_pct=61` | 🔴 高。**已修**(`9de0f64`):`omlx_loadplan.py` 加 `load_state()`(分账:已加载 / 正在加载)+ `report_lines()` + CLI `--report`;新探针片段 `probes.d/omlx_load.sh`;`config/metrics.toml` 注册 5 个键;`config/thresholds.toml` 加 `[omlx_loaded_gb]` warn=60/crit=70 + `[omlx_loading_models]` warn=3/crit=4;`tools/collect.py` / `hawkui/thresholds.py` / `hawkui/domains.py` 三处闭环 |
+
+### 口径不变量(本轮立为硬约束)
+
+- **观测与守卫算的是同一个数**:`omlx_loadplan.occupied_keys` = `{端口在听} ∪ {有 pid 文件且进程存活}`;
+  代理(`:9000`)、常驻守护(`run-resident.sh`)、CLI、观测报告四处共用同一份实现
+  ⇒ 不会出现"面板说没事、守卫在拒"的分裂。
+- **测试必须能证伪**:探针片段的假解释器**真跑 python**(只换路径)。
+  2026-12-06 实踩 —— 用只会 `cat` 固定输出的假货, 探针漏传 `--models` 也会"绿",
+  探针在真机上零输出的根因被测试放过了。
+- **阈值线必须低于守卫预算**:告警线(60/70) < 预算(72) ⇒ 面板先响, 守卫后拒。
+
+### 残留敞口(本轮**不**处理, 留给裁决)
+
+- **F21 未解**:72GB 是**权重**口径, 机侧硬上限 80GB 是**总占用**口径 ⇒ 量纲不对。
+  实测 68GB 权重 ≈ 108GB 实际占用 ⇒ swap 94%。**这台机装不下"常驻 32GB + 一个 35GB 模型"**
+  (加载瞬态还要再占一份)。是否重标定口径见 §0.3 F21。
+- **触发器仍未定位**:已排除"周期性探针"(60 秒零请求采样)与"`GET /v1/models`"
+  (把代理预算临时压到 1GB 后, 模型列表请求**没有**碰任何后端)⇒ 绑在真实请求/动作上
+  (疑为 litellm 的 fallback/retry 链)。**未复现 ⇒ 无法做根因级修复**。
+- **peer 的 37 项在制品仍未同步**:主分支修好后, peer 同步时仍要处理
+  `inventory/hosts.toml` / `generated/*` / `tools/collect.py` / `hawkui/web/app.js` /
+  `tools/cycle.sh` / `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` 的冲突
+  (这些冲突**本轮之前就存在**, 与本轮改动无关 —— 见 §0.5 的合并模拟结论)。
+
+---
+
+## 0.5 与 peer 在制品的合并模拟(2026-12-06 12:5x)
+
+> **为什么有这一节**:仓内改动一律走隔离 worktree 推主线, peer 的 37 项在制品还没同步。
+> ⇒ 必须证明"我的改动**不会**让 peer 将来同步时更难合"。
+
+**做法**(全程不碰 peer 的工作区):用 `GIT_INDEX_FILE` 临时 index 把 peer 的
+staged+unstaged+untracked 构造成一个**内存里的 commit 对象**
+(`git read-tree` + `git add -A` + `git write-tree` + `git commit-tree`),
+再用 `git merge-tree --write-tree` 做三方合并模拟。
+
+| 对照组 | 与 peer WIP 合并的冲突文件 |
+|---|---|
+| `6aa87ee`(origin/main, **不含**本轮改动) | `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` · `generated/INVENTORY.md` · `generated/PORTS.md` · `hawkui/web/app.js` · `inventory/hosts.toml` · `tests/test_collect_probe.py`(add/add) · `tools/collect.py` · `tools/cycle.sh` |
+| `9de0f64`(本轮两个 commit 之后) | **完全相同的 8 个** ⇒ **本轮改动新增 0 个冲突** |
+
+**结论**:
+
+- peer 与本轮**重叠**的两个文件 —— `config/metrics.toml`(peer 改 `sshbrute_10m` 的 render 注释)
+  与 `tests/test_inventory.py`(peer 改第 204 行的 `compute-i9-01-lb-worker` bind)——
+  **双方都自动合并干净**;本轮在 `tests/test_inventory.py` 的改动落在第 47/274/277/294/311 行, 与 peer 的第 204 行不重叠。
+- `tools/collect.py` 的冲突是**既存**的(peer 与主线那 50 个 commit 之间的),
+  且本轮加的两行(`breaches()` 里的 `omlx_load`/`omlx_loading` 映射)落在冲突区之外
+  (合并结果里冲突区在第 430–749 行, 本轮改动在第 311–312 行)⇒ peer 手动解冲突时不需要碰这两行。
 
 ---
 

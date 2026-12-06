@@ -926,6 +926,183 @@ learn 模式放行但记账 / 无模式文件即 enforce; 收口脚本只改一�
 
 ---
 
+## 0.13 归案完备性补证 + 守卫白名单兼容性核验(2026-12-06 20:1x–20:2x)
+
+> **为什么有这一节**:§0.11 归案出「自然上游 = 中枢 `com.work-agent.fleet-connectivity-check` 的 serve_e2e 面」,
+> §0.12 把 unit-mac-04 的机器钥匙收口成 `restrict,command="…/collector-guard.sh"` 并治掉 litellm `/health` 的 60 秒耗时 ——
+> 这两条结论当时都留着证据缺口。本节是它们的**完备性补证**: 全部为实测(证据覆盖 2026-12-06 19:4x–20:2x, 取证窗口 20:1x–20:2x), 不是推测。
+> ⚠ 本节**不改动**任何现场状态, 也**没有触碰** work-agent 仓库与 MBP 主工作区的同伴在制品: 只读 + 记录。
+
+### 一、MBP 侧不存在第二个自然上游调用方(§0.11 归案的完备性补证)
+
+§0.11 归案出的自然上游是中枢 `com.work-agent.fleet-connectivity-check` 的 serve_e2e 面。这一条要补的是**反证**:
+MBP 侧也没有第二个自然上游。
+
+MBP 上唯一可能打 04 网关的常驻进程是 `~/.local/bin/omlx-smart-gateway.py`(launchd `com.user.omlx-smart-gateway`, KeepAlive)。
+它的端点池**不包含 unit-mac-04**:
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 文件头自称读 SSOT | `~/.local/bin/omlx-smart-gateway.py:20` | `- SSOT-aligned Tailscale-first endpoint routing (reads ~/Project/fleet-ops/generated/ports.json)` |
+| 端点池是**硬编码 9 条**, 无 unit-mac-04 | 同文件第 139–149 行 | unit-mac-01/02 各 `splash-8001`/`splash-8002`/`omlx`、home-pc-01 `cuda`、home-mac-01 `ollama`、mobile-mac-01 `1m` ⇒ **无一条指向 unit-mac-04** |
+| 读 `ports.json` 但**只取长度就丢弃** | 同文件第 151–158 行, 第 156 行 | `_ = len(pdata.get("endpoints", []))` ⇒ 与第 20 行「SSOT-aligned」的声明**不符** |
+| node_ips 硬编码 4 个 access_name | 同文件第 120–125 行 | unit-mac-01=100.74.244.58 / unit-mac-02=100.124.50.75 / home-pc-01=100.64.43.36 / home-mac-01=100.64.110.118; 第 126–137 行只从 `generated/nodes.json` 覆盖这 4 个 |
+| MBP 的 LaunchAgent 无一指向 04 网关 | `grep -rlE "starling-lungfish\|100\.106\.3\.109\|unit-mac-04" ~/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons` | **0 命中** |
+| MBP 本地脚本无一直指 04 网关 | `grep -rlE "starling-lungfish\|100\.106\.3\.109" ~/.local/bin` | **0 命中**(唯一含 `unit-mac-04` 的是 `~/.local/bin/fleet-services-audit:14` 的 `for h in mini studio-ts unit-studio unit-mac-03 unit-mac-04; do` ⇒ 它是 SSH 上去跑节点上的 `host-services-audit`, **不触及 :4000**) |
+| 当前无活跃连接 | `lsof -nP -iTCP@100.106.3.109:4000` | **空** |
+
+⇒ 结论:**§0.11「自然上游 = 中枢 connectivity-check 的 serve_e2e」在 MBP 侧同样成立**, MBP 不构成第二个自然上游。
+
+⚠ 必须写进台账的一条附带事实:`omlx-smart-gateway.py` 的「读 ports.json 即 SSOT」是**名不副实**(读了长度就丢)。
+这既是文档-实现不一致, 也是**当前对 10 槽位不批量加载(§0.9 F29)有保护性的一面** —— 它根本不会把 04 网关当上游,
+因此不会触发 04 侧按需加载。⚠ 是否把端点池改成由 `ports.json` 派生, **待用户裁决**(改动在 fleet-ops 仓外 `~/.local/bin/`,
+会改变 MBP 的实际推理路由, ⚠ 且 04 的 :4000 目前对舰队节点还有 tailnet ACL 口径问题, 见 §0.12)——**本节只记录, 不改**。
+
+### 二、两次自然调用在对端 IP 上坐实 + serve_e2e 归属的可复算证据(补 §0.11 的证据缺口)
+
+监视器 v8 抓到两次同形状的自然调用, 此前只知「client 的 target 是 `100.106.3.109:4000`」, **对端 IP 是哪一侧**当时未坐实。
+v8 记了对端 IP 之后坐实了; ⚠ **两次事件的证据力不同**, 分开列:
+
+#### 2.1 19:48:31 —— serve_e2e 归属与对端 IP **都**坐实(带完整祖先链)
+
+日志 `~/.local/share/omlx/fanout-watch-v8.log` 第 3396–3406 行原文(逐字, 无节选):
+
+```
+=== 客户端 20261206-194831 ===
+  CLIENT cport=54647 pid=25266 proc=curl target=100.106.3.109:4000 state=ESTABLISHED
+      level0: 25266 25259 curl -s --noproxy * -m 4 -o /dev/null -w %{http_code} http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models
+      level1: 25259 25175 sshd-session: xiamingxing@notty  
+      level2: 25175     1 sshd-session: xiamingxing [postauth]  
+  -- 进程表快照: /Users/xiamingxing/.local/share/omlx/fanout-ps/ps-20261206-194831-47589.txt --
+--- sockets 2026-12-06 19:48:31 ---
+  server 54648 4000 54648 91112 python3.13 ESTABLISHED 127.0.0.1
+  client 54648 54648 4000 313 tailscaled ESTABLISHED 127.0.0.1
+  client 54647 54647 4000 25266  TIME_WAIT 100.106.3.109
+GW 2026-12-06 19:48:31 :: INFO:     100.106.3.109:0 - "GET /v1/models HTTP/1.1" 200 OK
+```
+
+⇒ **祖先链就是 serve_e2e 的签名**: `level2 sshd-session: xiamingxing [postauth]` → `level1 sshd-session: xiamingxing@notty` ⇒ 有人 SSH 进 04;
+  `level0` 的命令行是 `curl -s --noproxy * -m 4 -o /dev/null -w %{http_code} http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models`
+  ⇒ 与 §0.11 记的 serve_e2e 探针命令**除 shell 去掉的引号外逐字符一致**(§0.11 记的是源码常量 `curl -s --noproxy "*" -m 4 -o /dev/null -w "%{http_code}" http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models`,
+  ps 显示的是解析后的 argv, 引号已被 shell 去掉; 且打的是 serve 的 FQDN, 不是裸 IP) ⇒ **这就是 serve_e2e 面**。
+⇒ 第 3405 行的**对端 IP = `100.106.3.109` = 04 自己** ⇒ 经 tailscaled netstack(PID 313)回环到 `127.0.0.1:4000`(3403/3404 行), **不是别机来客**。
+⇒ 第 3406 行 GW access 的 `100.106.3.109:0` 里源端口 0 是 netstack 伪造的 ⇒ 与 §0.11 第 738 行起「必须修正 §0.10 那张来源判别表的第二行」一致:
+  **该形状只说明「经过了 netstack」, 不能推出「来客在别的机器」**; 真正的判据是 netstat 客户端侧的 PID + 对端 IP。
+
+#### 2.2 19:54:36 —— 同形状的第二例(对端 IP 同样坐实, ⚠ 但该轮没有祖先链)
+
+日志同一文件第 4025–4036 行 —— 下块是**节选**(逐字未改):
+区间内略去了 **4027–4028**(进程表快照行 + 随后的 `=== 客户端 20261206-195436 ===` 头)与 **4029–4031**
+(**tailscaled 客户端块**: 4029 行 `CLIENT cport=54780 pid=313 proc=tailscaled target=127.0.0.1:4000 state=ESTABLISHED`、
+4030 行它的 `level0:` 进程行、4031 行快照行); 区间外的 **4024**(`--- sockets 2026-12-06 19:54:36 ---`)与
+**4037**(`--- sockets 2026-12-06 19:54:38 ---`)是相邻两轮的 sockets 头。
+
+```
+=== 客户端 20261206-195436 ===
+  CLIENT cport=54779 pid=62378 proc=curl target=100.106.3.109:4000 state=ESTABLISHED
+--- sockets 2026-12-06 19:54:37 ---
+  server 54780 4000 54780 91112 python3.13 ESTABLISHED 127.0.0.1
+  client 54780 54780 4000 313 tailscaled ESTABLISHED 127.0.0.1
+  client 54779 54779 4000 62378  TIME_WAIT 100.106.3.109
+GW 2026-12-06 19:54:37 :: INFO:     100.106.3.109:0 - "GET /v1/models HTTP/1.1" 200 OK
+```
+
+⇒ 第 4035 行的**对端 IP 同样是 `100.106.3.109` = 04 自己** ⇒ 与 2.1 同形 ⇒ **「对端 IP = 自己」得到第二个独立样本**。
+⇒ ⚠ **但本轮不单独承担归属**: v8 这一轮**没落出祖先链** —— `grep -cE "level[01]:.*62378"` = **0**,
+  且 pid 62378 不在所引进程表快照 `ps-20261206-195436-47589.txt` 内 ⇒ **本轮证据本身不证明调用方身份**;
+  serve_e2e 的归属由 2.1 的祖先链承担。
+
+#### 2.3 第三条独立证据链: 守卫审计日志里的来源 IP
+
+`~/.local/state/fleet-ops/ssh-guard.log` 逐条记录每条被放行/拒绝的 SSH 命令及其**来源 IP**。实测:
+serve_e2e 那条 curl(`curl -s --noproxy "*" -m 4 … http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models`)的
+`src=` **恒为 `192.168.77.203`** = 中枢 unit-mac-03 的 LAN 口(同一批里的 `printf ok` 才同时出现在它的 tailnet 口 `100.93.88.38`)
+⇒ **调用方在中枢一侧**, 与 §0.11 归案一致。
+⚠ 时序注: 守卫审计日志第一条是 `2026-12-06T12:01:40Z`(本地 20:01:40), **晚于** 2.1/2.2 两次事件
+⇒ 本条是**形状级**归因(证明 serve_e2e 形状恒来自中枢), 不覆盖那两次事件本身。
+
+### 三、MBP 自己的 :4000 是 aetherforge 网关, 与 04 的 litellm 是两套
+
+| 事实 | 命令 | 结果 |
+|---|---|---|
+| MBP 的 :4000 进程身份 | `ps -o pid,etime,command -p 38849` | `/Users/xiamingxing/Workspace/projects/aetherforge/.venv/bin/python -m llm_gateway.openai_proxy --port 9290,4000 --bind tailnet` |
+| 监听面 | `lsof -nP -iTCP:4000` | PID 38849 听 `127.0.0.1:4000` 与 `100.68.80.44:4000`(tailnet 口) |
+| 台账登记 | `generated/ports.json` | `infer-01-aetherforge`(bind 100.68.80.44)与 `control-01-aetherforge`(bind 100.64.110.118); `control-01` 的 access_name 就是 `home-mac-01`(`inventory/hosts.toml` 里 `control-01` → `access_name = "home-mac-01"`、`tailnet_ip = 100.64.110.118`)⇒ 与 MBP 自己的 `infer-01`(100.68.80.44) 是**两台不同的机器**, **无冲突** |
+| 它不是 litellm 健康检查端点 | `curl -s --noproxy '*' -m 90 -o /dev/null -w "…time=%{time_total}s\n" http://127.0.0.1:4000/health` | `http=200 time=0.000848s` |
+
+⚠ 引证补齐: `infer-01` 侧的结构化字段同样在台账里 —— `inventory/hosts.toml` 的 `infer-01` 块 =
+`access_name = "mobile-mac-01"`、`legacy_profile_alias = "mbp"`、`tailnet_ip = 100.68.80.44`;
+本机 `tailscale status` 实测 `100.68.80.44  mobile-mac-01  xiamingxing725@  macOS`
+⇒ MBP 自己就是 `infer-01`, 与 `home-mac-01`/`control-01` 不是同一台。
+⚠ `inventory/hosts.toml:222`(`infra-ops-01` 块 notes)那条「2026-11-26: MBP 和 control-01 通过 Tailnet
+严格 SSH 核实同一主机」属**旧出口守护阶段的历史注**(记录的是 2026-12-05 CLI 节点迁移之前的拓扑),
+已过期 —— 现在的 `home-mac-01` = 100.64.110.118 是 `tailscale status` 里 `active` 的 tagged 节点,
+`direct 192.168.31.184:41642`, `tailscale ping` = `pong … via 192.168.31.184:41642 in 1ms`
+⇒ 是一台独立在跑的机器, 不是 MBP。
+
+⇒ ⇒ **§0.12 的 `/health` 60 秒治理不适用于 MBP 这套**(那是 litellm 的健康检查聚合, 不是这个 OpenAI 兼容代理);
+⇒ 排查时别把 MBP 的 `:4000` 与 unit-mac-04 的 `:4000` 混为一谈。
+
+### 四、守卫白名单与同伴在制品的 `collect.py` 兼容(收口后的持续性核验)
+
+§0.12 给 unit-mac-04 机器钥匙收口成了 `restrict,command="…/collector-guard.sh"`。守卫白名单里 `sh -s --` 家族的 4 条形状
+来自 `tools/collect.py` 的 `["sh","-s","--",*args]`。同伴正在 MBP 主工作区改 `tools/collect.py`(38 项未提交 WIP 之一),
+必须确认**收口不会因为同伴的在制品而把 04 判成 down**。
+
+| 事实 | 位置 / 命令 | 结果 |
+|---|---|---|
+| args 构造未变 | MBP 主工作区 `tools/collect.py` 的 `probe_host()` 内 args 构造处(2026-12-06 工作区状态 = 第 604–608 行) | `args = ["v6"] if want_v6 else []`; `if h["zone"] == "lab": args.append("egress")` ⇒ 取值集合仍只有 `[]` / `["v6"]` / `["egress"]` / `["v6","egress"]` **四种** |
+| 远端命令形状未变 | 同文件 `cmd.extend([name, "sh", "-s", "--", *args])` 处(2026-12-06 工作区状态 = 第 616 行本机 / 第 633 行远端) | 仍是 `["sh","-s","--",*args]` |
+| 同伴新增的是**连接建立层**改动, 不改远端命令形状 | `git diff -- tools/collect.py` | ssh 侧: `SSH_CONNECT_TIMEOUT_S = 8` / `SSH_CONNECT_ATTEMPTS = 2` / `ProxyCommand=/usr/bin/python3 {helper} %h %p`; 实验室网段直连辅助: 内嵌 `LAB_CONNECT_PY` + `prepare_lan_connect` / `direct_lab_dial` / `ensure_lab_connect` / `warm_lan_neighbor` ⇒ **都不改远端命令形状** |
+| 四种形状全部命中白名单 | `hosts/unit-mac-04/ssh/collector-guard.sh:98/101/104/107` | `'sh -s --'` / `'sh -s -- v6'` / `'sh -s -- egress'` / `'sh -s -- v6 egress'` |
+
+⚠ 行号是**移动靶**: 上表**第 1、2 行**的行号对应 peer 工作区 2026-12-06 的状态(未提交 WIP, 38 项), peer 每次编辑都会让行号漂移
+⇒ 复核时按**代码锚点**(`probe_host()` 内 args 构造处 / `cmd.extend([name, "sh", "-s", "--", *args])` 处)定位, 不要按行号。
+⚠ 第 4 行(`hosts/unit-mac-04/ssh/collector-guard.sh:98/101/104/107`)是**本仓已提交文件**的行号(peer 工作区无 `hosts/unit-mac-04/ssh/` 目录), 不会随 peer 编辑漂移。
+
+⇒ ⇒ **守卫与同伴在制品兼容**, 采集通道不会因收口而断。
+
+⚠ **必须写进台账的前置条件**:同伴后续若新增 `args` 取值(例如再加一个实验网开关), 必须同步进守卫白名单,
+或先把守卫切到 **learn 模式**枚举真实命令集再切 enforce ⇒ 否则采集器拿到 rc=126 ⇒ unit-mac-04 被判成 **down**。
+⚠ 实测锚点(审计日志 `~/.local/state/fleet-ops/ssh-guard.log`, 时间戳是 **UTC**): 采集器首次拿到 rc=126 发生在
+  `2026-12-06T12:03:15Z` = 本地 **20:03:15**, 那一行原文是 `result=deny cmd=sh -s -- egress`
+  ⇒ 与它前面两行 `12:02:24Z allow cmd=sh -s --` / `12:02:25Z allow cmd=sh -s -- v6`(同为采集器形状)同源。
+⚠ 时间注: 20:03:15 那次 deny **本身即证明**当时被评估的白名单还没有 `sh -s -- egress` 形状(审计日志那一行就是证据);
+  仓内守卫副本 `hosts/unit-mac-04/ssh/collector-guard.sh` 的 mtime = Dec 6 20:07 晚于该时刻 3m45s
+⇒ 「现在已白名单」与「当时被拒」不矛盾。
+⚠ **订正一条 controller 自己的记错**: 早先口头记的是「20:23 实测过一次」—— 审计日志里 **20:23 前后那三条 deny**
+  (`12:23:35Z deny cmd=tailscale --socket=/var/run/tailscale.brew.sock serve status 2>&1 | head -3`、
+  `12:23:38Z deny cmd=/bin/sh -c "grep -rl collector-guard ~/.zshrc ~/.zprofile /etc/zshrc 2>/dev/null | head -2"`、
+  `12:24:08Z deny cmd=mkdir -p "$HOME/Library/Application Support/WorkAgent/bin"`)
+  全是**人工越权探测命令**, **不是**采集器 ⇒ 采集器 rc=126 的真实时刻是 **20:03:15**, 不是 20:23。
+
+### 五、本节不改变的遗留面
+
+以下遗留面**本节不改变**, 逐条标注**当前实测依据**, 交回用户裁决:
+
+- **`:1234` 的 tailnet ACL 缺口**:5 条跨节点路由不可达的真实根因(从 04 实测 `100.93.88.38:1234` 与 `100.64.43.36:1234`
+  一律 http=000/10s, 而中枢本机的 1234 在听)⇒ 需用户在 Tailscale 管理台放开; 放开后需同步改仓内 P7 `CROSS_NODE_ALLOWED_PORTS`。
+- **`nvidia`(deepseek-v4-flash-0731 = 410 已 EOL)路由自身失效** —— 复现命令(unit-mac-04 本机; **必须用网关的 `model_name`**,
+  用上游原始模型名去打网关只会得到 400「Invalid model name」, 不是 410):
+  `curl -s --noproxy "*" -m 25 -o /tmp/r -w "%{http_code}" -X POST http://127.0.0.1:4000/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"nvidia","messages":[{"role":"user","content":"hi"}],"max_tokens":1}'`
+  ⇒ **http=410**, 响应体首段: `litellm.APIError: APIError: OpenAIException - Error code: 410 - {'type': 'about:blank', 'title': 'Gone', 'status': 410, 'detail': "The model 'deepseek-ai/deepseek-v4-flash-0731' has reached its end of life on 2026-09-21T08:00:00Z and is no longer available."}`
+  (路由定义 `/Volumes/Model/omlx/gateway/litellm-config.yaml` 第 244–247 行 ⇒ `model_name: nvidia` →
+  `model: openai/deepseek-ai/deepseek-v4-flash-0731` / `api_base: https://integrate.api.nvidia.com/v1`)
+- **`glm`(glm-4.7-flash = 401 认证失败)路由自身失效** —— 同一条命令改 `"model":"glm"`:
+  ⇒ **http=401**, 响应体首段: `litellm.AuthenticationError: AuthenticationError: OpenAIException - 身份验证失败。`
+  (路由定义 同文件 第 253–256 行 ⇒ `model_name: glm` → `model: openai/glm-4.7-flash` /
+  `api_base: https://open.bigmodel.cn/api/paas/v4`)
+  ⇒ 这两条路由(410 / 401)**下线还是换 key 待裁决**。
+- **守卫的剩余边界**:`sh -s --` 仍会把 stdin 脚本交给远端 shell ⇒ 持机器钥匙者仍可执行任意探针脚本;
+  §0.12 收窄的是命令面并留审计, 要再收窄需改采集协议(签名 / 结构化)⇒ 待裁决。
+- **18:55:53 那两发并发 curl(源端口 53327 / 53398)** 未归案 —— v6 那一版监视器(`~/.local/share/omlx/fanout-watch-v6.log`)
+  只记到 `CLIENT cport=53327 pid=23916 proc= target=:4000` 与 `CLIENT cport=53398 pid=44600 proc=curl target=:4000`,
+  **对端 IP 那一列是空的** ⇒ 来客是本机还是别机无法判定 ⇒ 归不了案;
+  ⚠ 这正是 v8 起**加记对端 IP** 的起因(见 §二)⇒ 监视器 v8 仍在 unit-mac-04 常驻守候(PID 47589, 实测 15.7% CPU)。
+- **F21 权重预算口径 / B5 derpMap / B6 便携 WiFi 凭据** —— 用户已裁决或待裁决, 本节不展开。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

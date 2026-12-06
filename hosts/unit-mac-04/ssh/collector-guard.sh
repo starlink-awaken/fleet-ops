@@ -13,7 +13,10 @@
 #   其余一律拒绝(stderr 提示 + 退出码 126)。
 #
 # 白名单(这 11 条形状全部来自 fleet-ops 采集器与 work-agent 巡检**真实下发**的命令,
-#   逐条核对过来源; ⚠ 少一条就会把该通道打成 down —— 2026-12-06 20:23 实测踩过:
+#   逐条核对过来源; ⚠ 少一条就会把该通道打成 down —— 2026-12-06 20:03:15 实测踩过
+#   (审计日志 ~/.local/state/fleet-ops/ssh-guard.log 的 `result=deny cmd=sh -s -- egress` 一行;
+#   ⚠ 早先此处误记为 20:23 —— 那三条是人工越权探测, 不是采集器; 订正见
+#   docs/PLAN-2026-12-05-unit-site-reliability.md §0.13):
 #   漏了 `sh -s -- egress` 与 `echo ok` ⇒ 采集器把 04 判成 down ⇒ 立即回滚重做):
 #   1) sh -s --                    采集器通用探针(只读脚本从 stdin 推进来)
 #   2) sh -s -- v6                 同上 + v6 出站测试

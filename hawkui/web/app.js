@@ -19,6 +19,15 @@ const METRIC_NAMES = {
   cpu_used_pct: "CPU %", mem_used_pct: "内存 %", disk_used_pct: "磁盘 %",
   load_per_core: "负载/核", swap_used_pct: "Swap %", net_rx_kbps: "下载 kbps",
   net_tx_kbps: "上传 kbps", probe_ms: "探测延迟 ms",
+  // 2026-12-05 单位站新增指标(文案口径与 hawkui/thresholds.py 的 GROUP_LABELS 一致,
+  // 否则机器卡与告警行只能显示原始键名)
+  panic_count_24h: "近 24 小时内核 panic 次数", sshkey_perm_bad: "SSH 授权层权限/属主哨兵",
+  ts_gui_only: "Tailscale 形态哨兵", ts_mode: "Tailscale 运行形态",
+  ts_running: "Tailscale 是否在运行",
+  swap_total_mb: "交换空间总量 MB", swap_free_mb: "交换空间剩余 MB",
+  oom_kills_total: "OOM 累计次数",
+  sshkey_mode: "SSH 授权文件权限位", sshdir_mode: "SSH 目录权限位",
+  sshhome_mode: "SSH 家目录权限位",
 };
 const ZONE_NAMES = { home: "家庭", lab: "实验网", cloud: "公网 VPS", mobile: "移动", unmanaged: "未纳管" };
 const ZONE_COLORS = {
@@ -331,9 +340,15 @@ createApp({
       return options;
     });
 
-    /* 阈值刻度：只取该指标"最先越线"的规则（op 恒为 >） */
+    /* 阈值刻度：只取该指标"最先越线"的规则。
+       op 口径 = 后端 hawkui/thresholds.py flatten() 产出的 op（值恰等于阈值即越线，
+       与采集器 tools/collect.py 的 breaches() 同口径）。
+       THRESHOLD_OP 是前端**唯一**的 op 出处：不写死在内联比较里，改后端 op 时
+       同步改这一处即可；漏改会被 tests/test_hawkui_ui_contract.py 的静态守卫打红
+       （否则本过滤器恒空 ⇒ 阈值刻度线/越线说明/余量读数静默消失，无其它测试能发现）。*/
+    const THRESHOLD_OP = ">=";
     const thresholdFor = metric => {
-      const rules = (thresholds.value || []).filter(r => r.metric === metric && r.op === ">");
+      const rules = (thresholds.value || []).filter(r => r.metric === metric && r.op === THRESHOLD_OP);
       if (!rules.length) return null;
       return rules.reduce((a, b) => (b.value < a.value ? b : a));
     };
@@ -840,6 +855,14 @@ createApp({
       therm_pressure: "热压力",
       egress_primary: "主路", egress_backup: "备路", egress_direct: "直连",
       volumes_declared: "台账卷", volumes_live: "现场卷", sentinel_sampled: "已采样",
+      // 2026-12-05 单位站新增指标(文案口径与 hawkui/thresholds.py 的 GROUP_LABELS 一致)
+      panic_count_24h: "近 24 小时内核 panic 次数", sshkey_perm_bad: "SSH 授权层权限/属主哨兵",
+      ts_gui_only: "Tailscale 形态哨兵", ts_mode: "Tailscale 运行形态",
+      ts_running: "Tailscale 是否在运行",
+      swap_total_mb: "交换空间总量 MB", swap_free_mb: "交换空间剩余 MB",
+      oom_kills_total: "OOM 累计次数",
+      sshkey_mode: "SSH 授权文件权限位", sshdir_mode: "SSH 目录权限位",
+      sshhome_mode: "SSH 家目录权限位",
     };
     // 卷用量的键名带挂载点(vol_<BASE>_used_pct)—— 显示成"卷 BASE"
     const domMetricName = m => {

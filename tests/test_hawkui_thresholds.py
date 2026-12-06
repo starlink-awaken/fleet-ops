@@ -9,6 +9,7 @@
 import unittest
 from pathlib import Path
 
+from hawkui import observation
 from hawkui import thresholds
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,7 +34,7 @@ class ThresholdSource(unittest.TestCase):
         rules = thresholds.flatten(thresholds.parse(TEXT))
         disk = [r for r in rules if r["metric"] == "disk_used_pct"]
         self.assertEqual({r["severity"] for r in disk}, {"warn", "crit"})
-        self.assertEqual({r["op"] for r in disk}, {">"})
+        self.assertEqual({r["op"] for r in disk}, {">="})
 
     def test_groups_view_separates_editable_from_collector_only(self):
         rows = {r["group"]: r for r in thresholds.groups_view(thresholds.parse(TEXT))}
@@ -115,6 +116,78 @@ class ThresholdProjection(unittest.TestCase):
         row = thresholds.project_firing(alerts, self.rules, {})[0]
         for key in ("host", "metric", "op", "value", "threshold", "severity"):
             self.assertIn(key, row)
+
+    def test_projection_op_matches_flatten_op(self):
+        """投影行的 op 必须与 flatten() 同口径。
+
+        面板把这行渲染成 "CPU 已用 % >= 90" —— 显示的比较符必须就是真判据;
+        若这里写死成 ">"(2026-12-05 修复前的状态), 面板显示与实际触发口径打架。
+        """
+        ops = {r["op"] for r in self.rules}
+        self.assertEqual(len(ops), 1, "flatten() 的 op 必须唯一")
+        op = ops.pop()
+        alerts = {"x/disk": {"host": "x", "check": "disk", "severity": "warn",
+                             "status": "firing", "count": 1, "msg": "m"}}
+        rows = thresholds.project_firing(alerts, self.rules, {})
+        self.assertEqual([r["op"] for r in rows], [op])
+
+
+class ThresholdOpSemantics(unittest.TestCase):
+    """op 语义必须处处同一口径: flatten() / project_firing() / 前端 / observation.py。
+
+    2026-12-05 修复轮: observation.py 只分叉 '>' 与 '<' ⇒ '>=' 落到 else False,
+    一条告警都不报(当时是死代码, 但口径也得对)。
+    """
+
+    def _alerts(self, op, limit, value, history=(), for_minutes=0):
+        hosts = {"h": {"state": "up", "observation_result": "success",
+                       "observed_at": 1000.0, "disk_used_pct": value}}
+        rules = [{"metric": "disk_used_pct", "op": op, "value": limit,
+                  "severity": "warn", "for_minutes": for_minutes}]
+        return observation.threshold_alerts(hosts, list(history), rules, now=1000.0)
+
+    def test_every_comparison_op_is_supported(self):
+        """四种算子都要正确判越线(阈值点本身也算越线)。"""
+        cases = (
+            # (op, limit, value, 是否应告警)
+            (">", 90, 89, False),
+            (">", 90, 90, False),      # 严格大于: 恰等于阈值不算
+            (">", 90, 91, True),
+            (">=", 90, 89, False),
+            (">=", 90, 90, True),      # 大于等于: 恰等于阈值即越线(采集器口径)
+            (">=", 90, 91, True),
+            ("<", 90, 91, False),
+            ("<", 90, 90, False),
+            ("<", 90, 89, True),
+            ("<=", 90, 91, False),
+            ("<=", 90, 90, True),
+            ("<=", 90, 89, True),
+        )
+        for op, limit, value, expected in cases:
+            with self.subTest(op=op, limit=limit, value=value):
+                alerts = self._alerts(op, limit, value)
+                self.assertEqual(bool(alerts), expected)
+
+    def test_unknown_op_does_not_guess(self):
+        """未知算子不猜口径(不报, 也不炸)。"""
+        self.assertEqual(self._alerts("!=", 90, 999), [])
+
+    def test_non_numeric_reading_is_never_a_breach(self):
+        """None / 布尔 / 文本读数都不是越线(缺样本不等于故障)。"""
+        for value in (None, True, "90"):
+            with self.subTest(value=value):
+                self.assertFalse(observation.compare(value, ">=", 90))
+
+    def test_history_row_with_none_value_does_not_raise(self):
+        """历史行里的 None 不得把比较炸成 TypeError。"""
+        history = (
+            {"ts": 1000.0, "h": {"disk_used_pct": None}},
+            {"ts": 1000.0, "h": {"disk_used_pct": 95}},
+            {"ts": 1000.0, "h": {"disk_used_pct": 96}},
+        )
+        alerts = self._alerts(">=", 90, 97, history=history, for_minutes=5)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["op"], ">=")
 
 
 if __name__ == "__main__":

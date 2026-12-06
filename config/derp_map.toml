@@ -1,0 +1,28 @@
+# DERP 映射的【期望值】—— 唯一真源仍在 Tailscale 控制台(Access Controls → Edit file)。
+# 本文件是"我们认为它应该长什么样"的仓内声明, 由 tools/derp_map_check.py 对着本机
+# 生效值(tailscale debug derp-map)逐字段核对: 控制台改了、仓里没改 ⇒ 漂移被抓到,
+# 不再靠人记"改 derpMap 要同批同步四处"。
+#
+# 2026-12-05 实测出口带宽: 901/bd-bj(120.48.23.127) 0.0998 MB/s;
+#                          900/derp.fshwjw.top(43.142.115.242) 0.452 MB/s;
+#                          直连成立时 4.000 MB/s(相对 DERP 基线 0.075 MB/s 提升 53×)。
+# ⇒ 零成本改法: 901 改指 derp.fshwjw.top(证书 CN=derp.fshwjw.top, notAfter 2027-02-21,
+#   raw sha256 bd17d60d…58b3)。直连一旦成立, DERP 只是兜底层。
+
+[[region]]
+region_id = 901
+code = "bjc"
+name = "Beijing"
+hostname = "derp.fshwjw.top"
+ipv4 = ""                        # 用主机名解析(43.142.115.242), 不写死 IP
+cert_name = "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3"
+note = "2026-12-05 决策: 901 从 bd-bj(0.0998 MB/s) 换到 tencent-sh 宿主(0.452 MB/s)"
+
+[[region]]
+region_id = 900
+code = "shanghai"
+name = "Shanghai"
+hostname = "derp.fshwjw.top"
+ipv4 = ""
+cert_name = ""
+note = "官方备用(上海), 保持不动"

@@ -27,5 +27,15 @@ if [ -n "$oldpid" ]; then
   sleep 1
 fi
 
+# ⚠ 孤儿自检 —— launchd 的 bootout 只杀作业的 ssh 客户端, 而本脚本是 sshd 以
+#   forced command 派生的 ⇒ 客户端一死, 本进程被 re-parent 到 pid 1 并继续跑。
+#   本脚本有"清残留"能自愈(会把旧代理杀掉再起新的), 但那时旧代理跑的是旧代码 ⇒
+#   先退场, 让 launchd 用新代码重拉。
+ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
+if [ "$ppid" = "1" ]; then
+  echo "[run-autostart] 已是孤儿(父进程=1, ssh 会话已断) —— 退出, 让 launchd 重拉"
+  exit 0
+fi
+
 echo "[run-autostart] 启动 :9000 按需自启代理"
 exec "$OMLX_ROOT/bin/omlx-python-shim.sh" "$OMLX_ROOT/bin/omlx-autostart"

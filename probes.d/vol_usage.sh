@@ -73,7 +73,7 @@ case "$(uname -s)" in
       [ -d "$_vp2" ] || continue
       [ "$(_vol_is_external "$_vp2")" = "ext" ] || continue
       _vb=$(basename "$_vp2")
-      _vk2=$(printf '%s' "$_vb" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9' '_')
+      _vk2=$(printf '%s' "$_vb" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
       [ -n "$_vk2" ] || continue
       _vpct=$(_vol_used_pct "$_vp2") || continue
       echo "vol_${_vk2}_used_pct=$_vpct"
@@ -87,7 +87,7 @@ case "$(uname -s)" in
       [ -n "$_vfs" ] || continue
       [ "$(_vol_is_external "$_vp2" "$_vfs")" = "ext" ] || continue
       _vb=$(basename "$_vp2")
-      _vk2=$(printf '%s' "$_vb" | tr 'a-z' 'A-Z' | tr -c 'A-Z0-9' '_')
+      _vk2=$(printf '%s' "$_vb" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
       [ -n "$_vk2" ] || continue
       _vpct=$(_vol_used_pct "$_vp2") || continue
       echo "vol_${_vk2}_used_pct=$_vpct"

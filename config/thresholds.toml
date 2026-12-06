@@ -41,6 +41,28 @@ crit = 1.5         # 2 级(严重)起算异常; 3 级(危急)同样 ≥2
 warn = 60
 crit = 90
 
+# 近 24 小时内核 panic 报告数(0=没崩过)。发生即意味着"这台机器已经崩过"——
+# 2026-12-05 unit-mac-04 崩了两次才发现;计数是事后取证的第一入口。
+# 语义:≥1 次 ⇒ warn;≥2 次 ⇒ crit(反复崩溃)。采集器判定口径是 v >= crit ⇒ 2 次就 crit。
+[panic_count_24h]
+warn = 0.5
+crit = 2
+
+# oMLX 按需加载占用的【权重】合计(GB)。守卫的加载预算默认 72 GB。
+# ⚠ 口径提醒: 这是**权重**GB, 不是整机占用GB —— 实测 68 GB 权重 ≈ 108 GB 实际占用
+#   ⇒ swap 用到 90.7%(2026-12-06 实测, 单位站计划 §0.3 F21)。
+#   换算关系与是否改预算口径见该节; 这里先按权重口径给线, 供观察。
+[omlx_loaded_gb]
+warn = 60           # 预算的 83% ⇒ 已越过"再加载一个大模型就危险"的线
+crit = 70           # 预算的 97% ⇒ 距守卫上限只差一个 10 GB 的模型
+
+# 同时**正在加载**的模型数(有 pid 文件、端口还没开)。
+# ⚠ 2 是正常态: 常驻守护启动时会先后拉起 coding 与 reasoning, 两个加载窗口会重叠。
+#   ≥3 才是并发加载风暴的前兆(2026-12-04/05 内核 panic 的形态: 多个模型同时分配权重)。
+[omlx_loading_models]
+warn = 3
+crit = 4
+
 # ssh 暴破告警的【事件量】是"近 10 分钟失败数", 不是"今日累计"。
 # 2026-12-05 口径订正: 旧口径用今日累计, 阈值 warn=200/crit=600 —— 公网 VPS 常年被扫,
 # 累计必然随时间爬升(实测 bd-bj 修好封禁后当天仍累计 6238 次), 于是每台公网机天天 crit,
@@ -99,3 +121,27 @@ crit = 0.5
 [intranet_fail]
 warn = 0.5
 crit = 0.5
+
+# ~/.ssh 与 authorized_keys 是否会被 sshd StrictModes 忽略(0=合规, 1=不合规)。
+# 2026-12-05 unit-mac-04: 两把公钥都在文件里且无 from= 限制, sshd 仍然 Permission denied
+# —— 根因是 sshd 静默忽略权限/属主不合规的文件, 而面板只看到一句 "Permission denied"。
+[sshkey_perm_bad]
+warn = 0.5
+crit = 0.5
+
+# Tailscale 是否处于"只有应用形态、没有 tailscaled 守护进程"的状态(0=否, 1=是)。
+# 探针检测到的是【形态】, 不是商店包: 只有 Tailscale 应用/扩展进程、没有 tailscaled
+# 守护进程 ⇒ 机器重启后没人登录桌面就可能永远离线(2026-12-05 unit-mac-04)。
+# 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
+# 其余单位机已经是 tailscaled 守护进程形态, 全局告警只会变成噪声。
+# ⚠ alert_hosts 一律按 inventory/hosts.toml 的 **host id** 取值(不是 access_name):
+#   unit-mac-01 是那台机的 access_name, 它的 host id 是 studio-01 ——
+#   写 access_name 会让这台机器永远匹配不到 ⇒ 它的 ts_gui_only=1 永远不告警
+#   (2026-12-05 最终评审 I-1; 守卫见 tests/test_thresholds_alert_hosts.py)。
+# 取值说明: 该指标只有 0/1 两个值, crit = 1.5 意味着"永远只到 warn" —— 与采集器
+# breaches() 里 ts_gui 判定发出的 warn 严重度一致, 面板与采集器不打架;
+# 若将来要升成 crit, 把 crit 改成 0.5 并同步采集器判定。
+[ts_gui_only]
+warn = 0.5
+crit = 1.5
+alert_hosts = ["studio-01", "unit-mac-04"]

@@ -1,0 +1,220 @@
+"""probes.d/omlx_load.sh 的口径契约(加载态观测)。
+
+背景(2026-12-06 复核轮): 2026-12-04/05 unit-mac-04 那七次内核 panic 的根因是
+"多个模型**同时**被加载 ⇒ 128 GB 被打干"。守卫(omlx_loadplan)按【权重】口径拦,
+但"权重 GB"与"整机占用 GB"不是一回事(实测 68 GB 权重 ≈ 108 GB 实际占用 ⇒
+swap 用到 90.7%)⇒ 面板上必须能看见**当前占着多少、正在加载几个**。
+
+本测试锁住:
+  ① 片段契约(POSIX sh / 不用 exit / 不往 stderr 写 / 键名合法 / 有封顶);
+  ② **没注册的键会被 parse_probe 静默丢弃** ⇒ 片段能产出的键必须在
+     config/metrics.toml 里注册(采集面扩展三步法的第 2 步);
+  ③ 告警链路闭环: thresholds.toml 有组 → collect.py 有 check 映射 →
+     hawkui/thresholds.py 有 CHECK_TO_METRIC → hawkui/domains.py 有单位;
+  ④ 不是 oMLX 的机器上必须**整段不输出**(拿 0 冒充"没占内存"比不采更坏);
+  ⑤ 封顶: 解释器挂死 ⇒ 有界返回且整行不输出。
+"""
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+PROBE = REPO / "probes.d" / "omlx_load.sh"
+METRICS = REPO / "config" / "metrics.toml"
+THRESHOLDS = REPO / "config" / "thresholds.toml"
+SYSTEM = platform.system()
+
+# 探针能产出的键(与片段里的 --report 输出一一对应)
+PROBE_KEYS = ("omlx_loaded_models", "omlx_loading_models", "omlx_loaded_gb",
+              "omlx_budget_gb", "omlx_load_headroom_gb")
+# 需要告警的两个(check 名 → 指标)
+ALERT_CHECKS = {"omlx_load": "omlx_loaded_gb", "omlx_loading": "omlx_loading_models"}
+
+# 假解释器: **真跑 python**, 只把解释器路径换成测试里的那个 ——
+#   这样 argparse 的契约(--models 必填等)会被真正验证到。
+#   ⚠ 不能用一个只会 cat 固定输出的假货: 那样探针漏传参数也会"绿"(2026-12-06 实踩)。
+FAKE_PY = """#!/bin/sh
+exec "{python}" "$@"
+"""
+# 假解释器: 挂死(测封顶)
+HANGING_PY = """#!/bin/sh
+exec sleep 600 2>/dev/null
+"""
+
+
+def parse_keys(stdout):
+    out = {}
+    for line in stdout.splitlines():
+        if "=" in line:
+            k, _, v = line.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def run_probe(env=None):
+    return subprocess.run(["sh", str(PROBE)], capture_output=True, text=True,
+                          timeout=20, env=env)
+
+
+def fake_env(tmp, py_body):
+    """造一个临时 OMLX_ROOT + 假解释器, 返回 env。
+
+    假解释器默认是"真跑 python"(只换路径)⇒ 探针的参数契约会被真实验证。
+    """
+    root = pathlib.Path(tmp) / "omlx"
+    (root / "bin").mkdir(parents=True)
+    (root / "conf").mkdir(parents=True)
+    # 探针会调 <root>/bin/omlx_loadplan.py —— 这里放守卫模块的真身(仓内那份),
+    # 让 --report 的真实输出被跑出来。
+    (root / "bin" / "omlx_loadplan.py").write_text(
+        (REPO / "hosts" / "unit-mac-04" / "omlx" / "bin" / "omlx_loadplan.py").read_text(
+            encoding="utf-8"))
+    (root / "conf" / "models.json").write_text(
+        (REPO / "hosts" / "unit-mac-04" / "omlx" / "conf" / "models.json").read_text(
+            encoding="utf-8"))
+    py = pathlib.Path(tmp) / "fake-python"
+    py.write_text(py_body.format(python=sys.executable))
+    py.chmod(0o755)
+    env = dict(os.environ, OMLX_ROOT=str(root), OMLX_PY=str(py))
+    return env
+
+
+class ProbeContractTests(unittest.TestCase):
+    """通用契约(两个平台都跑)。"""
+
+    def setUp(self):
+        self.proc = run_probe()
+        self.keys = parse_keys(self.proc.stdout)
+
+    def test_probe_exists(self):
+        self.assertTrue(PROBE.is_file(), f"缺少探针: {PROBE}")
+
+    def test_probe_never_uses_exit(self):
+        """片段按字母序拼进同一段远端 sh, exit 会吞掉后面的片段(见 _template.sh)。"""
+        body = PROBE.read_text()
+        self.assertNotIn("exit", body.replace("exit_code", ""), "probes.d 片段禁止使用 exit")
+
+    def test_probe_is_posix_sh(self):
+        proc = subprocess.run(["sh", "-n", str(PROBE)], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_probe_writes_nothing_to_stderr(self):
+        self.assertEqual(self.proc.stderr.strip(), "",
+                         f"探针往 stderr 写了东西: {self.proc.stderr!r}")
+
+    def test_probe_output_keys_are_legal_metric_names(self):
+        for key in self.keys:
+            self.assertRegex(key, r"^[a-z0-9_]+$", f"非法指标名: {key}")
+
+    def test_non_omlx_host_emits_nothing(self):
+        """不是 oMLX 主机 ⇒ 整段不输出。
+
+        绝不能拿 0 冒充"没有模型在跑" —— 那会让面板显示"内存很空",
+        而机器上其实正满着(这正是 2026-12-06 要加观测的原因)。
+        """
+        if SYSTEM != "Darwin":
+            self.assertEqual(self.keys, {}, "非 Darwin 分支不许产出任何键")
+            return
+        # 本机(MBP)没挂那个卷 ⇒ 天然走"不是 oMLX 主机"这条路
+        if not pathlib.Path("/Volumes/Model/omlx/conf/models.json").is_file():
+            self.assertEqual(self.keys, {},
+                             f"不是 oMLX 主机却产出了键: {self.keys}")
+
+    def test_report_path_is_hermetic(self):
+        """正路: 用临时 OMLX_ROOT + 真跑 python 的假解释器 ⇒ 键与值都要出来。
+
+        ⚠ 假解释器必须**真跑 python**: 否则探针漏传参数(--models 必填)也会"绿"。
+        """
+        if SYSTEM != "Darwin":
+            self.skipTest("片段只在 Darwin 分支产出")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = fake_env(tmp, FAKE_PY)
+            proc = run_probe(env)
+            keys = parse_keys(proc.stdout)
+            for key in PROBE_KEYS:
+                self.assertIn(key, keys, f"探针没产出 {key}: {proc.stdout!r} {proc.stderr!r}")
+            self.assertEqual(keys["omlx_budget_gb"], "72")
+            # 仓内那份 models.json 的 23 个槽位在这台机上都没在听 ⇒ 占用为 0
+            self.assertEqual(keys["omlx_loaded_models"], "0")
+            self.assertEqual(keys["omlx_loaded_gb"], "0")
+            self.assertEqual(keys["omlx_load_headroom_gb"], "72")
+
+
+class ProbeBoundedTests(unittest.TestCase):
+    """封顶: 解释器挂死 ⇒ 有界返回 + 整行不输出。"""
+
+    def test_hanging_interpreter_does_not_block_the_probe(self):
+        if SYSTEM != "Darwin":
+            self.skipTest("片段只在 Darwin 分支产出")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = fake_env(tmp, HANGING_PY)
+            started = time.monotonic()
+            proc = run_probe(env)
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 8.0, f"探针耗时 {elapsed:.1f}s, 封顶失效")
+            self.assertEqual(parse_keys(proc.stdout), {},
+                             f"读不到时必须整行不输出: {proc.stdout!r}")
+
+
+class RegistrationTests(unittest.TestCase):
+    """采集面扩展三步法: 片段 → metrics.toml 注册 → thresholds.toml 告警。"""
+
+    def test_every_probe_key_is_registered(self):
+        """没注册的键会被 parse_probe 静默丢弃 ⇒ 片段白跑。"""
+        text = METRICS.read_text(encoding="utf-8")
+        for key in PROBE_KEYS:
+            self.assertIn(f"[metrics.{key}]", text,
+                          f"{key} 没在 config/metrics.toml 注册 ⇒ 采集面收不到")
+
+    def test_registered_metrics_have_types(self):
+        text = METRICS.read_text(encoding="utf-8")
+        for key in PROBE_KEYS:
+            block = text.split(f"[metrics.{key}]", 1)[1].split("[", 1)[0]
+            self.assertIn("type = ", block, f"{key} 没声明 type")
+            self.assertIn("render = ", block, f"{key} 没声明 render")
+            self.assertIn("history = ", block, f"{key} 没声明 history")
+
+    def test_alert_metrics_have_threshold_groups(self):
+        text = THRESHOLDS.read_text(encoding="utf-8")
+        for metric in ALERT_CHECKS.values():
+            self.assertIn(f"[{metric}]", text, f"{metric} 没有阈值组 ⇒ 永远不会告警")
+
+    def test_alert_checks_are_wired_end_to_end(self):
+        """collect.py → hawkui/thresholds.py → hawkui/domains.py 三处都要有。"""
+        import hawkui.domains as domains
+        import hawkui.thresholds as thresholds
+
+        collect_src = (REPO / "tools" / "collect.py").read_text(encoding="utf-8")
+        for check, metric in ALERT_CHECKS.items():
+            self.assertIn(f'"{check}"', collect_src,
+                          f"collect.py 里没有 {check} 这个 check 映射")
+            self.assertEqual(thresholds.CHECK_TO_METRIC.get(check), metric,
+                             f"hawkui/thresholds.py 的 CHECK_TO_METRIC 里 {check} 没映射到 {metric}")
+            self.assertIn(metric, domains.METRIC_UNITS,
+                          f"hawkui/domains.py 的 METRIC_UNITS 缺 {metric} 的单位")
+
+    def test_threshold_group_of_loading_models_is_above_normal_two(self):
+        """2 个模型同时加载是正常态(常驻守护启动时 coding 与 reasoning 会重叠),
+        阈值必须从 3 起 —— 否则每次开机都 warn。"""
+        import tomllib
+        data = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))
+        group = data["omlx_loading_models"]
+        self.assertGreaterEqual(group["warn"], 3)
+        self.assertGreaterEqual(group["crit"], group["warn"] + 1)
+
+    def test_loaded_gb_threshold_is_below_the_guard_budget(self):
+        """权重占用的告警线必须低于守卫预算(72 GB)—— 否则守卫先拒、面板后响。"""
+        import tomllib
+        data = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))
+        group = data["omlx_loaded_gb"]
+        self.assertLess(group["crit"], 72)
+        self.assertLess(group["warn"], group["crit"])
+
+
+if __name__ == "__main__":
+    unittest.main()

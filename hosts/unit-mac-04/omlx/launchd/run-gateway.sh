@@ -24,6 +24,14 @@ if [ -n "$oldpid" ]; then
 fi
 
 echo "[run-gateway] 启动网关 127.0.0.1:4000 (对外由 tailscale serve 暴露)"
+# ⚠ 孤儿自检 —— launchd 的 bootout 只杀作业的 ssh 客户端, 而本脚本是 sshd 以
+#   forced command 派生的 ⇒ 客户端一死, 本进程被 re-parent 到 pid 1 并继续跑,
+#   会一直占着 :4000, 让新实例起不来(2026-12-06 实测: 同类问题见 run-resident.sh)。
+ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
+if [ "$ppid" = "1" ]; then
+  echo "[run-gateway] 已是孤儿(父进程=1, ssh 会话已断) —— 退出, 让 launchd 重拉"
+  exit 0
+fi
 # ⚠ 只绑回环, 不绑 0.0.0.0 —— 两个原因:
 #   ① macOS 应用防火墙会拦下"未在允许清单里的二进制"接受的外来连接(本机无免密 sudo,
 #      加白名单要人工一步; 而 tailscaled 本身是系统应用不受影响);

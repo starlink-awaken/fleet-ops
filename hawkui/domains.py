@@ -26,6 +26,13 @@ import re
 import tomllib
 from pathlib import Path
 
+try:
+    # 阈值算子只有一个出处(>=): 面板与采集器必须用同一个口径判定同一个数值(DoD G7)。
+    # ⚠ 这里**不许**再写死字面量 —— 2026-12-05 最终评审 M-3 指出这是第 4 处独立实现。
+    from hawkui.thresholds import OP
+except ImportError:  # python hawkui/server.py(hawkui/ 目录直接在 sys.path 上)
+    from thresholds import OP
+
 # 采样周期(采集器 5min 一轮)。新鲜度闸门 = 2 × 周期 = 10min。
 SAMPLE_PERIOD_S = 300
 STALE_AFTER_S = 2 * SAMPLE_PERIOD_S
@@ -36,10 +43,37 @@ SOURCE_COLLECTOR = "collector"
 SOURCE_DIRECT = "panel-direct"
 
 # 域定义: 每个域关心的指标与对象来源。
+#
+# ⚠ COMPUTE_METRICS 是**死常量**: 全仓只有这一处定义、没有任何消费方(算力域真正的
+#   指标集是从 thresholds.toml 推导出来的, 见 compute_domain 的 metric_names =
+#   阈值管得到的 ∪ COMPUTE_ALWAYS_METRICS)。它不会自动跟随口径变化 —— 改指标集时
+#   真实口径看下面那个集合, 这里只当"算力域关心什么"的备忘清单, 别拿它当真源。
 COMPUTE_METRICS = ("cpu_used_pct", "load_per_core", "mem_used_pct", "swap_used_pct",
-                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today")
+                   "temp_c", "fan_rpm", "probe_ms", "sshbrute_10m", "sshbrute_today",
+                   "swap_total_mb", "swap_free_mb", "oom_kills_total",
+                   "sshkey_perm_bad", "sshkey_mode", "sshdir_mode", "sshhome_mode",
+                   "ts_running", "ts_mode", "ts_gui_only")
 STORAGE_METRICS = ("disk_used_pct",)
 NETWORK_METRICS = ("neighbors", "hosts", "facilities", "pending", "rx_kbps", "tx_kbps")
+
+# 算力域"总是显示"的指标 —— 没有阈值组也能出现在机器卡上(作为上下文行, 不参与判定)。
+# 与阈值推导出的指标集并集: 阈值新增一个组会自动多一项, 而这里的成员是【无阈值】
+# 的只读信号 —— 采到了就显示, 采不到就显示"未采集", 但永远不会越线报警。
+#   fan_rpm/probe_ms: 老成员(风扇转速/探测延迟)
+#   swap_total_mb/swap_free_mb/oom_kills_total: 2026-12-05 内存现场信号
+#     (绝对 swap 容量/剩余、Linux oom_kill 累计)—— 无阈值组 ⇒ 只能显示, 不能判定。
+#   sshkey_mode/sshdir_mode: 2026-12-05 SSH 授权层信号(authorized_keys 与 ~/.ssh
+#     的八进制权限位)—— 只有 [sshkey_perm_bad] 有阈值组, 权限位本身无阈值组,
+#     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
+#     ⚠ 权限位量的是**软链目标**(探针三处统一 stat -L, 与 sshd 的 realpath/fstat 口径一致)。
+#   sshhome_mode: 同上, 家目录的权限位(判定覆盖三处, 显示也要三处齐)。
+#   ts_running/ts_mode: 2026-12-05 Tailscale 运行形态(0/1 与形态文本 daemon|app|none)——
+#     只有 [ts_gui_only] 有阈值组, 形态文本本身无阈值组,
+#     不进这个集合就只能在 state 里躺着、面板上看不见(采到了却是死条目)。
+COMPUTE_ALWAYS_METRICS = ("fan_rpm", "probe_ms",
+                          "swap_total_mb", "swap_free_mb", "oom_kills_total",
+                          "sshkey_mode", "sshdir_mode", "sshhome_mode",
+                          "ts_running", "ts_mode")
 
 # 哨兵类指标(对外连通性/真实性)归网络域, 不占算力域的机器卡。
 SENTINEL_METRICS = ("derp_bj_fail", "derp_sh_fail", "dns_poison_fail", "intranet_fail")
@@ -52,8 +86,13 @@ METRIC_UNITS = {
     "fan_rpm": "rpm", "probe_ms": "ms", "sshbrute_today": "次",
     "sshbrute_10m": "次/10m",
     "therm_pressure": "",
+    "panic_count_24h": "次", "swap_total_mb": "MB", "swap_free_mb": "MB",
+    "oom_kills_total": "次",
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",
+    "sshkey_perm_bad": "", "sshkey_mode": "", "sshdir_mode": "", "sshhome_mode": "",
+    "omlx_loaded_models": "个", "omlx_loading_models": "个",
+    "omlx_loaded_gb": "GB", "omlx_budget_gb": "GB", "omlx_load_headroom_gb": "GB",
 }
 
 # 主机可达性: 采集器写 state, 这里只做展示口径(阈值真源仍是 thresholds.toml 的 [reach])。
@@ -154,8 +193,9 @@ def _rules_for_metric(by_metric: dict, metric: str) -> list[dict]:
 def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
     """按阈值判一个指标 → (status, 命中的规则)。
 
-    只判 ">": 阈值语义就是"越大越糟"(thresholds.toml 头注)。
-    没有规则 ⇒ 无从判定 ⇒ "none"(不是 ok)。采不到值 ⇒ "none" + 未采集。
+    op 语义: 规则自带 op; 默认取 hawkui.thresholds.OP(唯一出处, ">=")。
+    ">=" 与采集器 tools/collect.py 的 breaches() 一致, 避免"值恰等于阈值"时两边判定分歧
+    (2026-12-05 修正; 2026-12-05 最终评审 M-3 要求默认值也走同一个常量)。
     """
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "none", None
@@ -164,12 +204,14 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
         return "none", None
     hit = None
     for rule in metric_rules or ():
-        if rule.get("op", ">") != ">":
+        op = rule.get("op", OP)
+        if op not in (">", ">="):
             continue
         limit = rule.get("value")
         if not isinstance(limit, (int, float)):
             continue
-        if value > limit:
+        crossed = value > limit if op == ">" else value >= limit
+        if crossed:
             # 取最严重的一条(crit 优先; 同级取更小的阈值)
             if hit is None or (rule.get("severity") == "crit") or (
                     hit.get("severity") != "crit" and limit < hit.get("value", 1e18)):
@@ -181,7 +223,10 @@ def _metric_status(value, metric_rules) -> tuple[str, dict | None]:
 
 def _metric_view(value, metric_rules, metric: str, source: str | None = None) -> dict:
     status, hit = _metric_status(value, metric_rules)
-    collected = isinstance(value, (int, float)) and not isinstance(value, bool)
+    # 文本型指标(形态类, 如 ts_mode)也是有效读数: 非空字符串就算采到了,
+    # 原样显示; 它没有数值阈值 ⇒ status 保持 none(不参与判定)。
+    is_text = isinstance(value, str) and value != ""
+    collected = (isinstance(value, (int, float)) and not isinstance(value, bool)) or is_text
     view = {
         "metric": metric,
         "value": value if collected else None,
@@ -260,7 +305,7 @@ def compute_domain(hosts: dict, inventory: dict, rules, now: float,
     # 存储/网络专属的指标不占算力域(它们在各自的域里有对象), 免得同一件事看两遍。
     excluded = (set(SENTINEL_METRICS) | {EGRESS_METRIC} | set(STORAGE_METRICS)
                 | {VOL_THRESHOLD_GROUP})
-    metric_names = sorted((set(by_metric) - excluded) | {"fan_rpm", "probe_ms"})
+    metric_names = sorted((set(by_metric) - excluded) | set(COMPUTE_ALWAYS_METRICS))
     for hid, host in sorted((hosts or {}).items()):
         inv = (inventory or {}).get(hid) or {}
         fresh = _freshness(host, now)

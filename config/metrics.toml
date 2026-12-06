@@ -90,6 +90,65 @@ type = "int"
 render = ""
 history = false
 
+# ---- 崩溃前兆与内存现场(2026-12-05 probes.d/host_mem.sh 采集) ----
+# panic_count_24h: 近 24 小时内核 panic 报告数(0=没崩过; ≥1 ⇒ 事后取证的第一入口)
+# swap_total_mb/swap_free_mb: swap 绝对容量与剩余(百分比口径在"总容量小"的机器上会误导)
+# oom_kills_total: Linux /proc/vmstat 的 oom_kill 累计(自启动以来)
+
+[metrics.panic_count_24h]
+type = "int"
+render = ""           # 只在告警与子菜单出现(发生 panic 才有意义)
+history = false
+
+[metrics.swap_total_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.swap_free_mb]
+type = "float"
+render = ""
+history = false
+
+[metrics.oom_kills_total]
+type = "int"
+render = ""
+history = false
+
+# ---- oMLX 加载态(2026-12-06 probes.d/omlx_load.sh 采集) ----
+# omlx_loaded_models: 权重已在内存的槽位数
+# omlx_loading_models: **正在加载**的槽位数(pid 存活但端口还没开)⇒ 并发加载风暴的前兆
+# omlx_loaded_gb: 这些槽位的权重合计(GB)—— 与守卫算账是同一个口径
+# omlx_budget_gb: 守卫的加载预算(GB)
+# omlx_load_headroom_gb: 预算还剩多少(GB)
+# ⚠ 只有 oMLX 主机(unit-mac-04)产出这些键; 别的机器上"没有"是正常的, 不是 0。
+
+[metrics.omlx_loaded_models]
+type = "int"
+render = ""
+history = false
+
+[metrics.omlx_loading_models]
+type = "int"
+render = ""
+history = false
+
+[metrics.omlx_loaded_gb]
+type = "float"
+render = ""
+history = true         # 权重占用的历史曲线: 事后能看出"峰值曾到多少"
+                         # ⚠ 历史从这条改动生效后开始积累(老样本没有这个字段)
+
+[metrics.omlx_budget_gb]
+type = "float"
+render = ""
+history = false
+
+[metrics.omlx_load_headroom_gb]
+type = "float"
+render = ""
+history = false
+
 # ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
 
 [metrics.sshbrute_today]
@@ -180,3 +239,60 @@ history = true
 type = "float"
 render = ""           # /Volumes/SHAREDMODEL —— studio-01-models
 history = true
+
+# ---- SSH 授权层健康(2026-12-05 probes.d/ssh_auth_guard.sh 采集) ----
+# sshd 会**静默忽略**权限/属主不合规的 authorized_keys(StrictModes),
+# 症状只有一句 "Permission denied" —— unit-mac-04 的带外/采集通道就是这样断的。
+# ⇒ 把家目录 / ~/.ssh / authorized_keys 的权限与属主变成可采集指标, 在它坏掉之前就看见。
+#   sshkey_perm_bad: 0=合规 1=不合规(有同名阈值组, 越线即告警)
+#   sshhome_mode / sshdir_mode / sshkey_mode: 三处的八进制权限位
+#     (家目录也算 —— OpenSSH 的 safe_path() 遍历到家目录才停, 家目录可写一样被忽略)
+#     ⚠ 量的是**软链目标**的权限位: 探针三处统一 stat -L 跟随软链
+#       (与 OpenSSH 的 realpath() 规范化目录链 / fstat() 检查文件的口径一致)
+#     仅展示, 无阈值 ⇒ 不参与判定
+
+[metrics.sshkey_perm_bad]
+type = "int"
+render = ""           # 只在告警与子菜单出现
+history = false
+
+[metrics.sshkey_mode]
+type = "int"
+render = ""
+history = false
+
+[metrics.sshdir_mode]
+type = "int"
+render = ""
+history = false
+
+[metrics.sshhome_mode]
+type = "int"
+render = ""
+history = false
+
+# ---- Tailscale 运行形态(2026-12-05 probes.d/ts_health.sh 采集) ----
+# 只在图形登录会话里跑的 Tailscale: 机器重启后没人登录桌面, 守护进程就不起,
+# tailnet 永远 offline, 而面板只看到 "down" ⇒ 把"跑的是哪种形态"变成可采集指标。
+#   ts_running: 是否有 tailscale 相关进程在跑(0/1)
+#   ts_mode:    运行形态, 取值只描述【检测到了什么】, 不判定商店包:
+#               daemon = 有 tailscaled 进程(开源守护进程形态, 系统级常驻)
+#               app    = 有 Tailscale 应用/扩展进程, 但没有 tailscaled 守护进程
+#               none   = 两者都没有
+#   ts_gui_only: 只有应用形态、没有守护进程时为 1(= ts_mode=app)—— 有阈值组, 越线即告警
+# ⚠ 读不到进程表(ps 不可用)⇒ 探针整段不输出 ⇒ 面板显示"未采集", 不冒充 none。
+
+[metrics.ts_running]
+type = "int"
+render = ""
+history = false
+
+[metrics.ts_mode]
+type = "text"
+render = ""
+history = false
+
+[metrics.ts_gui_only]
+type = "int"
+render = ""
+history = false

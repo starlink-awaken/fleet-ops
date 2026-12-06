@@ -14,24 +14,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from hawkui import domains
 from hawkui.domains import (
     build_domains, compute_domain, load_manifest, network_domain, parse_mounts,
     storage_domain, volume_key,
 )
 
 RULES = [
-    {"metric": "disk_used_pct", "op": ">", "value": 80, "severity": "warn"},
-    {"metric": "disk_used_pct", "op": ">", "value": 90, "severity": "crit"},
-    {"metric": "swap_used_pct", "op": ">", "value": 60, "severity": "warn"},
-    {"metric": "swap_used_pct", "op": ">", "value": 90, "severity": "crit"},
-    {"metric": "temp_c", "op": ">", "value": 75, "severity": "warn"},
-    {"metric": "temp_c", "op": ">", "value": 85, "severity": "crit"},
+    {"metric": "disk_used_pct", "op": ">=", "value": 80, "severity": "warn"},
+    {"metric": "disk_used_pct", "op": ">=", "value": 90, "severity": "crit"},
+    {"metric": "swap_used_pct", "op": ">=", "value": 60, "severity": "warn"},
+    {"metric": "swap_used_pct", "op": ">=", "value": 90, "severity": "crit"},
+    {"metric": "temp_c", "op": ">=", "value": 75, "severity": "warn"},
+    {"metric": "temp_c", "op": ">=", "value": 85, "severity": "crit"},
     # 卷用量走【前缀组】: 键名带挂载点(动态), 采集器逐键匹配不到
-    {"metric": "vol_used_pct", "op": ">", "value": 80, "severity": "warn"},
-    {"metric": "vol_used_pct", "op": ">", "value": 90, "severity": "crit"},
-    {"metric": "dns_poison_fail", "op": ">", "value": 0.5, "severity": "warn"},
-    {"metric": "therm_pressure", "op": ">", "value": 0.5, "severity": "warn"},
-    {"metric": "therm_pressure", "op": ">", "value": 1.5, "severity": "crit"},
+    {"metric": "vol_used_pct", "op": ">=", "value": 80, "severity": "warn"},
+    {"metric": "vol_used_pct", "op": ">=", "value": 90, "severity": "crit"},
+    {"metric": "dns_poison_fail", "op": ">=", "value": 0.5, "severity": "warn"},
+    {"metric": "therm_pressure", "op": ">=", "value": 0.5, "severity": "warn"},
+    {"metric": "therm_pressure", "op": ">=", "value": 1.5, "severity": "crit"},
 ]
 
 RAW = {
@@ -406,6 +407,24 @@ class BuildDomains(unittest.TestCase):
         metrics = payload["domains"]["compute"]["objects"][0]["metrics"]
         self.assertNotIn("disk_used_pct", metrics)
         self.assertNotIn("dns_poison_fail", metrics)
+
+
+class ThresholdPointComparison(unittest.TestCase):
+    """阈值判定口径必须与采集器一致(2026-12-05)。
+
+    采集器 tools/collect.py 的 breaches() 用的是 v >= 阈值;
+    面板此前用 v > 阈值 ⇒ 值恰等于阈值时采集器判 crit、面板判 ok。
+    """
+
+    def test_threshold_point_uses_same_comparison_as_collector(self):
+        """采集器用 >=(tools/collect.py breaches()), 面板此前用 > —— 值恰等于阈值时两边打架。
+
+        2026-12-05: swap_used_pct 恰好 90 时, 采集器判 crit, 面板判 ok。
+        """
+        rules = [{"metric": "swap_used_pct", "op": ">=", "value": 90, "severity": "crit"}]
+        status, hit = domains._metric_status(90, rules)
+        self.assertEqual(status, "crit")
+        self.assertIsNotNone(hit)
 
 
 if __name__ == "__main__":

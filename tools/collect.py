@@ -36,7 +36,8 @@ from discovery_summary import summarize_discovery
 from fleetlib import CONFIG, MOBILE_ENDPOINT_NAME, REPO, active, load_endpoints, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
 
 sys.path.insert(0, str(REPO))
-from hawkui.observation import host_observed_at
+from hawkui.observation import compare as threshold_crossed, host_observed_at
+from hawkui.thresholds import OP as THRESHOLD_OP
 
 # ---- 2026-11-04 配置化: 指标注册表 + 采集片段目录 ----
 METRICS_CFG = load_toml(CONFIG / "metrics.toml").get("metrics", {})
@@ -297,7 +298,10 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
                              ("load", "load_per_core", "x"),
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
                              ("swap", "swap_used_pct", "%"),
-                             ("sshbrute", "sshbrute_10m", "次")):
+                             ("sshbrute", "sshbrute_10m", "次"),
+                             ("panic", "panic_count_24h", "次"),
+                             ("omlx_load", "omlx_loaded_gb", "GB"),
+                             ("omlx_loading", "omlx_loading_models", "个")):
         if key not in metrics:
             continue
         # 阈值组缺失不该让整个采集器崩(thresholds.toml 是可编辑的, 有人删掉一组就炸全队)。
@@ -305,10 +309,14 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
         if not t:
             continue
         v = metrics[key]
-        if v >= t["crit"]:
-            out[check] = ("crit", f"{key}={v}{unit} (>= {t['crit']})")
-        elif v >= t["warn"]:
-            out[check] = ("warn", f"{key}={v}{unit} (>= {t['warn']})")
+        # 算子只有一个出处: hawkui/thresholds.py 的 OP(>=)—— 面板用同一份规则判定,
+        # 采集器与面板必须对同一个数值给出同一个严重度(DoD G7)。
+        # ⚠ 这里**不许**再写死 > 或 >=: 2026-12-05 最终评审 I-2 实证过, 改回 ">"
+        #   全套测试仍然全绿 ⇒ 口径分歧可以静默复活。
+        if threshold_crossed(v, THRESHOLD_OP, t["crit"]):
+            out[check] = ("crit", f"{key}={v}{unit} ({THRESHOLD_OP} {t['crit']})")
+        elif threshold_crossed(v, THRESHOLD_OP, t["warn"]):
+            out[check] = ("warn", f"{key}={v}{unit} ({THRESHOLD_OP} {t['warn']})")
         else:
             out[check] = None
     # 安全角 text/开关型(2026-11-04: 之前只采集不告警, hk-vm fail2ban 崩 22 分钟无人知)
@@ -316,6 +324,19 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
         out["f2b"] = ("warn", "fail2ban 不在运行(暴破封禁失效)") if metrics["f2b"] == "down" else None
     if "pwauth" in metrics:
         out["pwauth"] = ("crit", "sshd 密码认证仍开启(加固回退?)") if metrics["pwauth"] == 1 else None
+    # SSH 授权层(2026-12-05): sshd 会**静默忽略**权限/属主不合规的 authorized_keys,
+    # 现场只有一句 "Permission denied" ⇒ 把这个前提本身变成可判定的指标。
+    if "sshkey_perm_bad" in metrics:
+        out["sshkey_perm"] = None if metrics["sshkey_perm_bad"] == 0 else (
+            "crit", "~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys(带外与采集通道将断)")
+    # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
+    # 文案只陈述【我们观察到的事实】(只有应用进程、没有 tailscaled 守护进程)+ 处置建议,
+    # 不断言装的是哪个商店包(探针分辨不了)—— 见评审 I-2。
+    tg = thr.get("ts_gui_only", {})
+    if "ts_gui_only" in metrics and host in (tg.get("alert_hosts") or ()):
+        out["ts_gui"] = None if metrics["ts_gui_only"] == 0 else (
+            "warn", "Tailscale 只有应用进程、没有 tailscaled 守护进程 —— 图形登录会话依赖风险"
+                    "(重启后无人登录即失联); 建议改装 open-source tailscaled(brew + root LaunchDaemon, 计划 B4)")
     return out
 
 
@@ -2049,7 +2070,7 @@ def main() -> int:
         if not a.notify:
             continue
         if res["state"] in ("down", "noaccess"):
-            if res["fails"] >= thr["reach"]["confirm"]:
+            if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                 sev = reach_severity(h, res["state"], thr)
                 what = "不可达" if res["state"] == "down" else "无法采集(对端有响应)"
                 notify.send(h["id"], "reach", sev, f"{what}(连续 {res['fails']} 次): {res['reason']}")

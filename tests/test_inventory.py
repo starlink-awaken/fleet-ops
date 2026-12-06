@@ -44,7 +44,7 @@ HTTPS_HEALTH = {
     "type": "https-summary",
     "name": DNS_HEALTH["name"],
     "path": "/ops/summary",
-    "source": "control-01",
+    "source": "unit-mac-03",
     "ca_sha256": "ab7ed1936b019051f5226a840fdc97e71e1189f05f2c36be90b5e03b6026b94c",
 }
 
@@ -271,14 +271,14 @@ class EndpointLedger(unittest.TestCase):
                 self.assertTrue(any("health" in e for e in validate_endpoints([h], [bad])))
 
     def test_health_validation_checks_https_contract(self):
-        hosts = [host(), host(id="control-01")]
+        hosts = [host(), host(id="unit-mac-03")]
         summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
                            health=dict(HTTPS_HEALTH))
         self.assertEqual(validate_endpoints(hosts, [summary]), [])
         for field, value in (
             ("name", "https://ops.remote.svc.unit.internal"), ("path", "//ops/summary"),
             ("path", "/ops/../admin/summary"), ("path", "/ops/summary?unsafe=true"),
-            ("source", "ghost"), ("source", ["control-01"]), ("ca_sha256", "z" * 64),
+            ("source", "ghost"), ("source", ["unit-mac-03"]), ("ca_sha256", "z" * 64),
         ):
             with self.subTest(field=field, value=value):
                 bad = dict(summary, health=dict(HTTPS_HEALTH, **{field: value}))
@@ -291,7 +291,7 @@ class EndpointLedger(unittest.TestCase):
                 self.assertTrue(any("health" in e for e in validate_endpoints(hosts, [bad])))
 
     def test_https_expiry_threshold_is_an_optional_bounded_integer(self):
-        hosts = [host(), host(id="control-01")]
+        hosts = [host(), host(id="unit-mac-03")]
         for days in (1, 30, 180):
             with self.subTest(days=days):
                 summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
@@ -308,7 +308,7 @@ class EndpointLedger(unittest.TestCase):
         self.assertTrue(any("health.expiry_warn_days" in error for error in validate_endpoints(hosts, [dns])))
 
     def test_https_gateway_requires_two_safe_distinct_paths_and_node_label(self):
-        hosts = [host(), host(id="control-01")]
+        hosts = [host(), host(id="unit-mac-03")]
         gateway = {"liveness_path": "/healthz", "readiness_path": "/readyz", "node": "unit-node-02"}
         summary = endpoint(port=9443, bind="*", transport="https", service="ops-https",
                            health=dict(HTTPS_HEALTH, gateway=gateway))

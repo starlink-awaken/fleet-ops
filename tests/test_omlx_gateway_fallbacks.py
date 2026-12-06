@@ -37,6 +37,17 @@ MODELS_JSON = REPO / "hosts" / "unit-mac-04" / "omlx" / "conf" / "models.json"
 LOCAL_RE = re.compile(
     r"^http://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\])(?::\d+)?/(?P<key>[^/]+)/v1/?$")
 
+# unit-mac-04 是 **tagged** 节点 ⇒ 受 tailnet ACL 约束。2026-12-06 实测从它出发:
+#   100.93.88.38:11434 通   100.93.88.38:1234 不通   100.64.43.36:11434 通
+#   100.64.43.36:1234 不通   连 :22 也不通
+# ⇒ 只能到别的节点的 **11434**。配置里的回落目标若指向别的端口, 就是一条**死链**:
+#   本地模型一失败, 回落会一路挂到 timeout 才报错(2026-12-06 实测: 请求 120 s 无响应)。
+# ⚠ 若日后在 Tailscale 控制台放开了别的端口, 改这里 + 改配置, 别只改一边。
+#   重测方法(在 unit-mac-04 上):
+#     for ip in 100.93.88.38 100.64.43.36; do for p in 22 1234 11434 8000; do
+#       nc -z -G 4 $ip $p && echo "$ip:$p 通"; done; done
+CROSS_NODE_ALLOWED_PORTS = (11434,)
+
 
 def _strip_comment(line):
     """按 YAML 规则去注释: 只有行首或空白后的 # 才是注释(值里的 # 不算)。"""
@@ -189,6 +200,26 @@ class FallbackConvergenceTests(unittest.TestCase):
         unknown = {n: local_key(b) for n, b in self.models.items()
                    if local_key(b) and local_key(b) not in self.slots}
         self.assertEqual(unknown, {}, f"api_base 指向不存在的槽位: {unknown}")
+
+    def test_P7_fallback_targets_are_reachable_from_unit_mac_04(self):
+        """P7: 回落目标必须是 unit-mac-04 **真的连得上**的端口。
+
+        ⚠ 这条是 2026-12-06 实测逼出来的: unit-mac-04 是 tagged 节点, 受 tailnet ACL 约束,
+        到别的节点只能走 **:11434**; 而旧配置里的 `mid` / `fast` / `vision-lite` 全指向
+        :1234 ⇒ **全是死链** —— 本地模型一失败, 回落一路挂到超时才报错。
+        ⇒ 指到死链比没有回落更糟(既没兜住, 又白等一场)。
+        """
+        dead = {}
+        for name, targets in self.fallbacks.items():
+            for target in targets:
+                base = self.models.get(target)
+                if not base:
+                    continue
+                port = re.search(r":(\d+)/", base)
+                if port and int(port.group(1)) not in CROSS_NODE_ALLOWED_PORTS:
+                    dead.setdefault(name, []).append((target, base))
+        self.assertEqual(dead, {},
+                         f"回落目标在 unit-mac-04 上连不上(ACL 只放行 {CROSS_NODE_ALLOWED_PORTS}): {dead}")
 
     def test_every_local_model_has_a_cross_node_fallback_or_a_documented_reason(self):
         """本地模型要么有跨节点回落, 要么在模板里显式写明"故意没有"。"""

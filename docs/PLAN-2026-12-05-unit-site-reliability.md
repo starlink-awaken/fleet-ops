@@ -243,6 +243,88 @@ staged+unstaged+untracked 构造成一个**内存里的 commit 对象**
 
 ---
 
+## 0.7 F27: 收敛 litellm 的 fallback 级联(2026-12-06 13:2x–13:5x)
+
+> **为什么有这一节**:§0.6 查清"一次推理为什么会加载多个模型"之后, 落地上游那道闸 ——
+> **fallback 每往本地跳一级, 就多加载一个本地模型**。本节是它的定稿 + 回归 + 真机验证。
+
+### 旧级联的负控(先证明"会多加载", 再谈怎么改)
+
+| 不变量 | 旧配置(`router_settings.fallbacks`)的违反者 |
+|---|---|
+| P1 每请求本地加载数 ≤ 1 | **7 个** —— `reasoner-lite → {reasoning, coding, coding-fast}` 一次推理加载 **3 个**本地模型 |
+| P2 fallback 图无环 | **有环** —— `coder ⇄ coder-fast`、`mythos ⇄ mythos-fast` |
+| P4 本地→本地边 | **8 条** |
+
+实测后果(2026-12-06 12:44:44): 十个本地槽位在 2 秒内被全部触碰 ⇒ 68 GB 权重 ⇒ swap 94%。
+
+### 新级联: 本地模型 → 跨节点模型(一次推理最多加载一个本地模型)
+
+```
+coder / coder-fast / coder-next / reasoner / reasoner-lite → mini-9b   (unit-mac-03 Ollama :11434)
+embed                                                        → embed-bge (unit-mac-03 Ollama :11434)
+vision / vision-large / mythos / mythos-fast                 → 无回落(理由见下)
+```
+
+### ⚠⚠⚥ 中途翻车: **第一版新配置指向的也是死链**(这才是本节最有价值的部分)
+
+第一版把回落指向 `mid` / `fast` / `vision-lite`(都是 **:1234** 的 LM Studio)。
+部署后真机验证时才发现 —— **从 unit-mac-04 连不上**:
+
+| 从 unit-mac-04 出发 | 结果 |
+|---|---|
+| `100.93.88.38:11434` / `100.64.43.36:11434`(Ollama) | **通** |
+| `100.93.88.38:1234` / `100.64.43.36:1234`(LM Studio) | **不通** |
+| 连 `:22`(ssh)也**不通** | |
+
+⇒ **unit-mac-04 是 tagged 节点, 受 tailnet ACL 约束, 到别的节点只能走 :11434。**
+⇒ 旧配置里 `mid` / `fast` / `vision-lite` 那几条回落**从来就是死链** ——
+本地模型一失败, 回落一路挂到 timeout 才报错(实测请求 120 s 无响应), 既没兜住又白等一场。
+⇒ **"指到不可达的回落"比"没有回落"更糟。** 这是本轮加 P7 的直接原因。
+
+### 真机 A/B(同一个坏掉的主模型, 只换 fallback 块)
+
+| 臂 | 配置 | 实际服务方 | 本地加载态 | 本地槽位时间戳 |
+|---|---|---|---|---|
+| **N(新版)** | 现役配置, `coder` 的 api_base 指向死端口 | **`gpt-oss:20b`**(unit-mac-03 Ollama, 跨节点) | **3 模型 / 37 GB 不变** | **无任何本地槽位被触碰** |
+| **O(旧版)** | 旧 fallback 块, `vision-large` → 本机 `vision` | 本机 `vision` | 2→**3 模型**、32→**37 GB** | `last-vision` 前进 ⇒ **真的加载了 5 GB** |
+
+⇒ **同一个失败请求: 旧级联多加载一个本地模型, 新级联一个都不加载。**
+
+### 为什么 vision / mythos 不给回落(宁可如实失败)
+
+- `vision` / `vision-large`: 可达的跨节点节点(unit-mac-03 的 Ollama)只有**文本**模型 ⇒ 兜到文本模型等于给出错误答案。
+- `mythos` / `mythos-fast`: 1M 上下文模型, 可达的 `gpt-oss:20b` 上下文对不上 ⇒ 静默截断比失败更糟;
+  且本地互备 = 再加载一份 10 GB 权重, 与收敛目标直接冲突。
+
+### 回归(tests/test_omlx_gateway_fallbacks.py, 9 条)
+
+P1 每请求本地加载数 ≤ 1 · P2 无环 · P3 回落目标存在 · P4 本地→本地边为零 ·
+P5 回落目标不许是云端 Provider(单位数据不因一次失败被自动送到公网) ·
+P6 本地槽位名真实存在 · **P7 回落目标必须在 unit-mac-04 的 ACL 允许端口上(11434)** ·
+解析健全性自检(20 model_name / 10 本地槽位, 解析不出就报错, 不许假绿) ·
+本地模型要么有跨节点回落, 要么模板里写明"故意没有"。
+
+**每条都做了负控**: 旧配置踩中 P1/P2/P4; 指向 :1234 的第一版配置踩中 P7。
+
+### 漂移守卫
+
+`scripts/sync_omlx_volume.sh --check` 新增**网关 fallback 块**比对(不含密钥 ⇒ 可安全比对)。
+⚠ 不能比整份文件: 卷上那份是渲染后的, 里面是真 key(NVIDIA/ZHIPU/LONGCAT)。
+
+### 连带订正与发现
+
+- **台账订正**: `inventory/hosts.toml` 里 unit-mac-04 的 `tailnet_ip` 100.73.85.45 → 100.106.3.109。
+  ⚠ 旧的用户节点 `unit-mac-04-1` 已从 tailnet 移除(`tailscale ping`: no matching peer)
+  ⇒ `ssh unit-mac-04` 全断 ⇒ 仓内工具(sync 脚本等)够不着这台机。
+  ⚠ 这个缺陷 §0.1 F1 就记过("节点身份漂移, 须订正台账"), 一直没修。
+  ⇒ 顺带给 `sync_omlx_volume.sh` 加了 `--ssh-opt` 透传(**别去手改 `~/.ssh/config`**, 那是本机私有的)。
+- **采集器侧的发现**: 采集器跑在**中枢 unit-mac-03**, 它的检出还停在 `58eb1d1`
+  ⇒ §0.4 的加载态探针**在生产里根本没跑**(面板 state.json 里 `omlx_loaded_gb = None`)。
+  ⇒ 观测面要生效, 中枢检出必须更新到 origin/main。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

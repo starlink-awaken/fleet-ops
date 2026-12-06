@@ -140,21 +140,33 @@ model_list:
 #   ⇒ 现在的硬规则: **本地模型 → 跨节点模型**。
 #     一次推理最多加载**一个**本地模型(见 tests/test_omlx_gateway_fallbacks.py 的守卫)。
 #
+# ⚠⚠⚥ **⚠ 回落目标必须是 unit-mac-04 【真的连得上】的节点**(2026-12-06 实测)
+#   unit-mac-04 是 **tagged** 节点 ⇒ 受 tailnet ACL 约束。实测从它出发:
+#     100.93.88.38:11434  通(Ollama)      100.93.88.38:1234  不通(LM Studio)
+#     100.64.43.36:11434 通(Ollama)      100.64.43.36:1234  不通(LM Studio)
+#     连 :22(ssh)也不通 ⇒ 从 unit-mac-04 只能到别的节点的 **11434**。
+#   ⇒ 旧配置里那几条指向 :1234 的回落(mid / fast / vision-lite)其实是**死链**:
+#     本地模型一失败, 回落会一路挂到 timeout 才报错, 还白等一场。
+#   ⇒ 现在只回落 unit-mac-03 的 Ollama(:11434, 实测可达且能真推理)。
+#   ⇒ 若日后在 Tailscale 控制台放开 :1234, 可把 vision-lite / fast / mid 加回来
+#     (它们能力更强), 同时把 tests/test_omlx_gateway_fallbacks.py 的
+#     CROSS_NODE_ALLOWED_PORTS 补上 —— ⚠ 别只改配置不改守卫。
+#
 #   ⚠ mythos / mythos-fast 故意**没有** fallback:
-#     ① 没有跨节点的等价物(1M 上下文模型只有本机有);
-#     ② 本地互备 = 再加载一份 10 GB 权重, 与本次收敛目标直接冲突;
-#     ③ 1M 上下文的请求静默落到小模型会被截断 —— 宁可如实失败, 也不要兜到能力不匹配的模型。
+#     ① 1M 上下文模型, 可达的跨节点模型(gpt-oss:20b)上下文对不上 ⇒ 静默截断比失败更糟;
+#     ② 本地互备 = 再加载一份 10 GB 权重, 与本次收敛目标直接冲突。
+#   ⚠ vision / vision-large 故意**没有** fallback:
+#     可达的跨节点节点(unit-mac-03 的 Ollama)只有文本模型, 没有视觉模型
+#     ⇒ 兜到文本模型等于给出错误答案; 宁可如实失败。
 router_settings:
   fallbacks:
-    - coder: [mid]              # y7000p LM Studio :1234(跨节点)
-    - coder-fast: [fast]        # y7000p LM Studio :1234(跨节点)
-    - coder-next: [fast]        # y7000p LM Studio :1234(跨节点)
-    - reasoner: [mid]           # y7000p LM Studio :1234(跨节点)
-    - reasoner-lite: [mid]      # y7000p LM Studio :1234(跨节点)
-    - vision: [vision-lite]     # unit-mac-03 LM Studio :1234(跨节点)
-    - vision-large: [vision-lite]  # unit-mac-03 LM Studio :1234(跨节点)
-    - embed: [embed-bge]        # unit-mac-03 Ollama :11434(跨节点)
-    # ⚠ mythos / mythos-fast: 无 fallback(理由见上)
+    - coder: [mini-9b]          # unit-mac-03 Ollama :11434(gpt-oss:20b, 跨节点可达)
+    - coder-fast: [mini-9b]    # 同上
+    - coder-next: [mini-9b]    # 同上
+    - reasoner: [mini-9b]      # 同上
+    - reasoner-lite: [mini-9b] # 同上
+    - embed: [embed-bge]        # unit-mac-03 Ollama :11434(bge-m3, 跨节点可达)
+    # ⚠ vision / vision-large / mythos / mythos-fast: 无 fallback(理由见上)
   num_retries: 2
   timeout: 300
   allowed_fails: 2

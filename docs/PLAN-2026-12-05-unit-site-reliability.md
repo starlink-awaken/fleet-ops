@@ -698,6 +698,116 @@ v6 的祖先快照只抓"命令行里提到端口/健康路径"的进程, 覆盖
 
 ---
 
+## 0.11 上游调用方归案:`fleet_connectivity_check.py` 的 serve_e2e 面(2026-12-06 19:1x–19:4x)
+
+> **承接 §0.10**:上一节抓到了自然上游的 PID(33912 / 76382 = `curl`),
+> 但**「谁下的命令」**仍缺。本节把它归案, 并顺带测出 `/health` 端点自身的真实耗时。
+> ⚠ 本节**没有改动** work-agent 仓库(那是同伴的在制品): 只读 + 记录。
+
+### 补两件仪器(上一节的两个盲点)
+
+| 盲点 | 处置 | 代价 |
+|---|---|---|
+| v7 只记**端口**, 不记**对端 IP** ⇒ 不知道这次连的是"本机回环"还是"某台远程机" | **v8**: awk 里加 `fip=$5`(去端口), `CLIENT` 行改成 `target=<对端IP>:<端口>`; 顺手补上 v7 漏掉的 `st=$6`(远端此前跑的是未修版本 ⇒ `state` 字段是空的) | 无(同一套 netstat 采样) |
+| 客户端只活 **~50–100 ms** ⇒ netstat 抓到 PID 时 `ps` 已经追不上(19:07:05 那次 `chain()` 抓空) | 新增 **pswatch 采样器**: 每 **50 ms** 跑一次 `ps -axo pid,ppid,command`, 过滤 `curl|:4000|/v1/models|api/health|litellm|omlx|ssh` 落盘; 每 ~1 s 再落一份全量表(事后回溯祖先链) | 04 与中枢各 ~4% CPU, 3 分钟各 5–20 MB 日志 |
+
+⇒ **采样器自检**(用受控 curl 证明它真能抓到命令行与父链, 不靠运气):
+
+```
+19:14:16 HIT 31222 31215 curl -s --noproxy * -m 90 -o /tmp/h2.json ... http://127.0.0.1:4000/health
+19:14:16 HIT 31215 31135 zsh -c \012echo "=== /health 计时(上限 90s) ==="\012curl ...
+```
+
+⇒ 工具可信 ⇒ 后面"没抓到"就是**真的没有**, 不是采样失败。
+
+### ⭐ 归案:上游调用方 = 中枢的 `com.work-agent.fleet-connectivity-check`
+
+| 判据 | 证据 |
+|---|---|
+| 作业 | 中枢 `/Library/LaunchDaemons/com.work-agent.fleet-connectivity-check.plist` ⇒ `StartInterval = 900`(15 分钟)、`UserName = root`、`ProgramArguments = /usr/bin/python3 /Users/xiamingxing/Project/work-agent/scripts/fleet_connectivity_check.py` |
+| 探针实现 | 该脚本 `probe_serve_e2e()`: **SSH 进目标节点**, 在**节点本机**执行 `SERVE_E2E_CMD` |
+| 远端命令原文 | `curl -s --noproxy "*" -m 4 -o /dev/null -w "%{http_code}" http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models` |
+| 为什么必须落在 04 本机 | 脚本注释写明: tailnet 侧 ACL **不放行 :4000** ⇒ 从别的节点探必然超时 ⇒ 那是 ACL 口径不是故障 ⇒ 探针必须落在 04 上 |
+| 节奏吻合 | 两次自然事件 **18:52:03 → 19:07:05 = 15 分 2 秒**(= 900 s) |
+| 回执吻合 | 中枢回执 `~/Library/Application Support/WorkAgent/fleet-connectivity/latest.json` 的 `measured_from = 2026-12-06T11:07:43Z`(= 本地 19:07:43), 其中 `serve_e2e` = **UP / latency 118 ms** ⇒ 与事件窗口同一轮 |
+
+⇒ **上游进程 PID 的来源彻底钉死**: 中枢每 15 分钟 SSH 进 unit-mac-04,
+在节点本机 `curl` 一次节点**自己的** serve FQDN `/v1/models` ——
+既是 §0.10 抓到的 `proc=curl`, 也是网关 access log 里 `100.106.3.109:0` 的真正来由。
+
+### ⚠⚠⚥ 必须修正 §0.10 那张来源判别表的第二行
+
+§0.10 写的是「`100.106.3.109:0` = Tailscale userspace netstack 代理入站(远端来客)」。
+**这一行单独用会误判**: 本次归案证明 —— 发起者**就在 04 本机**, 只是它 curl 的是节点**自己的
+tailnet IP**(FQDN 解析到 100.106.3.109), 于是:
+
+```
+04 本机 curl → 100.106.3.109:4000 ──(tailscaled netstack 代理, 伪装源地址)──▶ 127.0.0.1:4000
+                                                              ⇒ 网关 access log 看到 "100.106.3.109:0"
+```
+
+⇒ **修正后的口径**:
+
+| access log 形状 | 能得出的结论 | **不能**得出的结论 |
+|---|---|---|
+| `100.106.3.109:0` | 流量**经过 tailscaled netstack** 入站(伪装源) | ~~"来客一定在别的机器"~~ —— 本机 curl 自己 tailnet IP 也是这个形状 |
+| `127.0.0.1:<port>` | 直接打到 LiteLLM 回环监听 | 此时客户端就是本机进程 |
+
+⇒ **真正的判据不是 access log, 而是 netstat 客户端侧的 PID + 对端 IP**(v8 起两者都有)。
+
+### 这一轮顺带排除了谁(全部只读排除)
+
+| 候选 | 排除依据 |
+|---|---|
+| `studio-readiness.py`(04 上 `authorized_keys` 第 4 行的强制命令) | 只探 `127.0.0.1:8000` 的 `/health` + `/v1/models`, 且用 `http.client` **不用 curl** ⇒ 网关是 :4000, 它打不到 |
+| `probes.d/*` 全部片段(经 stdin 推到远端执行) | 全仓 grep `:4000` 只命中 `intranet_reach.sh` 里的"gateway=192.168.77.x"字样(路由网关, 与此无关) |
+| 04 节点本地脚本 / launchd 作业 | `~/.local/share/work-agent`、`/usr/local/libexec`、`/Library/LaunchDaemons`、`~/Library/LaunchAgents` 全量 grep `:4000` ⇒ 只有模型 JSON 的假阳性 |
+| oMLX app `cluster/discovery.py` | 只 `subprocess` 调 `/sbin/ifconfig`, 无 curl、无 :4000 |
+| MBP 的 `com.user.omlx-smart-gateway` | 端点池只有 01/02 的 8000/8001/8002 + home-pc-01:1234 + home-mac-01:11434 + 127.0.0.1:18083 ⇒ **不含 unit-mac-04** |
+| MBP 的 `aetherforge llm_gateway.openai_proxy`(:4000 tailnet 监听, PID 38849) | `providers/` 全量 grep 无 curl、无 :4000、无 100.106 ⇒ 它是被**别人探**的那一端, 不是探针 |
+| 中枢 `omlxcd` / `com.fleetops.cycle` | `cycle.sh` 全流程只跑 collect/heartbeat/derp_tls/snapshot_push; `omlxcd` 探的是本机后端 |
+
+### 第六轮复验:自然事件 + 受控 ⇒ **10 个槽位一个都没批量加载**
+
+| 验证 | 结果 |
+|---|---|
+| 自然事件(19:07:05 serve_e2e)之后 10 槽位水位线 | **全部 = §0.9 基线**(last-coding=1796547592、last-reasoning-lite=1796547593、其余 1796547210/7212) |
+| 监视器 v8 记录的"水位线变化"段数 | **0** |
+| 受控 `GET :4000/health` 前后加载态 | 前后都是 **2 模型 / 32 GB** / headroom 40 GB |
+| 受控 `/health` 响应 | `healthy_count=2` + `unhealthy_count=8`, 被检 10 条**全是 `openai/*` 云端路由**, 本地 deployment 命中 **0** |
+| 部署态 `litellm-config.yaml`(真身在卷上) | `disable_background_health_check: true` **11 处** + `health_check_skip_disabled_background_models: true` **1 处** ⇒ F29 在位 |
+
+⇒ **F29 的验收口径成立**: 无论是自然巡检(`serve_e2e` 的 `/v1/models`)还是受控 `/health`,
+**都推进不了任何一个本地槽位的水位线**。
+
+### ⭐ 附带发现(新问题, 不在 F29 范围内): `/health` 端点自身要 **60 秒**
+
+```
+GET http://127.0.0.1:4000/health  ⇒  http=200  t=60.006827s  size=7627
+```
+
+慢在 5 条**云端**路由各自超时(408 `Timeout exceeded`): `google/gemma-4-e4b`、`glm-ocr`、
+`qwen/qwen3-vl-4b`、`qwen/qwen3.5-9b`、`google/gemma-4-12b-qat`; 另外 3 条是**硬错**而非超时:
+`bge-m3:latest` 不支持 chat(400)、`deepseek-v4-flash-0731` **已 EOL(410 Gone)**、
+`glm-4.7-flash` **认证失败(401)**。
+
+⇒ 影响面: 任何**短超时**的调用方(比如 serve_e2e 的 `-m 4`)都会先放弃 ⇒ 客户端先断 ⇒
+access 行不落地 ⇒ 监控上"看起来像没人调用"。
+⇒ 处置建议(**待用户裁决**, 本轮未动): ① 给云端 Provider 单独设更短的 health check timeout;
+② 把已 EOL / 认证失效 / 形态不匹配的路由从健康检查集里摘掉。
+
+### 遗留(交回给用户裁决, 本轮不动)
+
+1. **安全面**: 04 的 `authorized_keys` 第 3 行 `fleet-ops-M6`(= 中枢 id_ed25519)**无 `from=` 限制、
+   无强制命令** ⇒ 本轮这条 serve_e2e 正是靠它才能 SSH 进 04 在本机 curl。
+   第 1 行(`xiamingxing725@gmail.com`)同样无限制。
+2. **监视器 v8 仍在 04 上常驻**(约 11% CPU, 日志 `~/.local/share/omlx/fanout-watch-v8.log`);
+   pswatch 采样器已在 04 / 中枢**停掉**(日志留在各自 `/tmp/pswatch*.log`, 可回查)。
+3. 18:55:53 那次**两发并发**的 curl(53398 / 53327, 源端口连号)与本轮归案的 serve_e2e
+   (单发)形态不同 ⇒ **另有来源, 未归案**; 监视器 v8 仍在守候。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

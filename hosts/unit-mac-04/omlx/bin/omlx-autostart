@@ -32,6 +32,12 @@ LOAD_BUDGET_GB = float(os.environ.get("OMLX_LOAD_BUDGET_GB", str(DEFAULT_BUDGET_
 
 conf = json.load(open(CONF))
 MODELS = conf.get("models", {})
+# 目录里的 created: 用 models.json 的 mtime 当"目录版本号"⇒ 稳定。
+# ⚠ 为什么不用当前时间: 每次探测都变会让客户端的目录缓存/差分抖动。
+try:
+    CATALOG_CREATED = int(os.path.getmtime(CONF))
+except OSError:
+    CATALOG_CREATED = 0
 _locks, _ll = {}, threading.Lock()
 def klock(k):
     with _ll:
@@ -63,6 +69,41 @@ def healthy(port):
             return r.status == 200
     except Exception:
         return False
+
+# ---------------------------------------------------------------------------
+# 目录式查询(探活)—— 只读目录, **不加载权重**
+# ---------------------------------------------------------------------------
+# ⚠ 为什么必须单独一条路(2026-12-06 实测, F26 收敛):
+#   此前代理对**任何** `/:key/v1/*` 都调 ensure() ⇒ 后端没起就真 `omlx serve`
+#   ⇒ **一个纯探活请求会拉起 24-35 GB 权重**。
+#   实测 2026-12-06 12:44:44-46: 某次目录扫描在 **3 秒内 touch 了全部 10 个**本地槽位
+#   ⇒ 常驻守护 13:00:26 按"空闲 942s"回收了其中 5 个 ⇒ 那一次就是 68 GB 扇出
+#   (实测 68 GB 权重 ≈ 108 GB 实际占用 ⇒ swap 90.7%)。
+#   ⇒ 探活只读目录: 不加载、**也不写空闲水位线**
+#     (写水位线 = 探活把模型永久钉在常驻 ⇒ 这正是 last-vision.ts 被探活推进的机制)。
+#
+# 形状照 Ollama 的 /v1/models —— 车队内已有先例(unit-mac-03 的 :11434 返回已安装
+#   模型目录而**不加载**它们)⇒ litellm 对 mini-9b/embed-bge 早就在吃这个契约
+#   ⇒ 本地槽位用同一个形状, 客户端不用分支处理。
+CATALOG_PATH = "v1/models"
+
+def is_catalog_request(rest):
+    """`rest` = 路径里 key 之后的部分(如 'v1/models' / 'v1/models/' / 'v1/models?x=1')。
+    ⇒ True = 这是目录式查询, 该走只读路径, **不许触发加载**。"""
+    return (rest or "").split("?", 1)[0].strip("/") == CATALOG_PATH
+
+def catalog_payload(models, key, created):
+    """合成目录响应(Ollama /v1/models 同形)。unknown key ⇒ None。
+
+    ⚠ id 用**路由 key**(如 'coding')而不是权重路径: 调用方刚问的就是这个槽位,
+      而 litellm 现在发给后端的 model 字段也正是 key(实测 api_base=/coding/v1
+      ⇒ litellm 剥掉 'openai/' 前缀后发 model='coding')⇒ 两者口径一致。"""
+    m = (models or {}).get(key)
+    if not isinstance(m, dict):
+        return None
+    return {"object": "list",
+            "data": [{"id": key, "object": "model",
+                      "created": int(created), "owned_by": "omlx"}]}
 
 # 空闲回收的水位线: 每次有人用过某个槽位就往 run_dir 写一个时间戳文件。
 # 常驻守护(run-resident.sh)据此判断"这个非常驻槽位已经 N 秒没人碰了"⇒ 可以卸掉。
@@ -130,9 +171,41 @@ class H(BaseHTTPRequestHandler):
         if "/" not in p:
             return self._err(404, "path 需为 /<key>/v1/...")
         key, rest = p.split("/", 1)
+        # ⚠ 目录式查询(探活)必须**先于** ensure() 分流(2026-12-06 F26 收敛)。
+        #   探活不许触发权重加载 —— 依据见 is_catalog_request() 的注释。
+        if is_catalog_request(rest):
+            return self._catalog(key, rest)
         port, err = ensure(key)
         if err:
             return self._err(503, f"自启失败: {err}")
+        return self._forward(method, port, rest)
+
+    def _catalog(self, key, rest):
+        """目录式查询: 只读目录, **不加载权重、不写空闲水位线**。
+
+        - 后端已经在跑 ⇒ 转发真实清单(信息更全);
+        - 没跑 ⇒ 按 models.json 合成一份(Ollama /v1/models 同形)。
+        ⚠ 绝不回落到 ensure(): 回落 = 一次探活加载 24-35 GB
+          (2026-12-06 实测: 一次扫描 68 GB 扇出)。
+        """
+        m = MODELS.get(key)
+        if not m:
+            return self._err(404, f"unknown key {key}")
+        port = m.get("port")
+        if port and healthy(port):
+            return self._forward("GET", port, rest)
+        payload = catalog_payload(MODELS, key, CATALOG_CREATED)
+        if payload is None:
+            return self._err(503, "目录合成失败, 拒绝探活(以免触发权重加载)")
+        body = json.dumps(payload).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _forward(self, method, port, rest):
+        """把请求转发给已就绪的后端(目录查询命中已加载后端时也走这里)。"""
         body = None
         if self.headers.get("Content-Length"):
             body = self.rfile.read(int(self.headers["Content-Length"]))

@@ -4,9 +4,10 @@
 本代理收到请求时若该后端没起，自动 `omlx serve <key>` 并等加载好，再把请求转发过去。
 首条请求会等数十秒(模型加载)，之后直连一样快。
 注意：必须在"有外置盘访问权限的用户会话"里运行(普通终端/osascript 即可)，
-     不要用 launchd(会被 macOS 隐私控制挡住读外置盘)。
+     若是 launchd 直生, macOS 隐私控制(TCC「可移除卷」)会挡住读外置盘
+     ⇒ 实际由 sshd 派生(见 launchd-daemon/com.omlx.autostart.plist + launchd/run-autostart.sh)。
 """
-import os, json, socket, subprocess, sys, threading, time, urllib.request, urllib.error
+import os, json, subprocess, sys, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OMLX_ROOT = os.environ.get("OMLX_ROOT", "/Volumes/Model/omlx")
@@ -19,9 +20,10 @@ LISTEN = 9000
 # ⚠ 守卫缺失 ⇒ 拒绝加载(503), 不放行: 放行等于回到"同时开 8 个模型 ⇒ panic"的老路。
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from omlx_loadplan import plan_load, DEFAULT_BUDGET_GB
+    from omlx_loadplan import plan_load, occupied_keys, DEFAULT_BUDGET_GB
 except Exception as _exc:                       # pragma: no cover - 只在文件缺失时触发
     plan_load = None
+    occupied_keys = None
     DEFAULT_BUDGET_GB = 0.0
     print(f"[omlx-autostart] ⚠ 加载预算守卫缺失({_exc!r}) —— 拒绝加载", flush=True)
 
@@ -42,18 +44,18 @@ def klock(k):
 _load_lock = threading.Lock()
 
 
-def listening(port, timeout=0.25):
-    """端口是否在听(比 HTTP /v1/models 快得多: 槽位服务器起手就 bind 端口)。"""
-    try:
-        with socket.create_connection((HOST, port), timeout=timeout):
-            return True
-    except Exception:
-        return False
-
-
 def loaded_keys():
-    """当前在内存里的模型 key 集合(按端口在听判定)。"""
-    return [k for k, m in MODELS.items() if isinstance(m, dict) and listening(m.get("port", 0))]
+    """当前占用(或正在占用)内存的模型 key 集合。
+
+    ⚠ 口径必须与常驻守护、预算 CLI 同源(omlx_loadplan.occupied_keys):
+       {端口在听} ∪ {有 pid 文件且进程存活}
+       第二个信号覆盖"权重正在加载、端口还没开"的那 60-90 秒窗口 ——
+       只按端口判定 ⇒ 两条加载路径会同时放行 ⇒ 内存峰值被低估
+       ⇒ 正是 2026-12-04/05 内核 panic 的形态。
+    """
+    if occupied_keys is None:
+        return []          # 守卫缺失 ⇒ plan_load is None ⇒ 本来就会拒绝加载
+    return occupied_keys(MODELS, RUN_DIR, HOST)
 
 def healthy(port):
     try:
@@ -158,8 +160,20 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(chunk); self.wfile.flush()
         except Exception:
             pass
-    def do_POST(self): self._proxy("POST")
-    def do_GET(self):  self._proxy("GET")
+    def do_POST(self): self._safe_proxy("POST")
+    def do_GET(self):  self._safe_proxy("GET")
+
+    def _safe_proxy(self, method):
+        """客户端提前断开不算错误 —— 网关超时放弃请求是常态。
+
+        不接住的话, BaseHTTPRequestHandler 会把 BrokenPipeError 的整段 traceback
+        打进 stderr ⇒ /var/log/omlx/launchd-autostart.err 被无意义地撑大
+        (2026-12-06 实测: 一次探针超时就是 10 行 traceback)。
+        """
+        try:
+            self._proxy(method)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 if __name__ == "__main__":
     print(f"omlx-autostart 监听 http://{HOST}:{LISTEN}  (网关 MBP 路由指这里)", flush=True)

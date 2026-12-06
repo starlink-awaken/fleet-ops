@@ -23,6 +23,7 @@
 OMLX_ROOT="${OMLX_ROOT:-/Volumes/Model/omlx}"
 CLI="$OMLX_ROOT/bin/omlx"
 SHIM="$OMLX_ROOT/bin/omlx-python-shim.sh"
+LOCK_DIR="${OMLX_LOCK_DIR:-$HOME/.local/share/omlx/run-resident.lock.d}"
 # ⚠ CLI 必须经 shim 显式执行, 不能直接当脚本跑:
 #   bin/omlx 的 shebang 指向 omlx-cluster-python, 而后者自己也是脚本 ⇒ 嵌套 shebang
 #   ⇒ macOS 的 execve 直接 ENOEXEC(shell 会兜底改用 sh, 于是"看起来跑了"其实跑的是垃圾,
@@ -73,16 +74,60 @@ echo "[run-resident] 守护启动: 常驻=[$RESIDENT] 槽位=[$SLOTS] 空闲回�
 
 now() { date +%s; }
 
+# ---------- 单实例守卫 ----------
+# ⚠ 为什么需要(2026-12-06 实测): launchd 的 bootout 只杀掉作业的 ssh 客户端,
+#   而这个脚本是 sshd 以 forced command 派生的 ⇒ 客户端一死, 本进程被 re-parent 到
+#   pid 1 并**继续跑**(实测: 连续部署两次 ⇒ 两份常驻守护同时在跑, 重复拉起/重复回收)。
+#   两道闸:
+#     ① 孤儿自检 —— 父进程变成 1 ⇒ 已无归属 ⇒ 退出;
+#     ② 单实例锁 —— mkdir 原子取锁; 锁在且 pid 活着 ⇒ 已有实例 ⇒ 本次退出。
+orphan_check() {
+  ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
+  if [ "$ppid" = "1" ]; then
+    echo "[run-resident] 已是孤儿(父进程=1, ssh 会话已断) —— 退出, 让 launchd 重拉"
+    exit 0
+  fi
+}
+
+acquire_single_instance() {
+  mkdir -p "$(dirname "$LOCK_DIR")"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo $$ > "$LOCK_DIR/pid"
+    return 0
+  fi
+  old="$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')"
+  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+    echo "[run-resident] 已有实例在跑 (pid=$old) —— 本次退出(单实例守卫)"
+    exit 0
+  fi
+  # 陈旧锁(前一个实例被杀、锁没清) ⇒ 清掉重取
+  rm -f "$LOCK_DIR/pid" 2>/dev/null || true
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo $$ > "$LOCK_DIR/pid"
+    return 0
+  fi
+  echo "[run-resident] 取锁失败($LOCK_DIR) —— 本次退出"
+  exit 0
+}
+
+orphan_check
+acquire_single_instance
+trap 'rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
+
 # 加载预算判定(与 :9000 代理同源) —— 0 = 放行, 非 0 = 拒绝(理由在 stdout)
 # ⚠ 为什么常驻守护也要问预算: 它同样会 `omlx serve` 拉起模型。
 #   只让代理过守卫 = 留了一扇没锁的门 ⇒ 2026-12-05 内核 panic 的根因形态
 #   (多路并发加载把 128 GB 打死)就会从这条路径复现。
+#   口径 = {端口在听} ∪ {正在加载(有 pid 文件)} ⇒ 加载期也占预算,
+#   这样"守护在拉 coding、代理同时放行 coding-fast"不会双双通过。
 load_check() {
   "$PY" "$LOADPLAN" --models "$OMLX_ROOT/conf/models.json" \
     --budget-gb "$LOAD_BUDGET_GB" --key "$1" 2>&1
 }
 
 while : ; do
+  orphan_check        # 每一轮都查: 部署重装时旧实例要自己退场
   # ① 保活常驻集
   for key in $RESIDENT; do
     # ⚠ omlx health 的退出码现在是有意义的(0=健康): 原来恒返回 0 ⇒ 这个分支

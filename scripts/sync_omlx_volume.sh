@@ -84,6 +84,12 @@ if [ "$MODE" = "check" ]; then
   # launchd 作业单独查(远端是渲染后的, 本地是模板, 比 sha 没意义 ⇒ 比关键字段)
   # ⚠ "已加载"不等于"在跑": 2026-12-06 三个作业都 LOADED, 但全部 spawn 失败
   #   (last exit code = 78: EX_CONFIG), 服务栈整个是暗的 ⇒ 必须看 PID 与退出码。
+  # ⚠ 先探 sudo 凭据 —— macOS 的 sudo 票据默认 5 分钟过期(/var/db/sudo/ts),
+  #   没有票据时 `sudo -n launchctl` 会返回空 ⇒ **不能误报成"作业不在"**。
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" 'sudo -n true' 2>/dev/null; then
+    say "  SKIP    launchd 作业状态: $HOST 上没有可用的 sudo 票据(默认 5 分钟过期)"
+    say "          先跑一次 ssh $HOST 'sudo -v' 再重试本检查"
+  else
   for plist in com.omlx.autostart com.omlx.gateway com.omlx.resident; do
     row="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
       "sudo -n launchctl list | awk -v l=$plist '\$3==l {print \$1, \$2}'")"
@@ -116,6 +122,11 @@ if [ "$MODE" = "check" ]; then
   else
     say "  OK      /var/log/omlx 属主=$logown"
   fi
+  fi   # sudo 凭据可用
+  # 日志体积 —— launchd 不轮转标准输出, 这里报一下(部署时会被顺手续掉)
+  logsz="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "du -sk /var/log/omlx 2>/dev/null | awk '{print \$1}'")"
+  say "  INFO    /var/log/omlx 体积=${logsz:-?} KB (部署时 >32768 KB 会自动归档一份 .1)"
   hr
   if [ "$drift" = 0 ]; then say "结论: 无漂移"; else say "结论: 有漂移(用 scripts/sync_omlx_volume.sh --push 收敛)"; fi
   exit "$drift"
@@ -213,6 +224,18 @@ done
 
 # ---------- launchd 作业 ----------
 if [ "$LOAD_LAUNCHD" = 1 ]; then
+  # ⚠ sudo 凭据预检 —— macOS 的 sudo 票据默认 5 分钟过期(在 /var/db/sudo/ts),
+  #   `sudo -n` 只在票据还在时可用; 票据没了, 下面装作业这步必然中途失败。
+  #   ⇒ 先探一次: 没票据就把**文件同步做完**并明确报出怎么续, 而不是让人在半路
+  #   看到一句 "sudo: a password is required"。
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" 'sudo -n true' 2>/dev/null; then
+    say "!! $HOST 上没有可用的 sudo 票据(默认 5 分钟过期) —— 本次只同步文件, 跳过 launchd 安装"
+    say "   先跑一次: ssh $HOST 'sudo -v'   (交互输密码, 票据随后 5 分钟内有效), 再重跑本脚本"
+    LOAD_LAUNCHD=0
+  fi
+fi
+
+if [ "$LOAD_LAUNCHD" = 1 ]; then
   say "安装 launchd 作业"
   JOBS="autostart gateway resident"
 
@@ -285,7 +308,14 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
     rm -f "/tmp/$plist.plist"
   done
 
-  # ③ 装完当场验 —— "已装"不等于"在跑"(2026-12-06 就是三个都 LOADED 但全灭)
+  # ④ 日志轮转 —— launchd 不管标准输出的体积(网关每个请求一行 INFO),
+  #    长期会涨。阈值 32 MB, 只留一份 .1 归档。
+  #    放在部署流程里顺手做一次, 不为此新增常驻作业。
+  ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "sudo -n sh -c 'for f in /var/log/omlx/*.out /var/log/omlx/*.err; do [ -f \"\$f\" ] || continue; if [ \"\$(wc -c < \"\$f\")\" -gt 33554432 ]; then mv -f \"\$f\" \"\$f.1\"; fi; done'"
+  say "  日志轮转(阈值 32 MB)"
+
+  # ⑤ 装完当场验 —— "已装"不等于"在跑"(2026-12-06 就是三个都 LOADED 但全灭)
   #    launchctl list 第一列 PID 非空 = 真在跑; 第二列 = 上次退出码。
   say "校验作业状态(system 域)"
   for k in $JOBS; do

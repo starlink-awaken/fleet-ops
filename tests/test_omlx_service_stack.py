@@ -21,9 +21,13 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import plistlib
 import socket
+import subprocess
+import sys
+import tempfile
 import threading
 import unittest
 
@@ -68,6 +72,13 @@ def _closed_port() -> int:
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+def _dead_pid() -> int:
+    """一个已经结束、可以确定不复用的 pid(用来模拟陈旧的 pid 文件)。"""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
 
 
 class HealthExitCodeTests(unittest.TestCase):
@@ -123,11 +134,13 @@ class LoadPlanCliTests(unittest.TestCase):
     def setUpClass(cls):
         cls.lp = _load_module("omlx_loadplan_under_test", LOADPLAN)
 
-    def _run(self, key, budget=72.0, loaded=None, models=None):
+    def _run(self, key, budget=72.0, loaded=None, models=None, run_dir=None):
         argv = ["--models", str(models or MODELS_JSON), "--key", key,
                 "--budget-gb", str(budget)]
         if loaded is not None:
             argv += ["--loaded", loaded]
+        if run_dir is not None:
+            argv += ["--run-dir", str(run_dir)]
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             with contextlib.redirect_stderr(buf):
@@ -152,6 +165,20 @@ class LoadPlanCliTests(unittest.TestCase):
     def test_budget_comes_from_the_shared_default(self):
         """CLI 的默认预算必须与纯函数模块的默认值同源, 不能各写一份。"""
         self.assertEqual(self.lp.DEFAULT_BUDGET_GB, 72.0)
+
+    def test_cli_accounts_for_loading_models(self):
+        """CLI 的「已加载」集合必须包含**正在加载**的模型(pid 文件)⇒ 加载期也占预算。
+
+        没有这条: 代理在常驻守护拉起 coding 的那 90 秒里看不到 coding ⇒
+        预算低估 ⇒ 两条加载路径同时放行 ⇒ 内存峰值失控。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
+            # coding(24GB) 正在加载 + 想再加载 coding-fast(35GB) = 59GB > 25GB ⇒ 拒绝
+            self.assertEqual(self._run("coding-fast", budget=25, run_dir=td), 1)
+            # 目标本身很小也一样拒: vision(5GB) ⇒ 24 + 5 = 29GB > 25GB ⇒ 拒绝
+            # (只按端口判定的话这两个都会放行 ⇒ 加载窗口不占预算)
+            self.assertEqual(self._run("vision", budget=25, run_dir=td), 1)
 
 
 class ResidentGuardTests(unittest.TestCase):
@@ -227,6 +254,115 @@ class DaemonPlistTests(unittest.TestCase):
         for job in JOBS:
             text = (DAEMON_DIR / f"com.omlx.{job}.plist").read_text(encoding="utf-8")
             self.assertNotIn("LimitLoadToSessionType", text, job)
+
+
+class OccupiedKeysTests(unittest.TestCase):
+    """预算口径 = {端口在听} ∪ {正在加载}。
+
+    2026-12-06 查出来的真缺口: `omlx serve` 是 Popen 之后**立刻**写 pid 文件,
+    而端口要 60-90 秒后才监听(权重加载)。只按端口判定 ⇒ "正在加载"的那 90 秒里
+    它不占预算 ⇒ 按需代理与常驻守护会**同时**放行 ⇒ 内存峰值被低估
+    ⇒ 正是 2026-12-04/05 内核 panic 的形态。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lp = _load_module("omlx_loadplan_occupied", LOADPLAN)
+
+    def test_model_with_listening_port_is_occupied(self):
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        self.addCleanup(srv.close)
+        models = {"m": {"port": srv.getsockname()[1]}}
+        self.assertIn("m", self.lp.occupied_keys(models, None, "127.0.0.1"))
+
+    def test_loading_model_is_occupied_even_before_port_opens(self):
+        """pid 文件在、进程活着 ⇒ 正在加载 ⇒ 必须占预算。"""
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
+            models = {"coding": {"port": _closed_port()}}
+            self.assertIn("coding", self.lp.occupied_keys(models, td, "127.0.0.1"))
+
+    def test_stale_pid_file_is_not_occupied(self):
+        """进程已死的 pid 文件 ⇒ 不计入(否则预算虚高 ⇒ 误拒加载)。"""
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text(str(_dead_pid()), encoding="utf-8")
+            models = {"coding": {"port": _closed_port()}}
+            self.assertNotIn("coding", self.lp.occupied_keys(models, td, "127.0.0.1"))
+
+    def test_unknown_key_pid_file_is_not_occupied(self):
+        """pid 文件的 key 不在模型表里 ⇒ 不计入(不能凭空占预算)。"""
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "ghost.pid").write_text(str(os.getpid()), encoding="utf-8")
+            models = {"coding": {"port": _closed_port()}}
+            self.assertNotIn("ghost", self.lp.occupied_keys(models, td, "127.0.0.1"))
+
+    def test_unreadable_pid_file_is_not_occupied(self):
+        """pid 文件读不出来 ⇒ 不计入(不能因为垃圾文件拒绝一切加载)。"""
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text("not-a-pid", encoding="utf-8")
+            models = {"coding": {"port": _closed_port()}}
+            self.assertNotIn("coding", self.lp.occupied_keys(models, td, "127.0.0.1"))
+
+    def test_missing_run_dir_is_tolerated(self):
+        """run_dir 不存在(盘没挂)⇒ 只按端口判定, 不能抛异常。"""
+        models = {"coding": {"port": _closed_port()}}
+        self.assertEqual(self.lp.occupied_keys(models, "/nope/run", "127.0.0.1"), [])
+
+
+class ProxyAccountingTests(unittest.TestCase):
+    """代理的预算口径必须与常驻守护、CLI **同源**(同一个 occupied_keys)。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (OMLX_DIR / "bin" / "omlx-autostart").read_text(encoding="utf-8")
+
+    def test_proxy_imports_the_shared_accounting(self):
+        self.assertIn("from omlx_loadplan import plan_load, occupied_keys", self.src)
+
+    def test_proxy_uses_occupied_keys_not_port_only(self):
+        self.assertIn("occupied_keys(MODELS, RUN_DIR, HOST)", self.src)
+        self.assertNotIn("def listening(", self.src,
+                         "代理里还留着自己那套「端口在听」判定 ⇒ 与守卫口径分叉")
+
+    def test_proxy_still_fails_closed_without_the_guard(self):
+        """守卫缺失 ⇒ 拒绝加载(不放行)。"""
+        self.assertIn("plan_load is None", self.src)
+        self.assertIn("拒绝加载", self.src)
+
+
+class DaemonHygieneTests(unittest.TestCase):
+    """常驻作业的卫生 —— 孤儿自检 / 单实例守卫 / 断连不刷 traceback。
+
+    2026-12-06 实测: launchd 的 bootout 只杀掉作业的 ssh 客户端, 而这三个 runner
+    是 sshd 以 forced command 派生的 ⇒ 客户端一死, 进程被 re-parent 到 pid 1 并
+    **继续跑**(实测留下一个孤儿常驻守护)。所以要自己认得出"我已成孤儿"。
+    """
+
+    def test_resident_has_single_instance_guard(self):
+        src = (LAUNCHD_DIR / "run-resident.sh").read_text(encoding="utf-8")
+        self.assertIn("acquire_single_instance", src)
+        self.assertIn("LOCK_DIR", src)
+        self.assertIn("已有实例在跑", src)
+
+    def test_runners_detect_orphans(self):
+        for name in ("run-autostart.sh", "run-gateway.sh", "run-resident.sh"):
+            src = (LAUNCHD_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("ppid", src, name)
+            self.assertIn("孤儿", src, name)
+
+    def test_proxy_swallows_client_disconnect(self):
+        """客户端提前断开不该把整段 traceback 打进 stderr(日志会被撑大)。"""
+        src = (OMLX_DIR / "bin" / "omlx-autostart").read_text(encoding="utf-8")
+        self.assertIn("BrokenPipeError", src)
+        self.assertIn("_safe_proxy", src)
+
+    def test_proxy_keeps_streaming_semantics(self):
+        """别把断连处理改成"吞掉真正的错误"。"""
+        src = (OMLX_DIR / "bin" / "omlx-autostart").read_text(encoding="utf-8")
+        self.assertIn("except (BrokenPipeError, ConnectionResetError):", src)
+        self.assertIn('f"http://{HOST}:{port}/{rest}"', src)
 
 
 class SyncScriptTests(unittest.TestCase):

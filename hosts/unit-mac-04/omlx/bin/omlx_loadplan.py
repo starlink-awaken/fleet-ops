@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import sys
 
@@ -123,15 +124,70 @@ def port_listening(host: str, port, timeout: float = 0.4) -> bool:
         return False
 
 
-def healthy_keys(models: dict, host: str = "127.0.0.1") -> list:
-    """当前在监听(即权重已在内存)的模型 key 列表。"""
+def _pid_alive(pid: int) -> bool:
+    """进程是否还活着(pid=0 信号探活; 权限不足也算活着)。"""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def loading_keys(run_dir) -> list:
+    """有 pid 文件**且进程还活着**的 key —— 表示**正在加载**(权重还没进内存)。
+
+    为什么需要这个信号(2026-12-06): `omlx serve` 是 Popen 之后**立刻**写 pid 文件,
+    而端口要 60-90 秒后才监听(权重加载)。只按端口判定 ⇒ "正在加载"的那 90 秒里
+    它**不占预算** ⇒ 两条加载路径(按需代理 + 常驻守护)会同时放行 ⇒ 内存峰值被低估
+    ⇒ 正是 2026-12-04/05 内核 panic 的形态(多路并发加载把 128 GB 打死)。
+    ⇒ 预算口径必须是 {端口在听} ∪ {正在加载}。
+
+    pid 文件读不出/进程已死 ⇒ 不计入(否则陈旧 pid 文件会让预算虚高 ⇒ 误拒加载)。
+    """
     out = []
+    if not run_dir or not os.path.isdir(run_dir):
+        return out
+    try:
+        names = sorted(os.listdir(run_dir))
+    except OSError:
+        return out
+    for name in names:
+        if not name.endswith(".pid"):
+            continue
+        try:
+            with open(os.path.join(run_dir, name), encoding="utf-8") as fh:
+                pid = int(fh.read().strip())
+        except (OSError, ValueError):
+            continue
+        if _pid_alive(pid):
+            out.append(name[:-4])
+    return out
+
+
+def occupied_keys(models: dict, run_dir=None, host: str = "127.0.0.1") -> list:
+    """真正占用(或正在占用)内存的 key 集合 —— 预算计算的**唯一口径**。
+
+    两个信号取并集:
+      ① 端口在听            ⇒ 权重已在内存;
+      ② pid 文件 + 进程存活 ⇒ 正在加载(端口还没开)。
+    代理(:9000 按需自启)、常驻守护(run-resident.sh)、本模块的 CLI 共用这一份口径。
+    """
+    keys = set()
     for key, entry in (models or {}).items():
         if not isinstance(entry, dict):
             continue
         if port_listening(host, entry.get("port")):
-            out.append(key)
-    return out
+            keys.add(key)
+    for key in loading_keys(run_dir):
+        if isinstance((models or {}).get(key), dict):
+            keys.add(key)
+    return sorted(keys)
 
 
 def _load_cli(argv=None) -> int:
@@ -143,8 +199,10 @@ def _load_cli(argv=None) -> int:
     ap.add_argument("--budget-gb", type=float, default=DEFAULT_BUDGET_GB,
                     help=f"加载预算(GB), 默认 {DEFAULT_BUDGET_GB}")
     ap.add_argument("--host", default="127.0.0.1", help="模型后端监听地址")
+    ap.add_argument("--run-dir", default="",
+                    help="pid 文件目录(默认取 models.json 的 run_dir)")
     ap.add_argument("--loaded", default="",
-                    help="逗号分隔的「已加载」 key; 不给就自己探端口")
+                    help="逗号分隔的「已加载」 key; 不给就自己探测端口+pid 文件")
     args = ap.parse_args(argv)
 
     try:
@@ -158,7 +216,8 @@ def _load_cli(argv=None) -> int:
     if args.loaded.strip():
         loaded = [k for k in (s.strip() for s in args.loaded.split(",")) if k]
     else:
-        loaded = healthy_keys(models, args.host)
+        run_dir = args.run_dir or conf.get("run_dir")
+        loaded = occupied_keys(models, run_dir, args.host)
 
     ok, reason, _detail = plan_load(models, loaded, args.key, args.budget_gb)
     print(reason)

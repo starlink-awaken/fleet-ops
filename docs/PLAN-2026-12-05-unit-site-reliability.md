@@ -95,9 +95,35 @@ B3 ⬜ 仍未做,但杠杆已由 S12 的"假定"变成 F9 的"实测两份" · B
 | `cmd_health` 退出码说实话 | `hosts/unit-mac-04/omlx/bin/omlx` | 根因修复(F15) |
 | 常驻拉起也过预算闸门 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py`(加 CLI 薄壳)+ `launchd/run-resident.sh` | 守卫补全(F16) |
 
-**B 类状态(截至 2026-12-06 07:3x)**:B1 ✅ · B2 ✅ · B4 ✅ ·
-**B3 ✅ 三件套全部落地**(80GB 上限收口 + 72GB 加载预算守卫 + 服务栈系统域常驻)·
+**B 类状态(截至 2026-12-06 09:3x)**:B1 ✅ · B2 ✅ · B4 ✅ ·
+**B3 ✅ 三件套全部落地**(80GB 上限收口 + 72GB 加载预算守卫 + 服务栈系统域常驻)
+**⚠ 但 §0.3 F21 留一条未决**:72GB 是**权重**预算, 实测 68GB 权重 ≈ 108GB 实际占用 ⇒
+仍会把机器逼进 swap(90.7%)⇒ 预算口径需要按实测重标定(待裁决)·
 B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
+
+---
+
+## 0.3 复核轮(2026-12-06 09:0x–09:3x,交付后回头验)
+
+> **为什么有这一节**:§0.2 交付后没有停在"它能跑",而是按"它会不会出事"再审一轮。
+> 这一轮**又挖出四个问题**,其中两个是交付物本身带来的(自己引入的),两个是既存的脆弱点。
+
+| # | 事实 | 复现命令 | 结果 | 定级 |
+|---|---|---|---|---|
+| F19 | **交付物自己引入了一个竞态窗口** | 读 `bin/omlx-autostart` 的 `loaded_keys()` 与 `bin/omlx` 的 `cmd_serve` | 守卫口径是"**端口在听**";而 `omlx serve` 是 Popen 之后**立刻**写 pid 文件, 端口要 60-90 秒后才监听 ⇒ **权重正在加载的那 90 秒里它不占预算**。代理与常驻守护会**同时**放行 ⇒ 内存峰值被低估 | 🔴 高。**已修**:预算口径统一为 `{端口在听} ∪ {有 pid 文件且进程存活}`(`omlx_loadplan.occupied_keys`),代理 / 常驻守护 / CLI 三处共用一份 |
+| F20 | **每次重新部署都会留下一个孤儿守护** | `ps -Ao pid,ppid,etime,args \| egrep run-.*\.sh` | `pid=27937 ppid=1 uptime=1:58` —— launchd 的 bootout 只杀作业的 ssh 客户端, 而 runner 是 sshd 以 forced command 派生的 ⇒ 客户端一死, 进程被 re-parent 到 pid 1 并**继续跑** ⇒ 连续部署两次就有两份常驻守护同时拉起/回收 | 🟡 中。**已修**:① 孤儿自检(父进程=1 ⇒ 退出, 三个 runner 都加)② 常驻守护加单实例锁(mkdir 原子锁) |
+| F21 | **72GB 的权重预算在这台机上仍然会把机器逼进 swap** | `footprint 29764`;`for f in /Volumes/Model/omlx/run/last-*.ts`;`sysctl vm.swapusage` | `phys_footprint=24 GB`(coding 权重 24GB);**09:05:04–09:05:30 的 26 秒内, 网关把 10 个本地后端探测了 9 个**(last-*.ts 时间戳: embedding/reasoning/coding-next/mythos-fast → vision-large → vision → mythos/coding-fast/reasoning-lite)⇒ 守卫放行了 68GB 权重 ⇒ `vm.swapusage: used = 14793M / 16384M`(**90.7%**),压缩页 8.3GB | 🔴 **高(未修, 待裁决)**。D1 那个 panic 触发器(网关探测所有本地后端)**仍然活着**;守卫只是把上限从 128GB 压到 72GB 权重, 而 68GB 权重 ≈ 108GB 实际占用 ⇒ 逼近 panic 签名("100% of segments limit + LOW swap space") |
+| F22 | **部署脚本依赖一个 5 分钟就过期的 sudo 票据** | `sudo -n /bin/ls /var/log/omlx`;`ls /var/db/sudo/ts/` | 票据目录**是空的** ⇒ macOS 默认 `timestamp_timeout=5`, `sudo -n` 只在票据还在时可用;票据一过期, 装作业那步必然中途失败, 且 `--check` 会把"查不到"误报成"作业不在" | 🟡 中。**已修**:① 预检 `sudo -n true`, 没票据就**把文件同步做完**并明确报出怎么续 ② `--check` 在没票据时报 `SKIP` 而不是假漂移 |
+| F23 | 客户端断连会在代理 stderr 里刷整段 traceback | `grep -c BrokenPipeError /var/log/omlx/launchd-autostart.err` | 网关超时放弃请求是常态 ⇒ 每次都往日志里灌十几行 traceback ⇒ 无意义地撑大日志(日志又没有任何轮转机制) | 🟢 低。**已修**:代理加 `_safe_proxy` 包住 `BrokenPipeError/ConnectionResetError`;同步脚本顺手做一次 32MB 阈值归档 |
+
+### 由 F19–F23 带来的仓内改动
+
+| 修复 | 落点 |
+|---|---|
+| 预算口径 = {端口在听} ∪ {正在加载} | `bin/omlx_loadplan.py`(新增 `occupied_keys`/`loading_keys`)+ `bin/omlx-autostart` + `bin/omlx_loadplan.py` 的 CLI |
+| 孤儿自检 + 单实例锁 | `launchd/run-{autostart,gateway,resident}.sh` |
+| sudo 票据预检 + `--check` 不误报 | `scripts/sync_omlx_volume.sh` |
+| 断连不刷 traceback + 日志归档 | `bin/omlx-autostart` + `scripts/sync_omlx_volume.sh` |
 
 ---
 
@@ -140,7 +166,7 @@ B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
 | A7 | 仓内既有红灯清零(只碰无人改动文件) | A · 仓内 | — | `tests/test_derp_tls_check.py` 签名对齐;`test_inventory` 红灯标注归 peer |
 | B1 | unit-mac-04 授权层取证与修复 | B · 现场 | — | sshd 日志原文 + 权限合规 + 采集恢复 |
 | B2 | 崩溃取证与第二份 panic 确认 | B · 现场 | — | 两份 panic 判定 + 内存画像 |
-| B3 | 推理服务内存/并发上限 | B · 现场 | B2 | ~~`models.json` 收紧 + 受控压测~~ ⇒ **计划假定被现场证据推翻,改为「oMLX 上限收口 + 按需加载预算守卫 + 服务栈系统域常驻」**(见 §0.2 F11–F18;2026-12-06 已落地) |
+| B3 | 推理服务内存/并发上限 | B · 现场 | B2 | ~~`models.json` 收紧 + 受控压测~~ ⇒ **计划假定被现场证据推翻,改为「oMLX 上限收口 + 按需加载预算守卫 + 服务栈系统域常驻」**(见 §0.2 F11–F18;2026-12-06 已落地)· ⚠ **§0.3 F21: 72GB 权重预算实测仍会把机器逼进 swap ⇒ 待裁决重标定** |
 | B4 | Tailscale 常驻化(unit-mac-04 + unit-mac-01) | B · 现场 + 授权 | B1 | 重启后自动上线 |
 | B5 | derpMap 控制台改动 | B · 授权 | A4 | 901 → `derp.fshwjw.top` + 复测 |
 | B6 | 网关侧映射 / CGNAT / IPv6 判定 | B · 授权 | — | 映射或明确判定结论 |

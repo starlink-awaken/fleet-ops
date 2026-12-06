@@ -87,20 +87,54 @@ scripts/sync_omlx_volume.sh --render-gateway
 ssh unit-mac-04 'lsof -nP -iTCP -sTCP:LISTEN | egrep ":(4000|9000|808[0-9]|818[0-9])"'
 ssh unit-mac-04 'curl -s http://127.0.0.1:9000/v1/models'   # 按需代理
 ssh unit-mac-04 'curl -s http://127.0.0.1:4000/v1/models'   # 网关
-ssh unit-mac-04 'launchctl print gui/$(id -u)/com.omlx.gateway | head -20'
+ssh unit-mac-04 'launchctl print system/com.omlx.gateway | head -20'
 ```
 
-## 拓扑（已按当前车队校正，2026-12-05）
+⚠⚠⚥ **2026-12-06 订正：上面第 4 条的域此前写成了 `gui/$(id -u)`（错的）** ——
+⚠ 这 4 个 oMLX 作业的 plist 在 **`/Library/LaunchDaemons/`（system 域）**，不在 `~/Library/LaunchAgents`
+⚠ ⇒ ⇒ 按 `gui/<uid>` 查必然显示「未加载」⇒ ⇒ **会误判成「作业没被守护」**（2026-12-06 实测踩过这个坑）
+⚠ ⇒ ⇒ **正确域是 `system/`**：实测 4/4 全部 `active count = 1`、state = running。
+⚠ ⚠ 另注：本机 uid = **501**（家庭 mini 是 502）⇒ ⇒ **跨机的 launchd 域不可照抄**。
+
+## 拓扑（已按当前车队校正，2026-12-05；IP 订正 2026-12-06）
 
 `conf/models.json` 的 `cluster.nodes` 与 `autopilot.remote_resident` 里原来写的
 `mac-mini 100.99.210.78` **在本车队不存在**（那是 2026-06 的旧设计稿）。当前车队的对应节点是：
 
 | 角色 | 主机 | tailnet | 服务 |
 |---|---|---|---|
-| 主力 + 网关 | unit-mac-04 | 100.73.85.45 | oMLX 本机 |
+| 主力 + 网关 | unit-mac-04 | 100.106.3.109 | oMLX 本机 |
 | 第二节点 | unit-mac-03（Mac mini M4） | 100.93.88.38 | LM Studio :1234 · Ollama :11434 |
 | 第三节点 | y7000p（Windows · RTX4070） | 100.64.43.36 | LM Studio :1234 |
+
+⚠ **2026-12-06 订正**：`unit-mac-04` 的 tailnet 原写 `100.73.85.45` ⇒ 那是 **2026-12-05 GUI→CLI 节点迁移前**的 IP
+⇒ 已随旧节点删除 ⇒ 现 IP = `100.106.3.109`（2026-12-06 本机 `tailscale ip -4` 实测）。
 
 网关路由里的模型 id 也按 `unit-mac-03` 实测的 `/v1/models` 校对过（`google/gemma-4-e4b`、
 `glm-ocr`、`qwen/qwen3-vl-4b`、`gpt-oss:20b`、`bge-m3:latest`），旧稿里的
 `gemma-4-e4b-it-mlx`、`deepseek-ocr`、`qwen3.5:9b` 都不存在。
+
+## ⚠⚠⚥ 节点迁移后**必须**复验 serve（2026-12-06 实测教训）
+
+**网关绑回环 ⇒ 对外入口全靠 `tailscale serve` ⇒ 它一旦没了，集群唯一对外端点就静默中断。**
+
+2026-12-05 的 GUI→CLI 迁移换了 tailscaled state ⇒ `tailscale serve` 的配置**没有随迁**
+⇒ ⇒ `tailscale serve status` 变成 "No serve config" ⇒ ⇒ 网关从「全车队可用」变成「只有本机可用」，
+**而当时无人发现**（直到 2026-12-06 复核可达性才暴露）。
+
+⇒ **任何换节点 / 重装 tailscaled / 重建 state 之后，逐条跑这四项**：
+
+```bash
+# ① serve 配置还在吗（空 ⇒ "No serve config" ⇒ 必须复原）
+ssh unit-mac-04 '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock serve status'
+# ② 复原（仅 tailnet，⚠ 勿加 --funnel）
+ssh unit-mac-04 '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock serve --bg --http=4000 http://127.0.0.1:4000'
+# ③ 端到端（MagicDNS 名 ⇒ 200；裸 IP ⇒ 404）
+ssh <一台在 R1 通配源里的个人设备> 'curl -s -m 20 --noproxy "*" -o /dev/null -w "%{http_code}\n" http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models'
+# ④ 巡检面：mini 的 launchd 作业每 900s 查一次 serve 是否还在
+cat "$HOME/Library/Application Support/WorkAgent/fleet-connectivity/latest.json" | grep -A4 serve_config
+```
+
+⚠ **为什么第 ③ 步要挑「R1 通配源里的设备」**：ACL 侧 `tag:inference` 与 `tag:client-limited` 到 04
+只放行 `8000/8001/8002/11434`，**不含 4000** ⇒ 舰队节点与 `mbp-5-rex` 访问 :4000 必然超时
+（⇒ 那是 ACL，不是服务坏了；详见 work-agent `docs/2026-12-06-TAILNET-ACL-EVALUATION.md` 的 F7）。

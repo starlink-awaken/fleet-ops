@@ -69,7 +69,7 @@ os = "macos"
 status = "active"
 reach = "tailnet"
 tailnet_name = "unit-mac-01"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
-tailnet_ip = "100.74.244.58"
+tailnet_ip = "100.85.78.34"  # ⚠⚠⚥ 2026-12-06 订正: 旧值 100.74.244.58 是【CLI 节点迁移前】的 IP ⇒ 2026-12-05 该机迁到 CLI 版 tailscaled 后换了节点身份 ⇒ 现 IP = 100.85.78.34(2026-12-06 09:0x 本机 `tailscale ip -4` 实测)⇒ ⇒ 旧值已是死地址。
 lan_ip = "192.168.77.202"
 lan_alias = ["studio-lan", "studio-home-lan"]
 wol_mac = "bc:89:c1:da:79:d5"
@@ -739,7 +739,7 @@ os = "macos"
 status = "active"
 reach = "tailnet"
 tailnet_name = "unit-mac-04"
-tailnet_ip = "100.73.85.45"
+tailnet_ip = "100.106.3.109"  # ⚠⚠⚥ 2026-12-06 订正: 旧值 100.73.85.45 是【CLI 节点迁移前】的 IP ⇒ 该 IP 已随旧节点被删除 ⇒ ⇒ 现 IP = 100.106.3.109(2026-12-06 09:0x 本机 `tailscale ip -4` 实测)。⚠ 该旧 IP 还残留在 02/03 的 ACL SSH 授权与通配规则源里 ⇒ 见 work-agent docs/2026-12-06-TAILNET-ACL-EVALUATION.md 的 F4/F5。
 lan_ip = "192.168.77.204"
 lan_alias = "unit-mac-04-lan"
 ssh_alias = "unit-mac-04"
@@ -1068,7 +1068,7 @@ port = 8000
 service = "omlx"
 transport = "http"
 api = "omlx-app"
-bind = "100.74.244.58"
+bind = "100.85.78.34"
 status = "active"
 note = "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠⚠⚥ 2026-11-09 订正: 【该服务只绑 tailnet 地址】这句是【从路由层症状推出的结论】、不是绑定层的实测 —— ⚠ 2026-11-08/09 mini 侧实测 netstat 显示 *.8000 ⇒ 绑的是 0.0.0.0 全接口(lsof 实测 python3.1 PID 19702 TCP *:8000 LISTEN)⇒ ⇒ 【只绑 tailnet】不成立; ⚠ 当时从 MBP 侧看到的 No route to host 是路由/防火墙层现象, 不是绑定层 ⇒ ⇒ 智能网关里的 *-lan 变体探不通的真正原因在网络层, 不在绑定。⚠ 绑定参数: LaunchDaemon 与 cron 哨兵都用 --host 0.0.0.0。⚠ 另: 该机有【两个监管者抢同一个端口】(cron 哨兵 ＋ root 级 LaunchDaemon KeepAlive)⇒ 每 30 秒一次 EADDRINUSE(详见 hosts 表 studio-01 的 notes 与 work-agent docs/2026-11-08-STUDIO-OMLX-SUPERVISOR-DIAGNOSIS.md)。⚠⚠⚥ 2026-11-10 06:2x 订正(实测): 【上面那句「绑 0.0.0.0 全接口」已腐】—— ⚠ 2026-11-09 13:53 有人改写了 root 那个 daemon plist(mtime=Nov 9 13:53)⇒ ⇒ --host 从 0.0.0.0 收窄成 100.74.244.58 ⇒ ⇒ 现在的绑定面【真的只绑 tailnet 了】(lsof 实测 python3.1 PID 14116 TCP 100.74.244.58:8000 LISTEN)⇒ ⇒ mini 与 MBP 双向 curl 100.74.244.58:8000/v1/models = 401(要 key ⇒ 服务在应答)。⚠⚠⚥ 风暴【已自愈】: mlx.error.log 里 Errno 48 共 2066 条, 窗口 2026-11-08 20:24:05 → 2026-11-09 13:53:40 ⇒ ⇒ 结束点正是 daemon 改写 plist 后独占端口那一刻 ⇒ ⇒ daemon runs 从 277 变成 1(last exit = never exited)。⚠ 2026-11-10 P-5 裁决(用户拍板): 留 system LaunchDaemon, cron 哨兵【不再起 omlx】(零 sudo ⇒ 只摘掉哨兵对 8000 的管辖; 哨兵退成观测者, 仍管挂载外置阵列+保 Tailscale)⇒ ⇒ 观测面: ~/Library/Logs/WorkAgent/sentinel.log 每分钟一条。⚠ 遗留(需人工到场+sudo): daemon plist 里 HTTP(S)_PROXY=http://127.0.0.1:7890 而该机【无代理】(7890 不在听)⇒ omlx 出网走死代理; 且 KeepAlive{SuccessfulExit=false} ⇒ omlx 干净退出(exit 0)不再有人拉起(哨兵已不再兜底)。"
 
@@ -1090,9 +1090,9 @@ port = 3425
 service = "magpie"
 transport = "http"
 api = "openai-v1"
-bind = "100.74.244.58"
+bind = "*"
 status = "active"
-note = "2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。"
+note = "2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。⚠⚠⚥ 2026-12-06 订正(实测): 现绑【全接口】(`tcp46 *.3425 LISTEN`, 2026-12-06 09:0x netstat)⇒ ⇒ 台账原值 100.74.244.58 既陈旧、又【不是绑定事实】⇒ ⇒ 改记 \"*\"。"
 
 [[endpoint]]
 id = "studio-01-splash"
@@ -1175,9 +1175,9 @@ port = 4000
 service = "omlx-gateway"
 transport = "http"
 api = "openai-v1"
-bind = "100.73.85.45"
+bind = "100.106.3.109"
 status = "active"
-note = "2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。"
+note = "2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。⚠⚠⚥ 2026-12-06 09:0x 订正(实测, 一次真修复): ⚠【serve 配置在 2026-12-05 的 CLI 节点迁移中丢失】—— 迁移换了 tailscaled state ⇒ `tailscale serve status` 变空 ⇒ ⇒ 本条的【对外入口实际中断】(网关绑回环 ⇒ 没有 serve 就只有本机可达)⇒ ⇒ 已按 12-05 原口径复原: `tailscale serve --bg --http=4000 http://127.0.0.1:4000`(仅 tailnet, 未开 funnel)⇒ ⇒ 四项复验: ① 04 自身经 100.106.3.109:4000 → HTTP 200; ② mbp(100.68.80.44)经 http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models → HTTP 200 / 0.16 s / 返回 20 条 model_name; ③ 同端裸 IP 访问 → HTTP 404(Host 路由语义与本条 note 一致); ④ 真实推理 chat/completions(model=coder) → HTTP 200 / 1.90 s / 回答正常 ⇒ ⇒ 端到端与 12-05 记录(1.14 s)同量级。⚠ 遗留(待用户在管理台裁定): ACL 侧 tag:inference 与 tag:client-limited 到 04 只放行 8000/8001/8002/11434,【不含 4000】⇒ ⇒ 舰队自身节点与 mbp-5-rex 用不了这个网关(实测 mini → 04:4000 超时); 目前只有 R1 那三台个人设备(home-mac-02 / mobile-phone-01 / mobile-mac-01)能进 ⇒ ⇒ 另: 本条 bind 旧值 100.73.85.45 是迁移前 IP ⇒ 已改记 100.106.3.109。⚠ 回滚: `tailscale serve --http=4000 off`。"
 
 [[endpoint]]
 id = "unit-mac-04-omlx-router"

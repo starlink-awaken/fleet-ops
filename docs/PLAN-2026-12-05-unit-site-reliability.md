@@ -156,6 +156,12 @@ B5 ⬜ 仍需 Tailscale 控制台授权 · B6 ⬜ 仍需网关凭据。
 - **触发器仍未定位**:已排除"周期性探针"(60 秒零请求采样)与"`GET /v1/models`"
   (把代理预算临时压到 1GB 后, 模型列表请求**没有**碰任何后端)⇒ 绑在真实请求/动作上
   (疑为 litellm 的 fallback/retry 链)。**未复现 ⇒ 无法做根因级修复**。
+  ⚠⚠ **2026-12-06 13:1x 订正: 这条"已排除"是错的** —— 见 **§0.6 F26**:
+  当初那个"零内存风险实验"打的是**没有 key 前缀**的 `GET :9000/v1/models`
+  ⇒ `ensure("v1")` 命中"未知 key"分支 ⇒ **在 `touch()` 之前就返回了** ⇒ 什么都没碰到。
+  换成**带 key** 的 `GET :9000/<key>/v1/models` ⇒ `ensure(<key>)` ⇒ **照常 touch + 加载**。
+  ⇒ **"排除"是实验设计错误, 不是事实**。
+  教训: 排除性结论必须先确认"打的那个 URL 走没走到被怀疑的代码路径"。
 - **peer 的 37 项在制品仍未同步**:主分支修好后, peer 同步时仍要处理
   `inventory/hosts.toml` / `generated/*` / `tools/collect.py` / `hawkui/web/app.js` /
   `tools/cycle.sh` / `docs/RUNBOOK-tailscale-direct-unit-mac-04.md` 的冲突
@@ -186,6 +192,54 @@ staged+unstaged+untracked 构造成一个**内存里的 commit 对象**
 - `tools/collect.py` 的冲突是**既存**的(peer 与主线那 50 个 commit 之间的),
   且本轮加的两行(`breaches()` 里的 `omlx_load`/`omlx_loading` 映射)落在冲突区之外
   (合并结果里冲突区在第 430–749 行, 本轮改动在第 311–312 行)⇒ peer 手动解冲突时不需要碰这两行。
+
+---
+
+## 0.6 F26: 并发扇出的根因(2026-12-06 13:0x–13:1x)
+
+> **为什么有这一节**:§0.4 交付观测面之后, 顺手把"到底是谁把 68 GB 撑起来的"往根上追了一层。
+> 结论:**不是周期性探针, 也不是"没人碰"** —— 是**一次失败的推理请求沿 litellm 的
+> fallback 链级联**, 而 `:9000` 代理把**探活型的 `/v1/models` 也当成"要加载的请求"**。
+
+### 证据链(每一条都可复现)
+
+| # | 事实 | 复现命令 | 结果 |
+|---|---|---|---|
+| 1 | `last-*.ts` 全仓**只有一个写入点** | `grep -rn 'last-%s' hosts/unit-mac-04/omlx/` | `:9000` 代理的 `touch()`(`omlx-autostart:74-80`), 位于 `ensure()` 内;`cmd_serve` **不写** ⇒ 时间戳前进 = 代理收到了一次该 key 的请求 |
+| 2 | 一次请求 = 一个 key | 读 `omlx-autostart` 的 `_proxy()` | `ensure(key)` 只从 `_proxy()` 调用 ⇒ 12:44:44–46 **十个 key 的时间戳在 2 秒内前进** = **十次并发请求** |
+| 3 | **`GET /:key/v1/models` 会走 `ensure()`** —— 探活型请求会**加载权重** | `curl http://127.0.0.1:9000/coding/v1/models`(coding 已在驻 ⇒ **零内存代价**) | HTTP 200, 且 `last-coding.ts` 从 `12:44:45` 前进到 `13:08:54`, **其他 key 未动** ⇒ 证明 `/v1/models` 与真实推理走同一条 `ensure()` 路径 |
+| 4 | 扇出的不只是探活, 还有**真实推理** | `grep '12:44:' /Volumes/Model/omlx/logs/coding-next.log` | `127.0.0.1 - - [06/Dec/2026 12:44:32] "POST /v1/chat/completions HTTP/1.1" 200` ⇒ 每个 key 上都是「GET /v1/models(代理健康检查)+ POST /v1/chat/completions(转发)」 |
+| 5 | 这些请求**没有走 litellm** | 读 `/var/log/omlx/launchd-gateway.out` | litellm 的 uvicorn 访问日志全生命周期只有 **1 条 POST /v1/chat/completions** ⇒ 12:44 的十次请求另有来源 |
+| 6 | **不是 litellm 的健康检查在扇出**(隔离实验证伪) | 真机上起一套**假 litellm**(指向只记路径的假后端), 逐个调 `/health/liveliness` · `/v1/models` · `/health/readiness` | 假后端**命中数为 0** ⇒ 这三个端点**都不打 deployment** ⇒ 推翻了"litellm 健康检查扇出"的假设 |
+| 7 | **真机 litellm 的 `router_settings.fallbacks` 不是空的** | `sed -n '/^router_settings:/,$p' /Volumes/Model/omlx/gateway/litellm-config.yaml` | **10 条映射**(`coder: [coder-fast, mid]`、`coder-fast: [coder, fast]`、`reasoner-lite: [reasoner]`、`mythos: [mythos-fast]` …)⇒ 一次失败的请求可以沿链级联到多个 `model_name`, 而每个 `model_name` 对应一个 `:9000/<key>/v1` ⇒ **每个都触发一次加载**。⚠ 此前记为"fallbacks 为空"是**读错了文件/读错了版本** |
+| 8 | 客户端只能是**本机进程** | `tailscale serve status`;`lsof -nP -iTCP -sTCP:LISTEN` | `tailscale serve` **只暴露 `:4000`**;`:9000` 只绑 `127.0.0.1` ⇒ 外网进不来, 元凶是 unit-mac-04 上的某个本地进程 |
+| 9 | **每次扇出都留 68 GB 驻留 15 分钟** | `run-resident.out` 的卸载行 vs `last-*.ts` | 12:44:46 触碰 ⇒ 13:00:26 卸载 `空闲 942s > 900s` ⇒ **`idle_ttl_sec=900` 决定驻留时长** ⇒ 扇出每 15 分钟复现一次, 每次留 68 GB |
+| 10 | **守卫确实在拦**(唯一的坏消息之外的唯一好消息) | `last-*.ts` 的 10 个 vs 实际加载的 7 个 | 放行 7 个 = 68 GB(coding 24 + reasoning 8 + coding-next 10 + embedding 1 + vision 5 + vision-large 10 + mythos-fast 10);**拒绝 3 个** = 55 GB(mythos 10 + coding-fast 35 + reasoning-lite 10)⇒ 72 GB 预算线把峰值从 123 GB 压到 68 GB ⇒ 但 68 GB 权重 ≈ 108 GB 实际占用 ⇒ swap 94% |
+
+### 尚缺的一环 + 已在真机上的抓法
+
+- **未确认**:具体是 unit-mac-04 上**哪个本地进程**发出这十次请求。
+  已排除: litellm 的三个健康/清单端点(证据 6)· 仓内任何探针(`grep 9000 probes.d/ tools/collect.py` 无命中)·
+  omlxc 集群守护(`~/.config/omlxc/config.toml` 的 `[[backends]]` 里**没有** unit-mac-04)·
+  MBP 的 `omlx-smart-gateway.py`(其 `ENDPOINTS` 里**没有** unit-mac-04)·
+  MBP 的 oMLX 配置(`~/omlx/conf/models.json` 无 `100.106.3.109`/`:9000`)· SSH 隧道(无)。
+- **已在真机部署只读监视器**:`/tmp/fanout_watch.sh`(只 `cat` 时间戳 + `lsof` 快照, 不碰模型/服务),
+  日志 `~/.local/share/omlx/fanout-watch.log`。
+  **已自测**: 持一条到 `:9000` 的连接 ⇒ 监视器如实记下对端进程
+  (`python3.1 25079 127.0.0.1:61259->127.0.0.1:9000 (ESTABLISHED)`)⇒ 下一次扇出即可拿到元凶 PID。
+
+### 候选修法(**本轮未实施** —— 超出"只加观测、不动数值"的裁决范围)
+
+1. **代理侧(推荐, 一处改动)**:把 `/:key/v1/models` 当成**不加载的探活** —— 直接返回静态模型清单,
+   不调 `ensure()`。理由: **一个健康检查不该加载 24–35 GB 权重**。这不需要动任何预算数值。
+2. **litellm 侧**:把 `router_settings.fallbacks` 收敛(级联会放大成 N 个模型同时在加载),
+   或给 `ensure()` 的失败(503 预算拒绝)一个**不触发 fallback** 的语义。
+3. **两者都要**:只修 ① 能让"探活"不加载, 但**真实推理的 fallback 级联**仍会依次加载多个模型 ⇒
+   只修 ① 不够把 68 GB 峰值压下去。
+
+⚠ 修 ① 会改变代理行为 ⇒ 需重新跑真机端到端(首请求延迟、`/v1/models` 语义、litellm 的探活路径),
+且要确认 litellm 拿到的是**完整**模型清单(而不是只有"当前在位的")。
+⇒ 建议先让 §0.6 的监视器抓到元凶, 再决定修哪一层。
 
 ---
 

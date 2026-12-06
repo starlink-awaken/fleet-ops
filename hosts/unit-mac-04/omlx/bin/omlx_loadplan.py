@@ -170,7 +170,29 @@ def loading_keys(run_dir) -> list:
     return out
 
 
-def occupied_keys(models: dict, run_dir=None, host: str = "127.0.0.1") -> list:
+def load_state(models: dict, run_dir=None, host: str = "127.0.0.1",
+               timeout: float = 0.4) -> tuple:
+    """→ (已加载的 key 列表, 正在加载的 key 列表)
+
+    已加载   = 端口在听(权重已进内存)
+    正在加载 = 有 pid 文件且进程存活, 但端口还没开(权重还在加载, 要 60-90 秒)
+
+    分账的意义: 只有分开看, 才知道"内存是被谁占着的":
+    已加载的量 = 常驻压力; 正在加载的量 = **并发加载风暴的前兆**(12-04/05 panic 的形态)。
+    """
+    listening = set()
+    for key, entry in (models or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if port_listening(host, entry.get("port"), timeout):
+            listening.add(key)
+    pending = {k for k in loading_keys(run_dir)
+               if k in (models or {}) and k not in listening}
+    return sorted(listening), sorted(pending)
+
+
+def occupied_keys(models: dict, run_dir=None, host: str = "127.0.0.1",
+                  timeout: float = 0.4) -> list:
     """真正占用(或正在占用)内存的 key 集合 —— 预算计算的**唯一口径**。
 
     两个信号取并集:
@@ -178,16 +200,33 @@ def occupied_keys(models: dict, run_dir=None, host: str = "127.0.0.1") -> list:
       ② pid 文件 + 进程存活 ⇒ 正在加载(端口还没开)。
     代理(:9000 按需自启)、常驻守护(run-resident.sh)、本模块的 CLI 共用这一份口径。
     """
-    keys = set()
-    for key, entry in (models or {}).items():
-        if not isinstance(entry, dict):
-            continue
-        if port_listening(host, entry.get("port")):
-            keys.add(key)
-    for key in loading_keys(run_dir):
-        if isinstance((models or {}).get(key), dict):
-            keys.add(key)
-    return sorted(keys)
+    listening, pending = load_state(models, run_dir, host, timeout)
+    return sorted(set(listening) | set(pending))
+
+
+def report_lines(models: dict, run_dir=None, host: str = "127.0.0.1",
+                 budget_gb: float = DEFAULT_BUDGET_GB) -> list:
+    """采集面用的 key=value 行(探针片段原样转发)。
+
+    ⚠ 口径与守卫完全一致(同一份 occupied_keys) ⇒ 面板上看到的"已占多少"
+       就是守卫算账时看到的那个数, 不会出现"面板说没事、守卫在拒"的分裂。
+    ⚠ 端口探测用短超时(0.15s): 23 个槽位全探一遍的最坏耗时必须压进探针片段
+       的 3s 封顶里(回环上被拒绝的连接是瞬时的, 这里只是兜底)。
+    """
+    listening, pending = load_state(models, run_dir, host, timeout=0.15)
+    occupied = set(listening) | set(pending)
+    used = 0.0
+    for key in occupied:
+        size = model_size_gb(models, key)
+        if size is not None:
+            used += size
+    return [
+        "omlx_loaded_models=%d" % len(listening),
+        "omlx_loading_models=%d" % len(pending),
+        "omlx_loaded_gb=%.0f" % used,
+        "omlx_budget_gb=%.0f" % budget_gb,
+        "omlx_load_headroom_gb=%.0f" % (budget_gb - used),
+    ]
 
 
 def _load_cli(argv=None) -> int:
@@ -195,7 +234,7 @@ def _load_cli(argv=None) -> int:
         prog="omlx_loadplan",
         description="按需加载的内存预算判定(与 :9000 代理同一把尺子)")
     ap.add_argument("--models", required=True, help="models.json 路径")
-    ap.add_argument("--key", required=True, help="要加载的模型 key")
+    ap.add_argument("--key", default="", help="要加载的模型 key(不给则配合 --report)")
     ap.add_argument("--budget-gb", type=float, default=DEFAULT_BUDGET_GB,
                     help=f"加载预算(GB), 默认 {DEFAULT_BUDGET_GB}")
     ap.add_argument("--host", default="127.0.0.1", help="模型后端监听地址")
@@ -203,6 +242,8 @@ def _load_cli(argv=None) -> int:
                     help="pid 文件目录(默认取 models.json 的 run_dir)")
     ap.add_argument("--loaded", default="",
                     help="逗号分隔的「已加载」 key; 不给就自己探测端口+pid 文件")
+    ap.add_argument("--report", action="store_true",
+                    help="只输出当前占用/预算的 key=value 行(采集面用), 不做判定")
     args = ap.parse_args(argv)
 
     try:
@@ -213,10 +254,19 @@ def _load_cli(argv=None) -> int:
         return 2
 
     models = conf.get("models") or {}
+    run_dir = args.run_dir or conf.get("run_dir")
+
+    if args.report:
+        for line in report_lines(models, run_dir, args.host, args.budget_gb):
+            print(line)
+        return 0
+
+    if not args.key:
+        ap.error("要么给 --key, 要么给 --report")
+
     if args.loaded.strip():
         loaded = [k for k in (s.strip() for s in args.loaded.split(",")) if k]
     else:
-        run_dir = args.run_dir or conf.get("run_dir")
         loaded = occupied_keys(models, run_dir, args.host)
 
     ok, reason, _detail = plan_load(models, loaded, args.key, args.budget_gb)

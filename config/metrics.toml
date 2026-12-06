@@ -115,6 +115,40 @@ type = "int"
 render = ""
 history = false
 
+# ---- oMLX 加载态(2026-12-06 probes.d/omlx_load.sh 采集) ----
+# omlx_loaded_models: 权重已在内存的槽位数
+# omlx_loading_models: **正在加载**的槽位数(pid 存活但端口还没开)⇒ 并发加载风暴的前兆
+# omlx_loaded_gb: 这些槽位的权重合计(GB)—— 与守卫算账是同一个口径
+# omlx_budget_gb: 守卫的加载预算(GB)
+# omlx_load_headroom_gb: 预算还剩多少(GB)
+# ⚠ 只有 oMLX 主机(unit-mac-04)产出这些键; 别的机器上"没有"是正常的, 不是 0。
+
+[metrics.omlx_loaded_models]
+type = "int"
+render = ""
+history = false
+
+[metrics.omlx_loading_models]
+type = "int"
+render = ""
+history = false
+
+[metrics.omlx_loaded_gb]
+type = "float"
+render = ""
+history = true         # 权重占用的历史曲线: 事后能看出"峰值曾到多少"
+                         # ⚠ 历史从这条改动生效后开始积累(老样本没有这个字段)
+
+[metrics.omlx_budget_gb]
+type = "float"
+render = ""
+history = false
+
+[metrics.omlx_load_headroom_gb]
+type = "float"
+render = ""
+history = false
+
 # ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
 
 [metrics.sshbrute_today]

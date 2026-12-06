@@ -298,7 +298,9 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
                              ("swap", "swap_used_pct", "%"),
                              ("sshbrute", "sshbrute_10m", "次"),
-                             ("panic", "panic_count_24h", "次")):
+                             ("panic", "panic_count_24h", "次"),
+                             ("omlx_load", "omlx_loaded_gb", "GB"),
+                             ("omlx_loading", "omlx_loading_models", "个")):
         if key not in metrics:
             continue
         # 阈值组缺失不该让整个采集器崩(thresholds.toml 是可编辑的, 有人删掉一组就炸全队)。

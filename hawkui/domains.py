@@ -91,6 +91,8 @@ METRIC_UNITS = {
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",
     "sshkey_perm_bad": "", "sshkey_mode": "", "sshdir_mode": "", "sshhome_mode": "",
+    "omlx_loaded_models": "个", "omlx_loading_models": "个",
+    "omlx_loaded_gb": "GB", "omlx_budget_gb": "GB", "omlx_load_headroom_gb": "GB",
 }
 
 # 主机可达性: 采集器写 state, 这里只做展示口径(阈值真源仍是 thresholds.toml 的 [reach])。

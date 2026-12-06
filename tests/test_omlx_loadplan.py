@@ -15,8 +15,11 @@
 否则这条守卫就是摆设。
 """
 import importlib.util
+import os
 import pathlib
 import re
+import socket
+import tempfile
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -122,6 +125,84 @@ class CatalogTests(unittest.TestCase):
         self.assertGreater(total, lp.DEFAULT_BUDGET_GB,
                            f"网关本地后端 {sorted(keys)} 合计 {total}GB 未超过预算 "
                            f"{lp.DEFAULT_BUDGET_GB}GB —— 守卫成了摆设")
+
+
+class LoadStateTests(unittest.TestCase):
+    """已加载 / 正在加载 的分账 —— 观测与守卫共用同一份口径。
+
+    为什么要分开(2026-12-06): 面板要能回答两个不同的问题 ——
+      "内存被谁占着"(已加载) 与 "有多少模型正在同时加载"(并发加载风暴的前兆)。
+    只给一个合计数, 这两个问题都答不了。
+    """
+
+    MODELS = {
+        "coding": {"port": 0, "size_gb": 24},
+        "coding-fast": {"port": 0, "size_gb": 35},
+    }
+
+    def _listening_socket(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        self.addCleanup(s.close)
+        return s.getsockname()[1]
+
+    def _closed_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    def test_listening_model_counts_as_loaded(self):
+        port = self._listening_socket()
+        models = {"coding": {"port": port, "size_gb": 24}}
+        loaded, pending = lp.load_state(models, None, "127.0.0.1")
+        self.assertEqual(loaded, ["coding"])
+        self.assertEqual(pending, [])
+
+    def test_loading_model_is_pending_not_loaded(self):
+        """端口还没开但 pid 活着 ⇒ 正在加载, 不能算成"已加载"。"""
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
+            models = {"coding": {"port": self._closed_port(), "size_gb": 24}}
+            loaded, pending = lp.load_state(models, td, "127.0.0.1")
+            self.assertEqual(loaded, [])
+            self.assertEqual(pending, ["coding"])
+
+    def test_report_counts_loading_models_in_the_weight(self):
+        """正在加载的模型**也占预算** ⇒ 报告里的权重合计必须把它算进去。
+
+        不算的话: 面板显示"只占 24GB", 守卫实际按 59GB 拒放行 ⇒ 两边说法不一致。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
+            models = {"coding": {"port": self._closed_port(), "size_gb": 24}}
+            lines = lp.report_lines(models, td, "127.0.0.1", 72)
+            got = dict(line.split("=", 1) for line in lines)
+            self.assertEqual(got["omlx_loading_models"], "1")
+            self.assertEqual(got["omlx_loaded_models"], "0")
+            self.assertEqual(got["omlx_loaded_gb"], "24")
+            self.assertEqual(got["omlx_budget_gb"], "72")
+            self.assertEqual(got["omlx_load_headroom_gb"], "48")
+
+    def test_report_lines_are_key_equals_value(self):
+        """采集面按 key=value 收 ⇒ 行格式不能变。"""
+        lines = lp.report_lines({"coding": {"port": 1, "size_gb": 24}}, None, "127.0.0.1", 72)
+        for line in lines:
+            self.assertRegex(line, r"^[a-z0-9_]+=-?[0-9.]+$", f"非法行: {line}")
+
+    def test_cli_report_mode_prints_the_same_lines(self):
+        """CLI 的 --report 与 report_lines 同源(采集面看到的 = 守卫算账时看到的)。"""
+        import io as _io
+        import contextlib as _ctx
+        buf = _io.StringIO()
+        with _ctx.redirect_stdout(buf):
+            rc = lp._load_cli(["--models", str(MODELS_JSON), "--report"])
+        self.assertEqual(rc, 0)
+        for key in ("omlx_loaded_models", "omlx_loading_models", "omlx_loaded_gb",
+                    "omlx_budget_gb", "omlx_load_headroom_gb"):
+            self.assertIn(key + "=", buf.getvalue())
 
 
 class ProxyContractTests(unittest.TestCase):

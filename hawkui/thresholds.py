@@ -65,6 +65,9 @@ CHECK_TO_METRIC = {
     "sshkey_perm": "sshkey_perm_bad",
     # Tailscale 运行形态(2026-12-05): check 名是 ts_gui, 落到指标维度 ts_gui_only。
     "ts_gui": "ts_gui_only",
+    # oMLX 加载态(2026-12-06): 权重占用 / 同时正在加载的模型数。
+    "omlx_load": "omlx_loaded_gb",
+    "omlx_loading": "omlx_loading_models",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")

@@ -29,7 +29,7 @@
 | `unit-node-05` / 单位预留节点 05 | `lab-gw-01` | — | 单位/实验 | lab-gw | 网络 | T0 | linux | 设计中 | 同网段直连 | 192.168.77.30 | `?@lab-gw-01` |
 | `unit-mac-01` / 单位 Mac Studio 01 | `studio-01` | studio, studio-ts, mac-studio, ai-infer-01, studio-home, studio-home-01 | 单位/实验 | inference | 算力、记忆、应用 | T1 | macos | 在役 | tailnet 直连 + 同网段直连(studio-lan, studio-home-lan) | 100.74.244.58 | `xiamingxing@studio-ts` |
 | `unit-mac-03` / 单位 Mac mini 03 · M4 Pro | `unit-mac-03` | unit-mini-01, unit-m4pro | 单位/实验 | compute | 算力、管理、应用 | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-mac-03-lan) | 100.93.88.38 | `xiamingxing@unit-mac-03` |
-| `unit-mac-04` / 单位 Mac Studio 03 · 128GB | `unit-mac-04` | — | 单位/实验 | compute | 算力 | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-mac-04-lan) | 100.73.85.45 | `xiamingxing@unit-mac-04` |
+| `unit-mac-04` / 单位 Mac Studio 03 · 128GB | `unit-mac-04` | — | 单位/实验 | compute | 算力 | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-mac-04-lan) | 100.106.3.109 | `xiamingxing@unit-mac-04` |
 | `unit-nas-01` / 单位 NAS 01 · 绿联 DH4300 Plus | `unit-nas-01` | ugos, dh4300, unit-nas | 单位/实验 | nas | 存储 | T1 | linux | 在役 | tailnet 直连 + 同网段直连(unit-nas-lan) | 100.78.228.91 | `xiamingxing@unit-nas-01` |
 | `unit-mac-02` / 单位 Mac Studio 02 | `unit-studio-01` | unit-studio, unit-studio-01, unit-studio-ts | 单位/实验 | inference | 算力、应用 | T1 | macos | 在役 | tailnet 直连 + 同网段直连(unit-studio-lan) | 100.124.50.75 | `xiamingxing@unit-studio` |
 | `unit-vm-02` / 单位浏览器虚拟机 02 | `vm-browser-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.105.210.103 (经 exec-host-01) | `root@vm-browser-01` |

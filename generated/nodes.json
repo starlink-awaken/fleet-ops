@@ -737,7 +737,7 @@
       "role": "compute",
       "ssh_alias": "unit-mac-04",
       "status": "active",
-      "tailnet_ip": "100.73.85.45",
+      "tailnet_ip": "100.106.3.109",
       "tailnet_name": "unit-mac-04",
       "tier": "T1",
       "zone": "lab"

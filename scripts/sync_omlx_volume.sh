@@ -81,6 +81,26 @@ if [ "$MODE" = "check" ]; then
       drift=1
     fi
   done
+  # 网关 fallback 级联的漂移(2026-12-06 F26 收敛后新增)。
+  # ⚠ 为什么单独比这一段而不是整份文件: 卷上那份是**渲染后**的, 里面是真 key
+  #   (NVIDIA / ZHIPU / LONGCAT) ⇒ 比 sha 没意义, 也不该把真值拉回本机。
+  #   但 **fallback 块不含任何密钥** ⇒ 可以只比这一段, 让"模板改了但机器上没生效"能被查出来。
+  #   这段一旦漂移, 后果是【一次推理连续加载多个本地模型】(实测 68 GB 权重 ⇒ swap 94%)。
+  gw_tpl="$(awk '/^  fallbacks:/{f=1} f&&/^  [a-z_]+:/&&!/fallbacks/{f=0} f&&/^ *-/{print}' \
+            "$SRC/gateway/litellm-config.template.yaml" 2>/dev/null \
+            | sed 's/[[:space:]]*#.*//' | tr -d '[:space:]')"
+  gw_live="$(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+    "awk '/^  fallbacks:/{f=1} f&&/^  [a-z_]+:/&&!/fallbacks/{f=0} f&&/^ *-/{print}' '$REMOTE_ROOT/gateway/litellm-config.yaml' 2>/dev/null \
+     | sed 's/[[:space:]]*#.*//' | tr -d '[:space:]'" 2>/dev/null)"
+  if [ -z "$gw_live" ]; then
+    say "  DRIFT   网关 fallback 块: 机器上读不到(卷上配置不在?) ⇒ 无法确认级联已收敛"
+    drift=1
+  elif [ "$gw_live" = "$gw_tpl" ]; then
+    say "  OK      网关 fallback 块与模板一致"
+  else
+    say "  DRIFT   网关 fallback 块与模板不一致 ⇒ 机器上跑的还是旧级联(会连着加载多个本地模型)"
+    drift=1
+  fi
   # launchd 作业单独查(远端是渲染后的, 本地是模板, 比 sha 没意义 ⇒ 比关键字段)
   # ⚠ "已加载"不等于"在跑": 2026-12-06 三个作业都 LOADED, 但全部 spawn 失败
   #   (last exit code = 78: EX_CONFIG), 服务栈整个是暗的 ⇒ 必须看 PID 与退出码。

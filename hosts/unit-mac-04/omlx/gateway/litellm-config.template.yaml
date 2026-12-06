@@ -127,20 +127,34 @@ model_list:
       api_key: ${LONGCAT_API_KEY}
       # LongCat-2.0 (reasoning model, needs max_tokens>50)
 
-# 故障转移 + 重试: 本地主力→本地备→跨节点备
+# 故障转移 + 重试: 本地主力 →【跨节点】备(绝不本地→本地)
 # ⚠ 只允许引用本文件里真实存在的 model_name —— LiteLLM 会校验, 引用不存在的会直接起不来。
+#
+# ⚠⚠⚥ **⚠ 为什么本地模型只能回落到【跨节点】的模型**(2026-12-06 F26 定稿)
+#   :9000 按需自启代理把**任何** `/:key/v1/...` 请求都当成"要加载这个模型"
+#   (实测: 连 `GET /:key/v1/models` 这种探活都会走 ensure() ⇒ 真的加载权重)。
+#   ⇒ fallback 每往本地跳一级, 就**多加载一个本地模型**
+#   ⇒ 旧配置(coder→[coder-fast, mid] / reasoner-lite→[reasoner] / mythos↔mythos-fast)
+#      一次推理就能把多个本地模型依次拉起来 ⇒ 实测 2026-12-06 12:44:44 十个槽位
+#      在 2 秒内被全部触碰 ⇒ 68 GB 权重 ⇒ swap 94%(距内核 panic 只差一步)。
+#   ⇒ 现在的硬规则: **本地模型 → 跨节点模型**。
+#     一次推理最多加载**一个**本地模型(见 tests/test_omlx_gateway_fallbacks.py 的守卫)。
+#
+#   ⚠ mythos / mythos-fast 故意**没有** fallback:
+#     ① 没有跨节点的等价物(1M 上下文模型只有本机有);
+#     ② 本地互备 = 再加载一份 10 GB 权重, 与本次收敛目标直接冲突;
+#     ③ 1M 上下文的请求静默落到小模型会被截断 —— 宁可如实失败, 也不要兜到能力不匹配的模型。
 router_settings:
   fallbacks:
-    - coder: [coder-fast, mid]
-    - coder-fast: [coder, fast]
-    - coder-next: [coder]
-    - reasoner: [coder]
-    - reasoner-lite: [reasoner]
-    - vision: [vision-lite]
-    - vision-large: [vision]
-    - mythos: [mythos-fast]
-    - mythos-fast: [mythos]
-    - embed: [embed-bge]
+    - coder: [mid]              # y7000p LM Studio :1234(跨节点)
+    - coder-fast: [fast]        # y7000p LM Studio :1234(跨节点)
+    - coder-next: [fast]        # y7000p LM Studio :1234(跨节点)
+    - reasoner: [mid]           # y7000p LM Studio :1234(跨节点)
+    - reasoner-lite: [mid]      # y7000p LM Studio :1234(跨节点)
+    - vision: [vision-lite]     # unit-mac-03 LM Studio :1234(跨节点)
+    - vision-large: [vision-lite]  # unit-mac-03 LM Studio :1234(跨节点)
+    - embed: [embed-bge]        # unit-mac-03 Ollama :11434(跨节点)
+    # ⚠ mythos / mythos-fast: 无 fallback(理由见上)
   num_retries: 2
   timeout: 300
   allowed_fails: 2

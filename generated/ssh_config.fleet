@@ -506,7 +506,7 @@ Host unit-mac-03-lan
     ServerAliveCountMax 3
 
 Host unit-mac-04
-    HostName 100.73.85.45
+    HostName 100.106.3.109
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes

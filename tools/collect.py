@@ -107,7 +107,8 @@ BOT01_PIN = "SqgpUA2P07VMym9kKPh8+rPJSOinnGc2idsP4iboEeA"
 BOT01_PROFILE = "worker-bot-01-observer-profile.json"
 
 STUDIO_ID = "unit-mac-04"
-STUDIO_TAILNET = "100.73.85.45"
+# ⚠ 2026-12-06 订正：旧值 100.73.85.45 是 04 迁移前的 tailnet IP（已失效），改为当前 IP。
+STUDIO_TAILNET = "100.106.3.109"
 STUDIO_LAN = "192.168.77.204"
 STUDIO_USER = "xiamingxing"
 STUDIO_KEY = "id_ed25519_fleet_studio_observer"

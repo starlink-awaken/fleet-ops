@@ -808,6 +808,124 @@ access 行不落地 ⇒ 监控上"看起来像没人调用"。
 
 ---
 
+## 0.12 授权面收口 + `/health` 60 秒治理(2026-12-06 19:4x–20:5x)
+
+> 用户授权「全面收口」。本节两件事: ① 把 unit-mac-04 的**授权面**收口(之前只登记为待裁决);
+> ② 把 `/health` 端点 **60 秒**的耗时治掉(它让所有短超时调用方先放弃 ⇒ 监控出现盲区)。
+> ⚠ 本节**没有改动** work-agent 仓库(同伴的在制品): 只读 + 记录。
+
+### 一、先量出「这台机器上什么真的生效」(而不是照抄通用做法)
+
+我原计划给机器钥匙加 `from=` 白名单。动手前先做了一组**选项矩阵实测**, 结果推翻了方案本身:
+
+| 选项 | 实测 | 结论 |
+|---|---|---|
+| `command="echo ..."` | 执行的确实是强制命令, 客户端请求的命令没跑 | ✅ **生效** |
+| `restrict` | `ssh -tt` 报 `PTY allocation request failed on channel 0` | ✅ **生效** |
+| `from="203.0.113.1"`(故意写错) | **仍然放行** | ❌ **不生效** |
+
+实测方法(两台机各做一遍, unit-mac-04 + unit-mac-03): **每个案例一把一次性钥匙** ——
+因为 authorized_keys 是「首个匹配生效」, 同一把钥匙挂两条不同白名单的条目时,
+后一条永远轮不到 ⇒ 第一版矩阵就是这个坑(负控假阴性), 改正后结论才成立。
+两台机同款 ⇒ 是 Apple 的 `OpenSSH_10.5p1` 平台行为, 不是单机配置。
+
+⇒ **`from=` 在本平台是装饰性的** ⇒ 收口只能靠 **`restrict` + `command="<强制命令守卫>"`**。
+⇒ 顺带一条 fleet 级事实: 全舰队 authorized_keys 里的 `from=` 白名单**都没有在起作用**。
+
+### 二、守卫(唯一实现 `hosts/unit-mac-04/ssh/collector-guard.sh`)
+
+放行 **11 条**逐字节核对过的形状(来源全部是 fleet-ops 采集器与 work-agent 巡检**真实下发**的命令):
+
+| # | 形状 | 来源 |
+|---|---|---|
+| 1–4 | `sh -s --` / `sh -s -- v6` / `sh -s -- egress` / `sh -s -- v6 egress` | `tools/collect.py`(`["sh","-s","--",*args]`, args = v6 / egress) |
+| 5 | `printf ok` | `fleet_connectivity_check.py` 存活探针 |
+| 6 | `echo ok` | `scripts/sync_omlx_volume.sh` 部署前置探活 |
+| 7 | `/usr/libexec/sftp-server` | scp/sftp 子系统(部署路径靠它传文件 ⇒ 必须显式补 `-f AUTHPRIV -l INFO`) |
+| 8 | `tailscale --socket=… serve status 2>&1 \| head -3` | 巡检 serve_config 面 |
+| 9 | `curl … http://unit-mac-04.starling-lungfish.ts.net:4000/v1/models` | 巡检 serve_e2e 面 |
+| 10 | `tailscale --socket=… status --json` | 巡检 tailscale_self 面 |
+| 11 | `HC=$(grep -c …) ; LP=$(test -s …) ; SW=$(ls …) ; echo "hc=…"` | 巡检 panic-guard 面 |
+
+- 形状 1–4 必须把 **stdin 原样透传**给 `/bin/sh`(采集器把只读探针脚本从 stdin 推进来)。
+- 其余按原样 `sh -c` 执行。
+- 审计: 每次调用(放行/拒绝/学习都记)写 `~/.local/state/fleet-ops/ssh-guard.log`(含源 IP)。
+
+### 三、⚠⚠⚥ 踩坑: 白名单少一条 = 面板把 04 报成 **down**
+
+第一次下发只放行 8 条(漏了 `sh -s -- egress` 与 `echo ok`)⇒ 中枢采集器拿到 `rc=126`
+⇒ `state.json` 里 unit-mac-04 变成 `state=down / reason=unit-mac-04: rc=126`
+⇒ **立即回滚**(authorized_keys 的 sha256 回到 `932dd3cb…`, 与实验前逐字节一致), 可用性先恢复。
+
+⇒ 教训两条, 都已落进实现:
+1. 白名单必须**从实测得出**, 不能只从源码猜(源码只告诉你"可能发什么", 不告诉你"真的发了什么");
+2. 守卫必须有 **learn 模式**: 模式文件 `~/.local/state/fleet-ops/collector-guard.mode` 写 `learn` 时,
+   未列入白名单的命令**放行但记 `result=learn`** ⇒ 新增远端命令形状时先切 learn 跑一轮,
+   把日志里的形状补进白名单再切回 enforce ⇒ **不用靠"面板报 down"来发现漏项**。
+
+### 四、收口脚本与回归
+
+`scripts/harden_unit_mac04_authorized_keys.sh`(唯一实现, `--check/--apply/--rollback`,
+`--file` 本地模式供演练与单测):
+只按 `--key-id` 精确改那一行 ⇒ **其它行逐字节不动**(人的 break-glass 那行也不动);
+先幂等下发守卫(0755, 原子写) ⇒ 再备份 ⇒ 原子替换 authorized_keys ⇒ 逐行 `ssh-keygen -l` 校验公钥
+(校验不过就回滚) ⇒ 备份可一键回滚。
+
+回归(`tests/test_authorized_keys_hardening.py`, 16 条):
+守卫 11 条形状逐条放行 / 8 条越权形状逐条拒绝(退出码 126) / stdin 透传 / 审计同时含 allow 与 deny /
+learn 模式放行但记账 / 无模式文件即 enforce; 收口脚本只改一行 / 幂等(不备份不改文件) /
+可回滚 / 找不到 key-id 一个字节都不改 / 参数校验退出 2 / `--allow-from` 格式校验。
+
+### 五、`/health` 端点的 60 秒(根因与治理)
+
+实测: `GET http://127.0.0.1:4000/health` = **http=200 但 t=60.007s** ⇒ 任何短超时调用方
+(实测 serve_e2e 用 `-m 4`)会先放弃 ⇒ access 行永不落地 ⇒ 监控上像"没人调用"。
+
+根因逐条坐实: ① 只有**非本地路由**会被健康检查探测(10 条本地按需槽位带
+`disable_background_health_check: true` ⇒ 被跳过); ② 其中 **5 条指向 `:1234`** ⇒ 从 04 实测
+`100.93.88.38:1234` 与 `100.64.43.36:1234` 一律 **http=000 / 10 s 超时**, 而中枢本机的
+127.0.0.1/100.93.88.38/192.168.77.203 的 1234 **都在听** ⇒ ⇒ 是 **tailnet ACL 不放行 :1234**
+(与 4000 的 ACL 缺口同族, **不是服务没起**); ③ `embed-bge` 被 litellm 按 **chat** 模式探嵌入模型
+⇒ 必然 400; ④ 另 2 条是硬错(`nvidia` 的 deepseek-v4-flash-0731 = **410 已 EOL** /
+`glm-4.7-flash` = **401 认证失败**); ⑤ litellm 默认 `HEALTH_CHECK_TIMEOUT_SECONDS=60`。
+
+治理(仓内模板 + 卷上真身**同改**, 模板仍是 SSOT):
+10 条非本地路由的 `model_info` 统一加 `health_check_timeout: 10`; `embed-bge` 再加 `mode: embedding`;
+本地 10 条槽位**不加**超时(它们根本不被探测)⇒ 界线是"能被探测的才有超时"。
+
+复验(2026-12-06 19:55–20:0x 真机):
+
+| 项 | 治理前 | 治理后 |
+|---|---|---|
+| `/health` 耗时 | **60.007 s** | **10.18–10.27 s** |
+| `healthy_count` | 2 | **3**(embed-bge 转 healthy) |
+| 10 个本地槽位水位线 | 基线 | **零推进** |
+| 加载态 | 2 模型 / 32 GB | **2 模型 / 32 GB** 不变 |
+| `/v1/models` | — | 200 / 4.5 ms / 20 条 model_name |
+| 跨节点推理(`mini-9b`) | — | 200 / 0.57 s(不碰本地槽位) |
+
+下发走正典路径: 模板渲染(密钥来自 `~/.config/fleet-ops/omlx-secrets.env`)⇒ 与卷上现状**逐条零差异**、
+密钥 20/20 一致 ⇒ 才写卷 ⇒ 重启网关(launchd KeepAlive)⇒ 复验。
+(⚠ 中途踩过一次坑: 第一版补丁的分块逻辑把最后一个路由后面的 `router_settings/litellm_settings`
+吞进了条目 ⇒ 产出**非法 YAML**; 已改成"先在内存里校验 YAML 通过再落盘" ⇒ 坏配置永远不落盘。)
+
+### 六、遗留(交回裁决)
+
+1. **`:1234` 的 ACL 缺口** —— `/health` 的 60 秒已被超时治住, 但那 5 条路由本身仍然不可用
+   ⇒ 放开 ACL 才能真正恢复(与管理台待办同族)。
+2. **`nvidia` / `glm` 两条路由自身失效** —— EOL(410)与认证失败(401) ⇒ 下线还是换 key 待裁定。
+3. **彻底解**(比守卫更强): 给 unit-mac-04 一把**专用**采集钥匙, 把通用机器钥匙从它的
+   authorized_keys 里**整个拿掉**。可行性已查实: `tools/inventory_gen.py` 的 ssh_config 生成器
+   **已支持每主机独立密钥**(`ssh_keys` 列表)。⚠ 但会动到 work-agent 仓库里同伴正在改的巡检脚本
+   ⇒ 不在本轮擅自做, 待用户拍板。
+4. **个人钥匙保留** —— 第 1 行 `xiamingxing725@gmail.com` 是人的 break-glass 口, **故意不收口**
+   (收了会切断你从别的设备进来的路)。这是**明确保留的例外**。
+5. **守卫的剩余边界**(如实说明): 白名单里的 `sh -s --` 仍会把 stdin 的脚本交给远端 shell ⇒
+   持机器钥匙者仍可执行任意探针脚本 ⇒ 守卫收窄的是**命令面**(不是任意命令行), 并留下审计。
+   要再收窄就得改采集协议本身(签名/结构化), 属另一个工程。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

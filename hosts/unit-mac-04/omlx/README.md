@@ -112,6 +112,88 @@ launchd 报 **`last exit code = 78: EX_CONFIG`** + `job state = spawn failed`，
    `/Volumes/Model/hf-cache/hub`（124 G）。为此新增 `bin/omlx-python-shim.sh`，
    把 `HF_HUB_CACHE` / `HF_HUB_DISABLE_TELEMETRY` / `TOKENIZERS_PARALLELISM` 补齐。
 
+## ⚠⚠⚥ 授权面收口与 `/health` 治理(2026-12-06 19:5x)
+
+### 一、这台机器的 sshd **不强制 `from=`**(实测,两台机同款)
+
+用「每个案例一把一次性钥匙」的矩阵测(unit-mac-04 与 unit-mac-03 各测一遍;
+一次性钥匙是为了避开 authorized_keys「首个匹配生效」把结论污染):
+
+| 选项 | 实测结果 | 结论 |
+|---|---|---|
+| `command="echo ..."` | 执行的确实是强制命令, 客户端请求的命令没跑 | ✅ **生效** |
+| `restrict` | `ssh -tt` 报 `PTY allocation request failed on channel 0` | ✅ **生效** |
+| `from="203.0.113.1"`(故意写错) | **仍然放行** | ❌ **不生效** |
+
+⇒ Apple 的 `OpenSSH_10.5p1` 上, `from=` 白名单是**装饰性的**。
+⇒ **收口只能靠 `restrict` + `command="<守卫脚本>"`**, `from=` 只能当纵深防御。
+
+⇒ 落地口径:
+- **机器钥匙**(`fleet-ops-M6` = 中枢 unit-mac-03 那把, 原本无任何限制 ⇒ 持钥者可在节点上拿全 shell)
+  ⇒ 收成 `restrict,command="<守卫>"`, 守卫只放行舰队**真实下发**的命令形状, 其余拒绝并记审计。
+- **个人钥匙**(第 1 行 `xiamingxing725@gmail.com` = MBP 那把)⇒ 保留为**人的 break-glass 口**,
+  不加限制(加了会切断你从别的设备进来的路)。⚠ 这一条是**明确保留的例外**, 不是漏做。
+
+#### 守卫脚本与收口脚本(仓内真源)
+
+| 文件 | 作用 |
+|---|---|
+| `hosts/unit-mac-04/ssh/collector-guard.sh` | 守卫真源。落地到 `~/.local/share/fleet-ops/collector-guard.sh`(0755) |
+| `scripts/harden_unit_mac04_authorized_keys.sh` | 收口脚本: 下发守卫 → 改 authorized_keys → 备份 → 可回滚; `--check/--apply/--rollback` |
+
+守卫放行 **11 条**形状(逐条核对过来源): `sh -s --` / `sh -s -- v6` / `sh -s -- egress` /
+`sh -s -- v6 egress`(采集器探针协议, **stdin 原样透传**)、`printf ok`(巡检存活探针)、
+`echo ok`(部署前置探活)、`/usr/libexec/sftp-server`(scp/sftp 子系统 —— 部署路径要靠它传文件)、
+`tailscale serve status | head -3`、`tailscale status --json`、serve_e2e 的 curl、
+以及 panic-guard 的三项只读统计。
+
+⚠ **白名单少一条 = 面板把 04 报成 down**(2026-12-06 20:23 实测踩过: 漏了 `sh -s -- egress`
+与 `echo ok` ⇒ 采集器 rc=126 ⇒ 立即回滚)。⇒ 所以:
+
+- 白名单必须**从实测得出**, 不能只从源码猜;
+- 守卫带 **learn 模式**: 模式文件 `~/.local/state/fleet-ops/collector-guard.mode` 写 `learn` 时,
+  未列入白名单的命令**放行但记 `result=learn`** ⇒ 新增一种远端命令形状时, 先切 learn 跑一轮,
+  把日志里的形状补进白名单再切回 enforce ⇒ 不用靠"面板报 down"来发现漏项。
+- 审计日志: `~/.local/state/fleet-ops/ssh-guard.log`(放行/拒绝/学习都记, 含源 IP)。
+
+### 二、`/health` 端点原本要 **60 秒**(已治理)
+
+```
+治理前: GET http://127.0.0.1:4000/health  ⇒ http=200  t=60.007s
+治理后: GET http://127.0.0.1:4000/health  ⇒ http=200  t=10.273s
+```
+
+根因(逐条坐实):
+
+1. 只有**非本地路由**会被健康检查探测(10 条本地按需槽位带 `disable_background_health_check: true` ⇒ 被跳过);
+2. 其中 **5 条指向 `:1234`**(mini-chat/ocr/vision-lite → 中枢 100.93.88.38:1234;
+   fast/mid → y7000p 100.64.43.36:1234) ⇒ 从本机实测这两条 `:1234` 一律 **http=000 / 10 s 超时**,
+   而中枢本机的 127.0.0.1:1234 / 100.93.88.38:1234 / 192.168.77.203:1234 **都在听**
+   ⇒ ⇒ 是 **tailnet ACL 不放行 :1234**(不是服务没起);
+3. `embed-bge` 被 litellm 按 **chat** 模式探嵌入模型 ⇒ 必然 400;
+4. 另 2 条是硬错:`nvidia` 的 `deepseek-v4-flash-0731` = **410 已 EOL**、`glm-4.7-flash` = **401 认证失败**;
+5. litellm 默认 `HEALTH_CHECK_TIMEOUT_SECONDS=60` ⇒ 整端点被拖到 60 s。
+
+治理(模板与真身同改):
+
+- 10 条非本地路由的 `model_info` 统一加 `health_check_timeout: 10`;
+- `embed-bge` 的 `model_info` 再加 `mode: embedding`(让它按嵌入模型探测);
+- 本地 10 条槽位**不加**超时(它们根本不被探测)⇒ 界线是「能被探测的才有超时」。
+
+复验(2026-12-06 19:55 真机):
+
+| 项 | 结果 |
+|---|---|
+| `/health` 耗时 | 60.007 s → **10.273 s** |
+| `healthy_count` | 2 → **3**(embed-bge 转 healthy) |
+| 10 个本地槽位水位线 | **零推进** |
+| 加载态 | **2 模型 / 32 GB** 不变 |
+| `/v1/models` | 200 / 9 ms / 20 条 model_name |
+| 跨节点推理(`mini-9b`) | 200 / 0.57 s(不碰本地槽位) |
+
+⚠ **未被治理掉的根因仍在**: `:1234` 的 ACL 缺口(与管理台待办同族)与 `nvidia`/`glm` 两条路由
+自身失效(下线或换 key ⇒ 待裁定)。它们现在只是**快速失败**, 不再拖慢整个端点。
+
 ## 密钥处理
 
 `gateway/litellm-config.yaml`（卷上那份）里有三个**真实云端 Provider 的 api_key**

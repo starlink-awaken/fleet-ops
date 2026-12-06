@@ -14,6 +14,7 @@ swap 用到 90.7%)⇒ 面板上必须能看见**当前占着多少、正在加�
   ④ 不是 oMLX 的机器上必须**整段不输出**(拿 0 冒充"没占内存"比不采更坏);
   ⑤ 封顶: 解释器挂死 ⇒ 有界返回且整行不输出。
 """
+import json
 import os
 import pathlib
 import platform
@@ -65,18 +66,35 @@ def fake_env(tmp, py_body):
     """造一个临时 OMLX_ROOT + 假解释器, 返回 env。
 
     假解释器默认是"真跑 python"(只换路径)⇒ 探针的参数契约会被真实验证。
+
+    ⚠ fixture 必须与**机器环境**无关(2026-12-06 在中枢 unit-mac-03 实踩):
+      仓内 models.json 的槽位端口是 8081-8089 / 8181-8194, 而别的机器上可能正好
+      有别的服务在听这些端口(实测: 中枢的 **8083** 在听)⇒ 片段把它算成"已加载"
+      ⇒ "应当 0 个已加载"的断言在那台机上假红。
+      同样, `run_dir` 指向 /Volumes/Model/omlx/run ⇒ 在 unit-mac-04 本机上就有 pid 文件
+      ⇒ "应当 0 个正在加载"的断言在那边也会假红。
+    ⇒ 这里把副本改成: 所有槽位端口 = 0(端口 0 永远不可能在听, 且连接是**瞬时**拒绝,
+      不会像 127.0.0.2 那样挂到超时 —— 实测 127.0.0.2 的 connect 会挂满超时!)、
+      run_dir 指到临时空目录。⇒ 任何机器上都是 0/0。
     """
     root = pathlib.Path(tmp) / "omlx"
     (root / "bin").mkdir(parents=True)
     (root / "conf").mkdir(parents=True)
+    (root / "run").mkdir(parents=True)
     # 探针会调 <root>/bin/omlx_loadplan.py —— 这里放守卫模块的真身(仓内那份),
     # 让 --report 的真实输出被跑出来。
     (root / "bin" / "omlx_loadplan.py").write_text(
         (REPO / "hosts" / "unit-mac-04" / "omlx" / "bin" / "omlx_loadplan.py").read_text(
             encoding="utf-8"))
-    (root / "conf" / "models.json").write_text(
+    conf = json.loads(
         (REPO / "hosts" / "unit-mac-04" / "omlx" / "conf" / "models.json").read_text(
             encoding="utf-8"))
+    for entry in conf.get("models", {}).values():
+        if isinstance(entry, dict) and "port" in entry:
+            entry["port"] = 0
+    conf["run_dir"] = str(root / "run")
+    (root / "conf" / "models.json").write_text(
+        json.dumps(conf, ensure_ascii=False, indent=2), encoding="utf-8")
     py = pathlib.Path(tmp) / "fake-python"
     py.write_text(py_body.format(python=sys.executable))
     py.chmod(0o755)
@@ -129,6 +147,9 @@ class ProbeContractTests(unittest.TestCase):
         """正路: 用临时 OMLX_ROOT + 真跑 python 的假解释器 ⇒ 键与值都要出来。
 
         ⚠ 假解释器必须**真跑 python**: 否则探针漏传参数(--models 必填)也会"绿"。
+        ⚠ fixture 的端口必须是 0、run_dir 必须是临时空目录 ⇒ 见 fake_env 的注释:
+           否则本机若正好有服务在听仓内 models.json 的那些端口(实测中枢的 8083),
+           "应当 0 个已加载"的断言就会假红。
         """
         if SYSTEM != "Darwin":
             self.skipTest("片段只在 Darwin 分支产出")
@@ -139,8 +160,9 @@ class ProbeContractTests(unittest.TestCase):
             for key in PROBE_KEYS:
                 self.assertIn(key, keys, f"探针没产出 {key}: {proc.stdout!r} {proc.stderr!r}")
             self.assertEqual(keys["omlx_budget_gb"], "72")
-            # 仓内那份 models.json 的 23 个槽位在这台机上都没在听 ⇒ 占用为 0
+            # fixture 的槽位端口全是 0 ⇒ 不可能有东西在听 ⇒ 占用必为 0
             self.assertEqual(keys["omlx_loaded_models"], "0")
+            self.assertEqual(keys["omlx_loading_models"], "0")
             self.assertEqual(keys["omlx_loaded_gb"], "0")
             self.assertEqual(keys["omlx_load_headroom_gb"], "72")
 

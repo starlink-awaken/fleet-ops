@@ -112,6 +112,51 @@ def local_key(api_base):
     return m.group("key") if m else None
 
 
+def parse_health_exclusion(text):
+    """→ (标了 disable_background_health_check 的 model_name 集合, general_settings 开关是否打开)。
+
+    同样自己解析(仓内无 PyYAML 依赖)。解析不出预期数量时由调用方报错 —— 不许假绿。
+    """
+    excluded, flag = set(), False
+    section = None
+    cur = None
+    in_model_info = False
+    for raw in text.splitlines():
+        line = _strip_comment(raw)
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        s = line.strip()
+        if indent == 0:
+            section = s.rstrip(":")
+            cur = None
+            in_model_info = False
+            continue
+        if section == "model_list":
+            m = re.match(r"-\s+model_name:\s*(\S+)$", s)
+            if m:
+                cur = m.group(1)
+                in_model_info = False
+                continue
+            if indent <= 4:
+                in_model_info = False
+            if s == "model_info:":
+                in_model_info = True
+                continue
+            if in_model_info:
+                m = re.match(r"disable_background_health_check:\s*(\S+)$", s)
+                if m:
+                    if m.group(1).lower() == "true":
+                        excluded.add(cur)
+                    in_model_info = False
+            continue
+        if section == "general_settings":
+            m = re.match(r"health_check_skip_disabled_background_models:\s*(\S+)$", s)
+            if m:
+                flag = m.group(1).lower() == "true"
+    return excluded, flag
+
+
 def closure(start, fallbacks):
     """start 的 fallback 传递闭包(不含 start 自身)。有环就抛。"""
     seen, stack = set(), list(fallbacks.get(start, []))
@@ -234,6 +279,53 @@ class FallbackConvergenceTests(unittest.TestCase):
                 text, rf"(?m)^.*\b{re.escape(name)}\b.*(?:无 fallback|没有 fallback)",
                 f"本地模型 {name} 没有回落目标, 模板里也没写明为什么 ⇒ "
                 f"以后有人加回来会静默变成多模型加载")
+
+    # ── P8/P9: 健康检查隔离(2026-12-06 F29)─────────────────────────────
+    # ⚠ 为什么 fallback 收敛(P1)还不够: litellm 的**健康检查**会对每个 deployment
+    #   发一次**测试补全**(实测: 后端日志成对出现
+    #   `GET /v1/models`(代理 healthy 探针) + `POST /v1/chat/completions 503`(加载中))
+    #   ⇒ 落到 :9000 的**推理**路径 ⇒ 代理 ensure() ⇒ **一次扫描把 10 个本地槽位全拉起来**。
+    #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个 ⇒ 4 个 10 GB 模型被加载
+    #   ⇒ 峰值 72 GB(= 守卫预算上限)。P1 拦不住这条 —— 它不走 fallback。
+
+    def _local_names(self, text):
+        models, _ = parse_config(text)
+        return {n for n, b in models.items() if local_key(b)}
+
+    def test_P8_local_slots_are_excluded_from_health_checks(self):
+        """P8: 每个本地按需槽位都必须标 `model_info.disable_background_health_check: true`。"""
+        excluded, _ = parse_health_exclusion(self.text)
+        local = self._local_names(self.text)
+        self.assertEqual(len(local), 10, f"本地槽位数不对: {sorted(local)}")
+        missing = sorted(local - excluded)
+        self.assertEqual(missing, [],
+                         f"这些本地槽位没排除出健康检查 ⇒ 一次健康检查就会把它们全拉起来: {missing}")
+
+    def test_P9_health_check_skip_filter_is_enabled(self):
+        """P9: `general_settings.health_check_skip_disabled_background_models` 必须为 true。
+
+        ⚠ 少了这个总开关, P8 写的 per-deployment 标记**根本不会被读** ⇒ 看着配了, 其实无效。
+        """
+        _, flag = parse_health_exclusion(self.text)
+        self.assertTrue(flag,
+                        "general_settings.health_check_skip_disabled_background_models 不是 true ⇒ "
+                        "per-deployment 的 disable_background_health_check 不会被生效")
+
+    def test_P8_negative_control(self):
+        """负控: 删掉任一槽位的标记 ⇒ P8 的判定必须失败(否则这组断言是假绿)。"""
+        broken = self.text.replace("      disable_background_health_check: true\n", "", 1)
+        excluded, _ = parse_health_exclusion(broken)
+        local = self._local_names(self.text)
+        self.assertNotEqual(local, local - excluded,
+                            "负控没咬到东西: 删掉标记后判定仍然成立")
+
+    def test_P9_negative_control(self):
+        """负控: 把总开关改成 false ⇒ P9 的判定必须失败。"""
+        broken = self.text.replace(
+            "  health_check_skip_disabled_background_models: true\n",
+            "  health_check_skip_disabled_background_models: false\n", 1)
+        _, flag = parse_health_exclusion(broken)
+        self.assertFalse(flag, "负控没咬到东西: 把开关改 false 后判定仍然成立")
 
 
 if __name__ == "__main__":

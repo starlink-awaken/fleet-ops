@@ -411,9 +411,121 @@ GET /:key/v1/models   ──►  ensure(key)  ──►  后端没起?  ──�
 **扫描者到底是谁**:监视器 `/tmp/fanout_watch.sh` 仍在 unit-mac-04 上跑,
 下次扫描再发生时它会记下对端 PID ⇒ 那时才能给出确切的调用方。
 ⚠ 但这不再阻塞收敛 —— 修完之后, **扫描者是谁都无害**。
+⇒ **2026-12-06 16:3x 更新**:扫描者已定位 = **litellm 网关进程本身**,
+但它走的**不是目录向量而是健康检查补全** ⇒ §0.8 的修复**没有**关掉扇出
+(15:38:45 那次仍然加载了 4 个 10 GB 模型)⇒ 见 **§0.9 F29**。
 
 ---
 
+## 0.9 F29: 扫描者定位 —— litellm 的健康检查补全(2026-12-06 16:3x–17:0x)
+
+> **为什么有这一节**:§0.8 把"目录式查询不许加载"这层堵上了, 但那一节里留了一句
+> "扫描者还没定位, 只是无害了"。本节把扫描者**抓到了**, 并发现 §0.8 之后
+> **扇出依然发生过**(15:38:45)⇒ 于是补上真正的那道闸。
+
+### ⚠⚠⚥ 先说结论: §0.8 的修复**没有**关掉扇出
+
+| 时间 | 事件 | 结果 |
+|---|---|---|
+| 14:34:55 | 代理带 §0.8 的新代码重启(PID 29265) | — |
+| 15:38:45 | litellm 扫描 10 个本地槽位 | **4 个 10 GB 模型被加载 ⇒ 峰值 72 GB(= 守卫预算上限)** |
+| 15:54:35–36 | 常驻守护按「空闲 950s」回收那 4 个 | 回到 2 模型 / 32 GB |
+
+⇒ §0.8 关掉的只是**目录向量**(`GET /:key/v1/models`), 而扫描走的是**推理向量**
+⇒ 两者是**两条不同的路**, 不能互相代替。
+
+### 扫描者进程: litellm 网关本身
+
+`/tmp/fanout_watch.sh`(只读监视器)在 15:38:45 抓到:
+
+```
+python3.1 30930  127.0.0.1:64500->127.0.0.1:9000 (ESTABLISHED)   ← 对端 PID 30930
+python3.1 30930  127.0.0.1:64504->127.0.0.1:9000 (ESTABLISHED)
+... 共 10 条, 对端全是同一个 PID
+```
+
+`ps -p 30930` ⇒ `litellm --config /Volumes/Model/omlx/gateway/litellm-config.yaml`。
+⇒ **扫描者就是网关进程自己**, 不是外部客户端。
+
+### 扫描发的到底是什么请求(后端日志铁证)
+
+`/Volumes/Model/omlx/logs/vision-large.log`(2026-12-06 15:38:53):
+
+```
+127.0.0.1:64704 - "GET /v1/models HTTP/1.1" 200 OK              ← 代理的 healthy() 探针
+127.0.0.1:64705 - "POST /v1/chat/completions HTTP/1.1" 503      ← ★ litellm 的测试补全
+127.0.0.1:64884 - "GET /v1/models HTTP/1.1" 200 OK
+127.0.0.1:64885 - "POST /v1/chat/completions HTTP/1.1" 503      ← ★
+```
+
+⇒ **扫描发的是 `chat/completions`(健康检查的测试补全), 不是 `/v1/models`**。
+⇒ 落进代理的**推理**路径 ⇒ `ensure()` ⇒ 加载权重。
+⚠ 同一形态在 09:05:22(§0.4 F21 记的那次)和 12:42:57 也出现 ⇒ **不是偶发**。
+
+### 复现: 一个请求就足以点着整把火
+
+安全做法(零内存风险): 把代理的加载预算**临时置 0**(`run-autostart.sh` 里
+`export OMLX_LOAD_BUDGET_GB=0`, 守卫拒一切加载)⇒ 再逐个试候选触发点,
+用**水位线是否推进**当信号:
+
+| 候选触发点 | HTTP | 水位线 |
+|---|---|---|
+| 网关 `GET /v1/models` | 200 | **未推进** |
+| 网关 `GET /health/readiness` | 200 | **未推进** |
+| 网关 `GET /health/liveliness` | 200 | **未推进** |
+| 网关 `GET /v1/model/info` | 200 | **未推进** |
+| 代理 `GET /coding/v1/models` | 200 | **未推进** |
+| 代理 `GET /mythos/v1/models` | 200 | **未推进** |
+| **网关 `GET /health`** | (超时) | **⚠ 10 个槽位全部推进** ⇒ 就是它 |
+
+⇒ **`GET :4000/health` 是触发器**: litellm 的健康检查端点会对**每个 deployment
+发一次测试补全**, 10 个本地 deployment ⇒ 10 次 `ensure()` ⇒ 一次扫描点着整把火。
+
+### 修法: 把本地按需槽位排除出健康检查(litellm 原生支持)
+
+```yaml
+general_settings:
+  health_check_skip_disabled_background_models: true   # 总开关(P9)
+model_list:
+  - model_name: coder
+    ...
+    model_info:
+      disable_background_health_check: true             # 逐槽位(P8)
+```
+
+⚠ **两个都要**:
+- 总开关不打开 ⇒ per-deployment 的标记**根本不会被读**(看着配了, 其实无效);
+- 只开总开关不标槽位 ⇒ 过滤没有任何对象。
+
+⚠ **语义上也对**: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+健康检查它们的结论恒为"不健康" ⇒ 还会让 litellm 把流量绕开本地模型。
+
+### 回归(tests/test_omlx_gateway_fallbacks.py, 新增 P8/P9 + 负控)
+
+P8 每个本地槽位都带 `model_info.disable_background_health_check: true` ·
+P9 `general_settings.health_check_skip_disabled_background_models` 为 true ·
+负控: 删掉任一槽位的标记 / 把总开关改 false ⇒ 判定必须失败。
+
+### 真机验证(unit-mac-04)
+
+| 验证 | 结果 |
+|---|---|
+| `GET :4000/health` | HTTP 200; **10 个本地槽位水位线一个都没动**(修复前会全部推进) |
+| `/health` 响应内容 | `healthy_endpoints=2` + `unhealthy_endpoints=8`, **本地 oMLX deployment = 0** ⇒ 10 个被检全是跨节点/云端(gpt-oss:20b / bge-m3 / gemma-4-e4b / glm-ocr / qwen3-vl-4b …) |
+| 加载态 | 前后都是 2 模型 / 32 GB ⇒ **一次健康检查 = 零加载** |
+| 网关功能 | `coder` ⇒ 「1+1=2。」; `reasoner-lite` ⇒ 正常应答; 加载态 3 模型 / 42 GB ⇒ **一次推理只加载一个本地模型**(P1 仍成立) |
+
+### 仍然欠着的一条
+
+**15:38:45 那次是谁调了 `/health`**: 网关 access log 里**没有**对应的 `/health` 行 ——
+因为 **uvicorn 的 access 行在响应完成后才写**, 客户端放弃等待 ⇒ 那行永远不出现
+(本次诊断调 `/health` 超时, 它的 access 行同样迟迟才落)。
+⇒ 监视器保留在跑(下一次再发生时它会记下对端 PID 与对端来源);
+但**这已不阻塞收敛** —— 扫描者是谁都触发不了加载了。
+
+---
+
+## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |
 |---|---|---|---|---|---|

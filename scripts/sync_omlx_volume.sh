@@ -31,6 +31,10 @@ MODE="push"
 RENDER=0
 LOAD_LAUNCHD=1
 SECRETS="${OMLX_SECRETS:-$HOME/.config/fleet-ops/omlx-secrets.env}"
+# 历史备份保留份数(0 = 全删)。部署每次都先 cp 一份 .bak-<时间戳> 回滚用,
+# 但**从不清理** ⇒ 2026-12-06 实测卷上 bin/ 堆了 140 个 .bak-* 文件。
+# 清理逻辑在 scripts/prune_omlx_backups.sh(唯一实现, 本脚本只负责下发与调用)。
+KEEP_BACKUPS=3
 # 额外的 ssh/scp 选项(可重复)。用途: 台账里的 tailnet_ip 过期时, 用 --ssh-opt "-o HostName=<现役 IP>"
 # 连到同一台机 —— 别去手改 ~/.ssh/config, 那是本机私有的, 不该被仓内工具改。
 SSH_OPTS=""
@@ -42,6 +46,7 @@ while [ $# -gt 0 ]; do
     --render-gateway) RENDER=1; shift ;;
     --secrets)        SECRETS="$2"; shift 2 ;;
     --ssh-opt)        SSH_OPTS="$SSH_OPTS $2"; shift 2 ;;
+    --keep-backups)   KEEP_BACKUPS="$2"; shift 2 ;;
     --host)           HOST="$2"; shift 2 ;;
     --no-launchd)     LOAD_LAUNCHD=0; shift ;;
     -h|--help)        sed -n '2,20p' "$0"; exit 0 ;;
@@ -70,6 +75,13 @@ FILES=(
 
 say() { printf '%s\n' "$*"; }
 hr() { printf '%s\n' "------------------------------------------------------------"; }
+
+# 会被部署脚本备份(因而需要清理)的目标。= FILES 的目标 + 网关配置 + authorized_keys。
+PRUNE_TARGETS=()
+for pair in "${FILES[@]}"; do PRUNE_TARGETS+=("${pair#*|}"); done
+PRUNE_TARGETS+=("$REMOTE_ROOT/gateway/litellm-config.yaml")
+# 家目录路径: 本机与目标机同一用户同一路径(下面 plist 模板的 __HOME__ 也是这么替的)。
+PRUNE_TARGETS+=("$HOME/.ssh/authorized_keys")
 
 remote_sha() {  # 远端文件 sha256(不存在输出 "-")
   ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
@@ -158,6 +170,10 @@ if [ "$MODE" = "check" ]; then
   logsz="$(ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
     "du -sk /var/log/omlx 2>/dev/null | awk '{print \$1}'")"
   say "  INFO    /var/log/omlx 体积=${logsz:-?} KB (部署时 >32768 KB 会自动归档一份 .1)"
+  # 历史备份份数 —— 只报, 不算漂移(备份多不是"不一致"), 但要让人看得见。
+  bakn="$(ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
+    "find '$REMOTE_ROOT' -maxdepth 2 -name '*.bak-*' 2>/dev/null | wc -l | tr -d ' '")"
+  say "  INFO    卷上历史备份 *.bak-* 共 ${bakn:-?} 份(部署时按 --keep-backups 保留最近 $KEEP_BACKUPS 份)"
   hr
   if [ "$drift" = 0 ]; then say "结论: 无漂移"; else say "结论: 有漂移(用 scripts/sync_omlx_volume.sh --push 收敛)"; fi
   exit "$drift"
@@ -368,6 +384,22 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
   done
 else
   say "  跳过 launchd 安装(--no-launchd)"
+fi
+
+# ---------- 历史备份清理 ----------
+# 放在**最后**: authorized_keys 的备份是 launchd 分支里产生的, 早一步清会漏掉。
+# 清理逻辑是 scripts/prune_omlx_backups.sh(唯一实现) —— 下发到远端再跑, 不复制一份。
+if [ "$KEEP_BACKUPS" -ge 0 ] 2>/dev/null; then
+  prune_tmp="/tmp/.prune-omlx-backups-${TS}.sh"
+  scp -q -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$REPO_ROOT/scripts/prune_omlx_backups.sh" "$HOST:$prune_tmp"
+  prune_args=""
+  for t in "${PRUNE_TARGETS[@]}"; do prune_args="$prune_args --target $t"; done
+  # $HOME 在远端要展开成远端用户的家目录 ⇒ 传 "~/.ssh/authorized_keys" 字面量让远端自己展开。
+  ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
+    "chmod +x '$prune_tmp' && '$prune_tmp' --keep $KEEP_BACKUPS$prune_args; rc=\$?; rm -f '$prune_tmp'; exit \$rc"
+  say "  历史备份已按 --keep-backups $KEEP_BACKUPS 收敛"
+else
+  say "  !! --keep-backups 非法(应为非负整数), 跳过备份清理"
 fi
 
 hr

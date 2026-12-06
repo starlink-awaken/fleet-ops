@@ -525,6 +525,122 @@ P9 `general_settings.health_check_skip_disabled_background_models` 为 true ·
 
 ---
 
+## 0.10 监视器升级到 v5 + 上游调用方的来源判别(2026-12-06 18:2x–19:1x)
+
+> **为什么有这一节**:§0.9 的收尾留了一句"15:38:45 那次是谁调了 `/health`"。
+> 本节把监视器从 v3 升到 v5, 并把**它为什么一直抓不到**这件事查成了机制性结论 ——
+> 否则下一次仍然会抓不到。
+
+### ⚠⚠⚥ v3 漏抓的两个机制性原因(不是运气不好)
+
+| # | 原因 | 证据 |
+|---|---|---|
+| ① | **真实采样周期是 ~10 秒, 不是脚本里写的 0.1 秒** | v3 进程 18:25:16 启动, 但 access log 的首次落盘时间戳是 **18:27:02** ⇒ 头 106 秒只跑完 `n=10` ⇒ **每轮 ~10.6 s** |
+| ② | **只看了客户端侧 + ESTABLISHED** | 客户端超时主动断开时: 客户端侧落 **FIN_WAIT_2**、服务端侧落 **CLOSE_WAIT** ⇒ **两个面都不是 ESTABLISHED** ⇒ 过滤条件把这次连接整个排除 |
+
+⇒ 十几毫秒的短连接在 ~10 s 的采样下**必然**被漏掉 —— §0.9 的"再发生时它会记下对端 PID"
+这句话本身是**错的**, 本节把它纠正掉。
+
+### 采样成本实测(决定了 v5 的形态)
+
+```
+netstat -anv -p tcp | awk ...   100 次 = 260 ms   ⇒ 单轮 2.6 ms
+```
+
+⇒ **热循环不需要 sleep**: v5 的循环体只有 `netstat|awk` + 一句去重比对,
+实测 ~4 ms/轮(11% CPU)⇒ 短命连接的捕获概率从"必漏"变成 ~90%+。
+
+### v5 的三个结构性修正
+
+1. **双向匹配**: 客户端侧(local=客户端端口, foreign=4000/8000)与**服务端侧**(local=4000, foreign=客户端端口)都收 ——
+   前者给 **PID**, 后者给端口指纹(客户端已经走了也还在)。
+2. **全状态**: `ESTABLISHED / SYN_SENT / FIN_WAIT_1 / FIN_WAIT_2 / CLOSE_WAIT / LAST_ACK`。
+3. **去重带过期**: seen 表按 `(cport,pid)` 且 180 s 过期 ⇒ 同端口换 PID 不会被误判成"已见过"(v3 的按端口去重有这个洞)。
+
+### 实证: v5 抓得到 PID 与父进程链
+
+```
+=== 客户端 2026-12-06 18:46:34 ===
+  CLIENT cport=53159 pid=23382 proc=curl target=:4000
+      level0: 23382 23356 curl -s --noproxy * -m 240 -o /tmp/h4_accept.json http://127.0.0.1:4000/health
+      level1: 23356 23275 zsh -c ...
+```
+
+```
+=== 客户端 2026-12-06 18:37:01 ===
+  CLIENT cport=52907 pid=313 proc=tailscaled target=:4000
+```
+
+⇒ **验收口径**: v5 必须在受控调用发起后 8 秒内抓到 PID + 命令行 + 父进程链(实测达成)。
+
+### ⭐ 来源形状判别(可复算, 以后别再猜)
+
+| access log 里的来源 | 含义 | 判据 |
+|---|---|---|
+| `100.106.3.109:0` | **Tailscale userspace netstack 代理入站**(远端来客) | 实测: 从 MBP `curl http://100.106.3.109:4000/v1/models` ⇒ 该形状 + 对端 PID = `tailscaled`(313) |
+| `127.0.0.1:<随机端口>` | **本机进程** | 本机 tailscaled 无 serve 配置 ⇒ netstack 不会产生这个形状 |
+
+⇒ 网关 access log 里那批自然巡检(`127.0.0.1:<port>`)**是本机进程**, 不是 Tailscale 入站。
+
+### 自然巡检的形态(从 access log 复算)
+
+候选路径表(一轮内按序出现):
+
+```
+/healthz → 404 · /health/liveliness → 200 · /health/readiness → 200
+/api/health → 404 · /api/status → 404 · /v1/models → 200 · /health → 200
+```
+
+每轮 **2–5 条并发**, 且**源端口连号**:
+
+```
+49960 49961 49962 49963     ← 4 条连号
+51979 51980 51981 51982 51983  ← 5 条连号
+52183 52184                  ← 2 条连号
+```
+
+⇒ 「通用服务巡检器」的候选端点表 + **连接池并发**(同进程一次开多条)。
+
+### 探针候选逐个排除(都**不**打 `:4000`)
+
+| 候选 | 排除依据 |
+|---|---|
+| oMLX app 集群发现 | `cluster/discovery.py` 与 `cluster/__pycache__/discovery.cpython-311.pyc` 里的 `healthz` 是 `address_health` 的 marshal 残片(不是 URL) |
+| oMLX server / CLI | `omlx-server`、`omlx-cli`、`omlx-cluster-python` 三个二进制的 `strings` 里**没有**这串候选路径 |
+| work-agent `model_gateway_probe.py` | 源码里只有 `/api/status`(打 :8000), 无 `healthz`/`liveliness`/`readiness` |
+| `com.local.work-agent.flash-next` | 本机 :18186 的独立推理服务, 不打网关 |
+| `omlxcd` / `omlxc` / `omlx-smart-gateway` | **本机根本没装**(都在 MBP / 中枢) |
+| 上一会话遗留的 `sh -s`(PID 23083) | 是**我自己**用 `ssh host 'sh -s' < 脚本` 起的旧监视器(stdin 是管道、0.4 s 节奏、自身无网络连接)⇒ 不是探针 |
+| `omlx-autostart`(:9000 代理) | 只探**槽位端口**(8081-8194)的 `/v1/models`, 不打 :4000 |
+| Tailscale serve | 本机无 serve 配置; 且 serve/netstack 入站一律是 `100.106.3.109:0` 形状 |
+
+⇒ **结论**: 自然巡检来自本机某个**尚未定位到**的进程(不是上面任何一个);
+监视器 v5 已就位守候(日志 `~/.local/share/omlx/fanout-watch-v5.log`)。
+
+### 第四轮复验(受控调用): F29 依然成立
+
+| 验证 | 结果 |
+|---|---|
+| `GET :4000/health`(60 s)前后 10 个槽位水位线 | **一个都没推进**(与 §0.9 一致) |
+| 加载态 | 前后都是 **2 模型 / 32 GB** / headroom 40 GB |
+| 响应 | `healthy=2` + `unhealthy=8`(被检 10 个全是跨节点/云端, **本地 oMLX deployment = 0**) |
+
+### 顺手清掉的遗留: 部署备份无限堆积
+
+`sync_omlx_volume.sh` 每次部署都先 `cp -p <目标> <目标>.bak-<时间戳>`, 但**从不清理**
+⇒ 2026-12-06 实测 unit-mac-04 卷上 `/Volumes/Model/omlx/bin/` 堆了 **140 个 `.bak-*`**,
+人工排查要先过滤噪音。
+
+处置:
+- 新增 `scripts/prune_omlx_backups.sh`(**唯一实现**): 只删 `<basename>.bak-YYYYMMDD-HHMMSS`
+  这一种命名 ⇒ 手写的 `.bak-buildcmd-` / `.bak-cli-` 一律不动; 按**文件名里的时间戳**排序留最近 N 份。
+- `sync_omlx_volume.sh` 只负责"下发 + 调用", 新增 `--keep-backups N`(默认 3);
+  `--check` 模式额外报一句当前 `.bak-*` 份数(只报, 不算漂移)。
+- 回归 `tests/test_sync_backup_retention.py`(9 条: 留最近 N 份 / `--keep 0` 全删 / 外来命名不误伤 /
+  basename 隔离 / `--count` 不删 / 参数校验 / 部署脚本确实调用那唯一实现)。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

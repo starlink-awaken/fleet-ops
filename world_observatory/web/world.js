@@ -70,9 +70,11 @@
     svcGrid.innerHTML = (a.services || []).map((env) => {
       const d = env.data || {};
       const deg = d.degradation_summary || null;
-      const summary = d.summary && typeof d.summary === "object" ? d.summary : null;
-      const sc = (deg && deg.shadow_coverage) || (summary && summary.shadow_coverage) || null;
-      const inc = (deg && deg.service_incidents) || (summary && summary.service_incidents) || null;
+      const freshness = String(env.freshness || "").toUpperCase();
+      const visibleState = env.state === "NORMAL" && ["STALE", "UNKNOWN", "MISSING"].includes(freshness)
+        ? freshness : env.state;
+      const sc = deg && deg.shadow_coverage;
+      const inc = deg && deg.service_incidents;
       const degReasons = (deg && Array.isArray(deg.degradation_reasons)) ? deg.degradation_reasons : [];
       const detailParts = [];
       if (sc && typeof sc === "object") {
@@ -99,7 +101,7 @@
         <div class="card-item">
           <div class="item-head">
             <strong>${esc(d.name || env.source)}</strong>
-            ${badgeHtml(env.state, `${env.state_label} ${env.state}`)}
+            ${badgeHtml(visibleState, `${env.state_label} ${visibleState}`)}
           </div>
           <div class="small muted">${esc(d.role || "")}</div>
           <div class="small mono muted">${esc(env.source)}</div>

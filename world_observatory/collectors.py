@@ -37,6 +37,7 @@ from world_observatory.provenance import (
 
 # Pinned authoritative digests for immutable sealed Genesis evidence (MED-1)
 MAX_SAFE_EPOCH_SECONDS = 253_402_300_799  # 9999-12-31T23:59:59Z, datetime's maximum UTC epoch.
+MAX_INCIDENT_COUNT = 1_000_000  # Domain cap: an incident counter must remain a plausible bounded count.
 PINNED_DIGESTS = {
     "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
     "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
@@ -100,7 +101,7 @@ def _parse_incident_count(raw: Any) -> tuple[int | None, str | None]:
     if raw is None:
         return 0, None
     if isinstance(raw, int) and not isinstance(raw, bool):
-        if 0 <= raw <= MAX_SAFE_EPOCH_SECONDS:
+        if 0 <= raw <= MAX_INCIDENT_COUNT:
             return raw, None
         return None, "out_of_range"
     if isinstance(raw, float):
@@ -182,7 +183,7 @@ def _evaluate_fleet_service_health(
         # enough to assert freshness; never promote it to NORMAL/FRESH.
         sh_age = None
         sh_fresh = "UNKNOWN"
-    elif bool(sh_data.get("stale")) or top_state == "STALE":
+    elif bool(sh_data.get("stale")) or top_state == "STALE" or top_status == "stale":
         sh_fresh = "STALE"
     else:
         sh_fresh = classify_freshness(sh_age, threshold_s)
@@ -275,24 +276,24 @@ def _evaluate_fleet_service_health(
 
     endpoints = sh_data.get("endpoints")
     if isinstance(endpoints, dict):
-        bad_eps = []
-        for ep_name, ep_val in endpoints.items():
+        bad_endpoint_count = 0
+        for _ep_name, ep_val in endpoints.items():
             if isinstance(ep_val, dict):
                 st = str(ep_val.get("status") or ep_val.get("state") or "").strip()
                 if st and st.lower() not in healthy_tokens:
-                    bad_eps.append(f"{ep_name}:{st.upper()}")
-        if bad_eps:
-            reasons.append(f"endpoints_degraded({', '.join(bad_eps[:4])})")
+                    bad_endpoint_count += 1
+        if bad_endpoint_count:
+            reasons.append(f"endpoints_degraded(count={bad_endpoint_count})")
 
     services_list = sh_data.get("services")
     if isinstance(services_list, list):
-        bad_svcs = [
-            f"{s.get('name', '?')}:{str(s.get('status') or s.get('state') or '').upper()}"
+        bad_service_count = sum(
+            1
             for s in services_list
             if isinstance(s, dict) and str(s.get("status") or s.get("state") or "").lower() in degraded_tokens
-        ]
-        if bad_svcs:
-            reasons.append(f"services_degraded({', '.join(bad_svcs[:4])})")
+        )
+        if bad_service_count:
+            reasons.append(f"services_degraded(count={bad_service_count})")
 
     # 5. State composition (anomaly/error never masked by FRESH or STALE)
     if non_finite_age or non_integral_age or age_out_of_range:
@@ -321,6 +322,7 @@ def _evaluate_fleet_service_health(
         "note": sh_note,
         "degradation_summary": {
             "source_state": top_state or "UNKNOWN",
+            "source_status": top_status.upper() or "UNKNOWN",
             "degradation_reasons": reasons[:8],
             "shadow_coverage": shadow_summary,
             "service_incidents": incidents_summary,
@@ -778,7 +780,9 @@ def collect_view_b_topology(genesis_root: Path, *, enable_live_http: bool = True
                 state=ev["state"],
                 source="http://127.0.0.1:3000/api/service-health",
                 data={
-                    **sh_data,
+                    "http_status": 200,
+                    "source_state": ev["degradation_summary"]["source_state"],
+                    "source_status": ev["degradation_summary"]["source_status"],
                     "degradation_summary": ev["degradation_summary"],
                 },
                 observed_at=now_str,

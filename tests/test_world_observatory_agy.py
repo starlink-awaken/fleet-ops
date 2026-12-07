@@ -684,6 +684,37 @@ def test_task0447_medium1_launchagent_template_has_no_mutable_worktree_path():
 # --- 8. J01-C1 Amendment 01: Fleet Ops /api/service-health Consumer Semantics & View A Visibility ---
 
 
+def _source_shaped_shadow_coverage(now_epoch: int, *, state: str = "FRESH", unpaired_host: str | None = None) -> dict:
+    """A successful producer-shaped shadow projection, including bounded consumer facts."""
+    hosts = ("infra-ops-01", "infra-net-01", "exec-host-01", "vm-code-01", "vm-browser-01")
+    routes = {"infra-ops-01": "local", "infra-net-01": "lan", "exec-host-01": "lan", "vm-code-01": "lan", "vm-browser-01": "lan"}
+    projected_hosts, history_hosts = {}, {}
+    for host in hosts:
+        paired = host != unpaired_host
+        projected_hosts[host] = {
+            "state": "SAMPLED", "reason": None, "observed_at": now_epoch, "route": routes[host],
+            "pair_state": "PAIRED" if paired else "UNPAIRED", "pair_reason": None,
+            "m6_observed_at": now_epoch if paired else None,
+        }
+        history_hosts[host] = {
+            "site_paired_samples": 1, "m6_paired_samples": 1 if paired else 0,
+            "matched_pairs": 1 if paired else 0, "paired_cycles": 1 if paired else 0,
+            "unpaired_cycles": 0 if paired else 1,
+        }
+    totals = {field: sum(row[field] for row in history_hosts.values()) for field in next(iter(history_hosts.values()))}
+    paired_hosts = len(hosts) if unpaired_host is None else len(hosts) - 1
+    return {
+        "state": state, "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+        "observed_at": now_epoch, "compared_at": now_epoch, "age_seconds": 20,
+        "reason": None, "comparison_reason": None, "hosts": projected_hosts,
+        "counts": {"sampled_hosts": len(hosts), "paired_hosts": paired_hosts, "source_reasons": {}, "pair_reasons": {}},
+        "coverage": {
+            "started_at": now_epoch - 120, "window_seconds": 604_800,
+            "has_pairs_for_all_hosts": unpaired_host is None, "hosts": history_hosts, "totals": totals,
+        },
+    }
+
+
 def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_payloads(monkeypatch, tmp_path: Path):
     """J01-C1 Amendment 01: HTTP 200 with nested DEGRADED shadow_coverage/open_service NEVER yields NORMAL or age=0."""
     from world_observatory import collectors
@@ -731,17 +762,7 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         "state": "FRESH",
         "observed_at": now_epoch,
         "age_seconds": 39,
-        "shadow_coverage": {
-            "state": "FRESH",
-            "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}},
-            "hosts": {
-                "infra-ops-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "infra-net-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "exec-host-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "vm-code-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "vm-browser-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-            },
-        },
+        "shadow_coverage": _source_shaped_shadow_coverage(now_epoch),
         "service_incidents": {
             "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
             "counts": {"open_service": 0, "open_source": 0, "events": 0},
@@ -765,26 +786,14 @@ def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_fa
     from world_observatory import collectors
 
     now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    shadow = _source_shaped_shadow_coverage(now_epoch, state="DEGRADED", unpaired_host="infra-net-01")
+    shadow.update({"reason": "incomplete_cycle", "comparison_reason": "pair_mismatch"})
+    shadow["hosts"]["infra-net-01"]["pair_reason"] = "invalid_central_envelope"
+    shadow["counts"]["source_reasons"] = {"stale": 1}
+    shadow["counts"]["pair_reasons"] = {"invalid_central_envelope": 1}
     payload = {
         "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
-        "shadow_coverage": {
-            "state": "DEGRADED", "observed_at": now_epoch, "age_seconds": 20,
-            "reason": "incomplete_cycle", "comparison_reason": "pair_mismatch",
-            "counts": {
-                "sampled_hosts": 5, "paired_hosts": 4,
-                "source_reasons": {"stale": 1}, "pair_reasons": {"invalid_central_envelope": 1},
-            },
-            "hosts": {
-                "infra-ops-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "infra-net-01": {
-                    "state": "SAMPLED", "pair_state": "UNPAIRED", "reason": None,
-                    "pair_reason": "invalid_central_envelope",
-                },
-                "exec-host-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "vm-code-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-                "vm-browser-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
-            },
-        },
+        "shadow_coverage": shadow,
         "service_incidents": {
             "mode": "shadow", "ledger_status": "STALE", "updated_at": now_epoch - 880, "age_seconds": 900,
             "counts": {"open_service": 2, "open_source": 1, "events": 3},
@@ -811,6 +820,14 @@ def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_fa
         assert shadow["freshness"] == "FRESH"
         assert shadow["hosts"]["infra-net-01"]["pair_state"] == "UNPAIRED"
         assert shadow["hosts"]["infra-net-01"]["pair_reason"] == "invalid_central_envelope"
+        assert shadow["hosts"]["infra-net-01"]["observed_at_utc"] is not None
+        assert shadow["hosts"]["infra-ops-01"]["m6_observed_at_utc"] is not None
+        assert shadow["coverage"]["started_at_utc"] is not None
+        assert shadow["coverage"]["window_seconds"] == 604_800
+        assert shadow["coverage"]["has_pairs_for_all_hosts"] is False
+        assert shadow["coverage"]["hosts"]["infra-net-01"]["unpaired_cycles"] == 1
+        assert shadow["coverage"]["totals"]["matched_pairs"] == 4
+        assert "route" not in json.dumps(shadow)
         incidents = summary["service_incidents"]
         assert incidents["ledger_status"] == "STALE"
         assert incidents["updated_at_utc"] is not None
@@ -818,6 +835,81 @@ def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_fa
         assert incidents["freshness"] == "STALE"
         assert incidents["counts"] == {"open_service": 2, "open_source": 1, "events": 3}
         assert "open_service=2" in env["note"]
+
+
+def test_j01_amendment01_malformed_shadow_coverage_or_host_fields_are_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """Missing required producer coverage/host fields are explicit unknowns, never fresh fallbacks."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    missing_coverage = _source_shaped_shadow_coverage(now_epoch)
+    del missing_coverage["coverage"]["totals"]
+    malformed_coverage = _source_shaped_shadow_coverage(now_epoch)
+    malformed_coverage["coverage"]["window_seconds"] = "604800"
+    missing_host_time = _source_shaped_shadow_coverage(now_epoch)
+    del missing_host_time["hosts"]["infra-net-01"]["m6_observed_at"]
+
+    for shadow, expected_note in (
+        (missing_coverage, "shadow_coverage.coverage=UNKNOWN"),
+        (malformed_coverage, "shadow_coverage.coverage=UNKNOWN"),
+        (missing_host_time, "shadow_coverage.hosts=UNKNOWN"),
+    ):
+        payload = {
+            "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+            "shadow_coverage": shadow,
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0},
+            },
+        }
+        monkeypatch.setattr(
+            collectors, "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控", enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert expected_note in env["note"]
+
+
+def test_j01_amendment01_producer_stale_shadow_preserves_source_time_and_unknown_detail_in_both_views(monkeypatch, tmp_path: Path):
+    """The producer's intentionally detail-free STALE projection remains stale, never normal or synthetic."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payload = {
+        "state": "FRESH", "observed_at": now_epoch - 20, "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "STALE", "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+            "observed_at": now_epoch - 900, "compared_at": now_epoch - 900, "age_seconds": 900,
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert shadow["state"] == "STALE"
+        assert shadow["observed_at_utc"] is not None
+        assert shadow["age_seconds"] == 900
+        assert shadow["freshness"] == "STALE"
+        assert shadow["hosts"] is None and shadow["coverage"] is None
+        assert "shadow_coverage=STALE" in env["note"]
+        assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.coverage=UNKNOWN" in env["note"]
 
 
 def test_j01_amendment01_missing_nested_producer_counts_are_unknown_not_zero(monkeypatch, tmp_path: Path):

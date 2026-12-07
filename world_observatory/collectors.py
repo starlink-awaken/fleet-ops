@@ -63,6 +63,10 @@ INCIDENT_LEDGER_STATES = frozenset({"FRESH", "STALE", "CLOCK_SKEW", "UNAVAILABLE
 SHADOW_HOSTS = frozenset({"infra-ops-01", "infra-net-01", "exec-host-01", "vm-code-01", "vm-browser-01"})
 SHADOW_HOST_STATES = frozenset({"SAMPLED", "UNAVAILABLE", "STALE"})
 SHADOW_PAIR_STATES = frozenset({"PAIRED", "UNPAIRED", "UNAVAILABLE"})
+SHADOW_COVERAGE_COUNT_FIELDS = (
+    "site_paired_samples", "m6_paired_samples", "matched_pairs", "paired_cycles", "unpaired_cycles",
+)
+SHADOW_COVERAGE_WINDOW_SECONDS = 604_800
 PINNED_DIGESTS = {
     "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
     "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
@@ -197,6 +201,14 @@ def _source_timing(raw_observed: Any, raw_age: Any, stated: str) -> tuple[str | 
     return observed_iso, age, classify_freshness(age, 600)
 
 
+def _sanitize_source_time(raw: Any) -> tuple[str | None, bool]:
+    """Return a valid source observation time without replacing it with consumer request time."""
+    if raw is None:
+        return None, False
+    _dt, observed_iso = _parse_epoch_or_iso(raw, datetime.now(timezone.utc))
+    return observed_iso, observed_iso is not None
+
+
 def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] | None, int, bool]:
     """Retain contracted host facts while requiring the producer's complete route key set."""
     if raw is None:
@@ -215,16 +227,74 @@ def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] |
         pair_state = _safe_code(row.get("pair_state"), SHADOW_PAIR_STATES)
         reason, unknown_reason = _sanitize_shadow_reason(row.get("reason"))
         pair_reason, unknown_pair_reason = _sanitize_shadow_reason(row.get("pair_reason"))
-        if state == "UNKNOWN" or pair_state == "UNKNOWN" or unknown_reason or unknown_pair_reason:
+        observed_at_utc, observed_valid = _sanitize_source_time(row.get("observed_at"))
+        m6_observed_at_utc, m6_observed_valid = _sanitize_source_time(row.get("m6_observed_at"))
+        required_fields = {"state", "reason", "observed_at", "pair_state", "pair_reason", "m6_observed_at"}
+        row_complete = required_fields.issubset(row)
+        if state == "SAMPLED":
+            row_complete = row_complete and observed_valid
+        elif row.get("observed_at") is not None:
+            row_complete = False
+        if pair_state == "PAIRED":
+            row_complete = row_complete and observed_valid and m6_observed_valid
+        elif row.get("m6_observed_at") is not None:
+            row_complete = False
+        if state == "UNKNOWN" or pair_state == "UNKNOWN" or unknown_reason or unknown_pair_reason or not row_complete:
             complete = False
         safe[host] = {
             "state": state,
             "pair_state": pair_state,
             "reason": reason,
             "pair_reason": pair_reason,
+            "observed_at_utc": observed_at_utc,
+            "m6_observed_at_utc": m6_observed_at_utc,
         }
         unknown_count += unknown_reason + unknown_pair_reason
     return safe, unknown_count, complete and set(safe) == SHADOW_HOSTS
+
+
+def _sanitize_shadow_coverage(raw: Any) -> tuple[dict[str, Any] | None, bool]:
+    """Preserve the bounded producer coverage range only when its full nested contract is present."""
+    if not isinstance(raw, dict):
+        return None, False
+    required_fields = {"started_at", "window_seconds", "has_pairs_for_all_hosts", "hosts", "totals"}
+    if not required_fields.issubset(raw):
+        return None, False
+    started_at_utc, started_at_valid = _sanitize_source_time(raw.get("started_at"))
+    window_seconds = _bounded_count(raw.get("window_seconds"), MAX_SAFE_EPOCH_SECONDS)
+    has_pairs_for_all_hosts = raw.get("has_pairs_for_all_hosts")
+    history_raw = raw.get("hosts")
+    totals_raw = raw.get("totals")
+    if (
+        not started_at_valid
+        or window_seconds != SHADOW_COVERAGE_WINDOW_SECONDS
+        or type(has_pairs_for_all_hosts) is not bool
+        or not isinstance(history_raw, dict)
+        or set(history_raw) != SHADOW_HOSTS
+        or not isinstance(totals_raw, dict)
+    ):
+        return None, False
+    history: dict[str, dict[str, int]] = {}
+    for host in SHADOW_HOSTS:
+        row = history_raw.get(host)
+        if not isinstance(row, dict) or not set(SHADOW_COVERAGE_COUNT_FIELDS).issubset(row):
+            return None, False
+        sanitized = {field: _bounded_count(row.get(field), MAX_SHADOW_COUNT) for field in SHADOW_COVERAGE_COUNT_FIELDS}
+        if any(value is None for value in sanitized.values()):
+            return None, False
+        history[host] = sanitized  # type: ignore[assignment]
+    if not set(SHADOW_COVERAGE_COUNT_FIELDS).issubset(totals_raw):
+        return None, False
+    totals = {field: _bounded_count(totals_raw.get(field), MAX_SHADOW_COUNT) for field in SHADOW_COVERAGE_COUNT_FIELDS}
+    if any(value is None for value in totals.values()):
+        return None, False
+    return {
+        "started_at_utc": started_at_utc,
+        "window_seconds": window_seconds,
+        "has_pairs_for_all_hosts": has_pairs_for_all_hosts,
+        "hosts": history,
+        "totals": totals,
+    }, True
 
 
 def _sanitize_shadow_counts(raw: Any) -> tuple[dict[str, Any] | None, int, int]:
@@ -363,6 +433,7 @@ def _evaluate_fleet_service_health(
         comparison_reason, unknown_comparison_reason_count = _sanitize_shadow_reason(sc.get("comparison_reason"))
         counts, unknown_source_reason_count, unknown_pair_reason_count = _sanitize_shadow_counts(sc.get("counts"))
         hosts, unknown_host_fact_count, hosts_complete = _sanitize_shadow_hosts(sc.get("hosts"))
+        coverage, coverage_complete = _sanitize_shadow_coverage(sc.get("coverage"))
         sc_observed_at, sc_age, sc_freshness = _source_timing(sc.get("observed_at"), sc.get("age_seconds"), sc_state)
         shadow_summary = {
             "state": sc_state,
@@ -374,6 +445,8 @@ def _evaluate_fleet_service_health(
             "counts": counts,
             "hosts": hosts,
             "hosts_complete": hosts_complete,
+            "coverage": coverage,
+            "coverage_complete": coverage_complete,
             "unknown_reason_count": unknown_reason_count,
             "unknown_comparison_reason_count": unknown_comparison_reason_count,
             "unknown_source_reason_count": unknown_source_reason_count,
@@ -391,6 +464,8 @@ def _evaluate_fleet_service_health(
             reasons.append("shadow_coverage.counts=UNKNOWN")
         if not hosts_complete:
             reasons.append("shadow_coverage.hosts=UNKNOWN")
+        if not coverage_complete:
+            reasons.append("shadow_coverage.coverage=UNKNOWN")
         if unknown_reason_count:
             reasons.append(f"shadow_coverage.unknown_reason_count={unknown_reason_count}")
         if unknown_comparison_reason_count:

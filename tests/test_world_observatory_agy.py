@@ -923,6 +923,63 @@ def test_j01_amendment01_missing_invalid_or_future_source_time_with_age_fails_cl
             assert env["source_time_utc"] is None
 
 
+def test_j01_amendment01_invalid_preferred_observed_at_cannot_fall_back_to_legacy_time(monkeypatch, tmp_path: Path):
+    """An explicitly invalid or future observed_at cannot be masked by a valid legacy timestamp."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "observed_at": "invalid", "ts": datetime.fromtimestamp(now_epoch - 20, timezone.utc).isoformat(), "age_seconds": 20},
+        {"state": "FRESH", "observed_at": now_epoch + 3600, "generated_at": datetime.fromtimestamp(now_epoch - 20, timezone.utc).isoformat(), "age_seconds": 20},
+    ]
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert env["source_time_utc"] is None
+
+
+def test_j01_amendment01_fractional_age_seconds_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Fractional age_seconds is invalid; it must not be truncated to a healthy zero-second age."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 0.5,
+    }
+    monkeypatch.setattr(
+        collectors,
+        "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        assert env["state"] == "ERROR"
+        assert env["freshness"] == "UNKNOWN"
+        assert env["age_seconds"] is None
+        assert "age_seconds=non_integral" in env["data"]["degradation_summary"]["degradation_reasons"]
+
+
 def test_j01_amendment01_top_level_degradation_states_never_project_normal(monkeypatch):
     """Explicit unhealthy upstream state tokens must survive a fresh age reading."""
     from world_observatory import collectors

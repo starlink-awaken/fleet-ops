@@ -132,8 +132,9 @@ def _evaluate_fleet_service_health(
     for candidate in (sh_data.get("observed_at"), sh_data.get("observed_at_epoch"), sh_data.get("ts"), sh_data.get("generated_at")):
         if candidate is not None:
             src_dt, src_iso = _parse_epoch_or_iso(candidate, now_dt)
-            if src_dt is not None:
-                break
+            # Do not let a legacy timestamp mask an explicitly invalid or
+            # future preferred timestamp. Fall back only when a field is absent.
+            break
 
     # 2. Parse source age (age_seconds preferred, then age_s, else derived from source timestamp)
     sh_age: int | None = None
@@ -142,6 +143,7 @@ def _evaluate_fleet_service_health(
     if src_dt is not None:
         derived_age = int((now_dt - src_dt).total_seconds())
     non_finite_age = False
+    non_integral_age = False
     age_out_of_range = False
     age_raw = sh_data.get("age_seconds")
     if age_raw is None:
@@ -157,6 +159,8 @@ def _evaluate_fleet_service_health(
             sh_age = None
         elif age_raw > MAX_SAFE_EPOCH_SECONDS:
             age_out_of_range = True
+        elif not age_raw.is_integer():
+            non_integral_age = True
         else:
             sh_age = int(age_raw) if age_raw >= 0 else None
     elif age_raw is None and derived_age is not None:
@@ -170,7 +174,7 @@ def _evaluate_fleet_service_health(
 
     # 3. Freshness classification (UNAVAILABLE or non-finite age fails closed to UNKNOWN/age=None)
     is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
-    if is_unavailable or non_finite_age or age_out_of_range or age_timestamp_mismatch:
+    if is_unavailable or non_finite_age or non_integral_age or age_out_of_range or age_timestamp_mismatch:
         sh_age = None
         sh_fresh = "UNKNOWN"
     elif src_dt is None:
@@ -191,6 +195,8 @@ def _evaluate_fleet_service_health(
         )
     if age_out_of_range:
         reasons.append("age_seconds=out_of_range")
+    if non_integral_age:
+        reasons.append("age_seconds=non_integral")
     if non_finite_age:
         reasons.append("age_seconds=non_finite")
     if is_unavailable:
@@ -289,9 +295,9 @@ def _evaluate_fleet_service_health(
             reasons.append(f"services_degraded({', '.join(bad_svcs[:4])})")
 
     # 5. State composition (anomaly/error never masked by FRESH or STALE)
-    if non_finite_age or age_out_of_range:
+    if non_finite_age or non_integral_age or age_out_of_range:
         sh_state = "ERROR"
-        reason = "non-finite" if non_finite_age else "out-of-range"
+        reason = "non-finite" if non_finite_age else "non-integral" if non_integral_age else "out-of-range"
         sh_note = f"HawkUI service-health invalid {reason} age_seconds (fail-closed ERROR/UNKNOWN)"
     elif reasons:
         sh_state = "ANOMALY"

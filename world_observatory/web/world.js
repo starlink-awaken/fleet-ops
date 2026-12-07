@@ -108,17 +108,19 @@
       const detailParts = [];
       if (sc && typeof sc === "object") {
         const scState = ["FRESH", "DEGRADED", "STALE", "UNAVAILABLE", "PASS", "OK", "NORMAL", "HEALTHY"].includes(sc.state) ? sc.state : "UNKNOWN";
-        const paired = boundedCount(sc.paired_hosts, 21_000);
-        const sampled = boundedCount(sc.sampled_hosts, 21_000);
+        const shadowCounts = sc.counts && typeof sc.counts === "object" && !Array.isArray(sc.counts) ? sc.counts : null;
+        const paired = boundedCount(shadowCounts && shadowCounts.paired_hosts, 21_000);
+        const sampled = boundedCount(shadowCounts && shadowCounts.sampled_hosts, 21_000);
         const pairTxt = paired !== null && sampled !== null ? ` (${paired}/${sampled} paired)` : "";
         const scReason = knownShadowReason(sc.reason);
-        const prEntries = knownPairReasonEntries(sc.pair_reasons).map(([k, v]) => `${k}:${v}`).join(", ");
+        const prEntries = knownPairReasonEntries(shadowCounts && shadowCounts.pair_reasons).map(([k, v]) => `${k}:${v}`).join(", ");
         detailParts.push(`shadow=${scState}${pairTxt}${scReason ? ` [${scReason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
       }
       if (inc && typeof inc === "object") {
-        const openService = boundedCount(inc.open_service, 1_000_000) || 0;
-        const openSource = boundedCount(inc.open_source, 1_000_000) || 0;
-        if (openService > 0 || openSource > 0) {
+        const incidentCounts = inc.counts && typeof inc.counts === "object" && !Array.isArray(inc.counts) ? inc.counts : null;
+        const openService = boundedCount(incidentCounts && incidentCounts.open_service, 1_000_000);
+        const openSource = boundedCount(incidentCounts && incidentCounts.open_source, 1_000_000);
+        if ((openService || 0) > 0 || (openSource || 0) > 0) {
           detailParts.push(`incidents: open_service=${openService}, open_source=${openSource}`);
         }
       }

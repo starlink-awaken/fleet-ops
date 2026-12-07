@@ -59,6 +59,10 @@ HEALTH_STATE_CODES = frozenset({
     "INVALID", "OVERDUE", "UNREACHABLE", "NORMAL", "PASS", "PASSED", "HEALTHY", "OK",
 })
 INCIDENT_MODES = frozenset({"shadow"})
+INCIDENT_LEDGER_STATES = frozenset({"FRESH", "STALE", "CLOCK_SKEW", "UNAVAILABLE"})
+SHADOW_HOSTS = frozenset({"infra-ops-01", "infra-net-01", "exec-host-01", "vm-code-01", "vm-browser-01"})
+SHADOW_HOST_STATES = frozenset({"SAMPLED", "UNAVAILABLE", "STALE"})
+SHADOW_PAIR_STATES = frozenset({"PAIRED", "UNPAIRED", "UNAVAILABLE"})
 PINNED_DIGESTS = {
     "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
     "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
@@ -179,6 +183,64 @@ def _sanitize_reason_counts(raw: Any) -> tuple[dict[str, int], int]:
     return safe, unknown_count
 
 
+def _source_timing(raw_observed: Any, raw_age: Any, stated: str) -> tuple[str | None, int | None, str]:
+    """Preserve valid producer observation timing; absent or malformed timing stays UNKNOWN."""
+    now_dt = datetime.now(timezone.utc)
+    observed_dt, observed_iso = _parse_epoch_or_iso(raw_observed, now_dt)
+    age = _bounded_count(raw_age, MAX_SAFE_EPOCH_SECONDS)
+    if age is None and raw_age is None and observed_dt is not None:
+        age = max(0, int((now_dt - observed_dt).total_seconds()))
+    if stated in {"STALE", "CLOCK_SKEW", "UNAVAILABLE"}:
+        return observed_iso, age, "STALE" if stated == "STALE" else "UNKNOWN"
+    if observed_dt is None or age is None:
+        return observed_iso, None, "UNKNOWN"
+    return observed_iso, age, classify_freshness(age, 600)
+
+
+def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] | None, int]:
+    """Retain only contracted host identifiers and unpaired facts, never source route/details."""
+    if raw is None:
+        return None, 0
+    if not isinstance(raw, dict):
+        return None, 1
+    safe: dict[str, dict[str, str | None]] = {}
+    unknown_count = 0
+    for host, row in raw.items():
+        if host not in SHADOW_HOSTS or not isinstance(row, dict):
+            unknown_count += 1
+            continue
+        state = _safe_code(row.get("state"), SHADOW_HOST_STATES)
+        pair_state = _safe_code(row.get("pair_state"), SHADOW_PAIR_STATES)
+        reason, unknown_reason = _sanitize_shadow_reason(row.get("reason"))
+        pair_reason, unknown_pair_reason = _sanitize_shadow_reason(row.get("pair_reason"))
+        safe[host] = {
+            "state": state,
+            "pair_state": pair_state,
+            "reason": reason,
+            "pair_reason": pair_reason,
+        }
+        unknown_count += unknown_reason + unknown_pair_reason
+    return safe, unknown_count
+
+
+def _sanitize_shadow_counts(raw: Any) -> tuple[dict[str, Any] | None, int, int]:
+    """Require the producer's nested count object; do not synthesize zeroes for absent values."""
+    if not isinstance(raw, dict):
+        return None, 0, 0
+    sampled = _bounded_count(raw.get("sampled_hosts"), MAX_SHADOW_COUNT)
+    paired = _bounded_count(raw.get("paired_hosts"), MAX_SHADOW_COUNT)
+    source_reasons, unknown_source_reasons = _sanitize_reason_counts(raw.get("source_reasons"))
+    pair_reasons, unknown_pair_reasons = _sanitize_reason_counts(raw.get("pair_reasons"))
+    if sampled is None or paired is None or "source_reasons" not in raw or "pair_reasons" not in raw:
+        return None, unknown_source_reasons, unknown_pair_reasons
+    return {
+        "sampled_hosts": sampled,
+        "paired_hosts": paired,
+        "source_reasons": source_reasons,
+        "pair_reasons": pair_reasons,
+    }, unknown_source_reasons, unknown_pair_reasons
+
+
 def _evaluate_fleet_service_health(
     sh_data: dict[str, Any],
     *,
@@ -293,54 +355,83 @@ def _evaluate_fleet_service_health(
     sc = sh_data.get("shadow_coverage")
     if isinstance(sc, dict):
         sc_state = _safe_code(sc.get("state") or sc.get("status"), SHADOW_STATES)
-        sampled = _bounded_count(sc.get("sampled_hosts"), MAX_SHADOW_COUNT)
-        paired = _bounded_count(sc.get("paired_hosts"), MAX_SHADOW_COUNT)
         sc_reason, unknown_reason_count = _sanitize_shadow_reason(sc.get("reason"))
-        pair_reasons, unknown_pair_reason_count = _sanitize_reason_counts(sc.get("pair_reasons"))
+        comparison_reason, unknown_comparison_reason_count = _sanitize_shadow_reason(sc.get("comparison_reason"))
+        counts, unknown_source_reason_count, unknown_pair_reason_count = _sanitize_shadow_counts(sc.get("counts"))
+        hosts, unknown_host_fact_count = _sanitize_shadow_hosts(sc.get("hosts"))
+        sc_observed_at, sc_age, sc_freshness = _source_timing(sc.get("observed_at"), sc.get("age_seconds"), sc_state)
         shadow_summary = {
             "state": sc_state,
             "reason": sc_reason,
-            "sampled_hosts": sampled,
-            "paired_hosts": paired,
-            "pair_reasons": pair_reasons,
+            "comparison_reason": comparison_reason,
+            "observed_at_utc": sc_observed_at,
+            "age_seconds": sc_age,
+            "freshness": sc_freshness,
+            "counts": counts,
+            "hosts": hosts,
             "unknown_reason_count": unknown_reason_count,
+            "unknown_comparison_reason_count": unknown_comparison_reason_count,
+            "unknown_source_reason_count": unknown_source_reason_count,
             "unknown_pair_reason_count": unknown_pair_reason_count,
+            "unknown_host_fact_count": unknown_host_fact_count,
         }
         if sc_state.lower() not in healthy_tokens:
-            pr_txt = ", ".join(f"{k}:{v}" for k, v in list(pair_reasons.items())[:3])
             detail = f"shadow_coverage={sc_state}"
-            if paired is not None and sampled is not None:
-                detail += f" ({paired}/{sampled} paired)"
+            if counts is not None:
+                detail += f" ({counts['paired_hosts']}/{counts['sampled_hosts']} paired)"
             if sc_reason:
                 detail += f" [{sc_reason}]"
-            if pr_txt:
-                detail += f" {{{pr_txt}}}"
             reasons.append(detail)
+        if counts is None:
+            reasons.append("shadow_coverage.counts=UNKNOWN")
         if unknown_reason_count:
             reasons.append(f"shadow_coverage.unknown_reason_count={unknown_reason_count}")
+        if unknown_comparison_reason_count:
+            reasons.append(f"shadow_coverage.unknown_comparison_reason_count={unknown_comparison_reason_count}")
+        if unknown_source_reason_count:
+            reasons.append(f"shadow_coverage.unknown_source_reason_count={unknown_source_reason_count}")
         if unknown_pair_reason_count:
             reasons.append(f"shadow_coverage.unknown_pair_reason_count={unknown_pair_reason_count}")
+        if unknown_host_fact_count:
+            reasons.append(f"shadow_coverage.unknown_host_fact_count={unknown_host_fact_count}")
 
     incidents_summary: dict[str, Any] | None = None
     inc = sh_data.get("service_incidents")
     if isinstance(inc, dict):
-        raw_open_svc = inc.get("open_service")
-        raw_open_src = inc.get("open_source")
+        counts = inc.get("counts")
+        raw_open_svc = counts.get("open_service") if isinstance(counts, dict) else None
+        raw_open_src = counts.get("open_source") if isinstance(counts, dict) else None
+        raw_events = counts.get("events") if isinstance(counts, dict) else None
         open_svc, open_svc_error = _parse_incident_count(raw_open_svc)
         open_src, open_src_error = _parse_incident_count(raw_open_src)
+        events, events_error = _parse_incident_count(raw_events)
         mode = inc.get("mode") if inc.get("mode") in INCIDENT_MODES else "UNKNOWN"
+        ledger_status = _safe_code(inc.get("ledger_status"), INCIDENT_LEDGER_STATES)
+        inc_updated_at, inc_age, inc_freshness = _source_timing(inc.get("updated_at"), inc.get("age_seconds"), ledger_status)
+        incident_counts = None if not isinstance(counts, dict) or any(
+            value is not None for value in (open_svc_error, open_src_error, events_error)
+        ) else {"open_service": open_svc, "open_source": open_src, "events": events}
         incidents_summary = {
             "mode": mode,
-            "open_service": open_svc,
-            "open_source": open_src,
+            "ledger_status": ledger_status,
+            "updated_at_utc": inc_updated_at,
+            "age_seconds": inc_age,
+            "freshness": inc_freshness,
+            "counts": incident_counts,
         }
         if mode == "UNKNOWN" and inc.get("mode") is not None:
             reasons.append("service_incidents.mode=UNKNOWN")
-        if open_svc_error:
+        if not isinstance(counts, dict):
+            reasons.append("service_incidents.counts=UNKNOWN")
+        elif open_svc_error:
             reasons.append(f"service_incidents.open_service={open_svc_error}")
-        if open_src_error:
+        if isinstance(counts, dict) and open_src_error:
             reasons.append(f"service_incidents.open_source={open_src_error}")
-        if (open_svc or 0) > 0 or (open_src or 0) > 0:
+        if isinstance(counts, dict) and events_error:
+            reasons.append(f"service_incidents.events={events_error}")
+        if ledger_status in {"STALE", "CLOCK_SKEW", "UNAVAILABLE", "UNKNOWN"} or inc_freshness == "UNKNOWN":
+            reasons.append(f"service_incidents.ledger_status={ledger_status}")
+        if incident_counts is not None and ((open_svc or 0) > 0 or (open_src or 0) > 0):
             reasons.append(f"service_incidents(open_service={open_svc}, open_source={open_src})")
 
     for sub_key in ("m4_shadow_diagnostics", "config_backup", "respire_backup", "unit_service_health"):

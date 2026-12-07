@@ -698,11 +698,12 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         "shadow_coverage": {
             "state": "DEGRADED",
             "reason": "incomplete_cycle",
-            "sampled_hosts": 5,
-            "paired_hosts": 0,
-            "pair_reasons": {"invalid_central_envelope": 5},
+            "counts": {"sampled_hosts": 5, "paired_hosts": 0, "source_reasons": {}, "pair_reasons": {"invalid_central_envelope": 5}},
         },
-        "service_incidents": {"mode": "shadow", "open_service": 1, "open_source": 0, "events": 128},
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
+            "counts": {"open_service": 1, "open_source": 0, "events": 128},
+        },
     }
 
     monkeypatch.setattr(collectors, "_probe_http", lambda url, timeout=2.0, parse_json=True: (200, degraded_payload, None))
@@ -722,16 +723,19 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         assert "open_service=1" in env["note"]
         deg = env["data"]["degradation_summary"]
         assert deg["shadow_coverage"]["state"] == "DEGRADED"
-        assert deg["shadow_coverage"]["paired_hosts"] == 0
-        assert deg["service_incidents"]["open_service"] == 1
+        assert deg["shadow_coverage"]["counts"]["paired_hosts"] == 0
+        assert deg["service_incidents"]["counts"]["open_service"] == 1
 
     # Case 2: Fresh all-healthy payload -> NORMAL + FRESH + real age_seconds
     healthy_payload = {
         "state": "FRESH",
         "observed_at": now_epoch,
         "age_seconds": 39,
-        "shadow_coverage": {"state": "PASS", "sampled_hosts": 5, "paired_hosts": 5, "pair_reasons": {}},
-        "service_incidents": {"mode": "shadow", "open_service": 0, "open_source": 0},
+        "shadow_coverage": {"state": "PASS", "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}}},
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
+            "counts": {"open_service": 0, "open_source": 0, "events": 0},
+        },
         "endpoints": {"gateway": {"status": "PASS"}},
     }
     monkeypatch.setattr(collectors, "_probe_http", lambda url, timeout=2.0, parse_json=True: (200, healthy_payload, None))
@@ -744,6 +748,86 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         assert env["freshness"] == "FRESH"
         assert env["age_seconds"] == 39
         assert env["source_time_utc"] is not None
+
+
+def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_facts(monkeypatch, tmp_path: Path):
+    """Both views consume the nested Fleet Ops contract without flattening or inventing zeroes."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    payload = {
+        "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "DEGRADED", "observed_at": now_epoch, "age_seconds": 20,
+            "reason": "incomplete_cycle", "comparison_reason": "pair_mismatch",
+            "counts": {
+                "sampled_hosts": 5, "paired_hosts": 4,
+                "source_reasons": {"stale": 1}, "pair_reasons": {"invalid_central_envelope": 1},
+            },
+            "hosts": {"infra-net-01": {
+                "state": "SAMPLED", "pair_state": "UNPAIRED", "reason": None,
+                "pair_reason": "invalid_central_envelope",
+            }},
+        },
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "STALE", "updated_at": now_epoch - 880, "age_seconds": 900,
+            "counts": {"open_service": 2, "open_source": 1, "events": 3},
+        },
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        return (200, payload, None) if url.endswith("/api/service-health") else (200, {"hosts": []}, None)
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        summary = env["data"]["degradation_summary"]
+        shadow = summary["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert shadow["counts"]["sampled_hosts"] == 5
+        assert shadow["counts"]["paired_hosts"] == 4
+        assert shadow["counts"]["pair_reasons"] == {"invalid_central_envelope": 1}
+        assert shadow["observed_at_utc"] is not None
+        assert shadow["age_seconds"] == 20
+        assert shadow["freshness"] == "FRESH"
+        assert shadow["hosts"]["infra-net-01"]["pair_state"] == "UNPAIRED"
+        assert shadow["hosts"]["infra-net-01"]["pair_reason"] == "invalid_central_envelope"
+        incidents = summary["service_incidents"]
+        assert incidents["ledger_status"] == "STALE"
+        assert incidents["updated_at_utc"] is not None
+        assert incidents["age_seconds"] == 900
+        assert incidents["freshness"] == "STALE"
+        assert incidents["counts"] == {"open_service": 2, "open_source": 1, "events": 3}
+        assert "open_service=2" in env["note"]
+
+
+def test_j01_amendment01_missing_nested_producer_counts_are_unknown_not_zero(monkeypatch, tmp_path: Path):
+    """Absent producer `counts` is an explicit unknown rather than a synthetic zero incident count."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+        "shadow_coverage": {"state": "DEGRADED"},
+        "service_incidents": {"mode": "shadow", "ledger_status": "FRESH"},
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None) if url.endswith("/api/service-health") else (200, {"hosts": []}, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        summary = env["data"]["degradation_summary"]
+        assert env["state"] == "ANOMALY"
+        assert summary["shadow_coverage"]["counts"] is None
+        assert summary["service_incidents"]["counts"] is None
+        assert summary["service_incidents"]["freshness"] == "UNKNOWN"
+        assert "open_service=0" not in env["note"]
 
 
 def test_j01_amendment01_unknown_top_level_state_or_status_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
@@ -867,11 +951,9 @@ api.renderViewA({
         shadow_coverage: {
           state: 'DEGRADED',
           reason: 'invalid_central_envelope',
-          sampled_hosts: 5,
-          paired_hosts: 0,
-          pair_reasons: { invalid_central_envelope: 5 },
+          counts: { sampled_hosts: 5, paired_hosts: 0, source_reasons: {}, pair_reasons: { invalid_central_envelope: 5 } },
         },
-        service_incidents: { open_service: 1, open_source: 0 },
+        service_incidents: { counts: { open_service: 1, open_source: 0, events: 1 } },
       },
     },
   }],
@@ -901,10 +983,10 @@ api.renderViewA({
       summary: { shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' } },
       degradation_summary: {
         shadow_coverage: {
-          state: 'DEGRADED', reason: 'reason-private-marker', sampled_hosts: 5, paired_hosts: 0,
-          pair_reasons: { invalid_central_envelope: 5, 'pair-private-marker': 9 },
+          state: 'DEGRADED', reason: 'reason-private-marker',
+          counts: { sampled_hosts: 5, paired_hosts: 0, source_reasons: {}, pair_reasons: { invalid_central_envelope: 5, 'pair-private-marker': 9 } },
         },
-        service_incidents: { mode: 'mode-private-marker', open_service: 0, open_source: 0 },
+        service_incidents: { mode: 'mode-private-marker', counts: { open_service: 0, open_source: 0, events: 0 } },
         error: 'error-private-marker',
       },
     },
@@ -1165,7 +1247,10 @@ def test_j01_amendment01_extreme_service_incident_counts_fail_closed_in_both_vie
             "state": "FRESH",
             "observed_at": now_epoch,
             "age_seconds": 20,
-            "service_incidents": {count_key: 10**400},
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0, count_key: 10**400},
+            },
         }
         monkeypatch.setattr(
             collectors,
@@ -1195,7 +1280,10 @@ def test_j01_amendment01_business_capped_service_incident_counts_fail_closed_in_
             "state": "FRESH",
             "observed_at": now_epoch,
             "age_seconds": 20,
-            "service_incidents": {"open_service": count},
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": count, "open_source": 0, "events": 0},
+            },
         }
 
         def probe(url, timeout=2.0, parse_json=True, _payload=payload):
@@ -1227,7 +1315,10 @@ def test_j01_amendment01_invalid_service_incident_counts_fail_closed_in_both_vie
                 "state": "FRESH",
                 "observed_at": now_epoch,
                 "age_seconds": 20,
-                "service_incidents": {count_key: invalid_count},
+                "service_incidents": {
+                    "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                    "counts": {"open_service": 0, "open_source": 0, "events": 0, count_key: invalid_count},
+                },
             }
             monkeypatch.setattr(
                 collectors,
@@ -1287,11 +1378,12 @@ def test_j01_amendment01_view_b_only_exposes_contracted_service_health_projectio
         "age_seconds": 20,
         "shadow_coverage": {
             "state": "DEGRADED",
-            "sampled_hosts": 5,
-            "paired_hosts": 0,
-            "pair_reasons": {"invalid_central_envelope": 5},
+            "counts": {"sampled_hosts": 5, "paired_hosts": 0, "source_reasons": {}, "pair_reasons": {"invalid_central_envelope": 5}},
         },
-        "service_incidents": {"mode": "shadow", "open_service": 1, "open_source": 0},
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+            "age_seconds": 20, "counts": {"open_service": 1, "open_source": 0, "events": 0},
+        },
         "internal_diagnostic_blob": "synthetic-private-marker",
         "endpoints": {"private-internal": {"status": "DEGRADED"}},
     }
@@ -1311,9 +1403,9 @@ def test_j01_amendment01_view_b_only_exposes_contracted_service_health_projectio
     assert env["data"]["source_state"] == "FRESH"
     assert env["data"]["source_status"] == "DEGRADED"
     summary = env["data"]["degradation_summary"]
-    assert summary["shadow_coverage"]["paired_hosts"] == 0
-    assert summary["shadow_coverage"]["pair_reasons"] == {"invalid_central_envelope": 5}
-    assert summary["service_incidents"]["open_service"] == 1
+    assert summary["shadow_coverage"]["counts"]["paired_hosts"] == 0
+    assert summary["shadow_coverage"]["counts"]["pair_reasons"] == {"invalid_central_envelope": 5}
+    assert summary["service_incidents"]["counts"]["open_service"] == 1
 
 
 def test_j01_amendment01_sanitizes_nested_reason_error_mode_and_counts_in_both_views(monkeypatch, tmp_path: Path):
@@ -1329,15 +1421,22 @@ def test_j01_amendment01_sanitizes_nested_reason_error_mode_and_counts_in_both_v
         "shadow_coverage": {
             "state": "DEGRADED",
             "reason": "reason-private-marker",
-            "sampled_hosts": 10**400,
-            "paired_hosts": -1,
-            "pair_reasons": {
-                "invalid_central_envelope": 5,
-                "pair-private-marker": 9,
-                "invalid_a_envelope": 10**400,
+            "counts": {
+                "sampled_hosts": 10**400,
+                "paired_hosts": -1,
+                "source_reasons": {},
+                "pair_reasons": {
+                    "invalid_central_envelope": 5,
+                    "pair-private-marker": 9,
+                    "invalid_a_envelope": 10**400,
+                },
             },
         },
-        "service_incidents": {"mode": "mode-private-marker", "open_service": 1, "open_source": 0},
+        "service_incidents": {
+            "mode": "mode-private-marker", "ledger_status": "FRESH",
+            "updated_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+            "counts": {"open_service": 1, "open_source": 0, "events": 0},
+        },
     }
 
     def probe(url, timeout=2.0, parse_json=True):
@@ -1362,9 +1461,7 @@ def test_j01_amendment01_sanitizes_nested_reason_error_mode_and_counts_in_both_v
         shadow = summary["shadow_coverage"]
         assert shadow["reason"] is None
         assert shadow["unknown_reason_count"] == 1
-        assert shadow["sampled_hosts"] is None
-        assert shadow["paired_hosts"] is None
-        assert shadow["pair_reasons"] == {"invalid_central_envelope": 5}
+        assert shadow["counts"] is None
         assert shadow["unknown_pair_reason_count"] == 2
         assert summary["service_incidents"]["mode"] == "UNKNOWN"
 

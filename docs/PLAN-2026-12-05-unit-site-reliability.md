@@ -1382,6 +1382,113 @@ curl -s --noproxy '*' -m 200 -H 'Content-Type: application/json' \
 - ⚠ **LM Link 会因 `peer_keepalive_timeout` 慢性掉线**, 中枢模型池仍会抖动 ⇒ ⇒ **本地副本才是正解**, 不能长期依赖对端 y7000p。
 - ⚠ 中枢 `hfDownloadToken` / `hfSearchToken` **仍为空** ⇒ ⇒ HF 侧仍可能再遇 **429**(§二 的绕过靠重试, 不是根治)。
 
+### 九、真正的提速根因: hf-proxy 中转就是限流源, 必须让 daemon 直连 HF
+
+> ⚠ **本段(§九–§十三)是 §0.15 的第二段追加**(2026-12-07 11:1x–11:4x)。其中 §十 与 §十一 已**闭合** §八 的前两条(本地化 / 5 条路由), §八 的原文**保留不改**, 口径以本段为准 ——
+> 这与 §0.14 的追加式订正惯例一致(既有正文不动, 只追加)。
+
+#### 9.1 中枢的系统代理与 ClashX 规则面
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 中枢系统代理指向 ClashX | 中枢 `scutil --proxy` | `HTTPEnable 1` / `HTTPProxy 127.0.0.1` / `HTTPPort 7890`; `HTTPSEnable 1` / `HTTPSProxy 127.0.0.1` / `HTTPSPort 7890` |
+| ClashX 外部控制器位置 | 中枢 ClashX 配置 | `127.0.0.1:9090` |
+| 规则表命中 huggingface.co | 中枢 ClashX 规则表(共 **119** 条) | `DomainSuffix huggingface.co -> 大流量`; `DomainSuffix lmstudio.ai -> 大流量`; `DomainSuffix hf.co -> 大流量` |
+| 代理组对 huggingface.co 的延迟测试**全部通** | 中枢 ClashX 代理组延迟测试 | `智能路由` **883 ms**; `全局兜底` **937 ms**; `大流量` **1094 ms**; `住宅IP` **1159 ms** |
+
+⇒ ⇒ 代理链本身**是通的** ⇒ ⇒ 慢的不是「连不上 HF」, 是**走了 hf-proxy 中转**。
+
+#### 9.2 两条路径的带宽对照
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 中转路径早期带宽 | 中枢经 hf-proxy 下载 | **1.09–1.24 MB/s** |
+| 中转路径**触发 429 后塌方** | 同上, 触发限流之后 | **137 KB/s** ⇒ ⇒ **3.11 GB 需约 3.5 小时** |
+| 直连路径带宽(单次取样) | 中枢 `curl -sL -x http://127.0.0.1:7890 -r 0-31457280 https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit/resolve/main/model.safetensors` | **4.5 MB/s** |
+| 直连路径带宽(断点续传实测) | 中枢同一路径续传 | **7.4 MB/s**(25 秒涨 **185 MB**) |
+| 同一路径上 HF API 正常 | 中枢 `curl -sL -x http://127.0.0.1:7890 "https://huggingface.co/api/models/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit/tree/main?recursive=true"` | 返回 **404 / 正常 JSON**, **没有 429** |
+
+⇒ ⇒ **hf-proxy 中转本身就是限流源** ⇒ ⇒ 直连 HF 既更快又不再 429 ⇒ ⇒ §六 记的「瓶颈在 lmstudio.ai ↔ HF 侧」在此得到解释并**给出修法**。
+
+#### 9.3 关键机理: `curl` 与 daemon 都不吃 macOS 系统代理
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| `curl` 不读 macOS 系统代理 | 中枢 `curl -s --noproxy '*' -m 10 -o /dev/null -w 'http=%{http_code}' https://huggingface.co/` | `http=000`; ⚠ 连 `api.ipify.org` 也是空 ⇒ ⇒ 必须显式 `-x` |
+| daemon 的 Node fetch 同样不吃系统代理 | 中枢只改 `useHFProxy=false` 而**不给**代理环境变量 | daemon 报 `Failed to resolve download sources ... fetch failed` |
+
+⇒ ⇒ 只关中转不够, **必须同时把代理交给 daemon** ⇒ ⇒ 走环境变量。
+
+#### 9.4 已验证的解法
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 开关: 关掉 hf-proxy | 中枢 `~/.lmstudio/settings.json` | `useHFProxy` 置为 `false` |
+| 启动: daemon 带代理环境变量 | 中枢以 `HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 NODE_USE_ENV_PROXY=1 NO_PROXY=127.0.0.1,localhost,::1,100.64.0.0/10` 启动 LM Studio | 启动后同一条 `lms get` **立即解析成功, 不再 429** |
+| ⚠ 对照证据: MBP 侧直连 HF **不可用** | MBP 侧直连 HF 的持续速度取样 | 只有 **33 KB/s**(60 MB 取样实际只拿到 **3 MB**) ⇒ ⇒ 不要再重复「直连 HF」这个方向 |
+| ⚠ 启动方式已固化, 但**无 launchd 持久化** | 中枢 `~/.local/bin/lmstudio-service.sh`(模式 **0755**); 中枢 `ls ~/Library/LaunchAgents /Library/LaunchAgents \| grep -i lmstudio` | 脚本内含上述环境变量; ⚠ 两个 LaunchAgents 目录**均无** LM Studio 条目 ⇒ ⇒ **开机后需用该脚本拉起** |
+
+⇒ ⇒ 提速的正解是 **daemon 直连 HF + 显式代理环境变量**, 而不是继续在 hf-proxy 中转上等限流窗口。
+
+### 十、qwen3-vl-4b 本地化完成(逐字节校验)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 权重已落盘 | 中枢 `stat -f '%z' ~/.lmstudio/models/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit/model.safetensors` | **size = 3,093,767,519 字节** |
+| 本地 sha256 | 中枢 `shasum -a 256` 同上文件 | **5dfcf44a2af6329fcca64eff81569726eb8df42e43f8d2d4818d25502f7277bd** |
+| 权威基准来自 HF | 中枢 `curl -sL -x http://127.0.0.1:7890 "https://huggingface.co/api/models/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit/tree/main?recursive=true"` | 该文件的 `size` 与 `lfs.oid` 与本地 `stat` / `shasum -a 256` **完全一致** ⇒ ⇒ **逐字节校验通过** |
+| 索引入口已出现 | 中枢 `lms ls` | `qwen3-vl-4b-instruct-mlx  4B  qwen3_vl  3.11 GB  Local` |
+| 载入成功 | 中枢 `lms load qwen3-vl-4b-instruct-mlx --identifier qwen/qwen3-vl-4b -c 32768 -y` | 成功(**2.90 GiB**) |
+| 载入后**归属本地** | 中枢 `lms ps` | `IDENTIFIER = qwen/qwen3-vl-4b`; `MODEL = qwen3-vl-4b-instruct-mlx`; **`DEVICE = Local`** ⇒ ⇒ 恢复 LM Link 后**未被对端 y7000p 覆盖** |
+| 真实推理通过 | 中枢 POST `http://100.93.88.38:1234/v1/chat/completions`, body `{"model":"qwen/qwen3-vl-4b",...}` | HTTP **200**; 响应 `"model": "qwen/qwen3-vl-4b"`; `content = "OK"`; **1.14 s** |
+| LM Link 已恢复 | 中枢 `lms link enable` | `LM Link is now online`; **3** 个对端 connected |
+| 模型清单恢复 | 中枢 `curl -s http://127.0.0.1:1234/v1/models` | **64** 条, 含 `qwen/qwen3-vl-4b` / `google/gemma-4-e4b` / `glm-ocr` |
+
+⇒ ⇒ **`vision-lite` 的本地化已闭合** ⇒ ⇒ §八 的第 1 条就此结清(原文保留不改, 口径以本节为准)。
+
+### 十一、5 条路由最终复测(全部通过)
+
+复测命令(MBP 侧, **必须**带 `--noproxy '*'`, 且**必须核对响应体里的 `model` 字段**, 不能只看 HTTP 200):
+
+```
+curl -s --noproxy '*' -m 220 -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","messages":[{"role":"user","content":"reply OK"}],"max_tokens":8}' \
+  <上游>/v1/chat/completions
+```
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| `mini-chat` 通 | 上面那条 `curl`(model = `google/gemma-4-e4b`, 上游 `http://100.93.88.38:1234/v1`) | HTTP **200**; 响应 `"model": "google/gemma-4-e4b"`; `content = "OK"`; 耗时 **1.17 s** |
+| `ocr` 通 | 同上(model = `glm-ocr`, 上游 `http://100.93.88.38:1234/v1`) | HTTP **200**; 响应 `"model": "glm-ocr"`; `content = "\nOK"`(实际以换行开头); 耗时 **1.30 s** |
+| `vision-lite` 通 | 同上(model = `qwen/qwen3-vl-4b`, 上游 `http://100.93.88.38:1234/v1`) | HTTP **200**; 响应 `"model": "qwen/qwen3-vl-4b"`; `content = "OK"`; 耗时 **1.14 s** |
+| `fast` 通 | 同上(model = `qwen/qwen3.5-9b`, 上游 `http://100.64.43.36:1234/v1`) | HTTP **200**; 响应 `"model": "qwen/qwen3.5-9b"`; `content` = **空**; 耗时 **8.78 s** |
+| `mid` 通 | 同上(model = `google/gemma-4-12b-qat`, 上游 `http://100.64.43.36:1234/v1`) | HTTP **200**; 响应 `"model": "google/gemma-4-12b-qat"`; `content` = **空**; 耗时 **9.16 s** |
+
+⇒ ⇒ **5/5 条全部 HTTP 200**, 且**响应体的 `model` 字段逐条核对一致**(§七 记的「静默回落」口径本轮未再发生)⇒ ⇒ §八 的第 2 条(路由本体)就此结清。
+
+⚠ **口径限定(必读)**: 这 5 条是**直连上游**复测 ⇒ ⇒ **经 unit-mac-04 网关的端到端仍未闭合**, 因为从 unit-mac-04 出发到中枢与 y7000p 的 **TCP 1234** 仍被 Tailscale **ACL** 挡(实测 **0/10**, `nc` **无 RST** ⇒ 是静默丢包, 不是主机拒绝)。
+
+### 十二、本轮新暴露的第三条隐患: 131072 上下文会打爆 Metal 并让 LM Studio 崩溃
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 现象: 以默认 **131072** 上下文按需加载 gemma | 中枢 daemon 日志 | `ggml_metal_synchronize: error: command buffer 0 failed with status 5`; `Insufficient Memory`(错误码 `00000008`, 即 `kIOGPUCommandBufferCallbackErrorOutOfMemory`); `graph_compute: ggml_backend_sched_graph_compute_async failed with error -1` |
+| LM Studio 进程随之崩溃 | 中枢 `/Library/Logs/DiagnosticReports/LM Studio_2026-12-07-111543_unit-mac-03.diag` | `Date/Time 11:04:17`; `End time 11:15:42`; `Command: LM Studio` |
+| 后果: 打断在途下载 | 中枢 CLI 侧 | `Error: Download failed: aborted`; ⚠ `.part` 停在 **1.9 GB** |
+| 规避: 中枢载入 gemma 一律 `-c 65536` 或更低 | 中枢 `lms load gemma-4-e4b-it --identifier google/gemma-4-e4b -c 65536 -y` | 成功(**5.89 GiB**, **2.05 s**); ⚠ qwen3-vl-4b 用 `-c 32768` |
+| 资源守门的阈值真源 | 中枢 `~/.lmstudio/settings.json` | `modelLoadingGuardrails = {mode: medium, customThresholdBytes: 4294967296}`; ⚠ 中枢统一内存 **24 GB** |
+| gemma 在 131072 上下文会被守门拦下 | 中枢 `lms load` | `Error: Model loading was stopped due to insufficient system resources`(需约 **12.69 GB**) |
+| ⚠ 孤儿引擎口径(复述, 勿再踩) | 中枢 `ps -Ao pid,rss,comm \| grep llama-server` | `kill -9` LM Studio **不会**连带结束推理引擎(引擎进程名是 `llama-server`)⇒ 实测残留 **9.12 GB** 与 **4.96 GB** 两个孤儿把 wired 吃到 **20.9 GB / 24 GB**; ⚠ 清理后 wired 降到 **2.9 GB** 才能载入; ⚠ **不要用 `pkill -f llama-server`**(会连带杀掉在役引擎, 本次误杀过 gemma 引擎), 要按 **PID 与 RSS 精确定位** |
+
+⇒ ⇒ 这是一条与「下载」「限流」都**无关**的**第三条隐患** ⇒ ⇒ 触发条件是**上下文过大** ⇒ ⇒ 中枢侧所有 `lms load` 必须显式降 `-c`。
+
+### 十三、仍未闭合
+
+- ⚠ **Tailscale ACL**: `tailscale debug netmap` 的 `rule[6]` 是「舰队组 -> 中枢」与「舰队组 -> y7000p」的 TCP 规则, 端口只有 **8000 / 8001 / 8002 / 11434 / 4000**, **没有 1234、没有 22** ⇒ ⇒ 实测从 unit-mac-04 出发 `:1234` 对中枢与 y7000p 均 **0/10**, `:22` / `:4000` 同样被挡, 只有 `:11434` 通 ⇒ ⇒ 经 04 网关的端到端复测**仍未闭合**(需用户在控制台补规则)。
+- ⚠ 中枢 `hfDownloadToken` 与 `hfSearchToken` **仍为空**; 现在靠 `useHFProxy=false` + 代理环境变量绕开中转的 IP 限流 ⇒ ⇒ 若 HF 侧仍限流, 则需用户创建 read token。
+- ⚠ **LM Link** 仍会因 `peer_keepalive_timeout` 慢性掉线, 中枢模型池会抖动 ⇒ ⇒ gemma 与 qwen 已本地化可降低依赖, 但**对端专属模型**仍会受此影响。
+- ⚠ 中枢 daemon **无 launchd 持久化** ⇒ ⇒ 开机后需 `~/.local/bin/lmstudio-service.sh` 拉起。
+
 ---
 
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属

@@ -1103,6 +1103,150 @@ serve_e2e 那条 curl(`curl -s --noproxy "*" -m 4 … http://unit-mac-04.starlin
 
 ---
 
+## 0.14 `:1234` 根因订正(第二版: **是** ACL 缺口) + 端点台账补登记(2026-12-07 07:2x–07:5x)
+
+> **为什么有这一节**:§0.13 §五 与 `inventory/hosts.toml` 的 `unit-mac-04-omlx-gateway` note 都把「`:1234` 从 04 不通」记成了
+> **tailnet ACL 缺口** —— ⚠⚠⚥ **这一条本来是对的**, 中间被本节的上一稿(2026-12-07 07:2x)自己推翻了, 本节把那次误判**撤回并恢复原判**。
+> 本节把误判**显式订正**(Global Constraint 9), 并把连带的两件事一并落账:
+> ① 两台 splash 的第二个口(`:8002`)此前**漏登记**, 已补进端点台账(§二);
+> ② §0.13 §三 点名但**仍留在 SSOT 里未加过期标记**的 `inventory/hosts.toml:222` 那条旧历史注, 本轮已在台账侧追加式订正 ——
+> `100.64.110.118` 是 `home-mac-01`/`control-01`(tagged、active、direct 192.168.31.184:41642、ping 1ms), MBP 是 `infer-01`/`mobile-mac-01` = `100.68.80.44`
+> ⇒ ⇒ **两台不同的机器** ⇒ ⇒ 上文那句记的是 2026-11-26 旧出口守护阶段的拓扑, 已过期。
+> ⚠ 本节**不改动**任何现场状态, 也**不改** §0.9–§0.13 的既有正文 —— 全部为追加式订正与新增。
+
+### 一、`:1234` 的根因(第二版: **是** tailnet ACL 缺口)
+
+⚠⚠⚥ **订正(2026-12-07 07:5x)**: 本节上一稿把中枢 netmap 的 `PacketFilter[5]` 的 `Dsts` 端口 0-65535 读成「舰队组 → 中枢 0-65535 全端口放行」——
+⚠ **根因是读错了协议族**: `PacketFilter[5]` 的 `IPProto = [1]`(**ICMP**), 那个 0-65535 **只对 ICMP 生效**; 管 TCP 的是 `PacketFilter[6]`
+(`IPProto = [6]`), 那里**只有 8000 / 8001 / 8002 / 11434 / 4000 五个单端口**。
+⇒ ⇒ Tailscale 的过滤器**按协议族分规则**, ICMP 的 0-65535 **不代表** TCP 的 0-65535
+⇒ ⇒ 上一稿据此推出的「`:1234` **不是** tailnet ACL 缺口, 真实阻塞是源相关 + 按口的投递过滤」**该结论撤回**
+⇒ ⇒ **`:1234` 与 `:22` 都不在舰队组的 TCP 放行表内** ⇒ ⇒ **用户最初的裁决「`:1234` 放开吧」是对的**, 被推翻的反而是后来那句「已放行」。
+
+#### 1.1 中枢(unit-mac-03 / 100.93.88.38)netmap 的完整过滤表(共 7 条)
+
+命令: `ssh -F generated/ssh_config.fleet -o BatchMode=yes unit-mac-03 '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock debug netmap'`
+(落盘后按 `PacketFilter[]` 逐条打印 `Srcs` / `Dsts[].Ports` / `IPProto`)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| rule[0] = 个人设备组 → **全网全口** | 同上 ⇒ `PacketFilter[0]` | `IPProto=[6,17,1,58]`; `Srcs` = 100.107.21.123 / 100.65.44.118 / **100.68.80.44**(MBP) + 3 个 v6; `Dsts` = **0.0.0.0/0:0-65535** + **::/0:0-65535** |
+| rule[1] = control-01 + 中枢自身 → 中枢(ICMP) | 同上 ⇒ `PacketFilter[1]` | `IPProto=[1]`; `Srcs` = 100.64.110.118(control-01) + 100.93.88.38(中枢自身) + 2 个 v6; `Dsts` = 100.93.88.38:**0-65535** |
+| rule[2] = 同源组 → 中枢(**TCP**) | 同上 ⇒ `PacketFilter[2]` | `IPProto=[6]`; `Srcs` 同 rule[1]; `Dsts` = 100.93.88.38:**22 / 8000 / 8001 / 8002 / 11434** |
+| rule[3] = unit-ops-01 → 中枢(ICMP) | 同上 ⇒ `PacketFilter[3]` | `IPProto=[1]`; `Srcs` = 100.111.221.105 + 1 个 v6; `Dsts` = 100.93.88.38:**0-65535** |
+| rule[4] = 同源组 → 中枢(**TCP**) | 同上 ⇒ `PacketFilter[4]` | `IPProto=[6]`; `Srcs` 同 rule[3]; `Dsts` = 100.93.88.38:**22 / 8000 / 8001 / 8002 / 11434** |
+| **rule[5] = 舰队组 → 中枢(ICMP only)** ← 上一稿误读成 TCP 的就是这条 | 同上 ⇒ `PacketFilter[5]` | **`IPProto=[1]`**; `Srcs` = **100.106.3.109**(04) / 100.124.50.75(02) / 100.64.43.36(y7000p) / 100.85.78.34(01) / 100.93.88.38(中枢) + 5 个 v6; `Dsts` = 100.93.88.38:**0-65535** ⇒ ⇒ **这个 0-65535 只对 ICMP 生效** |
+| **rule[6] = 同一舰队组 → 中枢(TCP)** ← 真正管 TCP 的那条 | 同上 ⇒ `PacketFilter[6]` | **`IPProto=[6]`**; `Srcs` = **与 rule[5] 完全是同一组**; `Dsts` = 100.93.88.38:**8000 / 8001 / 8002 / 11434 / 4000** ⇒ ⇒ **无 22、无 1234** |
+
+⇒ ⇒ **TCP 侧对舰队组只放行 5 个口**, `:1234` 与 `:22` **都不在内**。
+
+#### 1.2 A/B 对照实验(同源、同宿、两侧都有监听, 只差「口在不在 TCP 表里」)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| **在** TCP 表内的口通 | 04 上 `nc -z -G 2 100.93.88.38 11434` ×10 | **rc=0, 10/10** |
+| **不在** TCP 表内的口不通, 且是**静默丢弃**(无 RST ⇒ 不是主机拒绝) | 04 上 `nc -v -z -G 3 100.93.88.38 1234` | **rc=1**; `nc: connectx to 100.93.88.38 port 1234 (tcp) failed: Operation timed out` |
+| `:22` 同样不通(中枢**确实在听** sshd ⇒ 排除「服务没起」) | 04 上 `nc -v -z -G 3 100.93.88.38 22` | **rc=1**; `Operation timed out` |
+| **换源**就通 ⇒ 源相关由 rule[0] / rule[6] 的差别解释 | MBP 上 `nc -v -G 6 100.93.88.38 1234` | **succeeded**(rc=0) |
+| 换源 `:22` 也通 ⇒ 中枢 sshd 活着, 04 的不通**只**因为 ACL | MBP 上 `nc -v -G 4 100.93.88.38 22` | **succeeded**; 回包 `SSH-2.0-OpenSSH_10.3` |
+| 走 **LAN**(不过 Tailscale 过滤器)全通 ⇒ 服务侧无问题 | 04 上 `nc -z -G 2 192.168.77.203 1234` | **rc=0** |
+
+⇒ ⇒ 同宿、同服务、同源的两条观测只差「口在不在 rule[6] 的 TCP 端口表里」⇒ ⇒ 这就是 **ACL 丢包**, 不是主机拒绝、不是服务没起、不是链路问题。
+
+#### 1.3 中枢监听面(区分「ACL 挡」与「本机没监听」)
+
+命令: 中枢 `netstat -an -p tcp | grep LISTEN`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 中枢 **在听** :1234 | 同上 | `100.93.88.38.1234`(tailscale serve 持有) / `*.1234`(LM Studio) / `fd7a:115c:a1e0::.1234` |
+| :1234 的监听进程 | 中枢 `lsof -nP -iTCP:1234 -sTCP:LISTEN` | `LM Studio` PID 7918, 实际进程 `/Applications/LM Studio.app/Contents/MacOS/LM Studio --run-as-service` |
+| 中枢 **在听** :11434 / :22 | 同上 | `*.11434`(ollama) / `*.22`(sshd) |
+| 中枢 **不在听** :4000 / :8000 / :8001 / :8002 | 同上 + `grep -E '\.(4000\|8000\|8001\|8002) '` | **一条都没有**(grep rc=1) |
+| ⚠ **连带订正**: 04 → 中枢这 4 个口的 0/10 **不是 ACL 问题**(它们在 rule[6] 的 TCP 表内), 而是**中枢本机无监听** | 04 上 `nc -z -G 2 100.93.88.38 <port>` ×10 | `:4000` **0/10**; `:8000` **0/10**; `:8001` **0/10**; `:8002` **0/10**; ⚠ 而 MBP(走 rule[0] 全放行)打这 4 个口**同样 0/10** ⇒ ⇒ 两条源都不通 ⇒ ⇒ 归因是**中枢本机无监听**, 与 ACL 无关 |
+| ⇒ ⇒ 台账旧文里「mini → 04:8000 断的因是**绑定**」那类推理**搬到中枢侧要改口径**: 中枢侧这 4 口是「**服务没起**」, 不是「绑定」, 也不是 ACL | 同上两行对照 | 台账原文(04 自己 netmap 的口径)对 04 侧成立; 中枢侧不成立 |
+| 中枢应用防火墙状态(排除「应用防火墙拦了」) | 中枢 `socketfilterfw --getglobalstate` / `--getblockall` / `--getstealthmode` | `Firewall is enabled. (State = 1)` / `block all state set to disabled` / **stealth mode is on**; ⚠ 白名单里第 20 项 = `/Applications/LM Studio.app`(Allow incoming connections) ⇒ ⇒ LM Studio 在白名单, 不是它拦的 |
+
+#### 1.4 y7000p(home-pc-01 / 100.64.43.36)netmap **同型**
+
+命令: `ssh -o BatchMode=yes y7000p "tailscale.exe debug netmap"`(Windows 版 tailscale 可读 netmap)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| rule[0] = 个人设备组 → 全网全口 | 同上 ⇒ `PacketFilter[0]` | 与中枢 rule[0] 同形状: `IPProto=[6,17,1,58]`; `Dsts` = 0.0.0.0/0:0-65535 + ::/0:0-65535 |
+| **rule[6] = 同一舰队组 → y7000p(TCP)** | 同上 ⇒ `PacketFilter[6]` | `Srcs` = 与中枢 rule[6] 同一组(100.106.3.109 / 100.124.50.75 / 100.64.43.36 / 100.85.78.34 / 100.93.88.38 + 5 个 v6); `Dsts` = 100.64.43.36:**8000 / 8001 / 8002 / 11434 / 4000** ⇒ ⇒ **同样无 1234** |
+| 04 → y7000p 与 04 → 中枢**完全同型** | 04 上 `nc -z -G 2 100.64.43.36 <port>` | `:1234` **0/10**; `:11434` **3/3** |
+
+⇒ ⇒ **两台目标机是同一个缺口**: 舰队组的 TCP 规则里没有 `1234`(也没有 `22`)。
+
+#### 1.5 附带解除一个旧阻塞: y7000p 的服务面是好的, 且 **ssh 入口实际存在**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| y7000p **可 ssh** ⇒ 此前「y7000p 无 ssh 入口」不成立 | `ssh -o BatchMode=yes y7000p` | 主机名 `xia-y7000p`, Windows 11 build **10.0.26300.9974** |
+| 别名**不在** fleet 生成配置里, 而在默认 `~/.ssh/config` | `ssh -G y7000p` | hostname **100.64.43.36** / user **xia** / port 22; ⚠ `grep -c y7000p generated/ssh_config.fleet` = **0** |
+| y7000p 的 :1234 在听, 且 MBP **已经连上** | y7000p `netstat -ano \| findstr 1234` | `0.0.0.0:1234 LISTENING` PID **36276**; `100.68.80.44 → 100.64.43.36:1234 ESTABLISHED`(MBP 已连上) |
+| y7000p 本机 :1234 返回**真实模型清单** | y7000p `curl.exe -s -m 8 http://127.0.0.1:1234/v1/models` | **63** 个 model id, 含 `google/gemma-4-12b-qat` / `prism-ml/bonsai-27b` / `qwythos-9b-claude-mythos-5-1m` / `glm-ocr` / `whisper-large-v3-turbo` / `baai-bge-reranker-v2-m3-mlx` 等 |
+| MBP → y7000p:1234 通 | MBP `curl -m 8 http://100.64.43.36:1234/v1/models` | **http=200 / 0.006998s** |
+
+⇒ ⇒ y7000p 侧**服务好、监听在、模型清单真实** ⇒ ⇒ 缺的**只有**那条 TCP 1234 的 ACL 放行。
+
+#### 1.6 收敛后的唯一阻塞与修法
+
+⇒ ⇒ **`:1234` 从舰队节点不可达的唯一原因是 Tailscale ACL**: TCP 规则对「舰队组」未放行 `1234`(也不含 `22`)⇒ ⇒ SYN 被包过滤器**静默丢弃**(`Operation timed out`, 无 RST)。
+
+⇒ ⇒ **修法唯一且简单**: 在 Tailscale 控制台给「舰队组 → 中枢 / y7000p」的 **TCP** 规则补上 `1234`(若要 ssh 则补 `22`)。
+
+⇒ ⇒ **用户最初的裁决「`:1234` 放开吧」是对的** ⇒ ⇒ 控制台需补 TCP `1234`(及 `22`)。
+
+⚠ 这是**控制台动作**: 本机无 Tailscale API token(`env` 里无 `TS_API_*` / `TAILSCALE_*`)、无 ACL 策略源(已搜遍本机: fleet-ops 仓 / work-agent 仓 / dotfiles 仓**均无** huJSON 策略文件)⇒ ⇒ **需用户执行**。
+
+⚠ 仓内 `CROSS_NODE_ALLOWED_PORTS`(`tests/test_omlx_gateway_fallbacks.py:49` = `(11434,)`)**本轮仍不动** —— 该测试的前提就是「`:1234` 从 04 不可达」, 而当前口径下**确实仍不可达** ⇒ ⇒ 须等控制台放行后**重新实测**再改这一行。
+
+### 二、端点补登记(splash 第二个口 `:8002`)与 smart-gateway 端点池的 SSOT 收敛
+
+两台 splash 各有 8001/8002 两个口, 端点台账里此前**只登记了 8001** ⇒ 任何「端点池由 `ports.json` 派生」的客户端都会**丢掉这两个口**。
+本轮已在 `inventory/hosts.toml` 补登记两条(生成物不手改, 由生成器重生成):
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 两台 splash 的第二个口此前**未登记** | `inventory/hosts.toml` 的 `[[endpoint]]` 段(§0.14 前只有 `studio-01-splash` 与 `unit-studio-01-splash` 两条 :8001) | `generated/ports.json` 里**没有** `studio-01-splash-8002` 与 `unit-studio-01-splash-8002` |
+| studio-01 的 :8002 实测在听 | MBP 上 `nc -z -G 2 100.85.78.34 8002` | `rc=0`(OPEN) |
+| unit-studio-01 的 :8002 实测在听 | MBP 上 `nc -z -G 2 100.124.50.75 8002` | `rc=0`(OPEN) |
+| 两条已补登记, `bind` 各自与兄弟条目一致 | `inventory/hosts.toml` 新增的两条 `[[endpoint]]` | `studio-01-splash-8002` bind = `*`(同 `studio-01-splash`); `unit-studio-01-splash-8002` bind = `100.124.50.75`(同 `unit-studio-01-splash`) |
+| 派生结果不再丢口 | `uv run --script tools/inventory_gen.py --write` 后 `--check` | `generated/ports.json` 现含两条 :8002; `--check` 输出 `generated/ 与清单同步` |
+| 硬编码表里的旧地址三口全灭 | MBP 上 `nc -z -G 2 100.74.244.58 8001/8002/8000` | 三个口**全部 rc=1** |
+| SSOT 地址三口全活 | MBP 上 `nc -z -G 2 100.85.78.34 8001/8002/8000` | 三个口**全部 rc=0** |
+| 池里唯一的 `:1234` 项在 SSOT 里**有**对应登记 | `inventory/hosts.toml` 的 `y7000p-lm-studio` | `host = "y7000p"`(= `access_name = "home-pc-01"`) / `port = 1234` / `bind = "100.64.43.36"` ⇒ 与池里 `home-pc-01-cuda` = `http://100.64.43.36:1234` **同一台机** |
+| 派生端点池不需要别名表 | `generated/nodes.json` | 37 个节点**每个都带 `access_name`**(无一缺失) |
+
+⇒ ⇒ **两条 `:8002` 已补登记**, `ports.json` 派生结果不再丢这两个口。
+
+⇒ ⇒ **端点池的 SSOT 收敛结论**:`nodes.json` 每个节点都带 `access_name` ⇒ **派生端点池不需要额外维护别名表**;
+⚠ 而 `omlx-smart-gateway.py` 里硬编码的 `unit-mac-01` = `100.74.244.58` 三口全灭(全部 rc=1), SSOT 的 `studio-01` = `100.85.78.34` 三口全活(全部 rc=0)
+⇒ ⇒ 硬编码表整片过期 ⇒ ⇒ 端点池应由 `ports.json` 派生。
+
+⚠ **必须如实记的限定**:`~/.local/bin/omlx-smart-gateway.py` 硬编码的 `unit-mac-01` 值已在本节实测**之前**(文件 mtime = 2026-12-06 22:48)
+被改成 `100.85.78.34` ⇒ ⇒ 「硬编码表整片过期」对 `unit-mac-01` 这一格**已不成立**; 仍然成立的是**端点池本身(9 条端口)仍是硬编码**,
+且 `ports.json` 仍被「读了长度就丢」(第 156 行 `_ = len(pdata.get("endpoints", []))`)⇒ ⇒ 这正是上面两条补登记要保住的口。
+
+### 三、`:1234` 遗留与待用户裁决
+
+- **`:1234` 的两条跨节点路由当前仍不可达** —— 从 04 实测 `100.93.88.38:1234`(中枢)与 `100.64.43.36:1234`(y7000p)在 tailnet 路径上**一律 0/10**;
+  ⚠ 按 §一 订正后的口径, 这**正是 ACL 缺口**(舰队组的 TCP 规则里没有 `1234`, 也没有 `22`)⇒ ⇒ 仓内 `CROSS_NODE_ALLOWED_PORTS`(`tests/test_omlx_gateway_fallbacks.py:49` = `(11434,)`)本轮**仍不动** ——
+  该测试的前提就是「`:1234` 从 04 不可达」, 而当前实测**确实仍不可达** ⇒ ⇒ 判定要等用户侧动作(控制台补 TCP `1234`, 可选补 `22`)之后**重新实测**再定。
+  ⚠ 重测方法已写在 `tests/test_omlx_gateway_fallbacks.py:46-48` 的注释里(04 上 `for ip in 100.93.88.38 100.64.43.36; do for p in 22 1234 11434 8000; do nc -z -G 4 $ip $p && echo "$ip:$p 通"; done; done`)。
+- **控制台动作是唯一的修法** —— 给「舰队组 → 中枢 / y7000p」的 **TCP** 规则补 `1234`(要 ssh 则补 `22`)⇒ ⇒ ⚠ 本机无 API token、无 ACL 策略源 ⇒ ⇒ **需用户在控制台执行**;
+  ⇒ ⇒ 放行后两台目标机的 `:1234` 应当**从 0/10 变为 10/10**(届时按 §1.2 的同一条 `nc -z -G 2` 复测)。
+- **`nvidia`/`glm` 两条路由自身失效待裁决** —— `nvidia` = deepseek-v4-flash-0731 **410 已 EOL**、`glm` = glm-4.7-flash **401 认证失败**;
+  ⚠ 这两条与 `:1234` 的过滤问题**无关**, 是路由自身/云端 key 的问题 ⇒ ⇒ **下线还是换 key 待用户裁决**(复现命令见 §0.13 §五 第 2 条, 本节不重复)。
+- **中枢侧 serve 的回滚命令** —— `tailscale serve --http=1234 off`(在**中枢**上执行); ⚠ 该 serve 是 2026-12-07 为 :1234 建的
+  (`tailscale serve --bg --http=1234 http://127.0.0.1:1234`, 仅 tailnet、未开 funnel; ⚠ 当前 `tailscale serve status` 实测仍在)⇒ ⇒ 若改 ACL 后走通了, 这条 serve 仍可保留; 若要撤, 用上面那条回滚。
+- ⚠ **不再需要 root 级抓包** —— 上一稿把根因写成「源相关 + 按口」的投递过滤, 并把「再往下切分」挂到中枢的 root 级抓包/防火墙内省(中枢**无免密 sudo**);
+  ⇒ ⇒ ⚠⚠⚥ **该挂起项撤回**: 根因已在**控制台 ACL 的 TCP 规则**这一层定位(§1.1 的 rule[6] + §1.2 的 A/B 对照), **不需要** root 级抓包 ⇒ ⇒ 需要的是**控制台动作**, 不是现场内省。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

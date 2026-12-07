@@ -827,7 +827,7 @@ api.renderViewA({
     age_seconds: 39,
     freshness: 'FRESH',
     data: {
-      name: 'HawkUI-Fleet',
+      name: hostile,
       role: '设备与服务实时监控',
       summary: {
         shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' },
@@ -837,7 +837,7 @@ api.renderViewA({
         degradation_reasons: ['shadow_coverage=DEGRADED'],
         shadow_coverage: {
           state: 'DEGRADED',
-          reason: hostile,
+          reason: 'invalid_central_envelope',
           sampled_hosts: 5,
           paired_hosts: 0,
           pair_reasons: { invalid_central_envelope: 5 },
@@ -861,18 +861,34 @@ if (!html.includes('shadow=DEGRADED (0/5 paired)') || !html.includes('invalid_ce
   throw new Error('Missing structured degradation details in View A card: ' + html);
 }
 if (html.includes('<img src=x') || !html.includes('&lt;img src=x onerror=&quot;pwn()&quot;&gt;')) {
-  throw new Error('XSS escaping failed in degradation detail: ' + html);
+  throw new Error('XSS escaping failed in service card: ' + html);
 }
 api.renderViewA({
   services: [{
     source: 'http://127.0.0.1:3000/api/service-health',
     state: 'NORMAL', state_label: '正常', note: 'ok', observed_at: '2026-12-07T01:50:00Z', freshness: 'STALE',
-    data: { name: 'HawkUI-Fleet', summary: { shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' } } },
+    data: {
+      name: 'HawkUI-Fleet',
+      summary: { shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' } },
+      degradation_summary: {
+        shadow_coverage: {
+          state: 'DEGRADED', reason: 'reason-private-marker', sampled_hosts: 5, paired_hosts: 0,
+          pair_reasons: { invalid_central_envelope: 5, 'pair-private-marker': 9 },
+        },
+        service_incidents: { mode: 'mode-private-marker', open_service: 0, open_source: 0 },
+        error: 'error-private-marker',
+      },
+    },
   }],
   phase: {}, architecture_roles: {}, pending_decisions: {}, dag: { data: {} }, agy_capability: { data: {} },
 });
-if (els.get('service-grid').innerHTML.includes('summary-private-marker')) {
-  throw new Error('View A rendered legacy arbitrary summary fallback: ' + els.get('service-grid').innerHTML);
+if (['summary-private-marker', 'reason-private-marker', 'pair-private-marker', 'mode-private-marker', 'error-private-marker'].some(
+  (marker) => els.get('service-grid').innerHTML.includes(marker)
+)) {
+  throw new Error('View A rendered uncontracted health detail: ' + els.get('service-grid').innerHTML);
+}
+if (!els.get('service-grid').innerHTML.includes('invalid_central_envelope:5')) {
+  throw new Error('View A omitted recognized pair reason: ' + els.get('service-grid').innerHTML);
 }
 if (!els.get('service-grid').innerHTML.includes('data-state="STALE"')) {
   throw new Error('View A visually promoted stale source data to NORMAL: ' + els.get('service-grid').innerHTML);
@@ -1269,6 +1285,59 @@ def test_j01_amendment01_view_b_only_exposes_contracted_service_health_projectio
     assert summary["shadow_coverage"]["paired_hosts"] == 0
     assert summary["shadow_coverage"]["pair_reasons"] == {"invalid_central_envelope": 5}
     assert summary["service_incidents"]["open_service"] == 1
+
+
+def test_j01_amendment01_sanitizes_nested_reason_error_mode_and_counts_in_both_views(monkeypatch, tmp_path: Path):
+    """Only Fleet Ops reason codes and bounded counts may cross either consumer envelope."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 20,
+        "ok": False,
+        "error": "error-private-marker",
+        "shadow_coverage": {
+            "state": "DEGRADED",
+            "reason": "reason-private-marker",
+            "sampled_hosts": 10**400,
+            "paired_hosts": -1,
+            "pair_reasons": {
+                "invalid_central_envelope": 5,
+                "pair-private-marker": 9,
+                "invalid_a_envelope": 10**400,
+            },
+        },
+        "service_incidents": {"mode": "mode-private-marker", "open_service": 1, "open_source": 0},
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        if url.endswith("/api/service-health"):
+            return 200, payload, None
+        return 200, {"hosts": []}, None
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        encoded = json.dumps(env)
+        for marker in ("error-private-marker", "reason-private-marker", "pair-private-marker", "mode-private-marker"):
+            assert marker not in encoded
+        assert "ok=false(error=UPSTREAM_REPORTED)" in env["note"]
+        summary = env["data"]["degradation_summary"]
+        shadow = summary["shadow_coverage"]
+        assert shadow["reason"] is None
+        assert shadow["unknown_reason_count"] == 1
+        assert shadow["sampled_hosts"] is None
+        assert shadow["paired_hosts"] is None
+        assert shadow["pair_reasons"] == {"invalid_central_envelope": 5}
+        assert shadow["unknown_pair_reason_count"] == 2
+        assert summary["service_incidents"]["mode"] == "UNKNOWN"
 
 
 def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypatch, tmp_path: Path):

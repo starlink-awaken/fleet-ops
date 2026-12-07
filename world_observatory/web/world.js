@@ -2,6 +2,35 @@
 
 (function () {
   let latestHosts = [];
+  const SHADOW_REASON_CODES = new Set([
+    "central_host_unavailable", "central_invalid_file", "central_invalid_json", "central_missing",
+    "central_time_mismatch", "central_unreadable", "clock_error", "clock_unverified", "cycle_mismatch",
+    "incomplete_cycle", "invalid_a_envelope", "invalid_a_host", "invalid_a_identity", "invalid_b_envelope",
+    "invalid_central_envelope", "invalid_central_source", "invalid_comparison", "invalid_exporter",
+    "invalid_file", "invalid_json", "invalid_metrics", "invalid_pve_envelope", "invalid_pve_exporter",
+    "invalid_route", "invalid_vm_envelope", "invalid_vm_exporter", "invalid_site", "invalid_site_source",
+    "invalid_source", "invalid_timestamp", "missing", "pair_mismatch", "pair_unavailable",
+    "pve_observation_unavailable", "route_failed", "sample_attempt_mismatch", "sample_gap",
+    "sample_payload_changed", "sample_time_regressed", "site_cycle_unavailable", "site_sample_unavailable",
+    "source_unavailable", "stale", "unreadable", "vm_observation_unavailable",
+  ]);
+
+  function boundedCount(value, maximum) {
+    return Number.isInteger(value) && value >= 0 && value <= maximum ? value : null;
+  }
+
+  function knownShadowReason(value) {
+    return typeof value === "string" && SHADOW_REASON_CODES.has(value) ? value : null;
+  }
+
+  function knownPairReasonEntries(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    return Object.entries(value).flatMap(([reason, count]) => {
+      const safeReason = knownShadowReason(reason);
+      const safeCount = boundedCount(count, 21_000);
+      return safeReason !== null && safeCount !== null ? [[safeReason, safeCount]] : [];
+    }).slice(0, 3);
+  }
 
   function esc(val) {
     return String(val == null ? "" : val)
@@ -78,15 +107,20 @@
       const degReasons = (deg && Array.isArray(deg.degradation_reasons)) ? deg.degradation_reasons : [];
       const detailParts = [];
       if (sc && typeof sc === "object") {
-        const scState = sc.state || sc.status || "UNKNOWN";
-        const pairTxt = (sc.paired_hosts !== undefined && sc.sampled_hosts !== undefined)
-          ? ` (${sc.paired_hosts}/${sc.sampled_hosts} paired)` : "";
-        const prEntries = sc.pair_reasons && typeof sc.pair_reasons === "object"
-          ? Object.entries(sc.pair_reasons).slice(0, 3).map(([k, v]) => `${k}:${v}`).join(", ") : "";
-        detailParts.push(`shadow=${scState}${pairTxt}${sc.reason ? ` [${sc.reason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
+        const scState = ["FRESH", "DEGRADED", "STALE", "UNAVAILABLE", "PASS", "OK", "NORMAL", "HEALTHY"].includes(sc.state) ? sc.state : "UNKNOWN";
+        const paired = boundedCount(sc.paired_hosts, 21_000);
+        const sampled = boundedCount(sc.sampled_hosts, 21_000);
+        const pairTxt = paired !== null && sampled !== null ? ` (${paired}/${sampled} paired)` : "";
+        const scReason = knownShadowReason(sc.reason);
+        const prEntries = knownPairReasonEntries(sc.pair_reasons).map(([k, v]) => `${k}:${v}`).join(", ");
+        detailParts.push(`shadow=${scState}${pairTxt}${scReason ? ` [${scReason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
       }
-      if (inc && typeof inc === "object" && ((inc.open_service || 0) > 0 || (inc.open_source || 0) > 0)) {
-        detailParts.push(`incidents: open_service=${inc.open_service || 0}, open_source=${inc.open_source || 0}`);
+      if (inc && typeof inc === "object") {
+        const openService = boundedCount(inc.open_service, 1_000_000) || 0;
+        const openSource = boundedCount(inc.open_source, 1_000_000) || 0;
+        if (openService > 0 || openSource > 0) {
+          detailParts.push(`incidents: open_service=${openService}, open_source=${openSource}`);
+        }
       }
       if (detailParts.length === 0 && degReasons.length > 0) {
         detailParts.push(degReasons.slice(0, 3).join("; "));

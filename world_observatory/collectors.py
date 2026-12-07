@@ -38,6 +38,27 @@ from world_observatory.provenance import (
 # Pinned authoritative digests for immutable sealed Genesis evidence (MED-1)
 MAX_SAFE_EPOCH_SECONDS = 253_402_300_799  # 9999-12-31T23:59:59Z, datetime's maximum UTC epoch.
 MAX_INCIDENT_COUNT = 1_000_000  # Domain cap: an incident counter must remain a plausible bounded count.
+MAX_SHADOW_COUNT = 21_000  # Fleet Ops SHADOW_MAX_COUNT; consumer never trusts unbounded upstream values.
+SHADOW_REASON_CODES = frozenset({
+    "central_host_unavailable", "central_invalid_file", "central_invalid_json", "central_missing",
+    "central_time_mismatch", "central_unreadable", "clock_error", "clock_unverified", "cycle_mismatch",
+    "incomplete_cycle", "invalid_a_envelope", "invalid_a_host", "invalid_a_identity", "invalid_b_envelope",
+    "invalid_central_envelope", "invalid_central_source", "invalid_comparison", "invalid_exporter",
+    "invalid_file", "invalid_json", "invalid_metrics", "invalid_pve_envelope", "invalid_pve_exporter",
+    "invalid_route", "invalid_vm_envelope", "invalid_vm_exporter", "invalid_site", "invalid_site_source",
+    "invalid_source", "invalid_timestamp", "missing", "pair_mismatch", "pair_unavailable",
+    "pve_observation_unavailable", "route_failed", "sample_attempt_mismatch", "sample_gap",
+    "sample_payload_changed", "sample_time_regressed", "site_cycle_unavailable", "site_sample_unavailable",
+    "source_unavailable", "stale", "unreadable", "vm_observation_unavailable",
+})
+# PASS/OK/NORMAL/HEALTHY are retained only as explicit legacy healthy aliases;
+# all other upstream state strings fail closed to UNKNOWN.
+SHADOW_STATES = frozenset({"FRESH", "DEGRADED", "STALE", "UNAVAILABLE", "PASS", "OK", "NORMAL", "HEALTHY"})
+HEALTH_STATE_CODES = frozenset({
+    "FRESH", "STALE", "UNAVAILABLE", "DEGRADED", "ERROR", "DOWN", "FAIL", "FAILED", "UNHEALTHY",
+    "INVALID", "OVERDUE", "UNREACHABLE", "NORMAL", "PASS", "PASSED", "HEALTHY", "OK",
+})
+INCIDENT_MODES = frozenset({"shadow"})
 PINNED_DIGESTS = {
     "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
     "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
@@ -111,6 +132,43 @@ def _parse_incident_count(raw: Any) -> tuple[int | None, str | None]:
     return None, "invalid"
 
 
+def _bounded_count(raw: Any, maximum: int) -> int | None:
+    """Return only a non-boolean integer in the declared domain count range."""
+    if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= maximum:
+        return raw
+    return None
+
+
+def _safe_code(raw: Any, allowed: frozenset[str], *, unknown: str = "UNKNOWN") -> str:
+    """Normalize a contracted source code without reflecting arbitrary upstream strings."""
+    candidate = raw.strip().upper() if isinstance(raw, str) else ""
+    return candidate if candidate in allowed else unknown
+
+
+def _sanitize_shadow_reason(raw: Any) -> tuple[str | None, int]:
+    if raw is None:
+        return None, 0
+    if isinstance(raw, str) and raw in SHADOW_REASON_CODES:
+        return raw, 0
+    return None, 1
+
+
+def _sanitize_reason_counts(raw: Any) -> tuple[dict[str, int], int]:
+    """Preserve known reason counts; collapse unknown or malformed entries to an aggregate."""
+    if not isinstance(raw, dict):
+        return {}, 0 if raw is None else 1
+    safe: dict[str, int] = {}
+    unknown_count = 0
+    for key, value in raw.items():
+        if isinstance(key, str) and key in SHADOW_REASON_CODES:
+            count = _bounded_count(value, MAX_SHADOW_COUNT)
+            if count is not None:
+                safe[key] = count
+                continue
+        unknown_count += 1
+    return safe, unknown_count
+
+
 def _evaluate_fleet_service_health(
     sh_data: dict[str, Any],
     *,
@@ -122,8 +180,8 @@ def _evaluate_fleet_service_health(
     Separates HTTP transport reachability from upstream payload health, nested degradation,
     and source observation freshness. HTTP 200 alone NEVER produces NORMAL/FRESH/age=0.
     """
-    top_state = str(sh_data.get("state") or "").strip().upper()
-    top_status = str(sh_data.get("status") or "").strip().lower()
+    top_state = _safe_code(sh_data.get("state"), HEALTH_STATE_CODES)
+    top_status = _safe_code(sh_data.get("status"), HEALTH_STATE_CODES).lower()
     degraded_tokens = {"degraded", "error", "down", "fail", "failed", "unhealthy", "invalid", "overdue", "unreachable", "unavailable"}
     healthy_tokens = {"", "ok", "pass", "passed", "healthy", "normal", "fresh"}
 
@@ -205,7 +263,7 @@ def _evaluate_fleet_service_health(
     elif top_state.lower() in degraded_tokens and top_state != "STALE":
         reasons.append(f"state={top_state}")
     if sh_data.get("ok") is False:
-        reasons.append(f"ok=false({sh_data.get('error') or 'unspecified'})")
+        reasons.append("ok=false(error=UPSTREAM_REPORTED)")
     if top_status in degraded_tokens and not is_unavailable:
         reasons.append(f"status={top_status}")
     if sh_data.get("alerts"):
@@ -216,17 +274,19 @@ def _evaluate_fleet_service_health(
     shadow_summary: dict[str, Any] | None = None
     sc = sh_data.get("shadow_coverage")
     if isinstance(sc, dict):
-        sc_state = str(sc.get("state") or sc.get("status") or "").strip().upper()
-        sampled = sc.get("sampled_hosts")
-        paired = sc.get("paired_hosts")
-        sc_reason = sc.get("reason")
-        pair_reasons = sc.get("pair_reasons") if isinstance(sc.get("pair_reasons"), dict) else {}
+        sc_state = _safe_code(sc.get("state") or sc.get("status"), SHADOW_STATES)
+        sampled = _bounded_count(sc.get("sampled_hosts"), MAX_SHADOW_COUNT)
+        paired = _bounded_count(sc.get("paired_hosts"), MAX_SHADOW_COUNT)
+        sc_reason, unknown_reason_count = _sanitize_shadow_reason(sc.get("reason"))
+        pair_reasons, unknown_pair_reason_count = _sanitize_reason_counts(sc.get("pair_reasons"))
         shadow_summary = {
-            "state": sc_state or "UNKNOWN",
+            "state": sc_state,
             "reason": sc_reason,
             "sampled_hosts": sampled,
             "paired_hosts": paired,
             "pair_reasons": pair_reasons,
+            "unknown_reason_count": unknown_reason_count,
+            "unknown_pair_reason_count": unknown_pair_reason_count,
         }
         if sc_state.lower() not in healthy_tokens:
             pr_txt = ", ".join(f"{k}:{v}" for k, v in list(pair_reasons.items())[:3])
@@ -238,6 +298,10 @@ def _evaluate_fleet_service_health(
             if pr_txt:
                 detail += f" {{{pr_txt}}}"
             reasons.append(detail)
+        if unknown_reason_count:
+            reasons.append(f"shadow_coverage.unknown_reason_count={unknown_reason_count}")
+        if unknown_pair_reason_count:
+            reasons.append(f"shadow_coverage.unknown_pair_reason_count={unknown_pair_reason_count}")
 
     incidents_summary: dict[str, Any] | None = None
     inc = sh_data.get("service_incidents")
@@ -246,11 +310,14 @@ def _evaluate_fleet_service_health(
         raw_open_src = inc.get("open_source")
         open_svc, open_svc_error = _parse_incident_count(raw_open_svc)
         open_src, open_src_error = _parse_incident_count(raw_open_src)
+        mode = inc.get("mode") if inc.get("mode") in INCIDENT_MODES else "UNKNOWN"
         incidents_summary = {
-            "mode": inc.get("mode"),
+            "mode": mode,
             "open_service": open_svc,
             "open_source": open_src,
         }
+        if mode == "UNKNOWN" and inc.get("mode") is not None:
+            reasons.append("service_incidents.mode=UNKNOWN")
         if open_svc_error:
             reasons.append(f"service_incidents.open_service={open_svc_error}")
         if open_src_error:
@@ -261,11 +328,13 @@ def _evaluate_fleet_service_health(
     for sub_key in ("m4_shadow_diagnostics", "config_backup", "respire_backup", "unit_service_health"):
         sub = sh_data.get(sub_key)
         if isinstance(sub, dict):
-            st = str(sub.get("state") or sub.get("status") or "").strip()
+            st = _safe_code(sub.get("state") or sub.get("status"), HEALTH_STATE_CODES)
             if st and st.lower() not in healthy_tokens:
-                reasons.append(f"{sub_key}={st.upper()}")
-        elif isinstance(sub, str) and sub.strip() and sub.strip().lower() not in healthy_tokens:
-            reasons.append(f"{sub_key}={sub.strip().upper()}")
+                reasons.append(f"{sub_key}={st}")
+        elif isinstance(sub, str):
+            st = _safe_code(sub, HEALTH_STATE_CODES)
+            if st.lower() not in healthy_tokens:
+                reasons.append(f"{sub_key}={st}")
 
     uea = sh_data.get("unit_endpoint_alerts")
     if isinstance(uea, dict):

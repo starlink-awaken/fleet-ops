@@ -877,16 +877,14 @@ def test_j01_amendment01_malformed_shadow_coverage_or_host_fields_are_unknown_in
             assert expected_note in env["note"]
 
 
-def test_j01_amendment01_producer_stale_shadow_preserves_source_time_and_unknown_detail_in_both_views(monkeypatch, tmp_path: Path):
-    """The producer's intentionally detail-free STALE projection remains stale, never normal or synthetic."""
+def test_j01_amendment01_producer_stale_shadow_keeps_missing_time_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """The producer's detail-free STALE projection cannot acquire consumer-synthesized timing."""
     from world_observatory import collectors
 
-    now_epoch = int(datetime.now(timezone.utc).timestamp())
     payload = {
-        "state": "FRESH", "observed_at": now_epoch - 20, "age_seconds": 20,
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
         "shadow_coverage": {
             "state": "STALE", "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
-            "observed_at": now_epoch - 900, "compared_at": now_epoch - 900, "age_seconds": 900,
         },
     }
     monkeypatch.setattr(
@@ -903,9 +901,9 @@ def test_j01_amendment01_producer_stale_shadow_preserves_source_time_and_unknown
         assert env["state"] == "ANOMALY"
         assert env["freshness"] == "FRESH"
         assert shadow["state"] == "STALE"
-        assert shadow["observed_at_utc"] is not None
-        assert shadow["age_seconds"] == 900
-        assert shadow["freshness"] == "STALE"
+        assert shadow["observed_at_utc"] is None
+        assert shadow["age_seconds"] is None
+        assert shadow["freshness"] == "UNKNOWN"
         assert shadow["hosts"] is None and shadow["coverage"] is None
         assert "shadow_coverage=STALE" in env["note"]
         assert "shadow_coverage.hosts=UNKNOWN" in env["note"]

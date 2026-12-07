@@ -195,7 +195,9 @@ def _source_timing(raw_observed: Any, raw_age: Any, stated: str) -> tuple[str | 
     if age is None and raw_age is None and observed_dt is not None:
         age = max(0, int((now_dt - observed_dt).total_seconds()))
     if stated in {"STALE", "CLOCK_SKEW", "UNAVAILABLE"}:
-        return observed_iso, age, "STALE" if stated == "STALE" else "UNKNOWN"
+        if stated == "STALE" and observed_dt is not None and age is not None:
+            return observed_iso, age, "STALE"
+        return observed_iso, None if observed_dt is None or age is None else age, "UNKNOWN"
     if observed_dt is None or age is None:
         return observed_iso, None, "UNKNOWN"
     return observed_iso, age, classify_freshness(age, 600)

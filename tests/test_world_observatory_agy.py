@@ -1003,6 +1003,36 @@ def test_j01_amendment01_extreme_integer_timestamp_and_age_fail_closed_in_both_v
             assert env["age_seconds"] is None
 
 
+def test_j01_amendment01_extreme_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Unrepresentable incident counters become explicit anomalies instead of raising or zeroing out."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for count_key in ("open_service", "open_source"):
+        payload = {
+            "state": "FRESH",
+            "observed_at": now_epoch,
+            "age_seconds": 20,
+            "service_incidents": {count_key: 10**400},
+        }
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert f"service_incidents.{count_key}=out_of_range" in env["note"]
+
+
 def test_j01_amendment01_view_a_does_not_echo_arbitrary_upstream_body(monkeypatch):
     """View A exposes the bounded degradation projection, never the entire upstream payload."""
     from world_observatory import collectors

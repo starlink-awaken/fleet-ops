@@ -95,6 +95,23 @@ def _parse_epoch_or_iso(raw: Any, now_dt: datetime) -> tuple[datetime | None, st
     return dt, dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _parse_incident_count(raw: Any) -> tuple[int | None, str | None]:
+    """Return a bounded incident count, failing closed for malformed or extreme values."""
+    if raw is None:
+        return 0, None
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        if 0 <= raw <= MAX_SAFE_EPOCH_SECONDS:
+            return raw, None
+        return None, "out_of_range"
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            return None, "non_finite"
+        if 0 <= raw <= MAX_SAFE_EPOCH_SECONDS:
+            return int(raw), None
+        return None, "out_of_range"
+    return None, "invalid"
+
+
 def _evaluate_fleet_service_health(
     sh_data: dict[str, Any],
     *,
@@ -222,22 +239,18 @@ def _evaluate_fleet_service_health(
     if isinstance(inc, dict):
         raw_open_svc = inc.get("open_service")
         raw_open_src = inc.get("open_source")
-        open_svc = (
-            int(raw_open_svc)
-            if isinstance(raw_open_svc, (int, float)) and not isinstance(raw_open_svc, bool) and math.isfinite(raw_open_svc)
-            else 0
-        )
-        open_src = (
-            int(raw_open_src)
-            if isinstance(raw_open_src, (int, float)) and not isinstance(raw_open_src, bool) and math.isfinite(raw_open_src)
-            else 0
-        )
+        open_svc, open_svc_error = _parse_incident_count(raw_open_svc)
+        open_src, open_src_error = _parse_incident_count(raw_open_src)
         incidents_summary = {
             "mode": inc.get("mode"),
             "open_service": open_svc,
             "open_source": open_src,
         }
-        if open_svc > 0 or open_src > 0:
+        if open_svc_error:
+            reasons.append(f"service_incidents.open_service={open_svc_error}")
+        if open_src_error:
+            reasons.append(f"service_incidents.open_source={open_src_error}")
+        if (open_svc or 0) > 0 or (open_src or 0) > 0:
             reasons.append(f"service_incidents(open_service={open_svc}, open_source={open_src})")
 
     for sub_key in ("m4_shadow_diagnostics", "config_backup", "respire_backup", "unit_service_health"):

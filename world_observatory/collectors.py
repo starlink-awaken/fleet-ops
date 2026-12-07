@@ -106,9 +106,7 @@ def _parse_incident_count(raw: Any) -> tuple[int | None, str | None]:
     if isinstance(raw, float):
         if not math.isfinite(raw):
             return None, "non_finite"
-        if 0 <= raw <= MAX_SAFE_EPOCH_SECONDS:
-            return int(raw), None
-        return None, "out_of_range"
+        return None, "invalid"
     return None, "invalid"
 
 

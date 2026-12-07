@@ -1141,33 +1141,34 @@ def test_j01_amendment01_extreme_service_incident_counts_fail_closed_in_both_vie
 
 
 def test_j01_amendment01_business_capped_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
-    """Plausibly representable but implausibly large counters use the domain count cap, not an epoch cap."""
+    """The fixed business boundary accepts 1,000,000 and rejects 1,000,001 in both views."""
     from world_observatory import collectors
 
     now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
-    payload = {
-        "state": "FRESH",
-        "observed_at": now_epoch,
-        "age_seconds": 20,
-        "service_incidents": {"open_service": collectors.MAX_INCIDENT_COUNT + 1},
-    }
+    for count, expected_out_of_range in ((1_000_000, False), (1_000_001, True)):
+        payload = {
+            "state": "FRESH",
+            "observed_at": now_epoch,
+            "age_seconds": 20,
+            "service_incidents": {"open_service": count},
+        }
 
-    def probe(url, timeout=2.0, parse_json=True):
-        if url.endswith("/api/service-health"):
-            return 200, payload, None
-        return 200, {"hosts": []}, None
+        def probe(url, timeout=2.0, parse_json=True, _payload=payload):
+            if url.endswith("/api/service-health"):
+                return 200, _payload, None
+            return 200, {"hosts": []}, None
 
-    monkeypatch.setattr(collectors, "_probe_http", probe)
-    view_a = collectors._probe_service_liveness(
-        "HawkUI-Fleet",
-        "http://127.0.0.1:3000/api/service-health",
-        role="设备与服务实时监控",
-        enable_live_http=True,
-    )
-    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
-    for env in (view_a, view_b):
-        assert env["state"] == "ANOMALY"
-        assert "service_incidents.open_service=out_of_range" in env["note"]
+        monkeypatch.setattr(collectors, "_probe_http", probe)
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert ("service_incidents.open_service=out_of_range" in env["note"]) is expected_out_of_range
 
 
 def test_j01_amendment01_invalid_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):

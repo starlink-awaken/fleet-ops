@@ -124,7 +124,7 @@ def _parse_epoch_or_iso(raw: Any, now_dt: datetime) -> tuple[datetime | None, st
 def _parse_incident_count(raw: Any) -> tuple[int | None, str | None]:
     """Return a bounded incident count, failing closed for malformed or extreme values."""
     if raw is None:
-        return 0, None
+        return None, "missing"
     if isinstance(raw, int) and not isinstance(raw, bool):
         if 0 <= raw <= MAX_INCIDENT_COUNT:
             return raw, None
@@ -197,22 +197,26 @@ def _source_timing(raw_observed: Any, raw_age: Any, stated: str) -> tuple[str | 
     return observed_iso, age, classify_freshness(age, 600)
 
 
-def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] | None, int]:
-    """Retain only contracted host identifiers and unpaired facts, never source route/details."""
+def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] | None, int, bool]:
+    """Retain contracted host facts while requiring the producer's complete route key set."""
     if raw is None:
-        return None, 0
+        return None, 0, False
     if not isinstance(raw, dict):
-        return None, 1
+        return None, 1, False
     safe: dict[str, dict[str, str | None]] = {}
     unknown_count = 0
+    complete = set(raw) == SHADOW_HOSTS
     for host, row in raw.items():
         if host not in SHADOW_HOSTS or not isinstance(row, dict):
             unknown_count += 1
+            complete = False
             continue
         state = _safe_code(row.get("state"), SHADOW_HOST_STATES)
         pair_state = _safe_code(row.get("pair_state"), SHADOW_PAIR_STATES)
         reason, unknown_reason = _sanitize_shadow_reason(row.get("reason"))
         pair_reason, unknown_pair_reason = _sanitize_shadow_reason(row.get("pair_reason"))
+        if state == "UNKNOWN" or pair_state == "UNKNOWN" or unknown_reason or unknown_pair_reason:
+            complete = False
         safe[host] = {
             "state": state,
             "pair_state": pair_state,
@@ -220,7 +224,7 @@ def _sanitize_shadow_hosts(raw: Any) -> tuple[dict[str, dict[str, str | None]] |
             "pair_reason": pair_reason,
         }
         unknown_count += unknown_reason + unknown_pair_reason
-    return safe, unknown_count
+    return safe, unknown_count, complete and set(safe) == SHADOW_HOSTS
 
 
 def _sanitize_shadow_counts(raw: Any) -> tuple[dict[str, Any] | None, int, int]:
@@ -358,7 +362,7 @@ def _evaluate_fleet_service_health(
         sc_reason, unknown_reason_count = _sanitize_shadow_reason(sc.get("reason"))
         comparison_reason, unknown_comparison_reason_count = _sanitize_shadow_reason(sc.get("comparison_reason"))
         counts, unknown_source_reason_count, unknown_pair_reason_count = _sanitize_shadow_counts(sc.get("counts"))
-        hosts, unknown_host_fact_count = _sanitize_shadow_hosts(sc.get("hosts"))
+        hosts, unknown_host_fact_count, hosts_complete = _sanitize_shadow_hosts(sc.get("hosts"))
         sc_observed_at, sc_age, sc_freshness = _source_timing(sc.get("observed_at"), sc.get("age_seconds"), sc_state)
         shadow_summary = {
             "state": sc_state,
@@ -369,6 +373,7 @@ def _evaluate_fleet_service_health(
             "freshness": sc_freshness,
             "counts": counts,
             "hosts": hosts,
+            "hosts_complete": hosts_complete,
             "unknown_reason_count": unknown_reason_count,
             "unknown_comparison_reason_count": unknown_comparison_reason_count,
             "unknown_source_reason_count": unknown_source_reason_count,
@@ -384,6 +389,8 @@ def _evaluate_fleet_service_health(
             reasons.append(detail)
         if counts is None:
             reasons.append("shadow_coverage.counts=UNKNOWN")
+        if not hosts_complete:
+            reasons.append("shadow_coverage.hosts=UNKNOWN")
         if unknown_reason_count:
             reasons.append(f"shadow_coverage.unknown_reason_count={unknown_reason_count}")
         if unknown_comparison_reason_count:
@@ -399,6 +406,8 @@ def _evaluate_fleet_service_health(
     inc = sh_data.get("service_incidents")
     if isinstance(inc, dict):
         counts = inc.get("counts")
+        incident_count_fields = ("open_service", "open_source", "events")
+        complete_incident_counts = isinstance(counts, dict) and all(field in counts for field in incident_count_fields)
         raw_open_svc = counts.get("open_service") if isinstance(counts, dict) else None
         raw_open_src = counts.get("open_source") if isinstance(counts, dict) else None
         raw_events = counts.get("events") if isinstance(counts, dict) else None
@@ -408,7 +417,7 @@ def _evaluate_fleet_service_health(
         mode = inc.get("mode") if inc.get("mode") in INCIDENT_MODES else "UNKNOWN"
         ledger_status = _safe_code(inc.get("ledger_status"), INCIDENT_LEDGER_STATES)
         inc_updated_at, inc_age, inc_freshness = _source_timing(inc.get("updated_at"), inc.get("age_seconds"), ledger_status)
-        incident_counts = None if not isinstance(counts, dict) or any(
+        incident_counts = None if not complete_incident_counts or any(
             value is not None for value in (open_svc_error, open_src_error, events_error)
         ) else {"open_service": open_svc, "open_source": open_src, "events": events}
         incidents_summary = {
@@ -421,7 +430,7 @@ def _evaluate_fleet_service_health(
         }
         if mode == "UNKNOWN" and inc.get("mode") is not None:
             reasons.append("service_incidents.mode=UNKNOWN")
-        if not isinstance(counts, dict):
+        if not complete_incident_counts:
             reasons.append("service_incidents.counts=UNKNOWN")
         elif open_svc_error:
             reasons.append(f"service_incidents.open_service={open_svc_error}")

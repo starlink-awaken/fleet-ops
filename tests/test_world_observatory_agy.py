@@ -731,7 +731,17 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         "state": "FRESH",
         "observed_at": now_epoch,
         "age_seconds": 39,
-        "shadow_coverage": {"state": "PASS", "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}}},
+        "shadow_coverage": {
+            "state": "FRESH",
+            "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}},
+            "hosts": {
+                "infra-ops-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "infra-net-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "exec-host-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "vm-code-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "vm-browser-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+            },
+        },
         "service_incidents": {
             "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
             "counts": {"open_service": 0, "open_source": 0, "events": 0},
@@ -764,10 +774,16 @@ def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_fa
                 "sampled_hosts": 5, "paired_hosts": 4,
                 "source_reasons": {"stale": 1}, "pair_reasons": {"invalid_central_envelope": 1},
             },
-            "hosts": {"infra-net-01": {
-                "state": "SAMPLED", "pair_state": "UNPAIRED", "reason": None,
-                "pair_reason": "invalid_central_envelope",
-            }},
+            "hosts": {
+                "infra-ops-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "infra-net-01": {
+                    "state": "SAMPLED", "pair_state": "UNPAIRED", "reason": None,
+                    "pair_reason": "invalid_central_envelope",
+                },
+                "exec-host-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "vm-code-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+                "vm-browser-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None},
+            },
         },
         "service_incidents": {
             "mode": "shadow", "ledger_status": "STALE", "updated_at": now_epoch - 880, "age_seconds": 900,
@@ -827,6 +843,75 @@ def test_j01_amendment01_missing_nested_producer_counts_are_unknown_not_zero(mon
         assert summary["shadow_coverage"]["counts"] is None
         assert summary["service_incidents"]["counts"] is None
         assert summary["service_incidents"]["freshness"] == "UNKNOWN"
+        assert "open_service=0" not in env["note"]
+
+
+def test_j01_amendment01_incomplete_shadow_hosts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """A 5/5 count cannot replace the producer's complete per-host coverage contract."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for hosts in (
+        {},
+        {"infra-net-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None}},
+    ):
+        payload = {
+            "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+            "shadow_coverage": {
+                "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+                "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}},
+                "hosts": hosts,
+            },
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0},
+            },
+        }
+        monkeypatch.setattr(
+            collectors, "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控", enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert shadow["counts"] == {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}}
+            assert shadow["hosts_complete"] is False
+            assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+
+
+def test_j01_amendment01_partial_incident_counts_are_unknown_not_zero_in_both_views(monkeypatch, tmp_path: Path):
+    """A missing producer incident counter invalidates the whole count object, never a zero."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    payload = {
+        "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+            "counts": {"open_service": 0, "open_source": 0},
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        incidents = env["data"]["degradation_summary"]["service_incidents"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert incidents["counts"] is None
+        assert "service_incidents.counts=UNKNOWN" in env["note"]
         assert "open_service=0" not in env["note"]
 
 

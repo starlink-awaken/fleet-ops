@@ -910,6 +910,41 @@ def test_j01_amendment01_producer_stale_shadow_keeps_missing_time_unknown_in_bot
         assert "shadow_coverage.coverage=UNKNOWN" in env["note"]
 
 
+def test_j01_amendment01_producer_unavailable_shadow_keeps_detail_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """The producer's detail-free UNAVAILABLE projection cannot acquire consumer-synthesized facts."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "UNAVAILABLE", "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert shadow["state"] == "UNAVAILABLE"
+        assert shadow["observed_at_utc"] is None
+        assert shadow["age_seconds"] is None
+        assert shadow["freshness"] == "UNKNOWN"
+        assert shadow["counts"] is None
+        assert shadow["hosts"] is None and shadow["coverage"] is None
+        assert "shadow_coverage=UNAVAILABLE" in env["note"]
+        assert "shadow_coverage.counts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.coverage=UNKNOWN" in env["note"]
+
+
 def test_j01_amendment01_missing_nested_producer_counts_are_unknown_not_zero(monkeypatch, tmp_path: Path):
     """Absent producer `counts` is an explicit unknown rather than a synthetic zero incident count."""
     from world_observatory import collectors

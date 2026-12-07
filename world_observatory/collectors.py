@@ -115,6 +115,10 @@ def _evaluate_fleet_service_health(
 
     # 2. Parse source age (age_seconds preferred, then age_s, else derived from source timestamp)
     sh_age: int | None = None
+    derived_age: int | None = None
+    age_timestamp_mismatch = False
+    if src_dt is not None:
+        derived_age = int((now_dt - src_dt).total_seconds())
     non_finite_age = False
     age_raw = sh_data.get("age_seconds")
     if age_raw is None:
@@ -125,13 +129,18 @@ def _evaluate_fleet_service_health(
             sh_age = None
         else:
             sh_age = int(age_raw) if age_raw >= 0 else None
-    elif age_raw is None and src_dt is not None:
-        delta = int((now_dt - src_dt).total_seconds())
-        sh_age = delta if delta >= 0 else None
+            if sh_age is not None and derived_age is not None:
+                # The source age is sampled before delivery. Allow only small
+                # transport/rounding drift; conflicting clocks fail closed.
+                if abs(sh_age - max(0, derived_age)) > 5:
+                    age_timestamp_mismatch = True
+                    sh_age = None
+    elif age_raw is None and derived_age is not None:
+        sh_age = derived_age if derived_age >= 0 else None
 
     # 3. Freshness classification (UNAVAILABLE or non-finite age fails closed to UNKNOWN/age=None)
     is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
-    if is_unavailable or non_finite_age:
+    if is_unavailable or non_finite_age or age_timestamp_mismatch:
         sh_age = None
         sh_fresh = "UNKNOWN"
     elif src_dt is None:
@@ -146,6 +155,10 @@ def _evaluate_fleet_service_health(
 
     # 4. Detect top-level & nested subsystem degradations / incidents
     reasons: list[str] = []
+    if age_timestamp_mismatch:
+        reasons.append(
+            f"age_timestamp_mismatch(reported={age_raw}, derived={max(0, derived_age or 0)}, tolerance=5s)"
+        )
     if non_finite_age:
         reasons.append("age_seconds=non_finite")
     if is_unavailable:

@@ -756,9 +756,9 @@ def test_j01_amendment01_fail_closed_edge_cases_unavailable_stale_nested_and_mis
         # Top-level UNAVAILABLE -> ANOMALY + UNKNOWN + age=None
         ({"state": "UNAVAILABLE", "observed_at": now_epoch, "age_seconds": 25}, "ANOMALY", "UNKNOWN", None),
         # Stale >600s without degradation -> STALE + STALE + age=900
-        ({"state": "FRESH", "observed_at": now_epoch - 900, "age_seconds": 900}, "STALE", "STALE", 900),
+        ({"state": "FRESH", "observed_at": now_epoch - 875, "age_seconds": 900}, "STALE", "STALE", 900),
         # Stale + degraded -> ANOMALY + STALE (anomaly never masked)
-        ({"state": "STALE", "observed_at": now_epoch - 900, "age_seconds": 900, "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 1}}, "ANOMALY", "STALE", 900),
+        ({"state": "STALE", "observed_at": now_epoch - 875, "age_seconds": 900, "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 1}}, "ANOMALY", "STALE", 900),
         # Nested backup/endpoint failures -> ANOMALY + FRESH
         (
             {
@@ -1005,7 +1005,6 @@ def test_j01_amendment01_view_a_does_not_echo_arbitrary_upstream_body(monkeypatc
 
 def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypatch, tmp_path: Path):
     """Non-finite age_seconds (Infinity/-Infinity/NaN) and non-standard JSON constants fail closed."""
-    from http.server import BaseHTTPRequestHandler
     from world_observatory import collectors
 
     now_dt = datetime.now(timezone.utc)
@@ -1022,50 +1021,40 @@ def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypat
         assert res["age_seconds"] is None
         assert "age_seconds=non_finite" in res["degradation_summary"]["degradation_reasons"]
 
-    # 2. HTTP 200 payload with non-standard JSON Infinity must be rejected fail-closed in View A & View B
-    class _InfHandler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = f'{{"state":"FRESH","observed_at":{now_epoch},"age_seconds":Infinity}}'.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    # 2. Exercise real JSON parsing through a fake transport with no socket or request.
+    raw_body = f'{{"state":"FRESH","observed_at":{now_epoch},"age_seconds":Infinity}}'.encode("utf-8")
 
-        def log_message(self, format, *args):
-            return
+    class _FakeResponse:
+        status = 200
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _InfHandler)
-    port = srv.server_port
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-    try:
-        url = f"http://127.0.0.1:{port}/api/service-health"
-        status, data, err = collectors._probe_http(url)
-        assert status == 200
-        assert data is None
-        assert err and "Invalid JSON payload" in err
+        def __enter__(self):
+            return self
 
-        view_a = collectors._probe_service_liveness(
-            "HawkUI-Fleet",
-            url,
-            role="设备与服务实时监控",
-            enable_live_http=True,
-        )
-        assert view_a["state"] == "ERROR"
-        assert view_a["freshness"] == "UNKNOWN"
-        assert view_a["age_seconds"] is None
+        def __exit__(self, exc_type, exc, traceback):
+            return False
 
-        monkeypatch.setattr(
-            collectors,
-            "_probe_http",
-            lambda u, timeout=2.0, parse_json=True: (200, {"state": "FRESH", "observed_at": now_epoch, "age_seconds": float("inf")}, None),
-        )
-        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
-        assert view_b["state"] == "ERROR"
-        assert view_b["freshness"] == "UNKNOWN"
-        assert view_b["age_seconds"] is None
-    finally:
-        srv.shutdown()
-        srv.server_close()
+        def read(self, limit):
+            assert limit >= len(raw_body)
+            return raw_body
 
+    monkeypatch.setattr(collectors.urllib.request, "urlopen", lambda request, timeout: _FakeResponse())
+    url = "http://127.0.0.1:3000/api/service-health"
+    status, data, err = collectors._probe_http(url)
+    assert status == 200
+    assert data is None
+    assert err and "Invalid JSON payload" in err
+
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        url,
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    assert view_a["state"] == "ERROR"
+    assert view_a["freshness"] == "UNKNOWN"
+    assert view_a["age_seconds"] is None
+
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    assert view_b["state"] == "ERROR"
+    assert view_b["freshness"] == "UNKNOWN"
+    assert view_b["age_seconds"] is None

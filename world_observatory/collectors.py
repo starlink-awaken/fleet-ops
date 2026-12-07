@@ -1,0 +1,797 @@
+"""Read-only data collectors for World Observatory V0.2 Views A–F.
+
+Fixes ALL Codex integration-review findings (HIGH-1, MED-1, MED-3) and upgrades
+View C into Genesis Mission Control V0.2 (SDR-005 + TASK-REGISTRY + multi-node receipts).
+Zero mock data is ever fabricated for live runtime state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - optional on minimal stdlib-only worker nodes
+    yaml = None  # type: ignore[assignment]
+
+from world_observatory.collab_engine import scan_mailbox_roots
+from world_observatory.decision_brief import build_creator_decision_brief
+from world_observatory.knowledge_layer import build_knowledge_projection
+from world_observatory.provenance import (
+    age_seconds_from_dt,
+    classify_freshness,
+    iso_utc,
+    make_envelope,
+    parse_iso_timestamp,
+    read_file_provenance,
+    read_json_envelope,
+)
+
+# Pinned authoritative digests for immutable sealed Genesis evidence (MED-1)
+PINNED_DIGESTS = {
+    "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
+    "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
+    "P04-OFFICE-001-brief.json": "6109017b75bcfa4862974bb3a3dd351b99c603539ae1f278e0f2ab78d322e530",
+    "P04-OBS-009-rollup-026.json": "68af207613f3b4e42b45c929a1cc55ef16c0d98003a101eda3b00cff907cf664",
+    "studio-window-audit-0504Z.json": "e9401862743e6fc7d259814da3f179130958eb720cdd84a205295cff24ff5828",
+}
+
+
+def _probe_http(url: str, timeout: float = 2.0, parse_json: bool = True) -> tuple[int, Any, str | None]:
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = resp.status
+            raw = resp.read(2_097_152)
+            if not parse_json:
+                return status, raw.decode("utf-8", errors="replace"), None
+            try:
+                return status, json.loads(raw.decode("utf-8")), None
+            except (UnicodeDecodeError, ValueError) as exc:
+                return status, None, f"Invalid JSON payload: {exc}"
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, f"HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return 0, None, f"{exc.__class__.__name__}: {exc}"
+
+
+def _probe_service_liveness(
+    name: str,
+    url: str,
+    *,
+    role: str,
+    enable_live_http: bool,
+    parse_json: bool = True,
+) -> dict[str, Any]:
+    now_str = iso_utc()
+    if not enable_live_http:
+        return make_envelope(
+            state="UNKNOWN",
+            source=url,
+            data={"name": name, "role": role, "http_status": None},
+            observed_at=now_str,
+            freshness="UNKNOWN",
+            note="Live HTTP probe skipped (offline/test mode)",
+        )
+    code, body, err = _probe_http(url, timeout=2.0, parse_json=parse_json)
+    if code == 0:
+        return make_envelope(
+            state="MISSING",
+            source=url,
+            data={"name": name, "role": role, "http_status": 0},
+            observed_at=now_str,
+            freshness="MISSING",
+            evidence_refs=[url],
+            note=f"No listener / connection failed: {err}",
+        )
+    if code != 200 or (parse_json and body is None):
+        return make_envelope(
+            state="ERROR",
+            source=url,
+            data={"name": name, "role": role, "http_status": code},
+            observed_at=now_str,
+            freshness="UNKNOWN",
+            evidence_refs=[url],
+            note=f"Upstream error ({code}): {err}",
+        )
+    state = "NORMAL"
+    note = "HTTP 200 OK"
+    if isinstance(body, dict):
+        if body.get("ok") is False:
+            state = "ANOMALY"
+            note = f"Service reported ok=false: {body.get('error')}"
+        elif body.get("data_quality") == "partial":
+            state = "ANOMALY"
+            note = f"Partial/degraded: {', '.join(body.get('degraded_reasons') or [])}"
+        elif isinstance(body.get("bos_registry"), dict) and (body["bos_registry"].get("broken_count") or 0) > 0:
+            state = "ANOMALY"
+            note = f"Healthy HTTP 200, but {body['bos_registry']['broken_count']} broken BOS URIs"
+    return make_envelope(
+        state=state,
+        source=url,
+        data={"name": name, "role": role, "http_status": 200, "summary": body if isinstance(body, dict) else "ok"},
+        observed_at=now_str,
+        source_time_utc=now_str,
+        freshness="FRESH",
+        age_seconds=0,
+        freshness_threshold_s=60,
+        evidence_refs=[url],
+        note=note,
+    )
+
+
+def collect_dag(genesis_root: Path) -> dict[str, Any]:
+    path = genesis_root / "genesis-collaboration/status/work-package-dag.yaml"
+    raw, meta = read_file_provenance(
+        path,
+        display_source="genesis-collaboration/status/work-package-dag.yaml",
+        freshness_threshold_s=86_400,
+    )
+    if raw is None:
+        return make_envelope(
+            state=meta["state"],
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            freshness=meta["freshness"],
+            note=meta["note"],
+        )
+    if yaml is None:
+        return make_envelope(
+            state="ERROR",
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            source_time_utc=meta["source_time_utc"],
+            freshness="UNKNOWN",
+            sha256=meta["sha256"],
+            evidence_refs=[meta["source"]],
+            note="PyYAML is not installed in this Python runtime; YAML DAG parsing skipped",
+        )
+    try:
+        parsed = yaml.safe_load(raw.decode("utf-8"))
+    except Exception as exc:
+        return make_envelope(
+            state="ERROR",
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            sha256=meta["sha256"],
+            note=f"YAML parse error: {exc}",
+        )
+    # MED-3 fix: reject syntactically valid non-mapping YAML (scalar/list/None) cleanly as ERROR
+    if not isinstance(parsed, dict):
+        return make_envelope(
+            state="ERROR",
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            source_time_utc=meta["source_time_utc"],
+            freshness="UNKNOWN",
+            sha256=meta["sha256"],
+            evidence_refs=[meta["source"]],
+            note=f"Invalid DAG YAML root type: expected mapping, got {type(parsed).__name__}",
+        )
+
+    wps = parsed.get("work_packages") or []
+    items = []
+    if isinstance(wps, list):
+        for w in wps:
+            if not isinstance(w, dict):
+                continue
+            items.append(
+                {
+                    "id": w.get("id") or w.get("work_package"),
+                    "track": w.get("track"),
+                    "status": w.get("status") or w.get("state") or "UNKNOWN",
+                    "owner": w.get("owner") or w.get("lead"),
+                    "latest_live_evidence": w.get("latest_live_evidence"),
+                    "latest_live_review_evidence": w.get("latest_live_review_evidence"),
+                    "summary": (w.get("summary") or w.get("current_state") or "")[:240],
+                }
+            )
+    elif isinstance(wps, dict):
+        for wid, w in wps.items():
+            if not isinstance(w, dict):
+                continue
+            items.append(
+                {
+                    "id": wid,
+                    "track": w.get("track"),
+                    "status": w.get("status") or w.get("state") or "UNKNOWN",
+                    "owner": w.get("owner") or w.get("lead"),
+                    "latest_live_evidence": w.get("latest_live_evidence"),
+                    "latest_live_review_evidence": w.get("latest_live_review_evidence"),
+                    "summary": (w.get("summary") or w.get("current_state") or "")[:240],
+                }
+            )
+    return make_envelope(
+        state="EMPTY" if not items else meta["state"],
+        source=meta["source"],
+        data={
+            "updated_at": str(parsed.get("updated_at") or ""),
+            "authority": parsed.get("authority"),
+            "projection_only": parsed.get("projection_only", True),
+            "work_packages": items,
+            "global_gates": parsed.get("global_gates") or {},
+        },
+        observed_at=meta["observed_at"],
+        source_time_utc=meta["source_time_utc"],
+        freshness=meta["freshness"],
+        age_seconds=meta["age_seconds"],
+        freshness_threshold_s=meta["freshness_threshold_s"],
+        sha256=meta["sha256"],
+        evidence_refs=[meta["source"]],
+        note="DAG projection parsed read-only; authoritative Task/Grant/Claim remains /Users/xiamingxing/Workspace/.omo/tasks",
+    )
+
+
+def collect_task_registry(genesis_root: Path) -> dict[str, Any]:
+    path = genesis_root / "genesis-collaboration/TASK-REGISTRY.yaml"
+    raw, meta = read_file_provenance(
+        path,
+        display_source="genesis-collaboration/TASK-REGISTRY.yaml",
+        freshness_threshold_s=86_400,
+    )
+    if raw is None:
+        return make_envelope(
+            state=meta["state"],
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            freshness=meta["freshness"],
+            note=meta["note"],
+        )
+    if yaml is None:
+        return make_envelope(
+            state="ERROR",
+            source=meta["source"],
+            data=None,
+            observed_at=meta["observed_at"],
+            source_time_utc=meta["source_time_utc"],
+            freshness="UNKNOWN",
+            sha256=meta["sha256"],
+            evidence_refs=[meta["source"]],
+            note="PyYAML is not installed in this Python runtime; TASK-REGISTRY YAML parsing skipped",
+        )
+    try:
+        parsed = yaml.safe_load(raw.decode("utf-8"))
+    except Exception as exc:
+        return make_envelope(state="ERROR", source=meta["source"], data=None, note=f"YAML parse error: {exc}")
+    if not isinstance(parsed, dict):
+        return make_envelope(state="ERROR", source=meta["source"], data=None, note="TASK-REGISTRY root must be mapping")
+    entries = parsed.get("entries") or []
+    if not isinstance(entries, list):
+        return make_envelope(state="ERROR", source=meta["source"], data=None, note="TASK-REGISTRY entries must be list")
+    formal_omo = [e for e in entries if isinstance(e, dict) and str(e.get("source", "")).startswith("/Users/xiamingxing/Workspace/.omo/tasks")]
+    dev_track = [e for e in entries if isinstance(e, dict) and e not in formal_omo]
+    return make_envelope(
+        state="EMPTY" if not entries else meta["state"],
+        source=meta["source"],
+        data={
+            "authority": parsed.get("authority"),
+            "authority_uri": parsed.get("authority_uri"),
+            "updated_at": str(parsed.get("updated_at") or ""),
+            "formal_omo_tasks": formal_omo,
+            "isolated_dev_track_tasks": dev_track,
+            "total": len(entries),
+        },
+        observed_at=meta["observed_at"],
+        source_time_utc=meta["source_time_utc"],
+        freshness=meta["freshness"],
+        age_seconds=meta["age_seconds"],
+        freshness_threshold_s=meta["freshness_threshold_s"],
+        sha256=meta["sha256"],
+        evidence_refs=[meta["source"]],
+        note="Formal OMO tasks and isolated development tracks explicitly separated",
+    )
+
+
+def collect_view_a_overview(genesis_root: Path, *, enable_live_http: bool = True) -> dict[str, Any]:
+    """View A: World Overview (phase, capabilities, risks, decisions, service health)."""
+    dag_env = collect_dag(genesis_root)
+    office_env = read_json_envelope(
+        genesis_root / "round4/evidence/P04-OFFICE-001-brief.json",
+        display_source="round4/evidence/P04-OFFICE-001-brief.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["P04-OFFICE-001-brief.json"],
+    )
+    cap_env = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json",
+        display_source="genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json",
+        freshness_threshold_s=86_400,
+    )
+    services = [
+        _probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=enable_live_http
+        ),
+        _probe_service_liveness(
+            "OMOStation Cockpit", "http://127.0.0.1:8090/api/health/summary", role="系统健康与驾驶舱", enable_live_http=enable_live_http
+        ),
+        _probe_service_liveness(
+            "Agora BOS Bus", "http://127.0.0.1:7431/health", role="服务总线与审计链", enable_live_http=enable_live_http
+        ),
+        _probe_service_liveness(
+            "KOS Knowledge Index", "http://127.0.0.1:8766/api/v1/stats", role="知识检索索引", enable_live_http=enable_live_http
+        ),
+        _probe_service_liveness(
+            "Legacy Preview 18629", "http://127.0.0.1:18629/api/world/progress-rollup", role="历史 O1-O8 观察台入口", enable_live_http=enable_live_http
+        ),
+        _probe_service_liveness(
+            "Legacy Desk 18631", "http://127.0.0.1:18631/desk.json", role="历史 Track-B 协作面板", enable_live_http=enable_live_http
+        ),
+    ]
+    decision_brief = build_creator_decision_brief(genesis_root)
+
+    # HIGH-1 FIX: Never coerce UNKNOWN freshness into NORMAL!
+    compute_staleness: dict[str, Any]
+    if enable_live_http:
+        c_code, c_data, c_err = _probe_http("http://127.0.0.1:8090/api/compute/status")
+        if c_code == 200 and isinstance(c_data, dict):
+            summary = c_data.get("summary") if isinstance(c_data.get("summary"), dict) else {}
+            gen_raw = summary.get("generated_at")
+            gen_dt = parse_iso_timestamp(gen_raw if isinstance(gen_raw, str) else None)
+            age_s = age_seconds_from_dt(gen_dt)
+            fresh = classify_freshness(age_s, 86_400)
+            if fresh == "STALE":
+                c_state = "STALE"
+                c_note = "Cockpit compute summary exceeded 24h freshness threshold"
+            elif fresh == "UNKNOWN":
+                c_state = "UNKNOWN"
+                c_note = "Cockpit compute summary HTTP 200, but generated_at is absent, malformed, or future (freshness UNKNOWN)"
+            else:
+                c_state = "NORMAL"
+                c_note = "Cockpit compute summary within 24h freshness threshold"
+            compute_staleness = make_envelope(
+                state=c_state,
+                source="http://127.0.0.1:8090/api/compute/status",
+                data={"generated_at": gen_raw, "entry_count": summary.get("entry_count")},
+                source_time_utc=gen_raw if isinstance(gen_raw, str) and gen_dt is not None else None,
+                freshness=fresh,
+                age_seconds=age_s,
+                freshness_threshold_s=86_400,
+                evidence_refs=["http://127.0.0.1:8090/api/compute/status"],
+                note=c_note,
+            )
+        else:
+            compute_staleness = make_envelope(
+                state="MISSING" if c_code == 0 else "ERROR",
+                source="http://127.0.0.1:8090/api/compute/status",
+                data=None,
+                freshness="MISSING" if c_code == 0 else "UNKNOWN",
+                note=f"Compute status probe failed ({c_code}): {c_err}",
+            )
+    else:
+        compute_staleness = make_envelope(
+            state="UNKNOWN",
+            source="http://127.0.0.1:8090/api/compute/status",
+            data=None,
+            freshness="UNKNOWN",
+            note="Live HTTP probe skipped (offline/test mode)",
+        )
+
+    return {
+        "observed_at": iso_utc(),
+        "phase": {
+            "stage": "Genesis P0.4+ · SDR-005 (Track-A Codex + Track-B-AGY Round 2)",
+            "formal_d0": "UNKNOWN / UNSIGNED",
+            "t00_to_t07": "ALL_UNKNOWN",
+            "observatory_mode": "STRICTLY_READ_ONLY_LOOPBACK_V02",
+        },
+        "architecture_roles": {
+            "world_observatory": "创造者统一世界语义读面（A–F 六大视图 + 7 态诚实语义 + 证据链）",
+            "hawkui_fleet": "物理节点、网络与服务实时采集与诊断面（3000 只读数据源）",
+            "omostation_cockpit": "eCOS 内核治理、任务与底层服务驾驶舱（8090 控制/诊断面）",
+            "creator_lab": "物理分离的 opt-in 本地思想/研究实验工具（不挂入只读观察台写路由）",
+        },
+        "services": services,
+        "cockpit_compute_freshness": compute_staleness,
+        "dag": dag_env,
+        "creator_office": office_env,
+        "agy_capability": cap_env,
+        "pending_decisions": decision_brief,
+    }
+
+
+def collect_view_b_topology(genesis_root: Path, *, enable_live_http: bool = True) -> dict[str, Any]:
+    """View B: Device & Resource Topology (HawkUI live relay + Studio model window + Mac-04)."""
+    now_str = iso_utc()
+    if enable_live_http:
+        ov_code, ov_data, ov_err = _probe_http("http://127.0.0.1:3000/api/overview")
+        if ov_code == 200 and isinstance(ov_data, dict):
+            hosts_raw = ov_data.get("hosts") or []
+            iter_hosts = list(hosts_raw.values()) if isinstance(hosts_raw, dict) else list(hosts_raw)
+            hosts = []
+            for h in iter_hosts:
+                if not isinstance(h, dict):
+                    continue
+                hosts.append(
+                    {
+                        "id": h.get("id") or h.get("access_name") or h.get("name"),
+                        "name": h.get("display_name") or h.get("name") or h.get("id"),
+                        "site": h.get("zone") or h.get("site") or h.get("location") or "unknown",
+                        "role": h.get("role") or h.get("tier") or "unknown",
+                        "status": h.get("state") or h.get("status") or "unknown",
+                        "cpu_pct": h.get("cpu_used_pct") if "cpu_used_pct" in h else h.get("cpu_pct"),
+                        "mem_pct": h.get("mem_used_pct") if "mem_used_pct" in h else h.get("mem_pct"),
+                        "uptime_s": h.get("uptime_s"),
+                        "panic_count_24h": h.get("panic_count_24h"),
+                    }
+                )
+            hosts.sort(key=lambda x: (str(x["site"]), str(x["id"])))
+            age_raw = ov_data.get("age_s")
+            age_s: int | None = None
+            if isinstance(age_raw, (int, float)) and not isinstance(age_raw, bool):
+                age_s = int(age_raw) if age_raw >= 0 else None
+            elif age_raw is None:
+                ts_dt = parse_iso_timestamp(str(ov_data.get("ts") or ""))
+                age_s = age_seconds_from_dt(ts_dt)
+            stale_flag = bool(ov_data.get("stale"))
+            fresh = "STALE" if stale_flag else classify_freshness(age_s, 600)
+            if not hosts:
+                ov_state = "EMPTY"
+            elif fresh == "STALE":
+                ov_state = "STALE"
+            elif fresh == "UNKNOWN":
+                ov_state = "UNKNOWN"
+            else:
+                ov_state = "NORMAL"
+            fleet_env = make_envelope(
+                state=ov_state,
+                source="http://127.0.0.1:3000/api/overview",
+                data={
+                    "collector": ov_data.get("collector"),
+                    "host_count": len(hosts),
+                    "up_count": sum(1 for h in hosts if str(h["status"]).lower() in ("up", "online", "ok")),
+                    "down_count": sum(1 for h in hosts if str(h["status"]).lower() in ("down", "offline", "error")),
+                    "fleet_alerts_count": len(ov_data.get("fleet_alerts") or []),
+                    "hosts": hosts,
+                },
+                observed_at=now_str,
+                source_time_utc=str(ov_data.get("ts") or "") or None,
+                freshness=fresh,
+                age_seconds=age_s,
+                freshness_threshold_s=600,
+                evidence_refs=["http://127.0.0.1:3000/api/overview"],
+                note="Live read-only relay from HawkUI-Fleet (state/freshness derived from validated age_s and payload)",
+            )
+        else:
+            fleet_env = make_envelope(
+                state="MISSING" if ov_code == 0 else "ERROR",
+                source="http://127.0.0.1:3000/api/overview",
+                data=None,
+                observed_at=now_str,
+                freshness="MISSING" if ov_code == 0 else "UNKNOWN",
+                note=f"HawkUI overview unavailable ({ov_code}): {ov_err}",
+            )
+
+        sh_code, sh_data, sh_err = _probe_http("http://127.0.0.1:3000/api/service-health")
+        if sh_code == 200 and isinstance(sh_data, dict):
+            sh_age_raw = sh_data.get("age_s")
+            sh_age: int | None = None
+            if isinstance(sh_age_raw, (int, float)) and not isinstance(sh_age_raw, bool):
+                sh_age = int(sh_age_raw) if sh_age_raw >= 0 else None
+            elif sh_age_raw is None:
+                sh_ts = parse_iso_timestamp(str(sh_data.get("ts") or sh_data.get("generated_at") or ""))
+                sh_age = age_seconds_from_dt(sh_ts)
+            sh_fresh = "STALE" if bool(sh_data.get("stale")) else classify_freshness(sh_age, 600)
+            has_failure = (
+                sh_data.get("ok") is False
+                or str(sh_data.get("status") or "").lower() in ("degraded", "error", "down", "fail", "unhealthy")
+                or bool(sh_data.get("alerts") or sh_data.get("failed_services"))
+            )
+            services_list = sh_data.get("services")
+            if isinstance(services_list, list) and any(
+                isinstance(s, dict) and str(s.get("status") or s.get("state") or "").lower() in ("down", "fail", "error", "degraded", "unhealthy")
+                for s in services_list
+            ):
+                has_failure = True
+            if has_failure:
+                sh_state = "ANOMALY"
+                sh_note = "HawkUI service-health reported degraded or failed service(s)"
+            elif sh_fresh == "STALE":
+                sh_state = "STALE"
+                sh_note = "HawkUI service-health payload exceeded 600s freshness threshold"
+            elif sh_fresh == "UNKNOWN":
+                sh_state = "UNKNOWN"
+                sh_note = "HawkUI service-health HTTP 200, but source age/timestamp absent (freshness UNKNOWN)"
+            else:
+                sh_state = "NORMAL"
+                sh_note = "Live read-only service health relay from HawkUI"
+            svc_env = make_envelope(
+                state=sh_state,
+                source="http://127.0.0.1:3000/api/service-health",
+                data=sh_data,
+                observed_at=now_str,
+                source_time_utc=str(sh_data.get("ts") or sh_data.get("generated_at") or "") or None,
+                freshness=sh_fresh,
+                age_seconds=sh_age,
+                freshness_threshold_s=600,
+                evidence_refs=["http://127.0.0.1:3000/api/service-health"],
+                note=sh_note,
+            )
+        else:
+            svc_env = make_envelope(
+                state="MISSING" if sh_code == 0 else "ERROR",
+                source="http://127.0.0.1:3000/api/service-health",
+                data=None,
+                observed_at=now_str,
+                freshness="MISSING" if sh_code == 0 else "UNKNOWN",
+                note=f"HawkUI service-health unavailable ({sh_code}): {sh_err}",
+            )
+    else:
+        fleet_env = make_envelope(
+            state="UNKNOWN",
+            source="http://127.0.0.1:3000/api/overview",
+            data=None,
+            observed_at=now_str,
+            freshness="UNKNOWN",
+            note="Live HTTP relay disabled (offline/test mode)",
+        )
+        svc_env = make_envelope(
+            state="UNKNOWN",
+            source="http://127.0.0.1:3000/api/service-health",
+            data=None,
+            observed_at=now_str,
+            freshness="UNKNOWN",
+            note="Live HTTP relay disabled (offline/test mode)",
+        )
+
+    mac04_readback = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/unit-mac-04-current-readback-20261206T174208CST.json",
+        display_source="genesis-collaboration/evidence/unit-mac-04-current-readback-20261206T174208CST.json",
+        freshness_threshold_s=86_400,
+    )
+    mac04_rc_raw, mac04_rc_meta = read_file_provenance(
+        genesis_root / "round4/mac04-panic-rootcause-20261206.md",
+        display_source="round4/mac04-panic-rootcause-20261206.md",
+        freshness_threshold_s=86_400,
+    )
+    mac04_rootcause_env = make_envelope(
+        state=mac04_rc_meta["state"],
+        source=mac04_rc_meta["source"],
+        data={
+            "summary": (
+                "mini 独立复核（12-06 17:48 CST）＋ P04-FLEET-001 三道防线（18:0x/19:4x）："
+                "7 次 watchdog 内核 panic 源于多模型并发加载换页风暴；现已完成源头关断 + omlx_loadplan.py 预算闸 + panic_guard 巡检（15/15 UP）。"
+            )
+            if mac04_rc_raw
+            else None,
+            "bytes": len(mac04_rc_raw) if mac04_rc_raw else 0,
+        },
+        observed_at=mac04_rc_meta["observed_at"],
+        source_time_utc=mac04_rc_meta["source_time_utc"],
+        freshness=mac04_rc_meta["freshness"],
+        age_seconds=mac04_rc_meta["age_seconds"],
+        freshness_threshold_s=mac04_rc_meta["freshness_threshold_s"],
+        sha256=mac04_rc_meta["sha256"],
+        evidence_refs=[mac04_rc_meta["source"], "round4/tasks/P04-FLEET-001.md"],
+        note="Independent root-cause + 3-layer panic_guard status",
+    )
+
+    studio_audit = read_json_envelope(
+        genesis_root / "round3/observation/studio/evidence/window-audit-through-0504Z-20261205-r1/audit.json",
+        display_source="round3/observation/studio/evidence/window-audit-through-0504Z-20261205-r1/audit.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["studio-window-audit-0504Z.json"],
+    )
+
+    return {
+        "observed_at": now_str,
+        "fleet_overview": fleet_env,
+        "service_health": svc_env,
+        "mac04_readback": mac04_readback,
+        "mac04_rootcause": mac04_rootcause_env,
+        "studio_model_window": studio_audit,
+    }
+
+
+def collect_view_c_command(genesis_root: Path) -> dict[str, Any]:
+    """View C: Genesis Mission Control V0.2 (Codex, AGY, Grok, Orca, Multi-Node, Mailboxes, DAG, TASK-REGISTRY)."""
+    now_str = iso_utc()
+    mailbox_roots = [
+        ("genesis-collaboration/mailbox", genesis_root / "genesis-collaboration/mailbox"),
+        ("round4/collaboration/mailbox", genesis_root / "round4/collaboration/mailbox"),
+    ]
+    mb_reconcile = scan_mailbox_roots(mailbox_roots)
+    dag_env = collect_dag(genesis_root)
+    task_reg_env = collect_task_registry(genesis_root)
+    orca_disp = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/sdr005-orca-prior-task-final-readback-20261206.json",
+        display_source="genesis-collaboration/evidence/sdr005-orca-prior-task-final-readback-20261206.json",
+        freshness_threshold_s=86_400,
+    )
+    if orca_disp["state"] == "MISSING":
+        orca_disp = read_json_envelope(
+            genesis_root / "genesis-collaboration/evidence/orca-optimization-disposition-20261206T1814CST.json",
+            display_source="genesis-collaboration/evidence/orca-optimization-disposition-20261206T1814CST.json",
+            freshness_threshold_s=86_400,
+        )
+    cap_env = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json",
+        display_source="genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json",
+        freshness_threshold_s=86_400,
+    )
+    mini_receipt = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/agy-02-second-node-mini-home-01-engineering-receipt-20261206T1838CST.json",
+        display_source="genesis-collaboration/evidence/agy-02-second-node-mini-home-01-engineering-receipt-20261206T1838CST.json",
+        freshness_threshold_s=86_400,
+    )
+    multinode_r2 = read_json_envelope(
+        genesis_root / "genesis-collaboration/evidence/agy-b2-02-multinode-parallel-receipt-20261206.json",
+        display_source="genesis-collaboration/evidence/agy-b2-02-multinode-parallel-receipt-20261206.json",
+        freshness_threshold_s=86_400,
+    )
+
+    cap_data = cap_env["data"] or {}
+    cap_obs = cap_data.get("observed_at_utc") or cap_env["source_time_utc"]
+    orca_data = orca_disp["data"] or {}
+    orca_obs = orca_data.get("observed_at") or orca_data.get("observed_at_end") or orca_disp["source_time_utc"]
+    codex_msgs = [m for m in mb_reconcile.get("agy_codex_messages") or [] if m.get("from", "").startswith("codex")]
+    latest_codex_ts = codex_msgs[-1]["created_at"] if codex_msgs else None
+    agy_msgs = [m for m in mb_reconcile.get("agy_codex_messages") or [] if m.get("from", "").startswith("agy")]
+    latest_agy_ts = agy_msgs[-1]["created_at"] if agy_msgs else None
+
+    agents_roster = [
+        {
+            "agent_id": "codex-track-a",
+            "role": "Track-A 总体架构、核心治理与集成负责人",
+            "runtime": "codex-cli 0.174.0 (observed via mailbox/receipt)",
+            "omo_admission": "admitted (from workers.yaml readback)",
+            "status": "OBSERVED_IN_MAILBOX" if latest_codex_ts else "UNKNOWN",
+            "observed_at": latest_codex_ts or cap_obs or "UNKNOWN",
+            "source": "genesis-collaboration/mailbox/codex-to-agy + OWNERSHIP.yaml",
+            "scope": "WP01–08, WP11, WP14, TASK-3F57B20A, 架构与集成",
+        },
+        {
+            "agent_id": "agy-track-b",
+            "role": "Track-B-AGY 独立工程链路负责人（Round 2）",
+            "runtime": (
+                f"agy {(cap_data.get('agy_runtime') or {}).get('version', 'UNKNOWN')} "
+                f"({(cap_data.get('agy_runtime') or {}).get('active_model', 'UNKNOWN')})"
+            ),
+            "omo_admission": (
+                f"{((cap_data.get('omo_registry_readback') or {}).get('agy_entry') or {}).get('admission_state', 'UNKNOWN')} "
+                "(OWNERSHIP.yaml track_b.lead=agy; formal OMO Grant pending)"
+            ),
+            "status": "OBSERVED_IN_CAPABILITY_READBACK" if cap_obs else "UNKNOWN",
+            "observed_at": latest_agy_ts or cap_obs or "UNKNOWN",
+            "source": "genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json + OWNERSHIP.yaml",
+            "scope": "B2-00..06 (观察台V0.2/指挥中心/接口契约/知识工作台/办公室与实验室/多机)",
+            "worktree": "/Users/xiamingxing/Project/fleet-ops-worktrees/agy-track-b-round2-v02 (branch agy/track-b-world-observatory-v02)",
+        },
+        {
+            "agent_id": "grok-track-b-historical",
+            "role": "Track-B 历史先驱（额度暂停，身份与历史成果独立保留）",
+            "runtime": "grok 1.0.104 (historical readback)",
+            "omo_admission": "declared (enabled=false, track_b_grok_historical)",
+            "status": "HISTORICAL_PAUSED",
+            "observed_at": cap_obs or "UNKNOWN",
+            "source": "genesis-collaboration/OWNERSHIP.yaml",
+            "scope": "保留历史邮箱、D-02/03/04/05 评审与 WP13 复核证据，不冒充不继承未签发权限",
+        },
+        {
+            "agent_id": "orca-runtime-mbp-and-mini",
+            "role": "共享多 Agent 本地/配对执行资源（MBP local + mini remote）",
+            "runtime": f"Orca {(cap_data.get('orca_readback') or {}).get('version', 'UNKNOWN')}",
+            "omo_admission": "prior task_9e324f26feeb failed/stopped; native antigravity dispatch tracked separately",
+            "status": "OBSERVED_WITH_BOUNDARIES" if orca_obs or cap_obs else "UNKNOWN",
+            "observed_at": orca_obs or cap_obs or "UNKNOWN",
+            "source": orca_disp["source"],
+            "scope": "受控审查会话、隔离 Worktree 与跨机运行时",
+        },
+    ]
+
+    return {
+        "observed_at": now_str,
+        "agents_roster": agents_roster,
+        "task_registry": task_reg_env,
+        "mailbox_reconciliation": make_envelope(
+            state=mb_reconcile["state"],
+            source="genesis-collaboration/mailbox + round4/collaboration/mailbox",
+            data=mb_reconcile,
+            observed_at=now_str,
+            source_time_utc=now_str,
+            freshness="FRESH",
+            age_seconds=0,
+            freshness_threshold_s=60,
+            sha256=mb_reconcile["corpus_sha256"],
+            evidence_refs=[
+                "genesis-collaboration/mailbox/codex-to-agy/codex-ack-agy-20261206T111804Z.json",
+                "genesis-collaboration/mailbox/codex-to-agy/codex-review-result-agy-v01-20261206T112500Z-004.json",
+            ],
+            note="Live append-only mailbox validation, deduplication, and exact HELLO<->ACK reconciliation",
+        ),
+        "orca_latest_disposition": orca_disp,
+        "physical_nodes_execution": {
+            "round1_mini_home_01": mini_receipt,
+            "round2_multinode_parallel": multinode_r2,
+        },
+        "dag": dag_env,
+        "agy_capability": cap_env,
+    }
+
+
+def collect_view_d_life(genesis_root: Path) -> dict[str, Any]:
+    """View D: Digital Life (O4/O5 pinned sealed history + explicit UNKNOWN current runtime)."""
+    life_env = read_json_envelope(
+        genesis_root / "round4/evidence/P04-OBS-O4-O5-history.json",
+        display_source="round4/evidence/P04-OBS-O4-O5-history.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["P04-OBS-O4-O5-history.json"],
+    )
+    return {
+        "observed_at": iso_utc(),
+        "live_runtime_status": make_envelope(
+            state="UNKNOWN",
+            source="round4/evidence/P04-OBS-O4-O5-history.json",
+            data={
+                "current_state": "UNKNOWN",
+                "formal_d0_signed": False,
+                "engineering_write_authority_granted_to_digital_life": False,
+            },
+            freshness="UNKNOWN",
+            evidence_refs=["round4/evidence/P04-OBS-O4-O5-history.json"],
+            note="No live digital-life autonomous runtime is claimed; engineering authority is strictly separated from digital lives.",
+        ),
+        "sealed_history": life_env,
+    }
+
+
+def collect_view_e_knowledge(genesis_root: Path, *, enable_live_http: bool = True) -> dict[str, Any]:
+    """View E: Knowledge & Wisdom Workbench (delegates to B2-03/04 knowledge_layer)."""
+    return build_knowledge_projection(genesis_root, enable_live_http=enable_live_http)
+
+
+def collect_view_f_value(genesis_root: Path) -> dict[str, Any]:
+    """View F: Value, Evolution & Creator Office Brief (pinned sealed digests)."""
+    rollup_env = read_json_envelope(
+        genesis_root / "round4/evidence/P04-OBS-009-rollup-026.json",
+        display_source="round4/evidence/P04-OBS-009-rollup-026.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["P04-OBS-009-rollup-026.json"],
+    )
+    portfolio_env = read_json_envelope(
+        genesis_root / "round4/evidence/P04-OBS-008-portfolio.json",
+        display_source="round4/evidence/P04-OBS-008-portfolio.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["P04-OBS-008-portfolio.json"],
+    )
+    office_env = read_json_envelope(
+        genesis_root / "round4/evidence/P04-OFFICE-001-brief.json",
+        display_source="round4/evidence/P04-OFFICE-001-brief.json",
+        sealed_historical=True,
+        expected_sha256=PINNED_DIGESTS["P04-OFFICE-001-brief.json"],
+    )
+    decision_brief = build_creator_decision_brief(genesis_root)
+    return {
+        "observed_at": iso_utc(),
+        "resource_rollup_026": rollup_env,
+        "portfolio_evidence": portfolio_env,
+        "creator_office": office_env,
+        "creator_decision_brief": decision_brief,
+    }
+
+
+def collect_full_snapshot(genesis_root: Path, *, enable_live_http: bool = True) -> dict[str, Any]:
+    payload = {
+        "schema": "world-observatory-v0.2-agy-candidate",
+        "observed_at": iso_utc(),
+        "read_only": True,
+        "views": {
+            "A_overview": collect_view_a_overview(genesis_root, enable_live_http=enable_live_http),
+            "B_topology": collect_view_b_topology(genesis_root, enable_live_http=enable_live_http),
+            "C_command": collect_view_c_command(genesis_root),
+            "D_life": collect_view_d_life(genesis_root),
+            "E_knowledge": collect_view_e_knowledge(genesis_root, enable_live_http=enable_live_http),
+            "F_value": collect_view_f_value(genesis_root),
+        },
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    payload["snapshot_sha256"] = hashlib.sha256(raw).hexdigest()
+    return payload

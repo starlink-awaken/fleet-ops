@@ -974,6 +974,35 @@ def test_j01_amendment01_age_and_source_time_mismatch_fails_closed_in_both_views
             assert "age_timestamp_mismatch" in env["note"]
 
 
+def test_j01_amendment01_extreme_integer_timestamp_and_age_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """JSON-representable extreme integers cannot raise or project a healthy status."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    cases = [
+        ({"state": "FRESH", "observed_at": 10**400, "age_seconds": 20}, "UNKNOWN"),
+        ({"state": "FRESH", "observed_at": now_epoch, "age_seconds": 10**400}, "ERROR"),
+    ]
+
+    for payload, expected_state in cases:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == expected_state
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+
+
 def test_j01_amendment01_view_a_does_not_echo_arbitrary_upstream_body(monkeypatch):
     """View A exposes the bounded degradation projection, never the entire upstream payload."""
     from world_observatory import collectors

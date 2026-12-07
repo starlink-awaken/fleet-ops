@@ -36,6 +36,7 @@ from world_observatory.provenance import (
 )
 
 # Pinned authoritative digests for immutable sealed Genesis evidence (MED-1)
+MAX_SAFE_EPOCH_SECONDS = 253_402_300_799  # 9999-12-31T23:59:59Z, datetime's maximum UTC epoch.
 PINNED_DIGESTS = {
     "P04-OBS-O4-O5-history.json": "29cb6f9ac70d2907584ea8b8aaeb75e9afcdb15cda00258c0c081146a9286638",
     "P04-OBS-008-portfolio.json": "3cd61e9f5ec348bb9648aae1dedf84a9f882ac0b097f1dc8c55d95fc72550c8a",
@@ -73,9 +74,15 @@ def _parse_epoch_or_iso(raw: Any, now_dt: datetime) -> tuple[datetime | None, st
     Fail-closed on malformed values or future skew > 5s.
     """
     dt: datetime | None = None
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        if 0 < raw <= MAX_SAFE_EPOCH_SECONDS:
+            try:
+                dt = datetime.fromtimestamp(raw, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                dt = None
+    elif isinstance(raw, float):
         try:
-            if math.isfinite(raw) and raw > 0:
+            if math.isfinite(raw) and 0 < raw <= MAX_SAFE_EPOCH_SECONDS:
                 dt = datetime.fromtimestamp(float(raw), tz=timezone.utc)
         except (OverflowError, OSError, ValueError):
             dt = None
@@ -120,27 +127,35 @@ def _evaluate_fleet_service_health(
     if src_dt is not None:
         derived_age = int((now_dt - src_dt).total_seconds())
     non_finite_age = False
+    age_out_of_range = False
     age_raw = sh_data.get("age_seconds")
     if age_raw is None:
         age_raw = sh_data.get("age_s")
-    if isinstance(age_raw, (int, float)) and not isinstance(age_raw, bool):
+    if isinstance(age_raw, int) and not isinstance(age_raw, bool):
+        if age_raw > MAX_SAFE_EPOCH_SECONDS:
+            age_out_of_range = True
+        else:
+            sh_age = age_raw if age_raw >= 0 else None
+    elif isinstance(age_raw, float):
         if not math.isfinite(age_raw):
             non_finite_age = True
             sh_age = None
+        elif age_raw > MAX_SAFE_EPOCH_SECONDS:
+            age_out_of_range = True
         else:
             sh_age = int(age_raw) if age_raw >= 0 else None
-            if sh_age is not None and derived_age is not None:
-                # The source age is sampled before delivery. Allow only small
-                # transport/rounding drift; conflicting clocks fail closed.
-                if abs(sh_age - max(0, derived_age)) > 5:
-                    age_timestamp_mismatch = True
-                    sh_age = None
     elif age_raw is None and derived_age is not None:
         sh_age = derived_age if derived_age >= 0 else None
+    if sh_age is not None and derived_age is not None and age_raw is not None:
+        # The source age is sampled before delivery. Allow only small
+        # transport/rounding drift; conflicting clocks fail closed.
+        if abs(sh_age - max(0, derived_age)) > 5:
+            age_timestamp_mismatch = True
+            sh_age = None
 
     # 3. Freshness classification (UNAVAILABLE or non-finite age fails closed to UNKNOWN/age=None)
     is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
-    if is_unavailable or non_finite_age or age_timestamp_mismatch:
+    if is_unavailable or non_finite_age or age_out_of_range or age_timestamp_mismatch:
         sh_age = None
         sh_fresh = "UNKNOWN"
     elif src_dt is None:
@@ -159,6 +174,8 @@ def _evaluate_fleet_service_health(
         reasons.append(
             f"age_timestamp_mismatch(reported={age_raw}, derived={max(0, derived_age or 0)}, tolerance=5s)"
         )
+    if age_out_of_range:
+        reasons.append("age_seconds=out_of_range")
     if non_finite_age:
         reasons.append("age_seconds=non_finite")
     if is_unavailable:
@@ -261,9 +278,10 @@ def _evaluate_fleet_service_health(
             reasons.append(f"services_degraded({', '.join(bad_svcs[:4])})")
 
     # 5. State composition (anomaly/error never masked by FRESH or STALE)
-    if non_finite_age:
+    if non_finite_age or age_out_of_range:
         sh_state = "ERROR"
-        sh_note = "HawkUI service-health invalid non-finite age_seconds (fail-closed ERROR/UNKNOWN)"
+        reason = "non-finite" if non_finite_age else "out-of-range"
+        sh_note = f"HawkUI service-health invalid {reason} age_seconds (fail-closed ERROR/UNKNOWN)"
     elif reasons:
         sh_state = "ANOMALY"
         sh_note = f"HawkUI service-health degraded ({sh_fresh}): " + "; ".join(reasons[:5])

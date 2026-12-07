@@ -746,6 +746,35 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         assert env["source_time_utc"] is not None
 
 
+def test_j01_amendment01_unknown_top_level_state_or_status_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """A current HTTP 200 payload with unknown source semantics is never NORMAL/FRESH."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    cases = (
+        {"state": "private-state-marker", "observed_at": now_epoch, "age_seconds": 20},
+        {"state": "FRESH", "status": "private-status-marker", "observed_at": now_epoch, "age_seconds": 20},
+    )
+    for payload in cases:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, payload=payload: (200, payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert "private-state-marker" not in json.dumps(env, ensure_ascii=False)
+            assert "private-status-marker" not in json.dumps(env, ensure_ascii=False)
+
+
 def test_j01_amendment01_fail_closed_edge_cases_unavailable_stale_nested_and_missing_time(monkeypatch):
     """J01-C1 Amendment 01: UNAVAILABLE, STALE, INVALID/OVERDUE/UNREACHABLE, and missing/future time fail closed."""
     from world_observatory import collectors

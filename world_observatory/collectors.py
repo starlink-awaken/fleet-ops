@@ -145,6 +145,16 @@ def _safe_code(raw: Any, allowed: frozenset[str], *, unknown: str = "UNKNOWN") -
     return candidate if candidate in allowed else unknown
 
 
+def _is_unrecognized_nonempty_code(raw: Any, allowed: frozenset[str]) -> bool:
+    """Reject nonempty or non-string source codes outside the contracted vocabulary."""
+    if raw is None:
+        return False
+    if not isinstance(raw, str):
+        return True
+    candidate = raw.strip().upper()
+    return bool(candidate) and candidate not in allowed
+
+
 def _sanitize_shadow_reason(raw: Any) -> tuple[str | None, int]:
     if raw is None:
         return None, 0
@@ -180,8 +190,14 @@ def _evaluate_fleet_service_health(
     Separates HTTP transport reachability from upstream payload health, nested degradation,
     and source observation freshness. HTTP 200 alone NEVER produces NORMAL/FRESH/age=0.
     """
-    top_state = _safe_code(sh_data.get("state"), HEALTH_STATE_CODES)
-    top_status = _safe_code(sh_data.get("status"), HEALTH_STATE_CODES).lower()
+    raw_top_state = sh_data.get("state")
+    raw_top_status = sh_data.get("status")
+    top_state = _safe_code(raw_top_state, HEALTH_STATE_CODES)
+    top_status = _safe_code(raw_top_status, HEALTH_STATE_CODES).lower()
+    unrecognized_source_semantics = (
+        _is_unrecognized_nonempty_code(raw_top_state, HEALTH_STATE_CODES)
+        or _is_unrecognized_nonempty_code(raw_top_status, HEALTH_STATE_CODES)
+    )
     degraded_tokens = {"degraded", "error", "down", "fail", "failed", "unhealthy", "invalid", "overdue", "unreachable", "unavailable"}
     healthy_tokens = {"", "ok", "pass", "passed", "healthy", "normal", "fresh"}
 
@@ -233,7 +249,9 @@ def _evaluate_fleet_service_health(
 
     # 3. Freshness classification (UNAVAILABLE or non-finite age fails closed to UNKNOWN/age=None)
     is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
-    if is_unavailable or non_finite_age or non_integral_age or age_out_of_range or age_timestamp_mismatch:
+    if unrecognized_source_semantics:
+        sh_fresh = "UNKNOWN"
+    elif is_unavailable or non_finite_age or non_integral_age or age_out_of_range or age_timestamp_mismatch:
         sh_age = None
         sh_fresh = "UNKNOWN"
     elif src_dt is None:
@@ -365,7 +383,10 @@ def _evaluate_fleet_service_health(
             reasons.append(f"services_degraded(count={bad_service_count})")
 
     # 5. State composition (anomaly/error never masked by FRESH or STALE)
-    if non_finite_age or non_integral_age or age_out_of_range:
+    if unrecognized_source_semantics:
+        sh_state = "UNKNOWN"
+        sh_note = "HawkUI service-health source state/status unrecognized (fail-closed UNKNOWN)"
+    elif non_finite_age or non_integral_age or age_out_of_range:
         sh_state = "ERROR"
         reason = "non-finite" if non_finite_age else "non-integral" if non_integral_age else "out-of-range"
         sh_note = f"HawkUI service-health invalid {reason} age_seconds (fail-closed ERROR/UNKNOWN)"

@@ -16,6 +16,12 @@ import tempfile
 import time
 from pathlib import Path
 
+# Allow isolated direct-script invocation to load only this checkout's local
+# inventory helpers without consulting PYTHONPATH or user site-packages.
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
 from fleetlib import INVENTORY, load_toml, validate_endpoints
 
 

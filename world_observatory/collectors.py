@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +45,10 @@ PINNED_DIGESTS = {
 }
 
 
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {token}")
+
+
 def _probe_http(url: str, timeout: float = 2.0, parse_json: bool = True) -> tuple[int, Any, str | None]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
     try:
@@ -53,7 +58,7 @@ def _probe_http(url: str, timeout: float = 2.0, parse_json: bool = True) -> tupl
             if not parse_json:
                 return status, raw.decode("utf-8", errors="replace"), None
             try:
-                return status, json.loads(raw.decode("utf-8")), None
+                return status, json.loads(raw.decode("utf-8"), parse_constant=_reject_non_finite_json), None
             except (UnicodeDecodeError, ValueError) as exc:
                 return status, None, f"Invalid JSON payload: {exc}"
     except urllib.error.HTTPError as exc:
@@ -70,7 +75,7 @@ def _parse_epoch_or_iso(raw: Any, now_dt: datetime) -> tuple[datetime | None, st
     dt: datetime | None = None
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         try:
-            if raw > 0:
+            if math.isfinite(raw) and raw > 0:
                 dt = datetime.fromtimestamp(float(raw), tz=timezone.utc)
         except (OverflowError, OSError, ValueError):
             dt = None
@@ -110,18 +115,28 @@ def _evaluate_fleet_service_health(
 
     # 2. Parse source age (age_seconds preferred, then age_s, else derived from source timestamp)
     sh_age: int | None = None
+    non_finite_age = False
     age_raw = sh_data.get("age_seconds")
     if age_raw is None:
         age_raw = sh_data.get("age_s")
     if isinstance(age_raw, (int, float)) and not isinstance(age_raw, bool):
-        sh_age = int(age_raw) if age_raw >= 0 else None
+        if not math.isfinite(age_raw):
+            non_finite_age = True
+            sh_age = None
+        else:
+            sh_age = int(age_raw) if age_raw >= 0 else None
     elif age_raw is None and src_dt is not None:
         delta = int((now_dt - src_dt).total_seconds())
         sh_age = delta if delta >= 0 else None
 
-    # 3. Freshness classification (UNAVAILABLE fails closed to UNKNOWN/age=None)
+    # 3. Freshness classification (UNAVAILABLE or non-finite age fails closed to UNKNOWN/age=None)
     is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
-    if is_unavailable:
+    if is_unavailable or non_finite_age:
+        sh_age = None
+        sh_fresh = "UNKNOWN"
+    elif src_dt is None:
+        # A reported duration without a valid source observation time is not
+        # enough to assert freshness; never promote it to NORMAL/FRESH.
         sh_age = None
         sh_fresh = "UNKNOWN"
     elif bool(sh_data.get("stale")) or top_state == "STALE":
@@ -131,8 +146,12 @@ def _evaluate_fleet_service_health(
 
     # 4. Detect top-level & nested subsystem degradations / incidents
     reasons: list[str] = []
+    if non_finite_age:
+        reasons.append("age_seconds=non_finite")
     if is_unavailable:
         reasons.append("top_state=UNAVAILABLE")
+    elif top_state.lower() in degraded_tokens and top_state != "STALE":
+        reasons.append(f"state={top_state}")
     if sh_data.get("ok") is False:
         reasons.append(f"ok=false({sh_data.get('error') or 'unspecified'})")
     if top_status in degraded_tokens and not is_unavailable:
@@ -171,8 +190,18 @@ def _evaluate_fleet_service_health(
     incidents_summary: dict[str, Any] | None = None
     inc = sh_data.get("service_incidents")
     if isinstance(inc, dict):
-        open_svc = int(inc.get("open_service") or 0) if isinstance(inc.get("open_service"), (int, float)) else 0
-        open_src = int(inc.get("open_source") or 0) if isinstance(inc.get("open_source"), (int, float)) else 0
+        raw_open_svc = inc.get("open_service")
+        raw_open_src = inc.get("open_source")
+        open_svc = (
+            int(raw_open_svc)
+            if isinstance(raw_open_svc, (int, float)) and not isinstance(raw_open_svc, bool) and math.isfinite(raw_open_svc)
+            else 0
+        )
+        open_src = (
+            int(raw_open_src)
+            if isinstance(raw_open_src, (int, float)) and not isinstance(raw_open_src, bool) and math.isfinite(raw_open_src)
+            else 0
+        )
         incidents_summary = {
             "mode": inc.get("mode"),
             "open_service": open_svc,
@@ -218,8 +247,11 @@ def _evaluate_fleet_service_health(
         if bad_svcs:
             reasons.append(f"services_degraded({', '.join(bad_svcs[:4])})")
 
-    # 5. State composition (anomaly never masked by FRESH or STALE)
-    if reasons:
+    # 5. State composition (anomaly/error never masked by FRESH or STALE)
+    if non_finite_age:
+        sh_state = "ERROR"
+        sh_note = "HawkUI service-health invalid non-finite age_seconds (fail-closed ERROR/UNKNOWN)"
+    elif reasons:
         sh_state = "ANOMALY"
         sh_note = f"HawkUI service-health degraded ({sh_fresh}): " + "; ".join(reasons[:5])
     elif sh_fresh == "STALE":
@@ -311,7 +343,6 @@ def _probe_service_liveness(
                 "role": role,
                 "http_status": 200,
                 "degradation_summary": ev["degradation_summary"],
-                "summary": body,
             },
             observed_at=now_str,
             source_time_utc=ev["source_time_utc"],

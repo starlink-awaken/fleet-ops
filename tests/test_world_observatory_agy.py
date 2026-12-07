@@ -758,7 +758,7 @@ def test_j01_amendment01_fail_closed_edge_cases_unavailable_stale_nested_and_mis
         # Stale >600s without degradation -> STALE + STALE + age=900
         ({"state": "FRESH", "observed_at": now_epoch - 900, "age_seconds": 900}, "STALE", "STALE", 900),
         # Stale + degraded -> ANOMALY + STALE (anomaly never masked)
-        ({"state": "STALE", "age_seconds": 900, "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 1}}, "ANOMALY", "STALE", 900),
+        ({"state": "STALE", "observed_at": now_epoch - 900, "age_seconds": 900, "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 1}}, "ANOMALY", "STALE", 900),
         # Nested backup/endpoint failures -> ANOMALY + FRESH
         (
             {
@@ -890,3 +890,182 @@ def test_j01_amendment01_low1_non_dict_json_fails_closed_error_in_view_a_and_vie
             assert env["source_time_utc"] is None, f"payload={non_dict_payload!r} got source_time={env['source_time_utc']}"
         if non_dict_payload is not None:
             assert type(non_dict_payload).__name__ in view_a_env["note"]
+
+
+def test_j01_amendment01_missing_invalid_or_future_source_time_with_age_fails_closed(monkeypatch, tmp_path: Path):
+    """A reported age cannot substitute for a missing, invalid, or future source observation time."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "age_seconds": 39},
+        {"state": "FRESH", "observed_at": "not-a-timestamp", "age_seconds": 39},
+        {"state": "FRESH", "observed_at": now_epoch + 3600, "age_seconds": 39},
+    ]
+
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert env["source_time_utc"] is None
+
+
+def test_j01_amendment01_top_level_degradation_states_never_project_normal(monkeypatch):
+    """Explicit unhealthy upstream state tokens must survive a fresh age reading."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for state in ("DEGRADED", "INVALID", "OVERDUE", "UNREACHABLE"):
+        payload = {"state": state, "observed_at": now_epoch, "age_seconds": 20}
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        env = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        assert env["state"] == "ANOMALY", f"state={state} projected as {env['state']}"
+        assert env["freshness"] == "FRESH"
+
+
+def test_j01_amendment01_age_and_source_time_mismatch_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Conflicting age_seconds and observed_at cannot make either view report healthy freshness."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "observed_at": now_epoch - 900, "age_seconds": 39},
+        {"state": "FRESH", "observed_at": now_epoch - 39, "age_seconds": 900},
+    ]
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert "age_timestamp_mismatch" in env["note"]
+
+
+def test_j01_amendment01_view_a_does_not_echo_arbitrary_upstream_body(monkeypatch):
+    """View A exposes the bounded degradation projection, never the entire upstream payload."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 20,
+        "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 0},
+        "internal_diagnostic_blob": "synthetic-private-marker",
+    }
+    monkeypatch.setattr(
+        collectors,
+        "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+
+    env = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+
+    assert "summary" not in env["data"]
+    assert "synthetic-private-marker" not in json.dumps(env)
+    assert env["data"]["degradation_summary"]["shadow_coverage"]["state"] == "DEGRADED"
+
+
+def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypatch, tmp_path: Path):
+    """Non-finite age_seconds (Infinity/-Infinity/NaN) and non-standard JSON constants fail closed."""
+    from http.server import BaseHTTPRequestHandler
+    from world_observatory import collectors
+
+    now_dt = datetime.now(timezone.utc)
+    now_epoch = int(now_dt.timestamp()) - 15
+
+    # 1. Direct evaluator calls with non-finite floats must never raise OverflowError/ValueError
+    for bad_age in (float("inf"), float("-inf"), float("nan")):
+        res = collectors._evaluate_fleet_service_health(
+            {"state": "FRESH", "observed_at": now_epoch, "age_seconds": bad_age},
+            now_dt=now_dt,
+        )
+        assert res["state"] == "ERROR"
+        assert res["freshness"] == "UNKNOWN"
+        assert res["age_seconds"] is None
+        assert "age_seconds=non_finite" in res["degradation_summary"]["degradation_reasons"]
+
+    # 2. HTTP 200 payload with non-standard JSON Infinity must be rejected fail-closed in View A & View B
+    class _InfHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = f'{{"state":"FRESH","observed_at":{now_epoch},"age_seconds":Infinity}}'.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _InfHandler)
+    port = srv.server_port
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.1:{port}/api/service-health"
+        status, data, err = collectors._probe_http(url)
+        assert status == 200
+        assert data is None
+        assert err and "Invalid JSON payload" in err
+
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            url,
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        assert view_a["state"] == "ERROR"
+        assert view_a["freshness"] == "UNKNOWN"
+        assert view_a["age_seconds"] is None
+
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda u, timeout=2.0, parse_json=True: (200, {"state": "FRESH", "observed_at": now_epoch, "age_seconds": float("inf")}, None),
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        assert view_b["state"] == "ERROR"
+        assert view_b["freshness"] == "UNKNOWN"
+        assert view_b["age_seconds"] is None
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

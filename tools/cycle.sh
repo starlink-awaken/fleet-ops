@@ -88,3 +88,10 @@ if [ -f "$incident_feed" ]; then
     echo "$(stamp) service_incidents rc=$incident_rc"
   }
 fi
+
+# A/B 服务健康只由当前权威采集写者采样，其他 hub 不创建第二份状态或告警。
+if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
+  step service_health /opt/homebrew/bin/python3.13 -I -B tools/service_health_monitor.py \
+    --trust-dir "$STATE/service-health-trust" --output "$STATE/service-health/service-health.json" || \
+    echo "$(stamp) service_health sample or alert delivery unavailable"
+fi

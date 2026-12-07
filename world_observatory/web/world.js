@@ -69,6 +69,32 @@
     const svcGrid = document.getElementById("service-grid");
     svcGrid.innerHTML = (a.services || []).map((env) => {
       const d = env.data || {};
+      const deg = d.degradation_summary || null;
+      const summary = d.summary && typeof d.summary === "object" ? d.summary : null;
+      const sc = (deg && deg.shadow_coverage) || (summary && summary.shadow_coverage) || null;
+      const inc = (deg && deg.service_incidents) || (summary && summary.service_incidents) || null;
+      const degReasons = (deg && Array.isArray(deg.degradation_reasons)) ? deg.degradation_reasons : [];
+      const detailParts = [];
+      if (sc && typeof sc === "object") {
+        const scState = sc.state || sc.status || "UNKNOWN";
+        const pairTxt = (sc.paired_hosts !== undefined && sc.sampled_hosts !== undefined)
+          ? ` (${sc.paired_hosts}/${sc.sampled_hosts} paired)` : "";
+        const prEntries = sc.pair_reasons && typeof sc.pair_reasons === "object"
+          ? Object.entries(sc.pair_reasons).slice(0, 3).map(([k, v]) => `${k}:${v}`).join(", ") : "";
+        detailParts.push(`shadow=${scState}${pairTxt}${sc.reason ? ` [${sc.reason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
+      }
+      if (inc && typeof inc === "object" && ((inc.open_service || 0) > 0 || (inc.open_source || 0) > 0)) {
+        detailParts.push(`incidents: open_service=${inc.open_service || 0}, open_source=${inc.open_source || 0}`);
+      }
+      if (detailParts.length === 0 && degReasons.length > 0) {
+        detailParts.push(degReasons.slice(0, 3).join("; "));
+      }
+      const detailHtml = detailParts.length > 0
+        ? `<div class="small mono mt-4">降级明细: ${esc(detailParts.join(" · "))}</div>`
+        : "";
+      const srcLine = (env.source_time_utc !== undefined || env.age_seconds !== undefined)
+        ? `<div class="small mono muted">来源时间: ${esc(env.source_time_utc || "UNKNOWN")} · age=${esc(fmtAge(env.age_seconds))}</div>`
+        : "";
       return `
         <div class="card-item">
           <div class="item-head">
@@ -78,6 +104,8 @@
           <div class="small muted">${esc(d.role || "")}</div>
           <div class="small mono muted">${esc(env.source)}</div>
           <div class="small mt-6">${esc(env.note)}</div>
+          ${detailHtml}
+          ${srcLine}
           <div class="small mono muted">观测: ${esc(env.observed_at)} · ${esc(env.freshness)}</div>
         </div>
       `;

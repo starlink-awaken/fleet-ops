@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,192 @@ def _probe_http(url: str, timeout: float = 2.0, parse_json: bool = True) -> tupl
         return 0, None, f"{exc.__class__.__name__}: {exc}"
 
 
+def _parse_epoch_or_iso(raw: Any, now_dt: datetime) -> tuple[datetime | None, str | None]:
+    """Parse Unix epoch (int/float, excluding bool) or ISO-8601 string into UTC datetime + ISO string.
+
+    Fail-closed on malformed values or future skew > 5s.
+    """
+    dt: datetime | None = None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        try:
+            if raw > 0:
+                dt = datetime.fromtimestamp(float(raw), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            dt = None
+    elif isinstance(raw, str) and raw.strip():
+        dt = parse_iso_timestamp(raw)
+    if dt is None:
+        return None, None
+    if (dt - now_dt).total_seconds() > 5.0:
+        return None, None
+    return dt, dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _evaluate_fleet_service_health(
+    sh_data: dict[str, Any],
+    *,
+    now_dt: datetime,
+    threshold_s: int = 600,
+) -> dict[str, Any]:
+    """Unified fail-closed evaluator for Fleet Ops /api/service-health (View A & View B parity).
+
+    Separates HTTP transport reachability from upstream payload health, nested degradation,
+    and source observation freshness. HTTP 200 alone NEVER produces NORMAL/FRESH/age=0.
+    """
+    top_state = str(sh_data.get("state") or "").strip().upper()
+    top_status = str(sh_data.get("status") or "").strip().lower()
+    degraded_tokens = {"degraded", "error", "down", "fail", "failed", "unhealthy", "invalid", "overdue", "unreachable", "unavailable"}
+    healthy_tokens = {"", "ok", "pass", "passed", "healthy", "normal", "fresh"}
+
+    # 1. Parse source timestamp (Unix epoch observed_at or ISO ts/generated_at)
+    src_dt: datetime | None = None
+    src_iso: str | None = None
+    for candidate in (sh_data.get("observed_at"), sh_data.get("observed_at_epoch"), sh_data.get("ts"), sh_data.get("generated_at")):
+        if candidate is not None:
+            src_dt, src_iso = _parse_epoch_or_iso(candidate, now_dt)
+            if src_dt is not None:
+                break
+
+    # 2. Parse source age (age_seconds preferred, then age_s, else derived from source timestamp)
+    sh_age: int | None = None
+    age_raw = sh_data.get("age_seconds")
+    if age_raw is None:
+        age_raw = sh_data.get("age_s")
+    if isinstance(age_raw, (int, float)) and not isinstance(age_raw, bool):
+        sh_age = int(age_raw) if age_raw >= 0 else None
+    elif age_raw is None and src_dt is not None:
+        delta = int((now_dt - src_dt).total_seconds())
+        sh_age = delta if delta >= 0 else None
+
+    # 3. Freshness classification (UNAVAILABLE fails closed to UNKNOWN/age=None)
+    is_unavailable = top_state == "UNAVAILABLE" or top_status == "unavailable"
+    if is_unavailable:
+        sh_age = None
+        sh_fresh = "UNKNOWN"
+    elif bool(sh_data.get("stale")) or top_state == "STALE":
+        sh_fresh = "STALE"
+    else:
+        sh_fresh = classify_freshness(sh_age, threshold_s)
+
+    # 4. Detect top-level & nested subsystem degradations / incidents
+    reasons: list[str] = []
+    if is_unavailable:
+        reasons.append("top_state=UNAVAILABLE")
+    if sh_data.get("ok") is False:
+        reasons.append(f"ok=false({sh_data.get('error') or 'unspecified'})")
+    if top_status in degraded_tokens and not is_unavailable:
+        reasons.append(f"status={top_status}")
+    if sh_data.get("alerts"):
+        reasons.append(f"alerts={len(sh_data['alerts']) if isinstance(sh_data['alerts'], (list, dict)) else 1}")
+    if sh_data.get("failed_services"):
+        reasons.append(f"failed_services={len(sh_data['failed_services']) if isinstance(sh_data['failed_services'], (list, dict)) else 1}")
+
+    shadow_summary: dict[str, Any] | None = None
+    sc = sh_data.get("shadow_coverage")
+    if isinstance(sc, dict):
+        sc_state = str(sc.get("state") or sc.get("status") or "").strip().upper()
+        sampled = sc.get("sampled_hosts")
+        paired = sc.get("paired_hosts")
+        sc_reason = sc.get("reason")
+        pair_reasons = sc.get("pair_reasons") if isinstance(sc.get("pair_reasons"), dict) else {}
+        shadow_summary = {
+            "state": sc_state or "UNKNOWN",
+            "reason": sc_reason,
+            "sampled_hosts": sampled,
+            "paired_hosts": paired,
+            "pair_reasons": pair_reasons,
+        }
+        if sc_state.lower() not in healthy_tokens:
+            pr_txt = ", ".join(f"{k}:{v}" for k, v in list(pair_reasons.items())[:3])
+            detail = f"shadow_coverage={sc_state}"
+            if paired is not None and sampled is not None:
+                detail += f" ({paired}/{sampled} paired)"
+            if sc_reason:
+                detail += f" [{sc_reason}]"
+            if pr_txt:
+                detail += f" {{{pr_txt}}}"
+            reasons.append(detail)
+
+    incidents_summary: dict[str, Any] | None = None
+    inc = sh_data.get("service_incidents")
+    if isinstance(inc, dict):
+        open_svc = int(inc.get("open_service") or 0) if isinstance(inc.get("open_service"), (int, float)) else 0
+        open_src = int(inc.get("open_source") or 0) if isinstance(inc.get("open_source"), (int, float)) else 0
+        incidents_summary = {
+            "mode": inc.get("mode"),
+            "open_service": open_svc,
+            "open_source": open_src,
+        }
+        if open_svc > 0 or open_src > 0:
+            reasons.append(f"service_incidents(open_service={open_svc}, open_source={open_src})")
+
+    for sub_key in ("m4_shadow_diagnostics", "config_backup", "respire_backup", "unit_service_health"):
+        sub = sh_data.get(sub_key)
+        if isinstance(sub, dict):
+            st = str(sub.get("state") or sub.get("status") or "").strip()
+            if st and st.lower() not in healthy_tokens:
+                reasons.append(f"{sub_key}={st.upper()}")
+        elif isinstance(sub, str) and sub.strip() and sub.strip().lower() not in healthy_tokens:
+            reasons.append(f"{sub_key}={sub.strip().upper()}")
+
+    uea = sh_data.get("unit_endpoint_alerts")
+    if isinstance(uea, dict):
+        firing = uea.get("firing")
+        if (isinstance(firing, (int, float)) and firing > 0) or (isinstance(firing, list) and len(firing) > 0) or (firing is True):
+            cnt = len(firing) if isinstance(firing, list) else firing
+            reasons.append(f"unit_endpoint_alerts.firing={cnt}")
+
+    endpoints = sh_data.get("endpoints")
+    if isinstance(endpoints, dict):
+        bad_eps = []
+        for ep_name, ep_val in endpoints.items():
+            if isinstance(ep_val, dict):
+                st = str(ep_val.get("status") or ep_val.get("state") or "").strip()
+                if st and st.lower() not in healthy_tokens:
+                    bad_eps.append(f"{ep_name}:{st.upper()}")
+        if bad_eps:
+            reasons.append(f"endpoints_degraded({', '.join(bad_eps[:4])})")
+
+    services_list = sh_data.get("services")
+    if isinstance(services_list, list):
+        bad_svcs = [
+            f"{s.get('name', '?')}:{str(s.get('status') or s.get('state') or '').upper()}"
+            for s in services_list
+            if isinstance(s, dict) and str(s.get("status") or s.get("state") or "").lower() in degraded_tokens
+        ]
+        if bad_svcs:
+            reasons.append(f"services_degraded({', '.join(bad_svcs[:4])})")
+
+    # 5. State composition (anomaly never masked by FRESH or STALE)
+    if reasons:
+        sh_state = "ANOMALY"
+        sh_note = f"HawkUI service-health degraded ({sh_fresh}): " + "; ".join(reasons[:5])
+    elif sh_fresh == "STALE":
+        sh_state = "STALE"
+        sh_note = f"HawkUI service-health payload exceeded {threshold_s}s freshness threshold"
+    elif sh_fresh == "UNKNOWN":
+        sh_state = "UNKNOWN"
+        sh_note = "HawkUI service-health HTTP 200, but source age/timestamp absent or invalid (freshness UNKNOWN)"
+    else:
+        sh_state = "NORMAL"
+        sh_note = "Live read-only service health healthy and fresh"
+
+    return {
+        "state": sh_state,
+        "freshness": sh_fresh,
+        "age_seconds": sh_age,
+        "source_time_utc": src_iso,
+        "freshness_threshold_s": threshold_s,
+        "note": sh_note,
+        "degradation_summary": {
+            "source_state": top_state or "UNKNOWN",
+            "degradation_reasons": reasons[:8],
+            "shadow_coverage": shadow_summary,
+            "service_incidents": incidents_summary,
+        },
+    }
+
+
 def _probe_service_liveness(
     name: str,
     url: str,
@@ -68,7 +256,8 @@ def _probe_service_liveness(
     enable_live_http: bool,
     parse_json: bool = True,
 ) -> dict[str, Any]:
-    now_str = iso_utc()
+    now_dt = datetime.now(timezone.utc)
+    now_str = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     if not enable_live_http:
         return make_envelope(
             state="UNKNOWN",
@@ -98,6 +287,39 @@ def _probe_service_liveness(
             freshness="UNKNOWN",
             evidence_refs=[url],
             note=f"Upstream error ({code}): {err}",
+        )
+    if urllib.parse.urlsplit(url).path.rstrip("/").endswith("/api/service-health"):
+        if not isinstance(body, dict):
+            return make_envelope(
+                state="ERROR",
+                source=url,
+                data={"name": name, "role": role, "http_status": 200},
+                observed_at=now_str,
+                source_time_utc=None,
+                freshness="UNKNOWN",
+                age_seconds=None,
+                freshness_threshold_s=600,
+                evidence_refs=[url],
+                note=f"HawkUI service-health invalid JSON payload type ({type(body).__name__}, expected object)",
+            )
+        ev = _evaluate_fleet_service_health(body, now_dt=now_dt, threshold_s=600)
+        return make_envelope(
+            state=ev["state"],
+            source=url,
+            data={
+                "name": name,
+                "role": role,
+                "http_status": 200,
+                "degradation_summary": ev["degradation_summary"],
+                "summary": body,
+            },
+            observed_at=now_str,
+            source_time_utc=ev["source_time_utc"],
+            freshness=ev["freshness"],
+            age_seconds=ev["age_seconds"],
+            freshness_threshold_s=ev["freshness_threshold_s"],
+            evidence_refs=[url],
+            note=ev["note"],
         )
     state = "NORMAL"
     note = "HTTP 200 OK"
@@ -472,48 +694,21 @@ def collect_view_b_topology(genesis_root: Path, *, enable_live_http: bool = True
 
         sh_code, sh_data, sh_err = _probe_http("http://127.0.0.1:3000/api/service-health")
         if sh_code == 200 and isinstance(sh_data, dict):
-            sh_age_raw = sh_data.get("age_s")
-            sh_age: int | None = None
-            if isinstance(sh_age_raw, (int, float)) and not isinstance(sh_age_raw, bool):
-                sh_age = int(sh_age_raw) if sh_age_raw >= 0 else None
-            elif sh_age_raw is None:
-                sh_ts = parse_iso_timestamp(str(sh_data.get("ts") or sh_data.get("generated_at") or ""))
-                sh_age = age_seconds_from_dt(sh_ts)
-            sh_fresh = "STALE" if bool(sh_data.get("stale")) else classify_freshness(sh_age, 600)
-            has_failure = (
-                sh_data.get("ok") is False
-                or str(sh_data.get("status") or "").lower() in ("degraded", "error", "down", "fail", "unhealthy")
-                or bool(sh_data.get("alerts") or sh_data.get("failed_services"))
-            )
-            services_list = sh_data.get("services")
-            if isinstance(services_list, list) and any(
-                isinstance(s, dict) and str(s.get("status") or s.get("state") or "").lower() in ("down", "fail", "error", "degraded", "unhealthy")
-                for s in services_list
-            ):
-                has_failure = True
-            if has_failure:
-                sh_state = "ANOMALY"
-                sh_note = "HawkUI service-health reported degraded or failed service(s)"
-            elif sh_fresh == "STALE":
-                sh_state = "STALE"
-                sh_note = "HawkUI service-health payload exceeded 600s freshness threshold"
-            elif sh_fresh == "UNKNOWN":
-                sh_state = "UNKNOWN"
-                sh_note = "HawkUI service-health HTTP 200, but source age/timestamp absent (freshness UNKNOWN)"
-            else:
-                sh_state = "NORMAL"
-                sh_note = "Live read-only service health relay from HawkUI"
+            ev = _evaluate_fleet_service_health(sh_data, now_dt=datetime.now(timezone.utc), threshold_s=600)
             svc_env = make_envelope(
-                state=sh_state,
+                state=ev["state"],
                 source="http://127.0.0.1:3000/api/service-health",
-                data=sh_data,
+                data={
+                    **sh_data,
+                    "degradation_summary": ev["degradation_summary"],
+                },
                 observed_at=now_str,
-                source_time_utc=str(sh_data.get("ts") or sh_data.get("generated_at") or "") or None,
-                freshness=sh_fresh,
-                age_seconds=sh_age,
-                freshness_threshold_s=600,
+                source_time_utc=ev["source_time_utc"],
+                freshness=ev["freshness"],
+                age_seconds=ev["age_seconds"],
+                freshness_threshold_s=ev["freshness_threshold_s"],
                 evidence_refs=["http://127.0.0.1:3000/api/service-health"],
-                note=sh_note,
+                note=ev["note"],
             )
         else:
             svc_env = make_envelope(

@@ -1489,6 +1489,67 @@ curl -s --noproxy '*' -m 220 -H 'Content-Type: application/json' \
 - ⚠ **LM Link** 仍会因 `peer_keepalive_timeout` 慢性掉线, 中枢模型池会抖动 ⇒ ⇒ gemma 与 qwen 已本地化可降低依赖, 但**对端专属模型**仍会受此影响。
 - ⚠ 中枢 daemon **无 launchd 持久化** ⇒ ⇒ 开机后需 `~/.local/bin/lmstudio-service.sh` 拉起。
 
+### 十四、中枢 LM Studio 改为 launchd 托管(与节点既有惯例一致)
+
+⚠⚠⚥ **订正 §九 的错误结论(2026-12-07 11:5x)**: §九 §9.4 写的「`useHFProxy=false` + 代理环境变量 ⇒ daemon 直连 HF, 实测 7.4 MB/s, 无 429」**该结论撤回** ⇒ ⇒ 它把 **curl 的速度**误当成了 **daemon 的速度**。
+
+⇒ ⇒ **订正后的正确结论**: 要把大权重快速取到本地, **必须用 curl 带 `-x` 显式走 ClashX, 再让 LM Studio 走「本地已满足」的判定把索引写进去**(配方见 §十五), 而不是指望 daemon 自己走代理。
+
+#### 14.1 判定式探测: 零下载即可分离「连接层失败」与「网络层 HTTP 响应」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 零下载探测: `useHFProxy=false` + daemon 带 `HTTPS_PROXY` 与 `NODE_USE_ENV_PROXY` | 中枢 `lms get https://huggingface.co/lmstudio-community/zzz-not-a-real-repo-xyz-987 -y` | `Error: Failed to resolve download sources for model: ... fetch failed` ⇒ ⇒ **连接层失败** |
+| 零下载探测: `useHFProxy=true` | 中枢同一条 `lms get` | `Error: Failed to resolve download sources for model: ... HTTP 401` ⇒ ⇒ **网络层 HTTP 响应** |
+| ⇒ ⇒ 机理判定 | 上面两条的对照 | LM Studio daemon 的 Node fetch **不认 `NODE_USE_ENV_PROXY`**, 也**不读** macOS 的系统代理设置 |
+| ⚠ 环境变量确实在作业里, 但 daemon 用不上 | 中枢 `launchctl print gui/$(id -u)/com.fleetops.lmstudio-service` | 可见 `NODE_USE_ENV_PROXY => 1`、`HTTPS_PROXY => http://127.0.0.1:7890` ⇒ ⇒ **带着, 但无效** |
+| ⇒ ⇒ daemon 访问 HF 的**唯一可用通路** | 上面两条探测的对照 | **仍是 lmstudio.ai 的 hf-proxy** |
+| ⚠ 7.4 MB/s 的**归属订正** | 中枢 `curl -sL -x http://127.0.0.1:7890 -C -`(实测 25 秒涨 **185 MB**) | 该速度属于 **curl**, **不属于** daemon; 同一 URL 用 daemon 走 hf-proxy 只有 **137 KB/s – 1.24 MB/s** |
+
+⇒ ⇒ §九 §9.2 的带宽对照表**只对 curl 成立**, 对 daemon 不成立 ⇒ ⇒ §六 的「瓶颈在 lmstudio.ai ↔ HF 侧」这句仍然成立, 但**换本机出口节点对 daemon 无效**(§十四 末的 `useHFProxy` 回退即是此意)。
+
+#### 14.2 launchd 托管(与同机 ollama 对齐)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 节点内的不一致 | 中枢 `ls /Library/LaunchAgents/com.local.ollama-server.plist` | ollama(:11434, 路由目标之一)本来就是 **LaunchAgent**, 而 LM Studio(:1234)**一直没有** ⇒ ⇒ 本轮按既有惯例补上 |
+| plist 内容 | 中枢 `~/Library/LaunchAgents/com.fleetops.lmstudio-service.plist` | `Label = com.fleetops.lmstudio-service`; `ProgramArguments = /Users/xiamingxing/.local/bin/lmstudio-service.sh`; `RunAtLoad = true`; `KeepAlive = true`; `ProcessType = Interactive`; `EnvironmentVariables` 带 `HTTP_PROXY` / `HTTPS_PROXY` / `NODE_USE_ENV_PROXY` / `NO_PROXY`; stdout/stderr 落 `~/.local/share/omlx/lmstudio-service.{out,err}.log` |
+| plist 语法校验 | 中枢 `plutil -lint ~/Library/LaunchAgents/com.fleetops.lmstudio-service.plist` | **OK** |
+| 装载成功 | 中枢 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.fleetops.lmstudio-service.plist` | 装载成功; `launchctl list` 显示 `38101  -9  com.fleetops.lmstudio-service`; `launchctl print` 显示 `state = running` |
+| **自愈实测** | 中枢 `kill -9 <daemon pid>` 后再 `launchctl list` 与 `nc -z -G 2 127.0.0.1 1234` | launchd 在 **3 秒内**拉起新实例, `:1234` 恢复监听 ⇒ ⇒ **开机自启 + 崩溃自愈都成立** |
+| ⚠ LM Studio 是**单实例应用** | 中枢手工实例与 launchd 实例并存时 | 新实例输出 `Another instance of the app is already running. Quitting this instance.` 并以 **0** 退出 ⇒ ⇒ **切换到 launchd 托管前必须先停掉手工实例**, 否则作业会处于 `state = not running` 的假象 |
+| ⚠ `KeepAlive` 的取值口径 | 中枢 plist | 用 `SuccessfulExit = false` **不合适**(应用以 0 退出时不会被拉起)⇒ ⇒ 本轮已改为 `KeepAlive = true` |
+| 实际入口脚本 | 中枢 `~/.local/bin/lmstudio-service.sh`(模式 **0755**) | 内含代理环境变量与 `exec "/Applications/LM Studio.app/Contents/MacOS/LM Studio" --run-as-service` |
+| ⚠ 现状: `useHFProxy` **已回退为 `true`** | 中枢 `~/.lmstudio/settings.json` | 因为 daemon 只认 hf-proxy 这条通路(§14.1)⇒ ⇒ plist 里的代理环境变量**无害, 但当前不起作用** |
+
+⇒ ⇒ 中枢 LM Studio 与同机 ollama 的**托管方式已对齐** ⇒ ⇒ 但这**不改变** §14.1 的订正口径: daemon 仍只能走 hf-proxy ⇒ ⇒ 大权重仍须靠 §十五 的配方。
+
+### 十五、大权重的正确取数配方(本轮实测走通)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 步骤 1: 用 curl 显式走 ClashX 取权重 | 中枢 `curl -sL -x http://127.0.0.1:7890 -C - -o ~/.lmstudio/models/<publisher>/<repo>/model.safetensors https://huggingface.co/<publisher>/<repo>/resolve/main/model.safetensors` | 实测 **4.5–7.4 MB/s**, **无 429** |
+| 步骤 2: 同目录补齐附属文件 | 中枢 `ls ~/.lmstudio/models/<publisher>/<repo>/` | `config.json` / `tokenizer.json` / `merges.txt` / `vocab.json` / `*_config.json` / `model.safetensors.index.json` 等小文件本轮**已由 daemon 经 hf-proxy 下好** |
+| 步骤 3: 向 HF 取权威 size 与 sha256 再逐字节比对 | 中枢 `curl -sL -x http://127.0.0.1:7890 "https://huggingface.co/api/models/<repo>/tree/main?recursive=true"` | 本轮 `model.safetensors` 的 `size = 3093767519`, `sha256 = 5dfcf44a2af6329fcca64eff81569726eb8df42e43f8d2d4818d25502f7277bd`, 与 `stat` / `shasum -a 256` **完全一致** |
+| 步骤 4: 让 daemon 写索引 | 中枢 `lms get https://huggingface.co/<publisher>/<repo> -y` | daemon 判定 `Satisfied` 后本地模型才出现在 `lms ls`; 本轮 `lms ls` 输出 `qwen3-vl-4b-instruct-mlx  4B  qwen3_vl  3.11 GB  Local` |
+| ⚠ 步骤 4 **不可省** | 中枢手工放文件后**不跑**这一步 | `lms ls` **看不到**, 索引里也没有(实测: 目录完整时 `model-index-cache.json` 的 `models[]` 仍只有两个 `.gguf` 条目) |
+| 步骤 5: 登记对外 id | 中枢 `lms load <localKey> --identifier <对外 id> -c <ctx> -y` | 载入完成并登记到对外 model id |
+
+⇒ ⇒ **大权重的快路径只有一条**: curl 带 `-x` 走 ClashX 取字节, 再让 daemon 走「本地已满足」写索引 ⇒ ⇒ **daemon 自己拿权重不可能快**(§14.1 的订正)。
+
+### 十六、载入顺序是硬约束(本轮实测踩到)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 反序(先 gemma + glm-ocr 再 qwen)会触发 Metal 显存不足 | 中枢先载 `google/gemma-4-e4b` 与 `glm-ocr`, 再载 qwen | `RuntimeError: [METAL] Command buffer execution failed: Insufficient Memory (00000008, 即 kIOGPUCommandBufferCallbackErrorOutOfMemory)` |
+| 正确顺序: **必须先载 MLX 的 qwen**, 再载 gemma 与 glm-ocr | 中枢 `lms load qwen3-vl-4b-instruct-mlx --identifier qwen/qwen3-vl-4b -c 32768 -y` | 成功(**2.90 GiB**, **4.34 s**) |
+| 同上第二步 | 中枢 `lms load gemma-4-e4b-it --identifier google/gemma-4-e4b -c 65536 -y` | 成功(**5.89 GiB**, **2.05 s**) |
+| 同上第三步 | 中枢 `lms load glm-ocr --identifier glm-ocr -c 32768 -y` | 成功(**1.34 GiB**, **1.79 s**) |
+| 三者可同时在位 | 中枢 `lms ps` | `glm-ocr` / `google/gemma-4-e4b` / `qwen/qwen3-vl-4b` 三条 DEVICE 均为 **Local**; `google/gemma-4-12b-qat` 来自对端 **xia-y7000p** |
+| ⚠ 上下文上限 | 中枢 `lms load` | 载入 gemma 一律 `-c 65536` 或更低(**131072 会打爆 Metal 并曾使 LM Studio 进程崩溃**, 见 §十二); qwen 用 `-c 32768` |
+
+⇒ ⇒ **载入顺序是硬约束**: qwen 必须在最前 ⇒ ⇒ 否则 Metal 显存不够 ⇒ ⇒ 中枢侧任何重启后的重载都必须按 qwen → gemma → glm-ocr 的次序。
+
 ---
 
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属

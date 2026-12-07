@@ -1247,6 +1247,143 @@ serve_e2e 那条 curl(`curl -s --noproxy "*" -m 4 … http://unit-mac-04.starlin
 
 ---
 
+## 0.15 中枢 LM Studio 下载挂死:四类根因 + 「Model already downloaded.」短路归案(2026-12-07 11:0x–11:5x)
+
+> **为什么有这一节**:§0.14 归案的是 `:1234` 的**网络可达性**(tailnet ACL 缺口)⇒ ⇒ 但「模型能不能真正下到中枢」是**另一条独立的链路**。
+> 中枢 LM Studio 的模型下载从本轮之前起就一直**挂死**, 前几轮把它归到「外置盘没了」「tailscale serve 抢口」「应用状态劣化」三条,
+> 本轮把前三类**补齐归案**, 并**新发现**第四类根因 —— 残留的**失败作业登记**让 CLI 把真实下载**短路**成一句 `Model already downloaded.`。
+> 同时把两个**被怀疑过但已排除**的假设写成**显式排除项**, 避免下轮重犯。
+> ⚠ 本节**不改动** §0–§0.14 的任何既有正文, 全部为追加式落账; 本轮现场动作只涉及中枢本机(下载目录 / 作业登记 / serve 撤销 / daemon 重启)。
+
+### 一、中枢 LM Studio 元数据下载挂死的四个根因(前三轮已确证, 本轮补齐归案)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 根因 1: `downloadsFolder` 指向**已被物理移除**的外置盘 | 中枢 `diskutil list external` | **输出为空**(无任何外置盘)⇒ ⇒ `/Volumes/Lex` 已不在 ⇒ ⇒ 任何写 `/Volumes/Lex/omlx-weights/lmstudio` 的下载必然失败 |
+| 根因 1 的失败形态(实测原文) | 中枢 `lms get` 触发的下载报错 | `EACCES: permission denied, mkdir '/Volumes/Lex/omlx-weights/lmstudio/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit'` |
+| 根因 1 的处置: 改指本地盘 | 中枢 `~/.lmstudio/settings.json` 的 `downloadsFolder` | 已改指 `/Users/xiamingxing/.lmstudio/models`; 旧文件备份为 `~/.lmstudio/settings.json.bak-20261207T013054Z` |
+| 根因 2: 残留下载作业记录烤进旧路径 | 中枢 `~/.lmstudio/.internal/single-downloads-info.json` 的 `downloadsMap` | 清理前 **23 条** → 清理后 **14 条** ⇒ ⇒ 旧路径信息仍残留在作业登记里 |
+| 根因 3: `tailscale serve` 抢了 LM Studio 的通配绑定 | 中枢 2026-12-07 建的 `tailscale serve --bg --http=1234 http://127.0.0.1:1234` | LM Studio 侧报 `EADDRINUSE`; `tailscaled` 占住 `100.93.88.38:1234` ⇒ ⇒ LM Studio 的 `*:1234` 绑不上 |
+| 根因 3 的连带危害: 裸 IP 访问变 404 | 中枢 `tailscale serve status` + 裸 IP 访问 | ⚠ 5 条路由走的是**裸 IP**(`http://100.93.88.38:1234/v1`)⇒ ⇒ serve 的 Host 路由语义让裸 IP 拿到 **404** |
+| 根因 3 的处置: 撤销 serve | 中枢 `tailscale serve --http=1234 off` 后再 `tailscale serve status` | `No serve config` ⇒ ⇒ LM Studio 重新拿回 `*:1234` 通配绑定 |
+| 根因 4: 应用长期运行后**状态劣化**, 重启才生效 | 中枢 `nohup "/Applications/LM Studio.app/Contents/MacOS/LM Studio" --run-as-service &` | 重启后下载链路恢复 ⇒ ⇒ 劣化态只能靠重启清除 |
+| ⚠ 根因 4 的两条操作纪律 | 同上 | ⚠ 该进程**忽略 SIGTERM**, 必须 `kill -9`; ⚠ `open -a "LM Studio"` 起的是 **GUI 变体**, 不启本地服务器 |
+
+⇒ ⇒ 四条根因**互相独立**: 目录没了 / 作业登记脏 / 端口被抢 / 应用态劣化 ⇒ ⇒ 任何一条单独修好都不足以让下载走通。
+
+### 二、「Hub 制品」元数据下载永久挂死与 HF 直链绕过
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 「Hub 制品」的元数据**不直连 HF**, 走 lmstudio.ai 转发 | 中枢 `lms get` 的实际请求 URL | `https://search.lmstudio.ai/v1/hf-proxy/api/models/<repo>/tree/main?recursive=true&expand=false` ⇒ ⇒ 是转发到 HF API |
+| 该元数据的体积 | 中枢该次响应 | **64.86 KB** |
+| 被**按出口 IP 限流** | 中枢该次响应 | `We had to rate limit your IP (172.71.151.94)`, **HTTP 429** |
+| HF token 两边都是**空值** | 中枢 + MBP 的 LM Studio 设置 | `hfDownloadToken` = 空, `hfSearchToken` = 空; ⚠ 两边**都已登录** LM Studio 账号 `mingxingxia` ⇒ ⇒ 限流不是「没登录」造成的 |
+| 绕过办法(已验证有效): 改用 **HF 直链** | `lms get https://huggingface.co/<user>/<repo> -y` | 不走 Hub 制品解析 ⇒ ⇒ 可用; 遇 429 时按 **60 秒**间隔重试, **第 3 次突破** |
+| 两种形式的**落盘位置不同** | 中枢 `ls ~/.lmstudio/hub/models/<publisher>/<model>/` 与 `ls ~/.lmstudio/models/` | Hub 制品形式只落 `model.yaml` / `manifest.json` / `README.md` / `thumbnail.png`(**权重永不在本地**); HF 直链形式才把权重落到 `~/.lmstudio/models/` 并写本地索引 |
+
+⇒ ⇒ **「Hub 制品」不是可用路径**: 元数据拉取被出口 IP 限流, 而本机无 HF token ⇒ ⇒ 本轮起全部改走 HF 直链。
+
+### 三、本轮新根因:「Model already downloaded.」把真实下载短路
+
+现象: 中枢反复执行 `lms get https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit -y` 都只输出 `Model already downloaded.`, 而 `~/.lmstudio/models/lmstudio-community/` 下**始终没有**该模型目录, 权重永不落盘。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 判定条件(从 CLI 包反查得到) | `grep -n 'maybeExitIfNothingToDownload' "/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms"` | 该文案**只在 `downloadPlan.downloadAction === "none"` 时**打印; `downloadAction` 枚举 = `none \| startNewDownload \| attachToExistingDownload` |
+| 同包的同源逻辑 | 同包 `ArtifactDownloadPlanner.selectAlreadyOwnedModel()` 与 `shouldShowAlreadyOwnedArtifactSelectionChoice()` | 判定入参为 `modelNode.alreadyOwned !== undefined` 且 `downloadOptions` 中**无** `availability === "downloaded"` ⇒ ⇒ 与上面是同一处逻辑 |
+| 真因: 失败作业**仍在登记里** | 中枢 `~/.lmstudio/.internal/download-jobs-info.json` 的 `jobs[43]` | `jobName = qwen/qwen3-vl-4b` |
+| 真因(续): 同 job 的 **14 条** `paused` 记录 | 中枢 `~/.lmstudio/.internal/single-downloads-info.json` 的 `downloadsMap` | **14 条**同 job 记录; `status.type = "paused"`, `pauseReason.type = "error"`, `errorMessage` 仍是 §一 的 EACCES |
+| 关键: `jobIdentifier` 指向**已解析到的具体 HF 仓库** | 同上两条记录的 `jobIdentifier` | `resolvedArtifactDownload:qwen:qwen3-vl-4b:4:W1sxLCJsbXN0dWRpby1jb21tdW5pdHkvUXdlbjMtVkwtNEItSW5zdHJ1Y3QtTUxYLTRiaXQiXV0` |
+| 其 base64 后缀解码结果 | `echo 'W1sxLCJsbXN0dWRpby1jb21tdW5pdHkvUXdlbjMtVkwtNEItSW5zdHJ1Y3QtTUxYLTRiaXQiXV0' \| base64 -d` | `[[1,"lmstudio-community","Qwen3-VL-4B-Instruct-MLX-4bit"]]` ⇒ ⇒ 正是**已解析到的具体 HF 仓库** |
+| ⇒ ⇒ 短路机制 | 用 HF 直链重跑时解析到**同一标识** | 命中这条「已知但失败」的作业 ⇒ ⇒ 规划器判定 `downloadAction = none` ⇒ ⇒ 短路成 `Model already downloaded.` |
+| 验证: 清理该 job 与 14 条记录 | 中枢改 `download-jobs-info.json` + `single-downloads-info.json` 后重启 daemon | `download-jobs-info.json` **49 → 48**; `downloadsMap` **23 → 9**; ⚠ 两文件对该仓库名的**引用计数归 0** |
+| 验证: 同一条命令**立即进入真实下载** | 中枢同一条 `lms get https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit -y` | 进度条显示 `To download: Qwen3 VL 4B Instruct 4bit [MLX] - 3.11 GB` ⇒ ⇒ 归因闭合 |
+| 附带事实: `endedDownloadsMap` 另有 **1 条**同 `jobIdentifier` 记录 | 中枢 `~/.lmstudio/.internal/single-downloads-info.json` 的 `endedDownloadsMap` | **1 条** `ended/completed`, 对应 Hub 插件 tarball `plugin.qwen.qwen3-vl-4b.4.tar.gz`(**171337 字节**, 落在 `~/.lmstudio/.internal/temp-downloads/`) |
+
+⇒ ⇒ **本轮新根因是「登记未清」, 不是「模型已在本地」** ⇒ ⇒ 上一轮排查只盯磁盘目录, 漏了 `~/.lmstudio/.internal/` 下的作业登记 ⇒ ⇒ 下轮遇到同款短路, 先查这两个文件。
+
+### 四、两个已排除的假设(显式写明, 避免下轮重犯)
+
+#### 4.1 排除 A: `model-data.json` 里的 repo 级条目
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 曾经的怀疑对象 | 中枢 `~/.lmstudio/.internal/model-data.json` | repo 级条目(`source.file === null`)的 `lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit`, `transitive: true` |
+| 处置: 清理该条目并重启 daemon | 中枢清 `model-data.json` 后重启 daemon | `before=92 after=91 removed=1` |
+| ⚠ 判定: 症状**不变** | 中枢同一条 `lms get https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit -y` | 「Model already downloaded.」**依旧出现** ⇒ ⇒ **不是根因**, 只是一个伴随的索引残留 |
+
+#### 4.2 排除 B: LM Link 对端
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 处置: 关掉对端链路 | 中枢 `lms link disable` | daemon 模型清单由 **24 条降为 2 条**(仅 `gemma-4-e4b-it` 与 `glm-ocr`), `qwen/qwen3-vl-4b` 消失 |
+| ⚠ 判定: 症状**不变** | 中枢同一条 `lms get https://huggingface.co/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit -y` | 「Model already downloaded.」**依旧出现** ⇒ ⇒ **对端不是根因** |
+| 对端归属的**正面事实** | 中枢 `lms ls --json` 与 `lms link status` | `qwen/qwen3-vl-4b` 的 `deviceIdentifier = f20608351a24eb6f269cba9fc69d2b44`; `lms link status` 里 `xia-y7000p` 的 `Identifier` **完全一致** ⇒ ⇒ 该模型此前由**对端 y7000p** 提供 |
+
+⇒ ⇒ 两个假设都被实测排除 ⇒ ⇒ 「Model already downloaded.」的成因**只**在作业登记, 与索引残留和 LM Link 对端都无关。
+
+### 五、daemon 重启后的孤儿推理引擎
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| `kill -9` LM Studio **不会**连带结束推理引擎 | 中枢 `ps -Ao pid,rss,comm \| grep -E 'llama-server\|LM Studio'` | 引擎进程名是 `llama-server`, 与 `LM Studio` **不匹配** ⇒ ⇒ 杀应用杀不到引擎 |
+| 残留两个孤儿进程 | 中枢 `ps -Ao pid,rss,comm \| grep llama-server` | **9.12 GB** 与 **4.96 GB** 两个孤儿 |
+| 内存被吃光, `lms load` 被资源守门拦下 | 中枢 `vm_stat` + `lms load ...` | wired 达 **20.9 GB / 24 GB**; 报错 `Error: Model loading was stopped due to insufficient system resources. Under the current settings, this model requires approximately 12.69 GB of memory` |
+| 清理孤儿后加载成功 | 中枢清孤儿后 `lms load gemma-4-e4b-it --identifier google/gemma-4-e4b -c 65536` | wired 降到 **2.9 GB**; 加载成功(**5.89 GiB**, **2.54 s**) |
+| ⚠ 教训: `pkill -f llama-server` 会**误杀在役引擎** | 中枢 `pkill -f llama-server` | 连带干掉在役 gemma 引擎; 并因 API 的按需加载又产生一个 **9.32 GB** 的新孤儿 ⇒ ⇒ 应按 **PID 与 RSS 精确定位** |
+
+⇒ ⇒ 每次重启 LM Studio daemon 后都要**扫一遍 `llama-server` 孤儿**, 否则下一次 `lms load` 会被资源守门静默拦下 ⇒ ⇒ 且**不要**用 `pkill -f`。
+
+### 六、带宽口径(避免下轮重复探测)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 权重字节**流经 lmstudio.ai 中转** | 中枢下载请求 URL | `https://search.lmstudio.ai/v1/hf-proxy/lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit/resolve/main/model.safetensors?download=true` |
+| 吞吐实测 | 中枢该次下载 | **1.29–1.30 MB/s** ⇒ ⇒ 瓶颈在 **lmstudio.ai ↔ HF 侧**, 不是本机出口 |
+| 中枢直连 `huggingface.co` **不可达** | 中枢 `curl -s --noproxy '*' -m 10 -o /dev/null -w 'http=%{http_code}' https://huggingface.co/` | `http=000` ⇒ ⇒ 换本机 ClashX 出口节点对这条下载**无效**, 不要再重复此方向 |
+| 对照: gemma 走**同一** hf-proxy | 中枢 gemma 下载实测 | **16.8 MB/s** |
+
+⇒ ⇒ 本机出口不是瓶颈 ⇒ ⇒ 优化方向在 **hf-proxy 侧**, 与换节点/换代理无关。
+
+### 七、5 条路由的复测现状(MBP 侧直连上游, 2026-12-07)
+
+`hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 里走远端的 5 条:
+
+- `mini-chat` → `openai/google/gemma-4-e4b` → `http://100.93.88.38:1234/v1`
+- `ocr` → `openai/glm-ocr` → `http://100.93.88.38:1234/v1`
+- `vision-lite` → `openai/qwen/qwen3-vl-4b` → `http://100.93.88.38:1234/v1`
+- `fast` → `openai/qwen/qwen3.5-9b` → `http://100.64.43.36:1234/v1`
+- `mid` → `openai/google/gemma-4-12b-qat` → `http://100.64.43.36:1234/v1`
+
+复测命令(MBP 侧, **必须**带 `--noproxy '*'`):
+
+```
+curl -s --noproxy '*' -m 200 -H 'Content-Type: application/json' \
+  -d '{"model":"<model id>","messages":[{"role":"user","content":"reply OK"}],"max_tokens":8}' \
+  http://100.93.88.38:1234/v1/chat/completions
+```
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| `mini-chat` 路由通 | 上面那条 `curl`(model = `google/gemma-4-e4b`, 目标 `http://100.93.88.38:1234/v1`) | **HTTP 200**; 响应 `"model": "google/gemma-4-e4b"`; `content = "OK"` |
+| `ocr` 路由通 | 同上(model = `glm-ocr`, 目标 `http://100.93.88.38:1234/v1`) | **HTTP 200** |
+| `fast` 路由通 | 同上(model = `qwen/qwen3.5-9b`, 目标 `http://100.64.43.36:1234/v1`) | **HTTP 200**; 响应 `"model": "qwen/qwen3.5-9b"` |
+| `mid` 路由通 | 同上(model = `google/gemma-4-12b-qat`, 目标 `http://100.64.43.36:1234/v1`) | **HTTP 200**; 响应 `"model": "google/gemma-4-12b-qat"` |
+| ⚠ `vision-lite` 尚无本地副本 | 同上(model = `qwen/qwen3-vl-4b`, 目标 `http://100.93.88.38:1234/v1`) | ⚠ **尚无本地副本**, 此前只能由对端 y7000p 提供; 本地化尚未完成, 待补 |
+| ⚠ 口径提醒: 未加载的 model id 会被**静默回落** | 中枢请求 model = `google/gemma-4-e4b` 时的响应体 | 返回的是 `"model": "glm-ocr"` ⇒ ⇒ 复测**必须核对响应体里的 `model` 字段**, 不能只看 HTTP 200 |
+
+⇒ ⇒ 4/5 条路由在 MBP 侧**直连上游已通** ⇒ ⇒ 剩下唯一缺口是 `vision-lite` 的**本地化**, 而不是路由本身。
+
+### 八、仍未闭合的项
+
+- ⚠ **`qwen/qwen3-vl-4b` 本地化尚未完成** —— **3.11 GB** 下载在途(§三 已进入真实下载, 但未落盘完成)。
+- ⚠ 从 unit-mac-04 侧到中枢与 y7000p 的 **TCP 1234** 仍被 Tailscale **ACL** 阻断(只能由用户在控制台补规则)⇒ ⇒ 故经 04 网关的端到端复测**仍未闭合**(§0.14 的唯一阻塞未变)。
+- ⚠ **LM Link 会因 `peer_keepalive_timeout` 慢性掉线**, 中枢模型池仍会抖动 ⇒ ⇒ **本地副本才是正解**, 不能长期依赖对端 y7000p。
+- ⚠ 中枢 `hfDownloadToken` / `hfSearchToken` **仍为空** ⇒ ⇒ HF 侧仍可能再遇 **429**(§二 的绕过靠重试, 不是根治)。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

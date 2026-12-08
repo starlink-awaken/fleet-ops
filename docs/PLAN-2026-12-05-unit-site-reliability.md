@@ -2072,7 +2072,7 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 > **为什么有这一节**: §0.19 落的是「隧道全灭 + 网关静默回落 + tailscaled 进程消失」, 本节落的是**当天的第四起事故**: exec-host-01 的 nic0 (r8169 / RTL8125) **物理链路掉线 7 分 15 秒**, 整机对外失联, 而机器**全程未重启**。
 > ⇒ ⇒ 这起**不能混写**: 前三起是「我们自己制造」或「软件层消失」, 这一起是**物理链路层**断, 证据面在 `journalctl -k`, 与软件层无关。
 > ⚠ 本节同时落**三项显式订正**: ①「整机失联 = 硬件挂死, 需现场断电重启」是错的; ②「hk-vm sshd 挂死」不成立; ③ 隧道端口映射此前记错, 且测试 scheme 错配会产生假故障。
-> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.19 的任何既有正文; ⚠ 本节只交付**仓内文件**, 真机侧动作一律留在 §九 遗留项。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.19 的任何既有正文; ⚠ 真机侧动作一律留在 §十三 遗留项; ⚠ 但 §八/§九 两节**改了真机配置**(已部署上线并复验), 不是纯落账。
 
 ### 一、事故四: exec-host-01 nic0 物理链路掉线 7 分 15 秒 ⇒ 整机对外失联
 
@@ -2147,7 +2147,7 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | hk-vm 侧一切正常 | hk-vm `uptime`; `systemctl is-active ssh sshd`; `ss -ltn` | `up 51 days, 12:56`, load `0.00 0.00 0.00`; `active active`; `0.0.0.0:22` 与 `[::]:22` LISTEN |
 | MBP 直连 hk-vm 正常 | MBP `ssh -o BatchMode=yes root@143.203.52.36` | OK |
 | fail2ban 未封我们 | hk-vm `fail2ban-client get sshd ignoreip`; `fail2ban-client status sshd`; `nft list chain ip filter f2b-sshd \| grep -c 39.144.78.132` | ignoreip = `127.0.0.0/8 \| 39.144.78.132 \| ::1`; `Currently banned: 38`, 封禁名单**不含** 39.144.78.132; nft 链命中数 = **0** |
-| ⇒ ⇒ 之前观测到的「hk-vm SSH 连不上」实为 **exec-host-01 侧 nic0 掉线导致的对端连接失败假象** | §一·三 取证 | ⇒ ⇒ 失联期 hk-vm 侧的 sshd 一直在**正常 listen** |
+| ⇒ ⇒ 之前观测到的「hk-vm SSH 连不上」实为 **exec-host-01 侧 nic0 掉线导致的对端连接失败假象** | §一 取证 | ⇒ ⇒ 失联期 hk-vm 侧的 sshd 一直在**正常 listen** |
 | ⇒ ⇒ 用户裁决②(Vultr 控制台带外重启 hk-vm sshd 以坐实根因)**前提不成立, 应撤销** | 本节 §四 取证 | ⇒ ⇒ hk-vm **无需任何重启** ⇒ ⇒ 探针继续保留(30s 一次)作为将来真挂死时的留证手段 |
 
 ### 五、⚠ 订正三: 隧道端口映射此前记错, 且测试 scheme 错配会产生假故障
@@ -2172,28 +2172,97 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ### 七、用户裁决记录(2026-12-08 16:0x)
 
+> ⚠ **裁决编号沿用用户原口径**(§0.19 起生效): 裁决① = 模型策略 SSOT 收在 local-ops; 裁决② = hk-vm 隧道保留 + 用户做一次带外重启 sshd 坐实根因; 裁决③ = 代理直连降级常态保留。
+> ⚠ 本节另记两项**本轮新增的待执行项**(不是用户裁决), 一并标注其撤销。
+
 | 事实 | 命令 / 行号 | 结果 |
 |---|---|---|
-| 裁决 1: **「现场给 exec-host-01 断电重启」撤销** | 本节 §三 取证 | ⇒ ⇒ 前提不成立(机器全程未重启, 链路已自愈)⇒ ⇒ **无需执行** |
-| 裁决 2: **「Vultr 控制台带外重启 hk-vm sshd」撤销** | 本节 §四 取证 | ⇒ ⇒ 前提不成立(hk-vm sshd 全程正常)⇒ ⇒ **应撤销**, hk-vm 无需任何重启 |
-| 裁决 3: **hk-vm 自证探针保留** | 本节 §六 | ⇒ ⇒ 30s 一次的 `hk-sshd-probe` 继续保留, 作为将来真挂死时的留证手段 |
+| 裁决② **「Vultr 控制台带外重启 hk-vm sshd」撤销** | 本节 §四 取证 | ⇒ ⇒ 前提不成立(hk-vm sshd 全程正常, 探针 32 行全绿)⇒ ⇒ **应撤销**, hk-vm 无需任何重启 ⇒ ⇒ 裁决② 保留 hk-vm 隧道的那一半继续有效 |
+| 裁决① **模型策略 SSOT 收在 local-ops** —— **已落地, 闭环** | `git log` 两个仓 | ⇒ ⇒ local-ops `faccea1`: 策略表升为逐模型 `identifier`/`context`/`parallel`/`ttl`(`ttl` 缺省 = 常驻); `runtime-guard` 的 drift 判定由全局常量改为**逐模型取上限** ⇒ ⇒ fleet-ops `f233a59`: 守护 conf 的 `MODEL_<n>_IDENTIFIER`/`CONTEXT` 改为**按策略生成**(`scripts/sync_lms_policy.py` + CI 互校镜像)⇒ ⇒ §0.19 遗留里那条「裁决 1 实施中」**已闭环** |
+| 裁决③ **代理直连降级常态保留** —— 保持不变 | exec-host-01 `systemctl cat ts-controlplane-proxy.service` | ⇒ ⇒ 运行时 `ExecStart` **已不含** `--no-direct-fallback` ⇒ ⇒ 三条 upstream 顺序 17893 → 17891 → 17892 不变 ⇒ ⇒ 降级保持常态 |
+| 本轮待执行项「现场给 exec-host-01 断电重启」**撤销** | 本节 §三 取证 | ⇒ ⇒ 前提不成立(机器全程未重启, 物理链路已自愈)⇒ ⇒ **无需执行** |
+| hk-vm 自证探针**保留** | 本节 §六 | ⇒ ⇒ 30s 一次的 `hk-sshd-probe` 继续保留, 作为将来真挂死时的留证手段 |
 
-### 八、结论
+### 八、watchdog v3: WireGuard 会话停滞检测(初版 `fe655b0` + 真机订正 `1e4a5e8`)
+
+> ⚠ 本节是 §0.19 §三 遗留「wg-hk 隧道会静默失效」的**机制性修复**, 与 §0.20 的事故四**互不依赖**:
+>   事故四是**物理链路层**断(整机对外失联), 本节修的是**软件层**的「WG 会话停住但没人知道」。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| v2 留下的守卫**从未生效** | `tools/ts_proxy_watchdog.sh` v2 第 235-237 行 | 原写法是「先 `is-active` wg-quick@wg-tsproxy, 为真就不重启」⇒ 但该 unit 是 **oneshot 型**, 稳态 `ActiveState=active` + `SubState=exited` ⇒ is-active **永远为真** ⇒ 重启分支**从不执行** |
+| v3 判据: rx 不增长 **且** handshake 陈旧 | `tools/ts_proxy_watchdog.sh` v3 | 连续 `WG_STALL_THRESHOLD=2` 轮才动手; 观测窗口 `WG_STALL_WINDOW_SEC=180`; handshake 陈旧阈值 `WG_HANDSHAKE_STALE_SEC=180`; 两次 WG 重启冷却 `WG_MIN_RESTART_INTERVAL=600` |
+| 判据**只看 rx** 的原因 | 同上 | keepalive 是**本机主动发**的 ⇒ `tx` 每 15s 必增长 ⇒ 若用 `rx+tx` 总量判「流量还在走」, 会**永远判定为活着**, 停滞永远测不出来 ⇒ 只能用 `rx` |
+| 不用「handshake 变旧」单判的原因 | 同上 | keepalive 的空包**不刷新** handshake, 只有 rekey(`REKEY_TIMEOUT=120s`)才刷新 ⇒ 稳态就会显示「1~2 分钟前」⇒ 单判会持续误报 |
+| fail-safe | 同上 | `wg` 缺失 / 接口不存在 / 输出无法解析 ⇒ 判「**未知**」而不是「死」⇒ **绝不重启** |
+| 真机字段核对 | exec-host-01 `wg show wg-tsproxy dump` | peer 行确为 **8 字段**; `$5`=latest-handshake=`1796720753`、`$6`=rx=`1438260`、`$7`=tx=`1922220`; 实测 **rx 20 秒内 1438260 → 1444196(+5936)** ⇒ keepalive 心跳确实驱动 rx 增长 ⇒ 判据成立 |
+| 测试 | `uv run --python 3.12 python -m unittest discover -s tests` | **823 tests OK (skipped=3)**(其中 watchdog 专项 33 条, 新增 11 条: 健康不重启 / 停滞两轮后重启 / 单轮不重启 / `wg` 失败 fail-safe / 无 peer fail-safe / 冷却期 / 恢复清零 / 自愈不依赖隧道 unit 状态 / 四个阈值常量化 / 旧守卫已移除 / 判据只看 rx) |
+| ⚠⚠ **真机干跑抓到的静默失效** | exec-host-01 隔离干跑(独立 `STATE_DIR`) | 初版 `fe655b0` 的 `unit_installed` 用 `systemctl list-unit-files` 判「装没装」, 但 **`wg-quick@wg-tsproxy` 是模板实例, 实测 `list-unit-files` 对它返回空且 exit 1** ⇒ ⇒ 模板实例被误判成「没装」⇒ **整段 WG 停滞检测被静默跳过**(干跑时状态目录为空, 一条观测都没落盘) ⇒ ⇒ 订正: 改用 `systemctl show -p LoadState` 判定(`1e4a5e8`) |
+| ⚠ 该坑为何单测测不出 | 仓内假 systemctl | 假 systemctl 原本对**任何** unit 的 `list-unit-files` 都回 `<unit> enabled` ⇒ ⇒ 模板实例这条分支根本没被覆盖 ⇒ ⇒ 已把假 systemctl 改成复现真机行为(模板实例返回空), 并加断言锁死 |
+| 订正后的真机复验 | exec-host-01 隔离干跑 | 状态目录出现 `wg-session.observation`, 内容 `1796722015 2103540`(epoch, rx)⇒ ⇒ 检测段**真的在跑**; 真机 rx 随即从 2103540 涨到 2120188 ⇒ ⇒ keepalive 心跳确实驱动 rx 增长 |
+| 上线后复验 | exec-host-01 `systemctl start ts-proxy-watchdog` | 生产 `STATE_DIR` 下连续 2 轮(17:26 / 17:28)**零 WARN、零误判**; `wg-session.observation` 已落盘(`1796722081 2350348`); 三隧道 + 代理 e2e 全 302(1.1~1.6s) |
+
+### 九、事故五: 17:07-17:10 sv / hk 两条公网隧道相继断开(2026-12-08 17:07-17:15)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| sv 隧道被杀 | exec-host-01 `journalctl -u ts-proxy-tunnel-sv` | `17:07:53 ssh[3104645]: Timeout, server 43.173.115.36 not responding.` ⇒ `Main process exited, code=exited, status=255/EXCEPTION` |
+| hk 隧道被杀 | exec-host-01 `journalctl -u ts-proxy-tunnel-hk` | `17:08:18 ssh[3104913]: Timeout, server 143.203.52.36 not responding.`; 随后 `17:09:09` / `17:09:59` 新连接 `Connection to 143.203.52.36 port 22 timed out` |
+| watchdog v2 的处置 | exec-host-01 `journalctl -u ts-proxy-watchdog` | `17:07:54 WARN ts-proxy-tunnel-sv.service (socks5:17891 HTTP 000) consecutive_failures=1/3` + `skip restart …: unit 当前不是 active; 交回 systemd 自己的 Restart=always + RestartSec=30 恢复, watchdog 不叠加重启` ⇒ ⇒ 交回 systemd 是对的, 但 systemd 重连也建不起连接 |
+| **路径丢包(根因之一)** | exec-host-01 连续 20 次 SSH 到 sv | **20/20 成功**, 但单次握手 **2.65 ~ 18.68 秒**; 离散值 2.6 / 5.3 / 7.5 / 18.7 秒正是 **TCP 重传 RTO 指数退避**的特征 |
+| 同出口对照(证明与本机无关) | MBP 连续 20 次 SSH 到 sv | 19/20 成功, **2.54 ~ 13.39 秒** ⇒ ⇒ 与「哪台机器发起」无关 |
+| 境外路径对照(证明与出口 IP 无关) | exec-host-01 → hk-vm | **1 ~ 2 秒** 正常 ⇒ ⇒ 是「本出口 IP ↔ 腾讯云 tencent-sv」这一组合 |
+| 风控标记的旁证 | tencent-sv `tail /usr/local/qcloud/YunJing/log/hids.log` | `17:13:45 [ERROR][block.go:717] expire rule apply failed, running [/sbin/iptables -t filter -D YJ-FIREWALL-INPUT -p TCP -s 39.144.78.132 --dport 22 -j REJECT --wait 10]: exit status 1: iptables: Bad rule` ⇒ ⇒ 云镜仍在清理针对本 IP 的 REJECT 规则 |
+| MTU 假设**证伪** | exec-host-01 `ping -M do -s N` | 对 sv: 1472 **OK** / 1400 **FAIL** / 1300 OK / 1200 OK ⇒ 1400 失败而 1472 通过 ⇒ 是随机丢包, 不是固定 MTU 边界; 对 hk-vm 1472 OK; 网关 1472 OK |
+| TIME_WAIT 假设**证伪** | exec-host-01 `ss -tan` | `74 ESTAB` / `26 LISTEN` / **5 TIME-WAIT** / `1 LAST-ACK`; 端口范围 32768-60999 ⇒ ⇒ NAT 端口耗尽不成立 |
+| 止血 | exec-host-01 `systemctl stop ts-proxy-tunnel-sv ts-proxy-tunnel-hk` | 两条转 `inactive`, 8 秒后**未**被 `Restart=always` 拉起 ⇒ ⇒ 手动 stop 对 `Restart=always` 生效; 同时 wg-hk 保留, 代理 e2e 仍 HTTP 302 ⇒ ⇒ 控制面未中断 |
+| 恢复 | exec-host-01 `systemctl start …` + 40 秒 | 三条隧道全部 `active`, `127.0.0.1:17891/17892/17893` 全部 LISTEN, 三隧道 e2e 全 HTTP 302 |
+
+⇒ ⇒ **根因是两个机制叠加**:
+1. **路径丢包** —— 「本出口 IP ↔ 腾讯云 tencent-sv」严重丢包(境外 hk-vm 同出口正常 ⇒ 不是出口 IP 普遍劣化);
+2. **keepalive 阈值与该延迟不匹配** —— 旧值 `ServerAliveInterval=10` + `ServerAliveCountMax=2` = **20 秒无响应即自杀**, 而该路径单次握手就能到 18.68 秒 ⇒ ⇒ **隧道自己把「慢」判成「断」**, 反复重连, 既拖慢控制面探测, 又持续给腾讯云云镜加压、加重风控判定。
+
+⇒ ⇒ **已落地修复**: 三条隧道统一改为 `ServerAliveInterval=30` + `ServerAliveCountMax=6` = **180 秒**(`hosts/exec-host-01/systemd/ts-proxy-tunnel-{sv,hk,wg-hk}.service`, 已部署上线, 线上 `ps` 实证三条全是 30/6)。
+⚠ 放宽不拖慢真故障恢复: 隧道真断时 SSH 进程会因 TCP 层错误自行退出, systemd 的 `Restart=always` 立刻重连 —— keepalive 只用于发现「半开连接」。
+
+### 十、⚠ 订正四: MBP 与 exec-host-01 **共用同一个公网出口 IP**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| MBP 出口 IP | MBP `curl --noproxy '*' https://ifconfig.me` | **39.144.78.132** |
+| exec-host-01 出口 IP | exec-host-01 同命令 | **39.144.78.132** ⇒ ⇒ **完全相同** |
+| 台账旧口径作废 | 台账旧记录 | 旧记「MBP 出口 1.202.145.2」⇒ ⇒ **已不成立**, 两者现在同 NAT |
+
+⇒ ⇒ 含义: ① 对端(腾讯云云镜 / 任何按 IP 处置的风控)**一次封禁就同时打到两台机器**; ② 对 exec-host-01 的路径问题做对照时, **MBP 不是独立对照**(同出口同 NAT)⇒ ⇒ 必须改用「同出口不同目标(境外 hk-vm)」做对照, 否则会误判成「是 exec-host-01 的锅」。
+
+### 十一、⚠ 订正五: 路径丢包的**具体机制**仍未证实
+
+⚠ 已证实: 「本出口 IP ↔ 腾讯云 tencent-sv」严重丢包(同出口到境外 hk-vm 正常, 同出口到腾讯云同样慢)⇒ ⇒ **不是**本机问题、**不是**出口 IP 普遍劣化、**不是** MTU、**不是** TIME_WAIT 撑爆端口。
+⚠ **未证实**: 丢包是「腾讯云云镜对被标记 IP 的限速/丢包惩罚」还是「该路径的线路质量」。旁证只有云镜那条 REJECT 规则过期清理日志(说明云镜**确实**对本 IP 持有过封禁规则)。
+⚠ **还需要什么才能收敛**: a) 向腾讯云工单确认本 IP 的风控状态与是否施加了限速; b) 换一条出口 IP 重测同一路径, 看是否同样慢(可判定是否与 IP 相关); c) 在腾讯云侧对 sv 主机做 `mtr` / 丢包统计。
+
+### 十二、结论
 
 1. ⇒ ⇒ 事故四的根因是 **nic0 (r8169 / RTL8125) 物理链路掉线 7 分 15 秒**(15:54:44 → 16:01:59)⇒ ⇒ 机器全程未重启、未宕机, 断电重启**不是**正确处置。
 2. ⇒ ⇒ 失联期的一切外部现象都是这一条物理链路断的下游表现: 出站 `No route to host`、LAN 全灭、两台 VM 一并超时、ARP 缓存造成的「还活着」假象。
 3. ⇒ ⇒ **三项订正全部落地**: ①「整机挂死」不成立; ②「hk-vm sshd 挂死」不成立(实为本机侧链路掉线的假象); ③ 隧道端口映射此前记错, 且 SOCKS5 必须用 `socks5h://` 测(`http://` 会产出协议错配假象)。
 4. ⇒ ⇒ watchdog v2 在本次事故里**没有制造二次故障**(启动宽限 + 交回 systemd 两条策略生效), 且 15:40 之后云镜无新增封禁 ⇒ ⇒ 这是与 §0.19 旧版行为对照的**正面战例**。
 5. ⇒ ⇒ 共同教训仍然是 §0.19 §六 那一条: **健康检查必须核对「响应内容」而不只是「连接成功」**——本次多一次误判就是「用错 scheme 测 SOCKS5」造成的; 而「hk-vm sshd 挂死」则是**没看探针原始行**就下结论。
-6. ⇒ ⇒ 本轮只落账, 不改配置: 仓内新增 `§0.20` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(网线/端口 A/B 定位、r8169 固件与 EEE 参数复核)全部留在 §九。
+6. ⇒ ⇒ 本轮只落账, 不改配置: 仓内新增 `§0.20` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(网线/端口 A/B 定位、r8169 固件与 EEE 参数复核)全部留在 §十三。
+7. ⇒ ⇒ 事故五(17:07 sv/hk 双断)的根因是**两个机制叠加**: 「本出口 IP ↔ 腾讯云」路径丢包(单次 SSH 握手可达 18.68 秒, 离散值正是 TCP 重传 RTO 退避) **×** 隧道 keepalive 阈值 20 秒与该延迟不匹配 ⇒ ⇒ 隧道把自己判成断了并反复重连 ⇒ ⇒ **已把三条隧道统一放宽到 180 秒并上线**(`1e4a5e8`)⇒ ⇒ 丢包的**具体机制**仍未证实(§十一), 但**误杀这个复发机制已消除**。
+8. ⇒ ⇒ 本轮还订正了两个此前记错的事实: ① **MBP 与 exec-host-01 共用同一个出口 IP 39.144.78.132**(旧记「MBP 出口 1.202.145.2」作废)⇒ ⇒ 做对照实验时**不能再拿 MBP 当独立对照**(同出口同 NAT), 必须改用「同出口不同目标(境外 hk-vm)」; ② 三条隧道的真实端口映射与 SOCKS5 必须用 `socks5h://` 测(§五)。
+9. ⇒ ⇒ 本轮**改了真机配置**(不是纯落账): 三条隧道 keepalive 30/6 + watchdog v3 已部署上线, 均已复验(§八、§九)⇒ ⇒ 仓内对应 commit `fe655b0` + `1e4a5e8`。
 
-### 九、遗留项
+### 十三、遗留项
 
 ⚠ **nic0 掉线复发风险** —— `ip -s link show nic0` 显示 `RX dropped 11828`(长期累计)、`errors 0`; r8169 驱动在高负载/异常协商下会丢包甚至掉 PHY ⇒ ⇒ **还需要什么才能收敛**: a) 该机**无带外管理口(无 IPMI)**, 再掉线只能现场处理; b) 换网线 / 换交换机端口做 A/B 定位; c) 复核 r8169 固件版本与 EEE / 节能参数。
 ⚠ **网线 / 交换机端口 / 网卡三者无法从主机侧区分** —— 主机只看到 `r8169 … nic0: Link is Down` ⇒ ⇒ **还需要什么才能收敛**: 取对端交换机日志, 或做物理换线 A/B 对照, 否则三者不可分辨。
 ⚠ **10:20 那次代理 stall 的代码级根因仍未定位** —— 本轮只证明了「三隧道全断 + 无直连降级 ⇒ 控制面全灭」这条**放大链路**(§0.19 §七 已记, 继续成立)⇒ ⇒ **还需要什么才能收敛**: 代理侧加可复现的 stall 抓取(连接级时序日志), 或在可控条件下重放。
 ⚠ **中枢 tailscaled 死因未取到直接证据** —— `/var/log/tailscaled.log` 在 `Dec 8 13:30:04` 被 newsyslog 轮转吞掉后续输出, 非 root 看不到 jetsam; 时间窗与内存压力重合但**仅相关非因果**(§0.19 §七 已记, 继续成立)⇒ ⇒ **还需要什么才能收敛**: root 侧确认 launchd 作业持有状态与 jetsam 记录, 并给该日志配一个不被 size 轮转吞掉的落盘路径。
 ⚠ **ARP 缓存判活口径** —— 非 root `arp -d` 报 `Operation not permitted` ⇒ ⇒ **还需要什么才能收敛**: 判活改用「主动建连 + 应用层应答」(`nc -z` + `curl`), 不用 ARP 表条数当依据。
+⚠ **「本出口 IP ↔ 腾讯云」路径丢包的具体机制未证实** —— 已排除本机问题 / 出口 IP 普遍劣化 / MTU / TIME-WAIT 四条(§九)⇒ ⇒ **还需要什么才能收敛**: a) 向腾讯云工单确认本 IP 的风控状态与是否被施加限速; b) 换一条出口 IP 重测同一路径(判定是否与 IP 相关); c) 在腾讯云侧对 sv 主机做 `mtr` 与丢包统计。
+⚠ **共用出口 IP 的结构性风险** —— MBP 与 exec-host-01 同 NAT 同出口 IP 39.144.78.132(§十)⇒ ⇒ 对端任何一次按 IP 的风控处置都会**同时打到运维通道与出口机器** ⇒ ⇒ **还需要什么才能收敛**: 给 exec-host-01 申请独立出口 IP(或走 WireGuard 出口, 已有 17893 一路), 把运维通道与业务出口解耦。
+⚠ **sv 隧道在代理 upstream 里排第二, 但它是唯一一条境内路径** —— upstream 顺序 17893 → 17891 → 17892 ⇒ ⇒ 正常时根本轮不到 sv ⇒ ⇒ 但 sv 一旦失效, 冗余实际降级为「wg-hk + 直连降级」⇒ ⇒ **还需要什么才能收敛**: 若要把 sv 保留为有效冗余, 需先解决 §十一 的丢包机制。
 
 ---
 

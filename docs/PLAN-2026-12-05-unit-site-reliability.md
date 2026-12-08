@@ -1615,6 +1615,89 @@ launchctl kickstart -k gui/$(id -u)/com.fleetops.lmstudio-resident-guard
 
 ---
 
+## 0.17 2026-12-08 两次集体故障: 外部发起的停机 + 控制面代理 stall(2026-12-08 09:2x-10:3x)
+
+> **为什么有这一节**: §0.16 落的是「模型会不会被卸载」, 本节落的是「四台机器为什么会一起消失」。
+> 2026-12-08 当天 unit-mac 站点出了**两次**四台同时不可达, 两次的**根因完全不同**: 一次是机器被人停了, 一次是链路被掐了。
+> ⇒ ⇒ 两件事**不能混写**: 前者是停机事件(恢复靠开机), 后者是控制面事件(恢复靠代理)。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.16 的任何既有正文; ⚠ 本节只交付**仓内文件**, 真机侧动作一律留在 §五 遗留项。
+
+### 一、09:58:30-09:58:40 四台 unit-mac 集体重启: 外部发起的停机
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 4 台开机时间相差仅 10 秒 ⇒ 一次协调动作, 不是四次独立崩溃 | `ssh -F generated/ssh_config.fleet` 逐台 `sysctl -n kern.boottime` | unit-mac-04 `09:58:30` / unit-mac-03 `09:58:32` / unit-mac-02 `09:58:35` / unit-mac-01 `09:58:40` |
+| ⚠ **不是 `shutdown` 命令** ⇒ `last` 里只有 `reboot`, 没有配对的 `shutdown` | 4 台 `last` | Dec 8 只有 `reboot time` 一行, **无 `shutdown time`**; 对照历史正常关机(unit-mac-02 Dec 4 11:32 / unit-mac-04 Dec 5 23:47)都是 `shutdown time` + `reboot time` 配对 |
+| 无本地触发源(脚本 / 计划任务 / crontab / launchd 作业 / panic / MDM / shutdownCause 全排除) | 4 台 `~/.local/bin`、`/Library/LaunchDaemons`、`~/Library/LaunchAgents`、`~/Project/fleet-ops/{tools,scripts}` 全盘搜 `shutdown`+`reboot`+`poweroff`; `pmset -g sched`; `crontab -l`; `launchctl list`; `ls /Library/Logs/DiagnosticReports/*.panic`; `profiles status -type enrollment`; `nvram com.apple.system.shutdownCause`; `sysctl kern.shutdowncause` | 无含 `shutdown/reboot/poweroff` 的脚本; `pmset -g sched` 为空; crontab 无重启项; 无 launchd reboot/shutdown 作业; `*.panic` 不存在; `No MDM enrollment`; 两个 shutdownCause 均为空 |
+| 4 台各在 09:30:32-09:30:33 出现一次 `sudo` 探测指纹 | 4 台 `sudo` 日志 | `COMMAND=/usr/bin/true` + `a password is required` |
+| ⇒ ⇒ sudoers 里**没有免密 shutdown** ⇒ 任何 `sudo -n shutdown -h now` 都会失败 | 4 台 `sudo -n -l` | 只有 `(root) NOPASSWD: /usr/bin/powermetrics ...` |
+| **现场脚本就是直接执行点**: unit-mac-02 的命令历史 mtime = 关机瞬间 | unit-mac-02 `ls -l ~/.zsh_history` | mtime = `2026-12-08 09:31:11`(= 关机瞬间), 文件仅 319 字节, **最后一条命令 = `bash /tmp/fleet-onsite-setup.sh`** |
+| ⇒ ⇒ 另外 3 台本次**未被打入命令历史** ⇒ 只有 unit-mac-02 被登录并执行了现场部署脚本 | unit-mac-01/03/04 `ls -l ~/.zsh_history` | mtime 分别是 `2026-12-05 19:02:14` / `2026-12-06 20:56:39` / `2026-12-06 21:06:54` |
+| 关机信号特征 = **有序关机**(不是掉电) | unit-mac-02 / unit-mac-03 `/var/log/system.log` | 02: `09:31:12.504 [system/sh.brew.tailscale] exited due to exit(0) during system shutdown` + `09:31:12.528 === system wallclock time adjusted`; 03: `09:30:12.673 ... Exiting service due to shutdown request` |
+| 重启**不是立即的** ⇒ 中间约 27 分钟是停机态 | 关机时间 09:30-09:31 vs 集体自起 09:58:30 | 停机窗口 ≈ **27 分钟** |
+| 关机窗口内确有来自 MBP 的会话存在 | 4 台 `last` | unit-mac-04 有 MBP 来源会话 `xiamingxing ttys000 100.68.80.44 Tue Dec 8 09:27 - crash (00:31)`; unit-mac-03 的 MBP 会话 `ttys006 100.68.80.44` 结束于 `09:33` |
+| ⚠ 脚本作者与发起方**未确定** | 4 台 `ls -l /tmp/fleet-onsite-setup.sh`; MBP 侧 `~/.claude` 与 `~/Project` 全盘搜 `fleet-onsite` | 4 台上脚本**均已不存在**(`/tmp` 重启后清空); MBP 侧**零命中** |
+
+⇒ ⇒ **定性**: 09:30-09:31 那次是**外部发起**的集体停机 —— 不是断电、不是内核 panic、不是 MDM 下发、不是本机计划任务、也不是 4 次各自独立的崩溃。
+⇒ ⇒ **直接执行点**: unit-mac-02 上一次人工/agent 触发的现场部署脚本 `bash /tmp/fleet-onsite-setup.sh`(该机 `~/.zsh_history` mtime = 关机瞬间, 最后一条命令就是它)。
+⇒ ⇒ ⚠ **但该脚本的内容与发起方已随 `/tmp` 清理灭失** ⇒ ⇒ **无法确定是谁发起、脚本做了什么** ⇒ ⇒ 本节**不臆断**具体 agent 或具体命令, 一律列入 §五 遗留项。
+
+### 二、10:20 前后四台再次集体不可达: 控制面代理连接级 stall
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ **没有第二次重启** ⇒ 这次的"不可达"不是关机 | 10:32 复测 `sysctl -n kern.boottime`; `uptime` | boottime 仍是 09:58:30-40; `uptime` 全部 `up 33 mins` |
+| 机器**是活的** ⇒ 是 tailnet 控制面链路问题, 不是机器死了 | `tailscale status`; `tailscale ping` | unit-mac-01/04 `offline, last seen 8m ago`, unit-mac-02/03 在线; `tailscale ping` 对 unit-mac-03/04 有 pong(`via DERP(bjc)`) |
+| ⚠ **鉴别测试证明不是 ACL** ⇒ SSH 超时不是权限问题 | 逐台 `nc -z -G 5 -w 5 <ip> 22` | 4 台 22 端口**全部 OPEN**(100.93.88.38 / 100.106.3.109 / 100.85.78.34 / 100.124.50.75) ⇒ ⇒ 节点当时**没在 tailnet 上** |
+| 4 台 tailscaled 都经**同一个控制面代理**出网 | `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 的 `ALL_PROXY/HTTPS_PROXY/HTTP_PROXY` | 代理 = `192.168.77.10:17890`(exec-host-01 上的 `ts-controlplane-proxy.service`, 白名单代理); ⚠ unit-mac-03 实测 plist 存在; unit-mac-01 的 plist 中未见且 `HTTPEnable=0`, 但其 tailscaled 日志同样出现 `192.168.77.10:17890` |
+| 节点侧日志: unit-mac-02 与代理之间的读超时 | unit-mac-02 `/var/log/tailscaled.log` | `10:22:14` `read tcp 192.168.77.200:49175->192.168.77.10:17890: read: operation timed out`; `10:23:17` `dial "192.168.77.10:17890" failed: dial tcp ... i/o timeout (in 30.001s)`; `10:22:29` `health(warnable=no-derp-connection): error: Tailscale could not connect to the 'Beijing' relay server` |
+| 节点侧日志: unit-mac-03 同样超时 + 拿不到 netmap | unit-mac-03 `/var/log/tailscaled.log` | `10:22:05` / `10:22:26` `read tcp 192.168.77.203:...->192.168.77.10:17890: read: operation timed out`; `10:22:26` `Received error: PollNetMap: ...` |
+| 节点侧日志: unit-mac-01 直连路径**也**超时 | unit-mac-01 `/var/log/tailscaled.log` | `10:24:30` `read tcp 192.168.77.202:49432->192.200.0.102:80: read: operation timed out` |
+| 节点侧日志: unit-mac-04 无路由到主机 | unit-mac-04 `/var/log/tailscaled.log` | `10:24:30` `read tcp 192.168.77.204:49233->192.200.0.109:443: read: no route to host` |
+| 代理端: **stall 窗口内一条日志都没有** | exec-host-01 `journalctl -u ts-controlplane-proxy.service` | 10:00:01-10:00:03 有 3 行 `[ALLOW]`, **10:00:03 到 10:29:29 之间无任何日志**, 10:29:29 突现一大批 `[DENY] peer=192.168.77.203 req='CONNECT derp*.tailscale.com:443'`(DERP 域名不在白名单, 被拒), 随后恢复 `[ALLOW]` |
+| ⇒ ⇒ 不是进程崩溃, 是**连接级 stall** | exec-host-01 `systemctl status ts-controlplane-proxy.service` | `Active: active (running) since Fri 2026-12-04 14:40:46 CST`, **PID 1156 未变** |
+| 代理源码与仓内 SSOT **逐字节一致** | exec-host-01 `diff /usr/local/bin/ts_controlplane_proxy.py tools/ts_controlplane_proxy.py` | diff 退出码 **0**, 两侧均 **474 行** |
+| 源码关键参数(供定位 stall 用) | `tools/ts_controlplane_proxy.py` 的 `open_upstream()` / `handle_client()` | `open_upstream()` 按顺序尝试多条 SOCKS5 上行, 单条超时 3.5s/4.5s, `attempts = 2`(`--no-direct-fallback` 时), `retry_delay=1.2s`; `handle_client()` 的 `allow_socks` 分支失败会记 `[FAIL]`; `asyncio.start_server` **未设并发上限**(源码内无 Semaphore/backlog 限制), `handle_client` 由 `start_server` 的回调以独立 task 调度 |
+| ⇒ ⇒ stall 窗口内**连"尝试"都没记下来** ⇒ ⇒ 连接在 `_read_http_header()`(5s 超时)之后、进入 upstream 拨号之前的路径上被静默挂住 | 同上 | ⚠ **机制尚未定位到具体代码行** ⇒ ⇒ 台账只落「代理连接级 stall 致全体节点失联」这一条已证结论, 代码级根因列入 §五 遗留项 |
+| 隧道本身**健康** ⇒ 代理 stall 不是隧道断 | exec-host-01 `systemctl status ts-proxy-watchdog.timer` + 日志; 三条 SOCKS5 上行实测; `systemctl status ts-proxy-tunnel-sv` | `ts-proxy-watchdog.timer` enabled+active(每 ~2.5 分钟一次, 日志 10:00-10:40 连续 **14 次** `Starting/Finished` 正常); 三条上行经代理取控制面全 200(17893 `t=1.85s` / 17891 `t=1.25s` / 17892 `t=1.83s`); `ts-proxy-tunnel-sv` 的 systemd `restart counter is at 27`(主隧道 tencent-sv 长期 `Connection reset by peer`, 43.173.115.36) |
+| ⇒ ⇒ **watchdog 存在盲区**: 它只探测 SOCKS 上行与代理进程存活, **不探测代理的请求处理链路** | 同上 | ⇒ ⇒ 隧道在代理"健康检查"视角是通的, 但代理自身 stall ⇒ ⇒ 这是**可修的结构性缺陷**, 列入 §五 遗留项 |
+| 恢复过程 | exec-host-01 代理日志; 各机 10:32 复测 | 10:29:29 后代理恢复 `[ALLOW]`, 节点于 10:29:52-10:34 陆续重连(代理日志 `10:29:52 [ALLOW] peer=192.168.77.200 target=controlplane.tailscale.com:443 via=socks5://127.0.0.1:17893`); 10:32 SSH 全部恢复 |
+
+⇒ ⇒ **定性**: 10:20 前后那次**不是重启**(boottime 未变, `uptime` 全是 `up 33 mins`), 是**控制面代理单点 stall**。
+⇒ ⇒ **单点**: exec-host-01 上的 `192.168.77.10:17890`(`ts-controlplane-proxy.service`, 白名单代理)在 10:22-10:29 期间不可用 ⇒ ⇒ 4 台 unit-mac 的 tailscaled 同时拿不到 netmap ⇒ ⇒ 同时掉出 tailnet ⇒ ⇒ SSH 全超时。
+⇒ ⇒ ⚠ **代码级根因未定位**: stall 窗口内**既无 `[ALLOW]` 也无 `[FAIL]`/`[DENY]`** ⇒ ⇒ 台账只落「代理连接级 stall 致全体节点失联」这一条已证结论。
+
+### 三、附带确认的正面结论
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 5 条路由复测 **5/5 PASS**, 且 `system_fingerprint` **逐条正确** | MBP `curl` 走 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` | mini-chat = `google/gemma-4-e4b` (T=4.54s) / ocr = `glm-ocr` (T=0.16s) / vision-lite = `qwen/qwen3-vl-4b` (T=0.20s) / fast = `qwen/qwen3.5-9b` (T=7.60s) / mid = `google/gemma-4-12b-qat` (T=9.26s) |
+| ⚠ 复测**必须核对 `system_fingerprint`** | 同上 | 只看 HTTP 200 会漏判「静默回落到错误模型」 —— LM Studio 对"已知但未加载"的 id **不报 400**, 直接用当时唯一在池的模型应答 |
+| ⚠ 直连 IP 访问 `http://100.106.3.109:4000` 返 `404 page not found` 是**正常行为**, **不是网关故障** | 同上 | `tailscale serve` 只认 FQDN, 裸 IP 不匹配 Host 路由 |
+| 中枢三模型在位, 且**不会被 TTL 自动卸载** | 中枢 `lms ps`; `~/.lmstudio/settings.json` 的 `developer.jitModelTTL` | `glm-ocr` 1.43GB / `google/gemma-4-e4b` 6.33GB / `qwen/qwen3-vl-4b` 3.11GB, **TTL 列为空即无自动卸载**; `developer.jitModelTTL` 实测仍为 `{'enabled': True, 'ttlSeconds': 1800}` ⇒ ⇒ 靠 §0.16 新增的常驻守护抵消 |
+| 孤儿 llama-server(PPID=1)已清空 | 中枢 `ps` | 现存仅 `ollama-server-launch.sh` 一个 bash 进程 |
+| 04 网关由 launchd 托管且运行中 | unit-mac-04 `launchctl print system/com.omlx.gateway`; `lsof -nP -iTCP -sTCP:LISTEN` | `state = running`; 4 个监听: 127.0.0.1 的 **4000 / 9000 / 8082 / 8083** |
+
+### 四、结论
+
+1. ⇒ ⇒ **09:58 那次是停机事件**: 外部发起的有序关机, 直接执行点是 unit-mac-02 上的 `bash /tmp/fleet-onsite-setup.sh`; ⚠ 脚本内容与发起方已灭失, 不可臆断。
+2. ⇒ ⇒ **10:20 那次是链路事件**: 不是重启, 是 exec-host-01 控制面代理 `192.168.77.10:17890` 连接级 stall, 4 台同时失联; ⚠ 代码级根因未定位到具体代码行。
+3. ⇒ ⇒ **两次事件互相独立**: 前者与代理无关(代理 10:00-10:40 有正常的 `[ALLOW]` 记录), 后者与关机无关(boottime 未变) ⇒ ⇒ 不能用同一个解释覆盖两件事。
+4. ⇒ ⇒ **本轮只落账, 不改配置**: 仓内新增 `§0.17` + `inventory/hosts.toml` 四条 notes 的追加式订正; ⚠ 真机侧的动作(找脚本发起方 / 补 watchdog 盲区 / 处理 tunnel restart counter)全部留在 §五。
+
+### 五、遗留项
+
+⚠ **`fleet-onsite-setup.sh` 的内容与发起方未确定** —— `/tmp` 重启后已清空, MBP 侧 `~/.claude` 与 `~/Project` 全盘搜 `fleet-onsite` 零命中 ⇒ ⇒ 需用户确认 2026-12-08 09:30 前后是否有他人或某个 agent 登入 unit-mac-02 执行现场部署。
+⚠ **控制面代理连接级 stall 的代码级根因未定位** —— 已排除进程崩溃 / 隧道断 / 权限, 但 stall 窗口内代理一条日志都没有 ⇒ ⇒ 需定位 `_read_http_header()` 之后、upstream 拨号之前那段路径。
+⚠ **watchdog 盲区待补** —— `ts-proxy-watchdog.timer` 只探测 SOCKS 上行与代理进程存活, 不探测代理的请求处理链路 ⇒ ⇒ 建议加一条「代理请求处理链路」探针(用来发现「进程活着但不干活」)。
+⚠ **状态更新(2026-12-08 10:57, 落账后于 main 落地)**: `9923c25`(`fix(proxy): watchdog 加端到端代理探测, 补上"进程活着但链路已死"的盲区`)已按此建议补上端到端探测(经代理自身发真实 CONNECT 请求打控制面, 连续失败达阈值即重启代理进程), 并新增 `tests/test_ts_proxy_watchdog.py`(13 条)⇒ ⇒ 本项在事故时点是**开着的盲区**, 现已收口; ⚠ 但 §二 表里那条「stall 窗口内代理一条日志都没有」的**代码级根因仍未定位** —— 重启代理只是止血, 不是根因, 故上一条的核心遗留**依旧成立**。
+⚠ **`ts-proxy-tunnel-sv` restart counter = 27** —— 主隧道 tencent-sv 长期 `Connection reset by peer`(43.173.115.36), 待处理。
+⚠ **中枢 `developer.jitModelTTL` = 1800 未改** —— 目前靠 §0.16 的常驻守护抵消, 一旦守护失效即复发。
+⚠ **unit-mac-04 的 fanout-watch 无 supervisor** —— 重启后未恢复(`pgrep -fl fanout-watch` 为空)。
+⚠ **unit-mac-01 的代理接线来源需确认** —— `scutil --proxy` 显示 `HTTPEnable=0`, 但其 tailscaled 仍走 `192.168.77.10:17890` ⇒ ⇒ 是 plist 环境变量还是其它来源, 待核。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

@@ -1550,6 +1550,69 @@ curl -s --noproxy '*' -m 220 -H 'Content-Type: application/json' \
 
 ⇒ ⇒ **载入顺序是硬约束**: qwen 必须在最前 ⇒ ⇒ 否则 Metal 显存不够 ⇒ ⇒ 中枢侧任何重启后的重载都必须按 qwen → gemma → glm-ocr 的次序。
 
+## 0.16 中枢常驻守护: 消除 LM Studio 的静默回落(2026-12-08 10:2x)
+
+> **为什么有这一节**: §0.15 解决了"模型下不下来"与"怎么载入", 但没有解决"载入了会不会掉"。
+> 本轮把 §0.15 §十六 的载入顺序固化成**常驻守护**, 并把 §0.15 §七 记的"静默回落"从"复测时的坑"变成"被消除的故障"。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.15 的任何既有正文; ⚠ 本轮只交付**仓内文件**, 尚未在中枢落盘, 真机侧仍欠三步(见 §五)。
+
+### 一、事实与硬证据
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 根因: 中枢开了 JIT 模型的空闲回收 | 中枢 `~/.lmstudio/settings.json` 的 `developer.jitModelTTL` | `{"enabled": true, "ttlSeconds": 1800}` ⇒ ⇒ **模型空闲 30 分钟就被自动卸载** |
+| 现象: 池里只剩一个模型 | 中枢 `lms ps` | 只剩 `glm-ocr` 在池(其余被 TTL 卸载) |
+| 危害: 网关请求落到**错误的模型** | 中枢请求 model = `google/gemma-4-e4b` / `qwen/qwen3-vl-4b` | **不报 400**, 而是静默回落到当时唯一在池的 `glm-ocr` ⇒ ⇒ 复测拿到 `http=200` 但 `system_fingerprint=glm-ocr` ⇒ ⇒ **路由名对, 模型错** |
+| ⚠ 判定口径: 只有"完全未知的 id"才报错 | 中枢请求一个不存在的 model id | `400 model_not_found` ⇒ ⇒ **已知但当前未加载**的 id 才会静默回落 ⇒ ⇒ 复测**必须核对 `system_fingerprint`**, 光看 HTTP 200 会漏判 |
+
+### 二、复现命令(MBP 侧, 必须带 `--noproxy '*'`)
+
+```
+curl -s --noproxy '*' -m 150 -H 'Content-Type: application/json' \
+  -d '{"model":"mini-chat","messages":[{"role":"user","content":"reply OK"}],"max_tokens":8}' \
+  http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions
+```
+
+⇒ ⇒ 判据: 响应体的 `model` / `system_fingerprint` 若不等于该路由应命中的上游 model id, 即为静默回落。
+
+### 三、根因与修法
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 修法 1: 常驻守护(仓内新增) | `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` | 每轮只读 `lms ps`, 按 **identifier 精确匹配**三个目标 id(不按 modelKey 模糊匹配: 中枢是 LM Link 的一个 peer, 输出里会出现对端 y7000p 的模型), 缺失才补载 ⇒ ⇒ 幂等 |
+| 修法 2: 顺序固化 | 同上 + `hosts/unit-mac-03/conf/lmstudio-resident-models.conf` | 载入顺序 = SSOT 里 `MODEL_<序号>` 升序 ⇒ ⇒ qwen -> gemma -> glm-ocr ⇒ ⇒ §0.15 §十六 的硬约束不可反(反序触发 Metal 显存不足, 错误码 00000008, 即 kIOGPUCommandBufferCallbackErrorOutOfMemory) |
+| 修法 3: 禁止批量卸载 | 同上 | 脚本里**一个卸载动作都没有** ⇒ ⇒ 批量卸载形态会连带卸载对端 y7000p 的模型(实测输出 `Unloading "google/gemma-4-12b-qat" on xia-y7000p`) |
+| 修法 4: 内存闸门 | 同上 | 载入前按 `vm_stat` 口径算可用内存, 不足就跳过本轮并记录 ⇒ ⇒ 不硬塞(中枢只有 24 GB, 且 §0.15 §五 记过孤儿引擎把 wired 吃到 20.9 GB) |
+| 修法 5: 互斥与冷却 | 同上 | `mkdir` 原子锁 + 同一 identifier 的载入冷却(默认 1800 秒) ⇒ ⇒ 并发实例不会重复载入, 也不会因"载入后仍被判成 peer-only"而反复硬塞 |
+| 落点: 用户域 LaunchAgent | `hosts/unit-mac-03/launchd/com.fleetops.lmstudio-resident-guard.plist` | `StartInterval=300` 秒巡检; `KeepAlive{SuccessfulExit=false}` 只在失败时重启 ⇒ ⇒ 不刷屏; ⚠ 与 unit-mac-04 的系统域作业不同, 这边是 `~/Library/LaunchAgents` 用户域, **不需要 sudo**, stdout/stderr 直接写家目录 |
+| 同步 | `scripts/sync_unit_mac03.sh` | `--check` 只查漂移(退出码 1 = 有漂移); 默认同步 + 装作业 ⇒ ⇒ 仓 = 真源, 机 = 部署产物; ⚠ 脚本不假装能跑通 sudo 步骤, bootstrap 失败会明确报出**需要人工执行的那一条命令** |
+| 回归 | `tests/test_lmstudio_resident_guard.py` | **28 条**, 行为用例一律用**假 lms** 驱动 ⇒ ⇒ **不执行真实 lms load**; YAML 用手写子集解析器(仓内没有 PyYAML) |
+
+### 四、验证(仓内)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 仓内测试全绿 | `uv run --python 3.12 python -m unittest discover -s tests` | **751 条**通过(1 条跳过) |
+| 清单同步 | `uv run --script tools/inventory_gen.py --check` | `generated/ 与清单同步` |
+| 脚本静态检查 | `shellcheck hosts/unit-mac-03/bin/lmstudio-resident-guard.sh scripts/sync_unit_mac03.sh` | 无告警 |
+| ⚠ 真机验证 | — | **本轮未做**: 只交付仓内文件, 守护脚本尚未在中枢落盘 |
+
+⇒ ⇒ 仓内侧已闭合; ⇒ ⇒ 真机侧仍欠"同步 + 装载 + 观察一轮"这三步。
+
+### 五、仍需人工在机上手动执行的步骤
+
+```
+# 在 MBP 上(仓根目录):
+scripts/sync_unit_mac03.sh --check      # 先看漂移
+scripts/sync_unit_mac03.sh              # 同步 + 装作业
+
+# 若 bootstrap 在 SSH 会话里失败(中枢没有登录中的 GUI 会话), 在 unit-mac-03 本机执行:
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.fleetops.lmstudio-resident-guard.plist
+launchctl kickstart -k gui/$(id -u)/com.fleetops.lmstudio-resident-guard
+```
+
+⚠ 本节**没有**改写 §0 - §0.15 的任何既有正文; 台账侧的追加式订正见 `inventory/hosts.toml` 的 `unit-mac-03` 条目。
+
 ---
 
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  中枢(unit-mac-03)LM Studio 常驻模型守护: 消除"静默回落到错误模型"。
+
+  作用: 巡检网关要用的三个 identifier(qwen/qwen3-vl-4b / google/gemma-4-e4b / glm-ocr),
+        缺了就按 qwen -> gemma -> glm-ocr 的硬顺序补载。
+        起因是中枢 ~/.lmstudio/settings.json 的 developer.jitModelTTL = 1800 秒
+        (JIT 载入的模型空闲 30 分钟自动卸载), 网关请求因此被 LM Studio 静默回落到
+        当时唯一在池的 glm-ocr(http=200 但 system_fingerprint=glm-ocr)。
+
+  ⚠ 与 unit-mac-04 的 omlx 作业的差异(务必看清):
+    · unit-mac-04 的作业装在**系统域**(/Library/LaunchAgents), 需要 sudo,
+      进程还必须绕道 localhost ssh 才读得到外接卷(macOS TCC 可移除卷)。
+    · 本作业是**用户域 LaunchAgent**(~/Library/LaunchAgents), 不需要 sudo,
+      进程直接在用户会话里跑, 因此 stdout/stderr 可以直接写家目录。
+    · 落点: ~/.local/bin/lmstudio-resident-guard.sh
+      配置: ~/.config/fleet-ops/lmstudio-resident-models.conf (SSOT)
+      日志: ~/.local/share/fleet-ops/lmstudio-resident-guard.log
+
+  周期: StartInterval=300 秒巡检一轮; KeepAlive{SuccessfulExit=false} 只在脚本
+  非 0 退出时重启(ThrottleInterval=60 兜底), 避免崩溃循环。
+  模板占位符 __HOME__ / __USER__ 由 scripts/sync_unit_mac03.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fleetops.lmstudio-resident-guard</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__HOME__/.local/bin/lmstudio-resident-guard.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <key>StartInterval</key>
+  <integer>300</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>USER</key>
+    <string>__USER__</string>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/lmstudio-resident-guard.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/lmstudio-resident-guard.err</string>
+</dict>
+</plist>

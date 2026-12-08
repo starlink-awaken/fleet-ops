@@ -1698,6 +1698,117 @@ launchctl kickstart -k gui/$(id -u)/com.fleetops.lmstudio-resident-guard
 
 ---
 
+## 0.18 跨仓 identifier 双源: 中枢模型池被改写, 已实测复发(2026-12-08 11:0x-11:2x)
+
+> **为什么有这一节**: §0.16 落的是「模型会不会被卸载」, §0.17 落的是「四台机器为什么会一起消失」, 本节落的是**第三件独立的事**: **中枢 LM Studio 的模型池被另一套体系改写了 identifier**, 导致 04 网关的三条中枢路由直接 HTTP 400。
+> ⇒ ⇒ 三件事**不能混写**: 卸载(§0.16) / 集体失联(§0.17) / identifier 被改写(本节)。
+> ⇒ ⇒ 本节的**根因不是"模型被卸载"**, 而是**两套体系对同一批模型用两套 identifier 各自加载一次** ⇒ ⇒ 一次性的修复只能维持到下一次 reconcile ⇒ ⇒ **冲突已实测复发**。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.17 的任何既有正文; ⚠ 本节只交付**仓内文件**, 真机侧动作一律留在 §七 遗留项。
+
+### 一、故障现象: 三条中枢路由 400, 但只看 HTTP 200 的复测会漏判
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 现象: `mini-chat` 与 `vision-lite` 直接 HTTP 400(`fp=None`), 而 `ocr`/`fast`/`mid` 仍 200 | 04 网关 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` 逐条复测 | mini-chat = **400** / vision-lite = **400**; ocr / fast / mid = 200 ⇒ ⇒ **只看 HTTP 200 的复测会漏判** ⇒ ⇒ 400 也要看 `system_fingerprint` |
+| ⇒ ⇒ 400 的直接原因: LM Studio **不认识**被请求的那个 identifier | 中枢 `~/.lmstudio/server-logs/2026-12/2026-12-08.1.log` 第 108657 行 | `[2026-12-08 11:04:56][ERROR] Invalid model identifier "qwen/qwen3-vl-4b". Please specify a valid downloaded model (e.g., qwen3-vl-4b-instruct-mlx, gemma-4-e4b-it, glm-ocr).` |
+| 同窗口另有一条独立错误 | 同上, 第 108569 行 | `[2026-12-08 11:04:51][ERROR] Failed to load model "google/gemma-4-e4b". Error: LM Link connection entered error state peer_keepalive_timeout` ⇒ ⇒ ⚠ 与既有的 LM Link 慢性掉线同族, **未定因**(见 §七) |
+| ⇒ ⇒ 危害有**两档**: 显式 400, 与更隐蔽的**静默回落** | §0.16 已实测 | LM Studio 对"已知但当前未加载"的 id **不报 400**, 而是静默回落到当时唯一在池的模型 ⇒ ⇒ 拿到 HTTP 200 但 `system_fingerprint` 错 ⇒ ⇒ 复测**必须核对 fingerprint** |
+
+### 二、错误状态: identifier 被改写成 `omlxc-<sha>`
+
+**当时的 `lms ps` 原文照录**:
+
+```
+IDENTIFIER                MODEL                       STATUS    SIZE    CONTEXT  PARALLEL  LOAD CONFIG  DEVICE  TTL
+glm-ocr                   glm-ocr                     IDLE      1.43 GB  131072   4         LM Studio   Local   29m / 30m
+omlxc-00037e2f4c83cf99    qwen3-vl-4b-instruct-mlx    IDLE      3.11 GB  32768    1         LM Studio   Local   21m / 30m
+omlxc-658873a606b3d22d    gemma-4-e4b-it              IDLE      6.33 GB  32768    1         LM Studio   Local   21m / 30m
+```
+
+**当时的 `lms ps --json` 原文照录**:
+
+```
+modelKey= qwen3-vl-4b-instruct-mlx | identifier= omlxc-00037e2f4c83cf99 | ctx= 32768 | ttlMs= 1800000
+modelKey= gemma-4-e4b-it | identifier= omlxc-658873a606b3d22d | ctx= 32768 | ttlMs= 1800000
+modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
+```
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ 偏差 (a): qwen 与 gemma 的 identifier 从业务 id 变成了 `omlxc-<sha256[:16]>` | 同上两段原文 | `qwen/qwen3-vl-4b` → `omlxc-00037e2f4c83cf99`; `google/gemma-4-e4b` → `omlxc-658873a606b3d22d` ⇒ ⇒ 网关按 identifier 精确匹配时**找不到自己要的那个 id** |
+| ⇒ ⇒ 偏差 (b): gemma 的 context 从 65536 变成 32768 | 同上 | `google/gemma-4-e4b` 的 ctx = 65536(正确) vs `omlxc-658873a606b3d22d` 的 ctx = **32768** |
+| ⇒ ⇒ 偏差 (c): glm-ocr 的 context 从 32768 变成 131072 | 同上 | `glm-ocr` 的 ctx = **131072** ⇒ ⇒ 与 §0.15 记录的"131072 会打爆 Metal"同源 |
+| ⇒ ⇒ 偏差 (d): TTL 列出现 `30m / 30m` ⇒ ⇒ 变回 **JIT 带 TTL 的临时实例**(此前正确实例的 TTL 列为空 = 常驻) | 同上 | 三个实例的 `ttlMs` 均为 `1800000`(= 30 分钟) ⇒ ⇒ 空闲后会被自动卸载 |
+| ⇒ ⇒ 补充订正: 这三个 `omlxc-<sha>` 是**按 modelKey 算**的, 不是按业务 id | 中枢 `~/local-ops/bin/_lms_load_guard.py` 的 `stable_identifier` 实跑 | `stable_identifier("qwen3-vl-4b-instruct-mlx")` = `omlxc-00037e2f4c83cf99`; `stable_identifier("gemma-4-e4b-it")` = `omlxc-658873a606b3d22d`; `stable_identifier("glm-ocr")` = `omlxc-f6d592bce36c8c5c` ⇒ ⇒ ⚠ 注意 `stable_identifier("qwen/qwen3-vl-4b")` = `omlxc-16d0fe291d8348e5`(**不等于**实测那个) ⇒ ⇒ **哈希的输入是 modelKey, 不是业务 id** |
+
+### 三、根因: 两套体系对同一批模型用不同的 identifier(跨仓 SSOT 冲突)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 体系一(fleet-ops 侧)要求的是**业务 identifier** | 04 网关 `/Volumes/Model/omlx/gateway/litellm-config.yaml` 的 `grep -A2` | `model_name: mini-chat` → `model: openai/google/gemma-4-e4b`; `model_name: ocr` → `model: openai/glm-ocr`; `model_name: vision-lite` → `model: openai/qwen/qwen3-vl-4b` ⇒ ⇒ 中枢必须以这三个 identifier 常驻模型 |
+| ⇒ ⇒ 仓库里的模板与真身一致 | `hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 第 182/191/196 行 | mini-chat / ocr / vision-lite 三条与真身逐字相同 ⇒ ⇒ 不是模板漂移 |
+| 体系二(`local-ops` 仓, 非 fleet-ops)用 `omlxc-<sha256(modelKey)[:16]>` 作为稳定 identifier | `~/local-ops/bin/runtime-guard` 第 17 行注释 | 「**标识符只有一份**:`omlxc-<sha256(model)[:16]>`(与 omlxcd 一致, 见 _lms_load_guard)」 |
+| 同文件第 5 行注释已预警过这个坑 | 同上, 第 5 行 | 「(omlxcd 用 `omlxc-<sha>`, legacy 门面路径用裸 modelKey), 于是同一模型加载两次、…」 ⇒ ⇒ **本节就是那次坑的复发** |
+| 同文件确实引入共享实现 | `~/local-ops/bin/runtime-guard` 第 35 行 | `from _lms_load_guard import load_lock, run_bounded, stable_identifier`; `~/local-ops/bin/_lms_load_guard.py` 提供 `stable_identifier` |
+| ⇒ ⇒ **不是"两套体系管不同的模型", 而是同一批模型被两套体系同时纳管** | 中枢 `~/.config/omlxc/config.toml` 用 omlxc 自带 python 解析(`tomllib`; 机器上系统 python3 无 tomllib) | `models` **27** 条, `placements` **25** 条; `models` 里含 `qwen/qwen3-vl-4b` / `glm-ocr` / `gemma-4-e4b` / `gemma-4-e2b-it-mlx` ⇒ ⇒ 指向中枢 `lm_studio` 后端的 placement 含 `qwen-qwen3-vl-4b--macmini-m4pro-24g-lm_studio`, 其 `model_id` 实测 = **`qwen/qwen3-vl-4b`**(与 fleet-ops 网关 `vision-lite` 要的 id **逐字相同**) |
+| ⇒ ⇒ `omlxcd` **在中枢机上运行** | 中枢 `ps -eo pid,lstart,command` | `com.omlxc.daemon` 作业, **PID 31912**, 命令行 `…/uv/tools/omlxc/bin/python /Users/xiamingxing/.local/bin/omlxcd --config /Users/xiamingxing/.config/omlxc/config.toml`, 启动时间 `Tue Dec 8 11:00:14 2026`; `launchctl list` 有 `31912  0  com.omlxc.daemon` |
+| ⇒ ⇒ 中枢被这套体系纳管为本机后端 | 同上, `~/.config/omlxc/config.toml` | `nodes` 2 条, 其中 `id = "macmini-m4pro-24g"` / `addresses = ["127.0.0.1"]`; `backends` 4 条, 含 `macmini-m4pro-24g-lm_studio` / `macmini-m4pro-24g-omlx-app` / `macmini-m4pro-24g-ollama` |
+| ⇒ ⇒ 它有 **300 秒 reconcile 循环**, 且有 **`lms load` 适配层** ⇒ ⇒ 具备覆盖 identifier 的技术能力 | 中枢 `~/.local/share/uv/tools/omlxc/lib/python3.13/site-packages/omlxc/` | `config/schema.py` 第 30 行 `reconcile_interval_seconds: float = Field(default=300.0, gt=0)`; `daemon/composition.py` 第 1475-1481 行用 `config.daemon.reconcile_interval_seconds` 构造 `ReconcileRuntime`; `autonomy/runtime.py` 第 373/384/410 行的 `reconcile` / `reconcile_many` / `_reconcile`, 第 527 行 `asyncio.create_task(self._run(), name="omlxc-reconcile-loop")`; `adapters/lmstudio.py` 第 913 行 `async def load_model(...)`, 第 921 行 `unload_model`, 第 82 行注释「Strictly typed subset of the documented `lms load` control flags.」, 第 1271 行「`lms load`(幂等, 带 -c), 成功后更新缓存放行。」 |
+| ⇒ ⇒ **冲突的本质** | 综合上表 | 同一批模型在**同一个 LM Studio 实例**里, 被两套体系用两套 identifier 各加载一次; 带 TTL 的那一份空闲后自动卸载并被另一套重新加载 ⇒ ⇒ 网关按 identifier 精确匹配时找不到自己要的 id ⇒ ⇒ 400; 而 LM Studio 对"已知但未加载"的 id 不报 400 时**更危险** —— 会**静默回落到当时唯一在池的模型**(HTTP 200 但 `system_fingerprint` 错) |
+
+### 四、修复动作(已实测执行)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 动作 1: **先精确卸载错误 identifier 的实例** | `lms unload omlxc-00037e2f4c83cf99` / `lms unload omlxc-658873a606b3d22d` | 两条都返回 `Model "omlxc-… " unloaded.`; ⚠ **禁用 `lms unload --all`** —— LM Link 下会连带卸载对端 y7000p 的模型 |
+| ⇒ ⇒ 卸载确实释放了内存 | 中枢 `vm_stat` 的 free 页 | 从 **14065** 升到 **42178** |
+| 动作 2: 第一次按正确 identifier 重载**失败**(证据) | `lms load gemma-4-e4b-it --identifier google/gemma-4-e4b -c 65536` | `Error: Model loading was stopped due to insufficient system resources. Under the current settings, this model requires approximately 9.45 GB of memory…` ⇒ ⇒ 中枢只有 24 GB, 内存不足会**直接拦下** fleet-ops 侧常驻模型的装载 |
+| ⇒ ⇒ 处置: 先卸掉占大头的 glm-ocr(它占着 131072 上下文)释放内存 | `lms unload glm-ocr` | 卸载成功 |
+| 动作 3: 按**正确 identifier 与固定顺序**重载(顺序不可反) | 依次 `lms load qwen3-vl-4b-instruct-mlx --identifier qwen/qwen3-vl-4b -c 32768 -y` → `lms load gemma-4-e4b-it --identifier google/gemma-4-e4b -c 65536 -y` → `lms load glm-ocr --identifier glm-ocr -c 32768 -y` | 三条依次返回 `(2.90 GiB)` / `(5.89 GiB)` / `(1.34 GiB)`, 且各带 `To use the model in the API/SDK, use the identifier "…"` ⇒ ⇒ identifier 全部正确 |
+| ⇒ ⇒ 顺序是硬约束, 反序连锁失败 | 中枢 LM Studio 日志的既有记录 | 反序触发 Metal 显存不足, 错误码 `00000008`, 即 `kIOGPUCommandBufferCallbackErrorOutOfMemory`; ⚠ 若 glm-ocr 仍占着 131072, gemma 会因内存不足被拦(与 §0.15 / §0.16 同一条约束) |
+| 修复后状态 | 中枢 `lms ps` | 三个 identifier 全对(`glm-ocr` / `google/gemma-4-e4b` / `qwen/qwen3-vl-4b`), context 分别 32768 / 65536 / 32768, **TTL 列为空**(= 无自动卸载, 常驻) |
+| 验收: 5 条路由全 200 且 fingerprint 逐条正确 | MBP `curl --noproxy '*'` 走 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` | mini-chat = `google/gemma-4-e4b` (T=0.239s) / ocr = `glm-ocr` (T=0.063s) / vision-lite = `qwen/qwen3-vl-4b` (T=0.502s) / fast = `qwen/qwen3.5-9b` (T=11.47s) / mid = `google/gemma-4-12b-qat` (T=11.07s) |
+
+### 五、⚠ 冲突已实测复发(不是"可能复发")
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **跨一个 reconcile 周期后, `omlxcd` 自行加了一个 `omlxc-*` 实例** | 修复完成后按 55 秒间隔连续观察中枢 `lms ps` 的 identifier 列表 | T+055s / T+110s / T+165s = `glm-ocr` `google/gemma-4-e4b` `qwen/qwen3-vl-4b`; **T+220s 起新增**, T+275s / T+330s = `glm-ocr` `google/gemma-4-12b-qat` `google/gemma-4-e4b` **`omlxc-f6d592bce36c8c5c`** `qwen/qwen3-vl-4b` ⇒ ⇒ 复发**已发生**, 不是推测 |
+| ⇒ ⇒ 复发实例的形态 | 同上, T+275s 的 `lms ps` 原文 | `omlxc-f6d592bce36c8c5c` / MODEL=`glm-ocr` / SIZE=1.43 GB / CONTEXT=32768 / PARALLEL=1 / DEVICE=`xia-y7000p` / TTL=`9m / 30m` ⇒ ⇒ **对端 y7000p 上的 glm-ocr 也被以 `omlxc-*` 标识注册进来** ⇒ ⇒ 与 §0.16 明确警告过的场景吻合: `lms ps` 会列出对端模型 ⇒ ⇒ 判定中枢自己的模型**必须按 identifier 精确匹配** |
+| ⇒ ⇒ 本机三个正确 identifier **始终在池中**, 未被替换 | 同上, T+055s - T+330s 全部采样 | `glm-ocr` / `google/gemma-4-e4b` / `qwen/qwen3-vl-4b` 三条**全程在池** ⇒ ⇒ ⚠ 采样里那条**空输出**是**采样瞬态**, **不代表 gemma 被卸载** ⇒ ⇒ 准确表述: 本机正确 identifier **未**被替换, `omlxcd` 加的是**额外的** `omlxc-*` 实例 ⇒ ⇒ ⚠ 另实测: 中枢 `lms ps` 的**表格输出走 stderr**, 且 LM Link 报错时整条命令只吐 `Error: LM Link connection entered error state peer_keepalive_timeout` 而**不吐表头** ⇒ ⇒ **空输出有两个可能成因**(采样瞬态 / 命令整体失败), 二者都**不构成"实例被卸载"的证据** ⇒ ⇒ 采样 `lms ps` 必须同时看退出输出与 `lms link status` |
+| ⇒ ⇒ 因此**本轮观测窗口内网关未被打断** | MBP 逐条复测 5 条路由并核对 `system_fingerprint` | mini-chat = 200 / `google/gemma-4-e4b`; ocr = 200 / `glm-ocr`; vision-lite = 200 / `qwen/qwen3-vl-4b` ⇒ ⇒ **路由名对, 模型也对** |
+| ⇒ ⇒ 真正的风险路径(尚未发生) | 综合上表 | `omlxcd` 若以 `omlxc-*` 标识加载**中枢本机**的 qwen/gemma(即前一轮 `omlxc-00037e2f4c83cf99` = qwen / `omlxc-658873a606b3d22d` = gemma 那两个实例), 而本机正确 identifier 的实例又因 TTL 被卸载 ⇒ ⇒ 网关的 `mini-chat` / `vision-lite` 就会 400, 或更糟 —— 被 LM Studio **静默回落到当时唯一在池的模型**(HTTP 200 但 fingerprint 错) |
+| ⇒ ⇒ `com.omlxc.daemon` 是**随登录自启且永不退出**的 | 中枢 `~/Library/LaunchAgents/com.omlxc.daemon.plist` | 含 `<key>KeepAlive</key><true/>` 与 `<key>RunAtLoad</key><true/>` ⇒ ⇒ **只要它在跑, identifier 就可能被反复改写** |
+| ⇒ ⇒ 内存风险: `omlxcd` 每次 reconcile 都**多加**一个实例, 每个约 1.4-6.3 GB | 中枢 `vm_stat` / `sysctl vm.swapusage` | 中枢物理内存**只有 24 GB**(`sysctl -n hw.memsize`); 观察期末中枢池内同时存在多个实例(含对端 `google/gemma-4-12b-qat` 6.66 GiB、`qwythos-9b-claude-mythos-5-1m-mlx-oq8-mtp` 10.74 GB) ⇒ ⇒ ⚠ 与 `omlxcd` 实例增长的时间窗**高度相关, 但未做单一变量对照实验**(也可能是 LM Studio 自身或其它推理负载) |
+| ⇒ ⇒ swap 在 14 分钟内从 0 涨到 870 MB | 中枢 `sysctl vm.swapusage`; 对照 09:58 集体重启后 swap 为 `total = 0.00M used = 0.00M` | 11:06 一次性恢复时 swap 仍为 0; **11:20 实测 `total = 2048.00M used = 870.12M free = 1177.88M`** ⇒ ⇒ 与 `omlxcd` 的 300s reconcile 加实例节奏对应 ⇒ ⇒ 中枢 free 页实测仅 **19874**(×16KB ≈ 310 MB 可用), 此前 09:2x 曾实测 `free 仅 6%、pageouts 26781` |
+| ⇒ ⇒ 内存不足会**直接导致 fleet-ops 侧常驻模型装载失败** | 中枢 LM Studio 日志(本轮第一次尝试载 gemma 时) | `Error: Model loading was stopped due to insufficient system resources. Under the current settings, this model requires approximately 9.45 GB of memory…` ⇒ ⇒ 这是"必须裁决"的第三条硬理由 |
+| ⚠ **本轮的一次性恢复只能维持到下一次 reconcile** | 中枢 `lms ps` 的 TTL 列 | 正确 identifier 的实例 TTL 列为空(常驻), 但 `omlxcd` 仍在以 `omlxc-*` 增量加载 ⇒ ⇒ **根治必须先裁决 identifier SSOT 归属** |
+| ⚠ **§0.16 交付的常驻守护尚未安装**, 因而目前没有自动化机制能在被覆盖后自动纠正 | 中枢 `ls ~/Library/LaunchAgents/com.fleetops.lmstudio-resident-guard.plist` / `pgrep -fl lmstudio-resident` | plist **不存在**; `launchctl list` 里**无** `com.fleetops.lmstudio-resident-guard`; `pgrep` 无输出 ⇒ ⇒ 需人工在 unit-mac-03 上首次 bootstrap |
+| ⚠ **但先装守护也挡不住 reconcile 覆盖** | 中枢 `hosts/unit-mac-03/conf/lmstudio-resident-models.conf` 的 identifier 口径 | 该守护的 SSOT 用的正是 `google/gemma-4-e4b` / `qwen/qwen3-vl-4b` / `glm-ocr` 这套业务 identifier, 与 `omlxc-*` **冲突** ⇒ ⇒ 即便装上, 也只是**被动纠正**(发现 id 缺失后重载), `omlxcd` 仍会再写一次 ⇒ ⇒ **安装前应先裁决 identifier 归属** |
+| ⚠ **11:04 那次 `omlxc-*` 加载的确切调用路径未确证** | 中枢 LM Studio 日志的客户端标识统计 | 今日全部客户端标识**只有** `[Client=lms-cli]`(去重后 **1** 种, `grep -o "\[Client=[^]]*\]" | sort -u`), **无** `omlxcd` 自身标识; ⚠ `runtime-guard` 未在运行(`pgrep -fl "runtime-guard|lms-resident|_lms_load_guard"` 无输出)且 `~/.local/log/runtime-guard.log` **不存在** ⇒ ⇒ 加载**经由 `lms` CLI 发起**, 而 `omlxcd` 的 LM Studio 适配层正是以 `lms load` 为接口 ⇒ ⇒ **具体是哪条路径把业务 id 改写成 `omlxc-<sha>`, 本轮未确证** |
+
+### 六、结论
+
+1. ⇒ ⇒ **根因是跨仓 identifier 双源, 不是模型被卸载**: fleet-ops 网关路由要求 `google/gemma-4-e4b` / `qwen/qwen3-vl-4b` / `glm-ocr` 这套业务 identifier, 而 `local-ops` 侧用 `omlxc-<sha256(modelKey)[:16]>`; `omlxcd` 在中枢机上运行, 其 `placements` **逐字认领**了 `qwen/qwen3-vl-4b`, `models` 表里还有 `glm-ocr` / `gemma-4-e4b` ⇒ ⇒ **同一批模型被两套体系同时纳管**, 落进 LM Studio 时被改写成 `omlxc-*` 后缀 id。
+2. ⇒ ⇒ **冲突是结构性、必然复发的**: `omlxcd` 有 300s reconcile 循环与 `lms load` 适配层, 且 `com.omlxc.daemon` 是 `KeepAlive=true` + `RunAtLoad=true` ⇒ ⇒ 本轮**已跨一个完整 reconcile 周期实测到复发**(新增 `omlxc-f6d592bce36c8c5c`) ⇒ ⇒ 不是"可能复发", 是"已经在复发"。
+3. ⇒ ⇒ **本轮观测窗口内网关未被打断**: 本机三个正确 identifier **始终在池**, 5 条路由复测全 200 且 fingerprint 逐条正确 ⇒ ⇒ 复发实例是**对端 y7000p** 上的 glm-ocr, 是**额外**实例而非替换 ⇒ ⇒ 准确表述是「并发实例增长」, **不是**「路由已挂」。
+4. ⇒ ⇒ **一次性修复只是止血**: 精确 unload + 按正确 identifier 与固定顺序重载能把状态恢复到 5/5 正确, 但**维持不到下一次 reconcile** ⇒ ⇒ **根治必须先裁决 identifier SSOT 归属**。
+5. ⇒ ⇒ **裁决成本排序: ① < ③ < ②**(结论仍交用户拍板, 本节不代拍): 路径 ①「fleet-ops 侧改用 `omlxc-*` 标识」**可行且零代码改动**, 但要把 `hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 与真身全部改成 `omlxc-<sha>`, 而这些 sha **属于 `local-ops` 仓的生成逻辑** ⇒ ⇒ fleet-ops 侧引用会造成**新的跨仓耦合**; 路径 ②「`local-ops` 侧改用固定业务标识」**需要改代码**(`stable_identifier` / `runtime-guard` / `_lms_load_guard.py` / `adapters/lmstudio.py` 的 identifier 取值链), 不是改配置能做到的; 路径 ③「两边共用一份 identifier 映射表」需要**新增一份跨仓共享的映射真源**并让 `local-ops` 侧改为从该映射取 identifier(同样需要改代码)。
+6. ⇒ ⇒ **裁决成本不能只看改哪边, 还要看"能不能只改配置"**: 中枢 `~/.config/omlxc/config.toml` 的 `PlacementConfig` 字段实测为 `id` / `model_id` / `backend_id` / `backend_model_id` / `model_path` / `context_limit` / `memory_gb` / `resident: bool = False` / `legacy_port`(`config/schema.py` 第 261-270 行) ⇒ ⇒ **placement 配置里没有 `identifier` 字段** ⇒ ⇒ **无法**在 `config.toml` 里把某个 placement 的 LM Studio identifier 配成 `google/gemma-4-e4b` 这类业务 id ⇒ ⇒ 路径 ②③ 的成本确实落在代码侧。
+7. ⇒ ⇒ **本轮只落账, 不改配置**: 仓内新增 `§0.18` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(裁决 identifier 归属 / 装守护 / 处理 swap)全部留在 §七。
+
+### 七、遗留项
+
+⚠ **跨仓 identifier 双源必然复发, 需用户裁决如何收敛** —— `omlxcd` 的 placements 认领 `qwen/qwen3-vl-4b`(与 fleet-ops 网关 `vision-lite` 要的 id 逐字相同), `models` 表含 `glm-ocr` / `gemma-4-e4b`; 它有 300s reconcile 循环与 `lms load` 适配层 ⇒ ⇒ 本轮已实测复发 ⇒ ⇒ **需用户裁决 identifier SSOT 归属(三选一: ① fleet-ops 侧改用 `omlxc-*` 标识 / ② `local-ops` 侧改用固定业务 id / ③ 两边共用一份 identifier 映射)**。⚠ 成本排序 ① < ③ < ②, 且 ②③ 都需要改 `local-ops` 侧代码(见 §六 第 5/6 条)—— 本节**不代拍**。
+⚠ **§0.16 常驻守护的 identifier 与 `omlxc-*` 冲突** —— 即便安装了 fleet-ops 的 LaunchAgent, 也**挡不住** omlxc reconcile 的覆盖 ⇒ ⇒ 安装前应先裁决 identifier 归属, 否则装了也只是被动纠正。⚠ 且该守护**尚未在真机安装**(plist 不存在, `launchctl list` 无该作业)。
+⚠ **11:04 那次 `omlxc-*` 加载的确切调用路径未确证** —— 客户端只记录到 `lms-cli`, **无** omlxcd 自身标识; `runtime-guard` 未运行且其日志文件**不存在** ⇒ ⇒ 具体是哪条路径把业务 id 改写成 `omlxc-<sha>`, 本轮未确证。
+⚠ **中枢 swap 压力未归因到底** —— 11:06 恢复时 swap 为 0, 11:20 实测 `used = 870.12M`, 与 `omlxcd` 实例增长的时间窗**高度相关但未做单一变量对照实验**(也可能是 LM Studio 自身或其它推理负载)⇒ ⇒ 中枢只有 24 GB, free 页实测仅 19874 ⇒ ⇒ **这是"必须裁决"的第三条硬理由**: 内存不足会直接拦下 fleet-ops 侧常驻模型的装载(已实测 `requires approximately 9.45 GB` 被拦)。
+⚠ **`PlacementConfig.resident` 字段实测存在(默认 False)** —— `omlxcd` 本身有"常驻"语义的配置入口, 这可能与 §0.16 交付的 fleet-ops 常驻守护形成**职责重叠**(两套常驻机制同时存在会互相卸载/重载)⇒ ⇒ ⚠ **本轮未验证** `resident=True` 的实际行为, 仅作待查项。
+⚠ **`LM Link connection entered error state peer_keepalive_timeout`**(11:04:51)仍未定因, 与既有的 LM Link 慢性掉线是同一族问题。⚠ 本轮另实测到中枢 `lms ps` 自身会因该错误**整体失败**(表头都打不出来, 且表格走 stderr)⇒ ⇒ ⚠ **采样 `lms ps` 的空输出不可当作"实例被卸载"的证据**, 必须区分"命令失败"与"实例不在池"。
+⚠ **`com.omlxc.daemon` 的 reconcile 具体会在哪些周期以何种形态加载, 本轮只观测到一次** —— 本轮跨一个 300s 周期观测到新增 `omlxc-f6d592bce36c8c5c`(对端 y7000p 上的 glm-ocr)⇒ ⇒ 但**它是否会在后续周期把中枢本机的 qwen/gemma 也以 `omlxc-*` 加载**, 本轮**未验证** ⇒ ⇒ 这正是 §六 第 3 条那条"风险路径"需要后续盯的项。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

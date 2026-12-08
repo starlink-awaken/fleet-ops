@@ -2183,7 +2183,7 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | 本轮待执行项「现场给 exec-host-01 断电重启」**撤销** | 本节 §三 取证 | ⇒ ⇒ 前提不成立(机器全程未重启, 物理链路已自愈)⇒ ⇒ **无需执行** |
 | hk-vm 自证探针**保留** | 本节 §六 | ⇒ ⇒ 30s 一次的 `hk-sshd-probe` 继续保留, 作为将来真挂死时的留证手段 |
 
-### 八、watchdog v3: WireGuard 会话停滞检测(初版 `fe655b0` + 真机订正 `1e4a5e8`)
+### 八、watchdog v3: WireGuard 会话停滞检测(初版 `fe655b0` + 真机订正 `d7e4b7c`)
 
 > ⚠ 本节是 §0.19 §三 遗留「wg-hk 隧道会静默失效」的**机制性修复**, 与 §0.20 的事故四**互不依赖**:
 >   事故四是**物理链路层**断(整机对外失联), 本节修的是**软件层**的「WG 会话停住但没人知道」。
@@ -2197,7 +2197,7 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | fail-safe | 同上 | `wg` 缺失 / 接口不存在 / 输出无法解析 ⇒ 判「**未知**」而不是「死」⇒ **绝不重启** |
 | 真机字段核对 | exec-host-01 `wg show wg-tsproxy dump` | peer 行确为 **8 字段**; `$5`=latest-handshake=`1796720753`、`$6`=rx=`1438260`、`$7`=tx=`1922220`; 实测 **rx 20 秒内 1438260 → 1444196(+5936)** ⇒ keepalive 心跳确实驱动 rx 增长 ⇒ 判据成立 |
 | 测试 | `uv run --python 3.12 python -m unittest discover -s tests` | **823 tests OK (skipped=3)**(其中 watchdog 专项 33 条, 新增 11 条: 健康不重启 / 停滞两轮后重启 / 单轮不重启 / `wg` 失败 fail-safe / 无 peer fail-safe / 冷却期 / 恢复清零 / 自愈不依赖隧道 unit 状态 / 四个阈值常量化 / 旧守卫已移除 / 判据只看 rx) |
-| ⚠⚠ **真机干跑抓到的静默失效** | exec-host-01 隔离干跑(独立 `STATE_DIR`) | 初版 `fe655b0` 的 `unit_installed` 用 `systemctl list-unit-files` 判「装没装」, 但 **`wg-quick@wg-tsproxy` 是模板实例, 实测 `list-unit-files` 对它返回空且 exit 1** ⇒ ⇒ 模板实例被误判成「没装」⇒ **整段 WG 停滞检测被静默跳过**(干跑时状态目录为空, 一条观测都没落盘) ⇒ ⇒ 订正: 改用 `systemctl show -p LoadState` 判定(`1e4a5e8`) |
+| ⚠⚠ **真机干跑抓到的静默失效** | exec-host-01 隔离干跑(独立 `STATE_DIR`) | 初版 `fe655b0` 的 `unit_installed` 用 `systemctl list-unit-files` 判「装没装」, 但 **`wg-quick@wg-tsproxy` 是模板实例, 实测 `list-unit-files` 对它返回空且 exit 1** ⇒ ⇒ 模板实例被误判成「没装」⇒ **整段 WG 停滞检测被静默跳过**(干跑时状态目录为空, 一条观测都没落盘) ⇒ ⇒ 订正: 改用 `systemctl show -p LoadState` 判定(`d7e4b7c`) |
 | ⚠ 该坑为何单测测不出 | 仓内假 systemctl | 假 systemctl 原本对**任何** unit 的 `list-unit-files` 都回 `<unit> enabled` ⇒ ⇒ 模板实例这条分支根本没被覆盖 ⇒ ⇒ 已把假 systemctl 改成复现真机行为(模板实例返回空), 并加断言锁死 |
 | 订正后的真机复验 | exec-host-01 隔离干跑 | 状态目录出现 `wg-session.observation`, 内容 `1796722015 2103540`(epoch, rx)⇒ ⇒ 检测段**真的在跑**; 真机 rx 随即从 2103540 涨到 2120188 ⇒ ⇒ keepalive 心跳确实驱动 rx 增长 |
 | 上线后复验 | exec-host-01 `systemctl start ts-proxy-watchdog` | 生产 `STATE_DIR` 下连续 2 轮(17:26 / 17:28)**零 WARN、零误判**; `wg-session.observation` 已落盘(`1796722081 2350348`); 三隧道 + 代理 e2e 全 302(1.1~1.6s) |
@@ -2249,9 +2249,9 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 4. ⇒ ⇒ watchdog v2 在本次事故里**没有制造二次故障**(启动宽限 + 交回 systemd 两条策略生效), 且 15:40 之后云镜无新增封禁 ⇒ ⇒ 这是与 §0.19 旧版行为对照的**正面战例**。
 5. ⇒ ⇒ 共同教训仍然是 §0.19 §六 那一条: **健康检查必须核对「响应内容」而不只是「连接成功」**——本次多一次误判就是「用错 scheme 测 SOCKS5」造成的; 而「hk-vm sshd 挂死」则是**没看探针原始行**就下结论。
 6. ⇒ ⇒ 本轮只落账, 不改配置: 仓内新增 `§0.20` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(网线/端口 A/B 定位、r8169 固件与 EEE 参数复核)全部留在 §十三。
-7. ⇒ ⇒ 事故五(17:07 sv/hk 双断)的根因是**两个机制叠加**: 「本出口 IP ↔ 腾讯云」路径丢包(单次 SSH 握手可达 18.68 秒, 离散值正是 TCP 重传 RTO 退避) **×** 隧道 keepalive 阈值 20 秒与该延迟不匹配 ⇒ ⇒ 隧道把自己判成断了并反复重连 ⇒ ⇒ **已把三条隧道统一放宽到 180 秒并上线**(`1e4a5e8`)⇒ ⇒ 丢包的**具体机制**仍未证实(§十一), 但**误杀这个复发机制已消除**。
+7. ⇒ ⇒ 事故五(17:07 sv/hk 双断)的根因是**两个机制叠加**: 「本出口 IP ↔ 腾讯云」路径丢包(单次 SSH 握手可达 18.68 秒, 离散值正是 TCP 重传 RTO 退避) **×** 隧道 keepalive 阈值 20 秒与该延迟不匹配 ⇒ ⇒ 隧道把自己判成断了并反复重连 ⇒ ⇒ **已把三条隧道统一放宽到 180 秒并上线**(`d7e4b7c`)⇒ ⇒ 丢包的**具体机制**仍未证实(§十一), 但**误杀这个复发机制已消除**。
 8. ⇒ ⇒ 本轮还订正了两个此前记错的事实: ① **MBP 与 exec-host-01 共用同一个出口 IP 39.144.78.132**(旧记「MBP 出口 1.202.145.2」作废)⇒ ⇒ 做对照实验时**不能再拿 MBP 当独立对照**(同出口同 NAT), 必须改用「同出口不同目标(境外 hk-vm)」; ② 三条隧道的真实端口映射与 SOCKS5 必须用 `socks5h://` 测(§五)。
-9. ⇒ ⇒ 本轮**改了真机配置**(不是纯落账): 三条隧道 keepalive 30/6 + watchdog v3 已部署上线, 均已复验(§八、§九)⇒ ⇒ 仓内对应 commit `fe655b0` + `1e4a5e8`。
+9. ⇒ ⇒ 本轮**改了真机配置**(不是纯落账): 三条隧道 keepalive 30/6 + watchdog v3 已部署上线, 均已复验(§八、§九)⇒ ⇒ 仓内对应 commit `fe655b0` + `d7e4b7c`。
 
 ### 十三、遗留项
 

@@ -2266,6 +2266,59 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.21 2026-12-08 17:27 后台预加载用**默认形状**覆盖守护的常驻实例(口径分裂的第四个来源)
+
+> **为什么单独开一节**: §0.19 的事故二是「网关**静默回落**到错误模型」; 本节是它的**同源变体** —— 不回落, 但**把正确形状的常驻实例换成默认形状的临时实例**, 使「常驻」名存实亡。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.20 的任何既有正文。
+
+### 一、现象
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 常驻实例形状被降级 | 中枢 `lms ps --json` | `qwen/qwen3-vl-4b` ctx=**32768** parallel=**1** ttl=**1800000**; `google/gemma-4-e4b` ctx=**32768** parallel=**1** ttl=**1800000**; `glm-ocr` ctx=32768 parallel=4 ttl=**None**; ⚠ 前两条的形状与 `MODEL_2_CONTEXT=65536` 不符, 且 ttl=1800000(30 分钟)⇒ **不是常驻** |
+| 守护自己**不纠正** | 中枢 `~/.local/share/fleet-ops/lmstudio-resident-guard.log` | `event=summary resident=2 loaded=1 skipped=0 failed=0` ⇒ ⇒ 守护把 qwen/gemma 判成**已常驻**(只看 identifier 在位)⇒ **不重载**、不纠正形状 ⇒ ⇒ 等它们 30 分钟后被 JIT TTL 卸载, 下一轮守护才补载 ⇒ ⇒ **形状错的那一轮一直挂着** |
+| SSOT conf 是**对的** | 中枢 `~/.config/fleet-ops/lmstudio-resident-models.conf` | `MODEL_1_CONTEXT=32768` / `MODEL_2_CONTEXT=65536` / `MODEL_3_CONTEXT=32768` ⇒ ⇒ **不是 conf 的问题** |
+| 15:03 守护加载时形状正确 | `~/.lmstudio/server-logs/2026-12/2026-12-08.1.log` | `[15:03:04][INFO][LMSAuthenticator][Client=lms-cli][Endpoint=loadModel] Loading model: gemma-4-e4b-it` ⇒ `initializing, n_slots = 4, n_ctx_slot = 65536` ⇒ ⇒ 守护走 `lms` CLI, 形状按 conf |
+| 17:27 覆盖时形状是**默认** | 同上 | `[17:27:22]` `load_model: loading model '…/gemma-4-E4B-it-Q4_K_M.gguf'` ⇒ `initializing, n_slots = 1, n_ctx_slot = 32768` ⇒ ⇒ **n_slots=1 / ctx=32768 正是 `lms load` 的默认值** ⇒ ⇒ 走的是**绕过 `lms` CLI** 的路径(该行**没有** `[Client=lms-cli]` 标记) |
+| 覆盖**不是**网关请求触发 | 同上, `17:26-17:29` 全量 | 该窗口内只有 `GET /v1/models` 与 `GET /api/v1/models`(轮询), **没有任何 chat/completions 请求** ⇒ ⇒ 网关不是这次加载的触发方 |
+| 同期有后台轮询 | 同上 | `17:28:26` / `17:29:11` / `17:29:56` / `17:29:57` 密集 `GET /v1/models` ⇒ ⇒ 有一个后台进程在反复查模型列表; 中枢上唯一在跑的这类进程是 `omlxcd`(pid 31912, `/Users/xiamingxing/.local/bin/omlxcd --config ~/.config/omlxc/config.toml`) |
+| ⚠ **触发方未直接证实** | —— | `omlxcd` 自己没有加载日志(`~/omlx/logs/` 只有 embed 日志), LM Studio 日志里该次加载也**没有请求方字段** ⇒ ⇒ 「omlxcd 触发」是**推断**(旁证 = 无 chat 请求 + 同期后台轮询 + 只有 omlxcd 在跑), **不是已证实的原文** ⇒ ⇒ 见 §四 遗留 |
+
+### 二、根因(三段)
+
+1. **加载口径分裂的第四个来源**: 裁决① 已把 `aictl` / `lms-resident` / `runtime-guard` 三个 local-ops 调用方收敛到 `config/lms_identifiers.toml`(local-ops `faccea1`), 但 **`omlxcd` 是另一个项目, 不读那份策略表** ⇒ ⇒ 它用**自己的默认形状**(ctx 32768 / slots 1 / ttl 1800)加载 ⇒ ⇒ 口径并未真正只剩一份。
+2. **LM Studio 的 JIT TTL 会把「守护加载的常驻」也卸掉**: 中枢 `~/.lmstudio/settings.json` 的 `developer.jitModelTTL = {"enabled": true, "ttlSeconds": 1800}` ⇒ ⇒ 常驻实例也会被 30 分钟 TTL 回收 ⇒ ⇒ 窗口期内任何一次加载都会以默认形状补位。
+3. **守护的「在位」判定太弱**: `resident_state()` 只按 identifier 精确匹配判在位, **不核对 ttl / ctx / parallel** ⇒ ⇒ 一个「默认形状 + TTL 1800」的临时实例会被当成常驻 ⇒ ⇒ 守护不纠正 ⇒ ⇒ 形状错的那一轮一直挂着(直到 TTL 到期)。
+
+⇒ ⇒ 净效果: **常驻名存实亡** —— 功能上网关仍路由到正确模型(§0.21 末的 5/5 fingerprint 复测全对), 但「常驻」并不成立, 且形状与 SSOT 不符(gemma 实测 32768 而 SSOT 是 65536)。
+
+### 三、⚠ 订正六: 我曾误判「中枢策略表没生效」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 误判的来源 | 中枢 `python3 -c "…policy_map()"` | `python3` = **3.9.6** ⇒ `ModuleNotFoundError: No module named 'tomllib'` ⇒ `_read_policy_map` 走 `tomllib is None ⇒ return {}` ⇒ 打印「策略键 = []」 ⇒ 我据此判「策略表没生效」 |
+| 真实情况 | 中枢 `/opt/homebrew/bin/python3`(= 三个脚本 shebang 实际用的解释器) | **3.15.2** ⇒ `tomllib OK` ⇒ 策略键 = `['qwen3-vl-4b-instruct-mlx', 'gemma-4-e4b-it', 'glm-ocr']` ⇒ identifier / ctx 32768·65536·32768 / parallel 4 / ttl None + resident=True **全部正确** ⇒ ⇒ **策略表在中枢是生效的** |
+| ⚠ 但顺带暴露一个**真实缺陷** | `bin/_lms_load_guard.py` | 无 `tomllib`(Python < 3.11)时**静默退回空策略** ⇒ ⇒ 所有调用方无声退回 `omlxc-<sha>` + 旧兜底口径 ⇒ ⇒ **没有任何告警** ⇒ ⚠ 当前三个脚本的 shebang 都是 `/opt/homebrew/bin/python3`, 所以**现在不受影响**; 但任何用系统 python3 调用它的场景都会踩 |
+
+### 四、遗留项
+
+⚠ **守护的「在位」判定要加形状核对** —— `resident_state()` 只按 identifier 匹配, 不看 ttl/ctx/parallel ⇒ ⇒ 需要加: 在位但 ttl 非空 或 ctx/parallel 与 SSOT 不符 ⇒ 判为 drift ⇒ 按 SSOT 精确重载 ⇒ ⇒ **但必须带冷却期**, 否则 omlxcd 每次覆盖都会引发一轮 9.6 GB 级别的 unload+load ⇒ ⇒ **还需要什么才能收敛**: 先定「谁有权覆盖常驻实例」的口径, 再给守护加形状核对 + 冷却期 + 连续漂移计数。
+⚠ **omlxcd 的加载口径要收进同一份策略** —— 它是第四个来源, 不读 `config/lms_identifiers.toml` ⇒ ⇒ **需要什么才能收敛**: a) 确认 `omlxcd` 能否按 identifier + ctx + ttl 加载(读它的 `~/.config/omlxc/config.toml` 的 `[[models]]` 段); b) 若能 ⇒ 把三个业务 id 的 ctx/ttl 登记进去; c) 若不能 ⇒ 让它**不参与**这三个 id 的加载(由守护独占)。
+⚠ **LM Studio 的 JIT TTL 与「常驻」语义冲突** —— `developer.jitModelTTL.ttlSeconds = 1800` 会连守护加载的常驻一起回收 ⇒ ⇒ **需要什么才能收敛**: 确认 LM Studio 是否有「按 identifier 豁免 JIT TTL」的配置; 若没有 ⇒ 常驻只能靠「守护每 < TTL 周期 巡检一次」来维持(需把巡检间隔从 300s 的语义讲清楚)。
+⚠ **`_lms_load_guard.py` 在 Python < 3.11 上静默降级** —— 见 §三 ⇒ ⇒ **需要什么才能收敛**: 无 tomllib 时改为**明确报错并落日志**(而不是静默空表), 或加一个最小 TOML 子集 fallback; 并在仓内加一条「用系统 python3 跑一遍会得到非空策略」的断言。
+⚠ **中枢的 `bin/aictl` / `bin/lms-resident` 尚未同步 L3 版** —— 这两个文件在中枢带**同伴未提交 WIP**(外置卷按角色解析, `_volume_mount`), 为守红线**未动** ⇒ ⇒ **还需要什么才能收敛**: 与同伴合并后再取 L3 的加载口径(按策略取 ctx/parallel/ttl)。
+⚠ **中枢 local-ops 的 HEAD 落后 origin/main** —— 中枢 HEAD = `9d807fa`(同伴未推送的 commit), `origin/main` = `faccea1` ⇒ ⇒ 已把**无 WIP 冲突**的三个文件(`bin/_lms_load_guard.py` / `config/lms_identifiers.toml` / `bin/runtime-guard`) 直接 checkout 到 `origin/main` 版本(已逐字核对一致), **未动 HEAD、未动任何 WIP 文件** ⇒ ⇒ 剩下 `bin/aictl` / `bin/lms-resident` 挡着快进 ⇒ ⇒ **还需要什么才能收敛**: 与同伴约定一次合并后, 中枢执行 `git merge --ff-only origin/main`。
+⚠ **⚠⚠⚥ 顺带发现的工具级缺陷(影响所有调用方)** —— `bin/_lms_load_guard.py` 在无 `tomllib` 的解释器上**静默退回空策略**(见 §三) ⇒ ⇒ 中枢的三个脚本 shebang 指向 `/opt/homebrew/bin/python3`(3.15.2, 有 tomllib)所以**当前不受影响**, 但任何用系统 `python3`(3.9.6)调用它的场景都会**无声退回旧口径** ⇒ ⇒ **需要什么才能收敛**: 无 tomllib 时改为明确报错并落日志, 或加最小 TOML 子集 fallback。
+
+### 五、当前功能复测(功能未受损)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 网关 5 条路由 fingerprint 逐条正确 | MBP `curl` 走 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` | `mini-chat` = `google/gemma-4-e4b` / `ocr` = `glm-ocr` / `vision-lite` = `qwen/qwen3-vl-4b` / `fast` = `qwen/qwen3.5-9b` / `mid` = `google/gemma-4-12b-qat` ⇒ ⇒ **5/5 正确** |
+| 中枢策略映射生效 | 中枢 `/opt/homebrew/bin/python3` + `policy_for` | 三个业务 id 全部命中, ctx 32768/65536/32768, parallel 4, ttl None + resident=True |
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

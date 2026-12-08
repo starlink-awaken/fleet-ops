@@ -102,6 +102,12 @@ fi
 exec /bin/date "$@"
 """
 
+# 假 logger: watchdog 每条日志都会调 logger。macOS 的 logger 走系统日志, 机器负载高时
+# 会阻塞, 把测试拖成超时; 这里换成空实现, 让测试不依赖宿主机 syslog。
+FAKE_LOGGER = """#!/usr/bin/env bash
+exit 0
+"""
+
 
 def _read_watchdog() -> str:
     return WATCHDOG.read_text(encoding="utf-8")
@@ -226,6 +232,7 @@ class WatchdogBehaviorTests(unittest.TestCase):
             ("systemctl", FAKE_SYSTEMCTL),
             ("curl", FAKE_CURL),
             ("date", FAKE_DATE),
+            ("logger", FAKE_LOGGER),
         ):
             path = self.fake_bin / name
             path.write_text(body, encoding="utf-8")

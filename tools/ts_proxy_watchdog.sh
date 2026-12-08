@@ -144,10 +144,18 @@ record_restart() {
 }
 
 # 该 unit 是否装在这台机上(装不上就跳过, 不做任何动作)
+#
+# ⚠ 这里用 `systemctl show -p LoadState` 判定, **不用** `list-unit-files`:
+#   wg-quick@wg-tsproxy 是 **模板实例**, 实测 `systemctl list-unit-files
+#   "wg-quick@wg-tsproxy.service" --no-legend` 返回**空且 exit 1**(模板实例不在
+#   list-unit-files 里列出), 而 `list-units` / `show` 都能看到它
+#   ⇒ 用 list-unit-files 会把「模板实例」误判成「没装」⇒ 整段检测被静默跳过。
+#   ⚠ 这个坑是**真机干跑**才暴露的: 测试里的假 systemctl 对 list-unit-files 永远
+#     返回 "<unit> enabled", 所以单测测不出来。
 unit_installed() {
-  local unit="$1" out=""
-  out="$(systemctl list-unit-files "$unit" --no-legend 2>/dev/null || true)"
-  [[ "$out" == *"$unit"* ]]
+  local unit="$1" state=""
+  state="$(systemctl show "$unit" --property=LoadState 2>/dev/null || true)"
+  [[ "$state" == "LoadState=loaded" ]]
 }
 
 # unit 当前是否 active

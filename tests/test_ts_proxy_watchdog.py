@@ -44,11 +44,27 @@ case "$1" in
     exit 0
     ;;
   list-unit-files)
+    # ⚠ 复现**真机**行为: 模板实例(wg-quick@xxx.service)不在 list-unit-files 里列出
+    #   —— 实测真机 `systemctl list-unit-files "wg-quick@wg-tsproxy.service" --no-legend`
+    #   返回空且 exit 1。⇒ 若 watchdog 拿 list-unit-files 判「装没装」, 会把模板实例
+    #   误判成「没装」⇒ 整段 WG 检测被静默跳过(这个坑只有真机干跑才暴露)。
+    case "$unit_arg" in
+      *@*.service) exit 0 ;;
+    esac
     echo "${unit_arg} enabled"
     exit 0
     ;;
   show)
-    printf 'ActiveEnterTimestamp=%s\\n' "${FAKE_ACTIVE_TS:-}"
+    for a in "$@"; do
+      case "$a" in
+        --property=ActiveEnterTimestamp)
+          printf 'ActiveEnterTimestamp=%s\\n' "${FAKE_ACTIVE_TS:-}"
+          ;;
+        --property=LoadState)
+          printf 'LoadState=%s\\n' "${FAKE_LOAD_STATE:-loaded}"
+          ;;
+      esac
+    done
     exit 0
     ;;
   restart)
@@ -640,6 +656,40 @@ class WatchdogWireGuardStallTests(_FakeWatchdogEnv):
             "停滞判据不得用 rx+tx 总量",
         )
         self.assertRegex(code, r'wg_total="\$wg_rx"', "停滞判据必须只看 rx")
+
+    def test_unit_presence_must_not_rely_on_list_unit_files(self):
+        """「装没装」必须用 show -p LoadState 判, 不得用 list-unit-files。
+
+        wg-quick@wg-tsproxy 是**模板实例**: 实测真机
+        `systemctl list-unit-files "wg-quick@wg-tsproxy.service" --no-legend` 返回
+        **空且 exit 1** ⇒ 用 list-unit-files 判会把模板实例误判成「没装」
+        ⇒ 整段 WG 检测被静默跳过 ⇒ 停滞永远不会被发现。
+        ⚠ 这个坑是**真机干跑**才暴露的(假 systemctl 原本对任何 unit 都回 enabled)。
+        """
+        code = "\n".join(
+            line for line in _read_watchdog().splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotRegex(
+            code,
+            r"list-unit-files",
+            "unit_installed 不得再用 list-unit-files(模板实例不在其中列出)",
+        )
+        self.assertRegex(code, r"--property=LoadState", "必须用 show -p LoadState 判定 unit 是否装在机器上")
+
+    def test_template_instance_is_still_detected_as_installed(self):
+        """模板实例必须被判为「已安装」⇒ WG 检测段不得被跳过。"""
+        out = self._run(
+            **self._env(
+                hs=self.BASE,
+                rx=1000,
+                FAKE_NOW=str(self.BASE),
+            )
+        )
+        self.assertTrue(
+            (self.state / "wg-session.observation").exists(),
+            "模板实例必须被识别为已安装, 否则 WG 观测不会落盘",
+        )
+        self.assertNotIn("取不到会话观测", out)
 
 
 if __name__ == "__main__":

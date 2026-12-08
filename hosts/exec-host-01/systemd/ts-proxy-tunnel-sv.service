@@ -1,12 +1,24 @@
 [Unit]
 StartLimitIntervalSec=0
+# ⚠ 2026-12-08 17:0x 订正(keepalive 阈值与路径实际延迟不匹配):
+#   旧值 ServerAliveInterval=10 + ServerAliveCountMax=2 = **20 秒无响应即自杀**。
+#   实测本路径(tencent-sv, 境内)单次 SSH 握手耗时可达 **18.68 秒**,
+#   离散值 2.6 / 5.3 / 7.5 / 18.7 秒正是 **TCP 重传 RTO 指数退避**的特征
+#   (「我们这个出口 IP 39.144.78.132 ↔ 腾讯云」这条路径严重丢包), 不是对端故障。
+#   同日对照: MBP -> tencent-sv(同出口同 NAT) 同样 2.54 ~ 13.39 秒;
+#              exec-host-01 -> hk-vm(境外) 仅 1 ~ 2 秒。
+#   ⇒ 20 秒阈值必然误杀隧道: 隧道自己把「慢」判成「断」, 反复重连,
+#     既拖慢控制面探测, 又持续给对端(腾讯云云镜)加压、加重风控判定。
+#   ⇒ 改为 ServerAliveInterval=30 + ServerAliveCountMax=6 = **180 秒**。
+#   ⚠ 放宽不拖慢真故障恢复: 隧道真断时 SSH 进程会因 TCP 层错误自行退出,
+#     systemd 的 Restart=always 立刻重连 —— keepalive 只用于发现「半开连接」。
 Description=SSH SOCKS5 tunnel to tencent-sv (primary for Tailscale controlplane proxy)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17891 root@43.173.115.36
+ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17891 root@43.173.115.36
 Restart=always
 RestartSec=1
 

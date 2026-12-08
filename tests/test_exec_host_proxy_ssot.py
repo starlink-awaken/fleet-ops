@@ -56,6 +56,55 @@ class ExecHostProxyUnitContractTests(unittest.TestCase):
         self.assertIn("--no-direct-fallback", content)
         self.assertIn("ts_controlplane_proxy.py", content)
 
+    def test_tunnel_keepalive_threshold_matches_measured_path_latency(self):
+        """隧道的 SSH keepalive 阈值必须与**路径实际延迟**相称(2026-12-08 17:0x 订正)。
+
+        实测(同日 17:0x, 连续 20 次 SSH 连接):
+            exec-host-01 -> tencent-sv : 20/20 成功, 单次握手 2.65 ~ **18.68 秒**
+            MBP -> tencent-sv (同出口同 NAT, 对照): 19/20 成功, 2.54 ~ 13.39 秒
+            exec-host-01 -> hk-vm (境外, 对照): 1 ~ 2 秒
+        离散耗时 2.6 / 5.3 / 7.5 / 18.7 秒正是 **TCP 重传 RTO 指数退避**的特征
+        ⇒ 是「我们这个出口 IP ↔ 腾讯云」这条路径**丢包**, 不是对端故障。
+
+        旧阈值 `ServerAliveInterval=10` + `ServerAliveCountMax=2` = **20 秒无响应即自杀**
+        ⇒ 隧道自己把「慢」判成「断」, 反复重连:
+          既拖慢控制面探测, 又持续给对端(腾讯云云镜)加压、加重风控判定。
+        ⇒ 阈值必须放宽到 30 × 6 = **180 秒**。
+        ⚠ 放宽不拖慢真故障恢复: 隧道真断时 SSH 进程会因 TCP 层错误自行退出,
+          systemd 的 Restart=always 立刻重连 —— keepalive 只用于发现「半开连接」。
+        """
+        for unit in TUNNEL_UNITS:
+            base = _read(EXEC_HOST / "systemd" / unit)
+            with self.subTest(unit=unit):
+                self.assertIn(
+                    "-o ServerAliveInterval=30",
+                    base,
+                    f"{unit} 的 keepalive 间隔必须是 30 秒",
+                )
+                self.assertIn(
+                    "-o ServerAliveCountMax=6",
+                    base,
+                    f"{unit} 的 keepalive 次数必须是 6(= 180 秒总阈值)",
+                )
+                self.assertNotIn(
+                    "-o ServerAliveInterval=10",
+                    base,
+                    f"{unit} 不得再用 20 秒总阈值(与实测路径延迟不匹配, 会误杀隧道)",
+                )
+                self.assertNotIn(
+                    "-o ServerAliveCountMax=2",
+                    base,
+                    f"{unit} 不得再用 20 秒总阈值(与实测路径延迟不匹配, 会误杀隧道)",
+                )
+
+    def test_tunnel_keepalive_change_is_documented_in_the_unit(self):
+        """keepalive 阈值为什么是 180 秒, 必须写在 unit 里(后人改回去时能看到依据)。"""
+        for unit in TUNNEL_UNITS:
+            base = _read(EXEC_HOST / "systemd" / unit)
+            with self.subTest(unit=unit):
+                self.assertIn("18.68", base, f"{unit} 必须记下实测到的最大握手耗时")
+                self.assertIn("RTO", base, f"{unit} 必须记下离散耗时是 TCP 重传退避的特征")
+
     def test_proxy_dropin_removes_the_no_direct_fallback_flag(self):
         """drop-in 的 ExecStart 才是线上生效的那条, 里面不得再有那个参数。"""
         content = _read(DROPINS / f"{PROXY_UNIT}.d" / "10-direct-fallback.conf")

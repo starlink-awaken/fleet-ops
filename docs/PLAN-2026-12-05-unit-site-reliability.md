@@ -1807,6 +1807,54 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 ⚠ **`LM Link connection entered error state peer_keepalive_timeout`**(11:04:51)仍未定因, 与既有的 LM Link 慢性掉线是同一族问题。⚠ 本轮另实测到中枢 `lms ps` 自身会因该错误**整体失败**(表头都打不出来, 且表格走 stderr)⇒ ⇒ ⚠ **采样 `lms ps` 的空输出不可当作"实例被卸载"的证据**, 必须区分"命令失败"与"实例不在池"。
 ⚠ **`com.omlxc.daemon` 的 reconcile 具体会在哪些周期以何种形态加载, 本轮只观测到一次** —— 本轮跨一个 300s 周期观测到新增 `omlxc-f6d592bce36c8c5c`(对端 y7000p 上的 glm-ocr)⇒ ⇒ 但**它是否会在后续周期把中枢本机的 qwen/gemma 也以 `omlxc-*` 加载**, 本轮**未验证** ⇒ ⇒ 这正是 §六 第 3 条那条"风险路径"需要后续盯的项。
 
+### 八、订正: identifier 生成方是 `local-ops` 而非 `omlxcd`, 裁决成本排序随之改写
+
+本节订正 §一 - §七 的**现象 / 根因链条 / 修复动作 / 复发观测全部继续有效**, 只订正**"改哪一边"**这个答案。
+
+#### 八·一、生成方定位: `local-ops` 仓的 `stable_identifier`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **`omlxc-<sha>` 的生成方是 `local-ops` 仓, 不是 `omlxcd`** | 中枢 `~/local-ops/bin/_lms_load_guard.py` 第 15 行起 | `def stable_identifier(model_key)` ⇒ `digest = hashlib.sha256(model_key.encode("utf-8")).hexdigest()[:16]` ⇒ `return f"omlxc-{digest}"` ⇒ ⇒ **入参是 modelKey, 不是业务 id** |
+| ⇒ ⇒ **三个调用方全部经由这一个函数** | `~/local-ops/bin/aictl` 第 38 / 47 / 62 行; `~/local-ops/bin/lms-resident` 第 11 / 54 / 56 行; `~/local-ops/bin/runtime-guard` 第 35 / 82 行 | `aictl` / `lms-resident` / `runtime-guard` 都 `from _lms_load_guard import ... stable_identifier` ⇒ ⇒ **local-ops 内部已统一, 不是它自己再分叉** ⇒ ⇒ 改**一个函数**三者一起生效 |
+| ⇒ ⇒ **`omlxcd` 包内没有生成逻辑, 它只是被动接收** | `grep -rn "stable_instance_identifier" ~/.local/share/uv/tools/omlxc/lib/python3.13/site-packages/omlxc/` | **0 命中**; `grep -rn '"omlxc-"' .../omlxc/`(排除 .pyc) **0 命中** ⇒ ⇒ `adapters/lmstudio.py` 第 667-669 行是**读取** LM Studio 现有实例的 identifier(`raw_identifier = item.get("identifier")`), 不是生成 |
+| ⇒ ⇒ **三个实测 identifier 逐条命中 modelKey** | 中枢 `~/.local/share/uv/tools/omlxc/bin/python` 实跑 `stable_identifier` | `stable_identifier("qwen3-vl-4b-instruct-mlx")` = `omlxc-00037e2f4c83cf99` ✓; `stable_identifier("gemma-4-e4b-it")` = `omlxc-658873a606b3d22d` ✓; `stable_identifier("glm-ocr")` = `omlxc-f6d592bce36c8c5c` ✓ ⇒ ⇒ ⚠ 而 `stable_identifier("qwen/qwen3-vl-4b")` = `omlxc-16d0fe291d8348e5`, **不等于**实测值 ⇒ ⇒ 证实入参是 modelKey |
+| ⇒ ⇒ **`glm-ocr` 是唯一"业务 id 恰等于 modelKey"的特例** | 同上 | 三者冲突形态**并不一致**: glm-ocr 是 id 巧合, qwen / gemma 是**同模改名** ⇒ ⇒ 不可混为一谈 |
+| ⇒ ⇒ **设计意图本就是两侧共用一份** | `~/local-ops/bin/_lms_load_guard.py` 第 16-24 行 docstring | 「同一个模型只能有一个实例标识符 —— 不同调用方各造一个 ⇒ 同一模型被加载两次 ⇒ 内存翻倍、上下文互相覆盖」⇒ ⇒ ⚠ ⇒ ⇒ **冲突的实质是 fleet-ops 侧未接入这份共享约定**, 不是"omlxcd 擅自另造一套" |
+
+#### 八·二、风险面按 placement 清单重算
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **`omlxcd` 的 placements 已用 fleet-ops 的同一批业务 id** | 中枢 `~/.config/omlxc/config.toml`, `tomllib` 解析(系统 python3 无 tomllib, 须用 omlxc 自带 python) | `qwen-qwen3-vl-4b--macmini-m4pro-24g-lm_studio` 的 `model_id` = `qwen/qwen3-vl-4b`; `glm-ocr--y7000p-rtx4070-8g-lm_studio` 与 `qwen-qwen3-vl-4b--y7000p-rtx4070-8g-lm_studio` 亦同 ⇒ ⇒ **不是两套互不相干的 id 体系, 而是同一批业务 id 在落进 LM Studio 时被改写** |
+| ⇒ ⇒ **复现实例落在对端是必然结果** | 同上 + `lms link status` | 对端 y7000p 有 `glm-ocr` 的 placement ⇒ ⇒ reconcile 去 y7000p 侧加载并以 `omlxc-<sha>` 登记 ⇒ ⇒ 与实测 `omlxc-f6d592bce36c8c5c` / MODEL=`glm-ocr` / DEVICE=`xia-y7000p` 完全吻合 |
+| ⇒ ⇒ **`omlxcd` 到中枢本机 LM Studio 的控制链路本身已断** | 中枢 `lsof -nP -p 31912` | `TCP 127.0.0.1:51418->127.0.0.1:1234 (CLOSE_WAIT)`(对端已关闭、本地未回收 fd 的半开连接); 与 ollama 的 `:11434` 仍是 ESTABLISHED ⇒ ⇒ **它不是通过本机 LM Studio 改写本机模型的** ⇒ ⇒ 也解释了中枢本机三个业务 id 至今未被覆盖 ⇒ ⇒ ⚠ 与 §七 的 `peer_keepalive_timeout` 属**同族症状**(连接半开而本地未察觉), ⚠ **是否同一根因未验证** |
+| ⇒ ⇒ **中枢本机后端挂着 8 条名字指向 MBP 的 placement** | 同上(backends 4 条 / placements 25 条全量) | `qwen3.6-35b-a3b-splash--mbp-m5-max-128g-lm_studio` 等 8 条名字写 `--mbp-m5-max-128g-lm_studio` 却 `backend_id` 指向 `macmini-m4pro-24g-lm_studio` ⇒ ⇒ ⚠ 疑为**配置错位** ⇒ ⇒ ⚠ **本轮未验证**(链路已断, reconcile 走不到本机), 列为待查项 |
+| ⇒ ⇒ **`PlacementConfig` 无 `identifier` 字段(该事实仍然成立)** | `omlxc/config/schema.py` 第 261-270 行 | 字段为 `id` / `model_id` / `backend_id` / `backend_model_id` / `model_path` / `context_limit` / `memory_gb` / `resident: bool = False` / `legacy_port` ⇒ ⇒ ⚠ ⇒ ⇒ **omlxcd 侧**无法通过配置改 identifier; 但**生成方是 local-ops 的三个调用方, 它们**可以改 |
+
+#### 八·三、订正后的裁决成本排序: **② ≈ ③ < ①**
+
+| 路径 | 改动面 | 依据 |
+|---|---|---|
+| ② `local-ops` 侧改用固定业务标识 | **单点改** `stable_identifier` 的返回值来源(先查映射表, 查不到再退回 `omlxc-<sha>` 保持向后兼容) ⇒ ⇒ 三调用方自动生效 | `~/local-ops/bin/_lms_load_guard.py` 第 15 行起; 调用方 `aictl:38,47,62` / `lms-resident:11,54,56` / `runtime-guard:35,82` ⇒ ⇒ **不必改 omlxcd 包**(第三方包) ⇒ ⇒ ⚠ §六 第 5 条把 ② 的成本记成"要改 `_lms_load_guard.py` / `runtime-guard` / `adapters/lmstudio.py` 的取值链"**偏大**, 订正为**单点改** |
+| ③ 两边共用一份映射表 | 同为单点改 + **新增一份共享真源**; 映射内容已可确定: `qwen3-vl-4b-instruct-mlx` → `qwen/qwen3-vl-4b`; `gemma-4-e4b-it` → `google/gemma-4-e4b`; `glm-ocr` → `glm-ocr`(恒等) | 同上 ⇒ ⇒ ⚠ **该表当前不在任何一个仓里** ⇒ ⇒ **放哪个仓本身就需要用户裁决** ⇒ ⇒ 候选: fleet-ops 侧 `hosts/unit-mac-03/conf/lmstudio-resident-models.conf`(不在 local-ops 仓内) |
+| ① fleet-ops 侧改用 `omlxc-*` | 零代码, 但要把 `hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 与真身全改成 sha | sha 属 local-ops 的 hash 实现 ⇒ ⇒ fleet-ops 侧引用 = **新的跨仓耦合**, 且业务 id 不再可读 ⇒ ⇒ **代价最高** |
+
+⇒ ⇒ **订正后的排序: ② ≈ ③ < ①** ⇒ ⇒ ⚠ **最终归属仍交用户裁决, 本节不代拍**。
+
+⚠ **路径②/③ 的已知副作用(未验证)** —— `runtime-guard` 第 82 行用 `stable_identifier(model_key)` 判定"受控形状"实例 ⇒ ⇒ 一旦该函数对这三个模型返回业务 id, 它的判定随之变化 ⇒ ⇒ ⚠ 它是否仍能正确识别/清理这些实例**本轮未验证**(需在 local-ops 仓内跑它自己的测试), 不得写成"改了就一定没问题"。
+
+⚠ **§0.17 侧的订正: 09:31 那次停机的执行点是 unit-mac-02 的 GUI console 会话**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **执行点在 02 的图形 console 会话, 不是 SSH** | 中枢 02 `/var/log/system.log`(当日 09 时段**只有这一行**) | `Dec  8 09:31:11 unit-mac-02 sessionlogoutd[4668]: DEAD_PROCESS: 532 console` ⇒ ⇒ 与 02 的 `~/.zsh_history` mtime `2026-12-08 09:31:11` **精确同秒** |
+| ⇒ ⇒ **utmp 里没有 02 的 09 时段会话** | 02 `last -15` | 当日只有 `reboot time Tue Dec 8 09:58`; 对比 unit-mac-04 有明确一条 `xiamingxing ttys000 100.68.80.44 Tue Dec 8 09:27 - crash (00:31)` ⇒ ⇒ ⚠ **不可写成"有人从 MBP SSH 上去执行"** |
+| ⇒ ⇒ **02 当时 console 用户是 root, 无 GUI 登录** | 02 `stat -f "%Su" /dev/console` | 02 = `root`; 04 = `xiamingxing`; 03 = `root` ⇒ ⇒ ⚠ 不可写成"02 的 console 会话被登录过" |
+| ⇒ ⇒ **sshd 明细已被日志轮转覆盖, 不可恢复** | 02 `/var/log/system.log.0.gz` ~ `.6.gz` | `grep -ac "Dec  8 09:"` 全部为 **0** ⇒ ⇒ ⇒ ⇒ **"发起方"已无法从日志定责**, 需人工确认: 12-08 09:30 前后是否有人在 unit-mac-02 桌面前操作过 |
+
+⚠ **判读口径(易误判处, 务必遵守)** —— 采样 `lms ps` 的**空输出有两个成因, 二者都不构成"实例被卸载"的证据** —— ① 采样恰撞模型重载瞬间; ② `lms ps` 因 LM Link 的 `peer_keepalive_timeout` **整条命令失败**(表格走 stderr, 连表头都不吐)。同期 `lms link status` 显示三个对端**全部 connected**, 而网关 5 条路由复测**全 200 且 fingerprint 逐条正确** ⇒ ⇒ 判定"模型是否在池"必须用**能成功执行**的 `lms ps`(看得到表头)作证据, 或用 `/v1/models` / 网关实测交叉验证。
+
 ---
 
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属

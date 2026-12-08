@@ -1857,6 +1857,216 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.19 2026-12-08 控制面隧道全灭 + 中枢网关静默回落 + 中枢 tailscaled 进程消失(2026-12-08 13:00-15:0x)
+
+> **为什么有这一节**: §0.17 落的是「四台为什么会一起消失」(停机 + 代理 stall), §0.18 落的是「中枢模型池被改写 identifier」。
+> 本节落的是**当天的后三起事故**: ① 13:00-14:40 三条 SOCKS5 隧道全灭 ⇒ 四台 unit-mac 控制面全灭(根因是**我们自己**的隧道重启风暴打到了云厂商的暴力破解判定); ② 中枢 unit-mac-03 网关「静默回落到错误模型」(HTTP 200 但 `system_fingerprint` 是 `glm-ocr`); ③ 15:05-15:27 中枢 tailscaled **进程消失**。
+> ⇒ ⇒ 这几起**不能混写**: 停机 / 代理 stall / identifier 双源 / 隧道全灭 / 静默回落 / 进程消失, 根因、证据面、修复面各不相同。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.18 的任何既有正文; ⚠ 本节只交付**仓内文件**, 真机侧动作一律留在 §七 遗留项。
+
+### 一、事故一: 13:00-14:40 三条 SOCKS5 隧道全灭 ⇒ 四台 unit-mac 控制面全灭
+
+#### 一·一、触发源: 我们自己的隧道重启风暴
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 架构: exec-host-01 上跑一条 Tailscale 控制面专用 HTTP CONNECT 代理, 把 unit-mac-01..04 的控制面流量经三条 SSH SOCKS5 隧道送到境外 VPS | exec-host-01 `systemctl cat ts-controlplane-proxy.service` | 代理 `ts-controlplane-proxy.service` 监听 17890; 三条上游隧道 17893 = `ts-proxy-tunnel-wg-hk`(`root@10.200.77.1`, WireGuard UDP 底座) / 17891 = `ts-proxy-tunnel-sv`(`root@43.173.115.36` tencent-sv) / 17892 = `ts-proxy-tunnel-hk`(`root@143.203.52.36` hk-vm) |
+| ⇒ ⇒ **触发源 = 我们自己的隧道重启风暴** | exec-host-01 三条隧道 unit 的 `Restart` / `RestartSec` / `StartLimitIntervalSec` | 三条原本都是 `Restart=always` + `RestartSec=1` + `StartLimitIntervalSec=0`(无限流) ⇒ ⇒ **每秒一次 root SSH 登录尝试**, 持续数小时 |
+| ⇒ ⇒ §0.17 记的「隧道长期 `Connection reset by peer`」就是这个重启风暴的日常形态 | exec-host-01 `systemctl status ts-proxy-tunnel-sv` | `ts-proxy-tunnel-sv` 的 systemd `restart counter is at 27` ⇒ ⇒ 反复重启叠加 1 秒退避 = 每秒一次登录尝试 |
+
+#### 一·二、tencent-sv 侧: 腾讯云云镜判定暴力破解并封禁我们的出口 IP
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 封禁是**腾讯云「云镜主机安全」**下的, 不是我们自己的防火墙 | tencent-sv `/usr/local/qcloud/YunJing/log/hids.log` | `13:00:36 delete rule succ, [saddr:"39.144.78.132" port:22 ttl:1]`; `13:01:14 task:add rules:[saddr:"39.144.78.132" port:22 ttl:7260] len:1 push:true`; `13:10:35 task:del ... delete rule 39.144.78.132_22`; `13:11:23 task:add ... ttl:7260` |
+| ⇒ ⇒ 封禁时长 7260 秒 = 2 小时, 且**封了两次** | 同上 | 第一次 13:01:14(封到约 15:01); 13:10:35 解掉; 13:11:23 再封 ⇒ ⇒ 第二次封到约 15:11 |
+| 封禁的落地形态 = iptables REJECT ⇒ 客户端表现为 `Connection refused` | tencent-sv `iptables -S YJ-FIREWALL-INPUT \| grep 39.144.78.132` | tcp/22 与 udp/22 各一条 `-j REJECT --reject-with icmp-port-unreachable` |
+| 规则链的接法 | tencent-sv `iptables -S INPUT`; `ipset list YJ-GLOBAL-INBLOCK` | `YJ-FIREWALL-INPUT` 由 `INPUT` 首条 `-j` 跳入; 另有 `ipset YJ-GLOBAL-INBLOCK`(约 2770 条)在 INPUT 做 DROP |
+| 执行者是云镜的定时脚本 ⇒ ⇒ 只手工解封会被它**写回去** | tencent-sv `cat /usr/local/qcloud/YunJing/YDCrontab.sh`; `cat /etc/cron.d/yunjing` | `/etc/cron.d/yunjing` 每 30 分钟 + `@reboot` 跑一次 ⇒ ⇒ 必须有持久守护 |
+| 这不是针对我们的特例 | tencent-sv `iptables -S YJ-FIREWALL-INPUT \| grep -c '^-A YJ-FIREWALL-INPUT'` | `YJ-FIREWALL-INPUT` 里同类规则共 **627** 条, 绝大多数是互联网扫描器 IP |
+| ⇒ ⇒ 被封的 IP 就是**我们的出口 IP** | exec-host-01 `dig +short myip.opendns.com @resolver1.opendns.com` | `39.144.78.132` ⇒ ⇒ 与 hids.log 里的 `saddr` 逐字一致 |
+| 同一 IP 还承载三类登录 | tencent-sv sshd 日志 | `fleet-vps-observer` / `fleet-heartbeat-writer` / `root` 三类登录都来自该 IP |
+| ⇒ ⇒ 封禁发生在 13:10 **之后** | tencent-sv sshd 日志 | 12:27-13:10 之间来自该 IP 的 `Accepted publickey for root` 持续成功 ⇒ ⇒ 13:10 之前我们还能登进去 |
+
+#### 一·三、hk-vm 侧: 现象是握手超时, 但根因仍未定位
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 现象: TCP 22 **可连**但 SSH 握手**超时** | 从 exec-host-01 与从 MBP 两侧各连 hk-vm:22 | 两侧都**超时**(不是 refused) ⇒ ⇒ 报文到了主机, 但 sshd 没完成握手 |
+| hk-vm 上有 **fail2ban**(与 tencent-sv 的云镜同族), 封禁规则在 **nftables** 里 | hk-vm `nft list ruleset` | `table ip filter { chain f2b-sshd { ip saddr 200.174.115.18 counter packets 8 bytes 448 reject; ... } }` ⇒ ⇒ 共 **38** 条 REJECT |
+| ⚠ **先前那句「hk-vm 无封禁」的查法有漏 ⇒ 假阴性** | hk-vm `iptables -S \| grep -c 39.144.78.132` | `0` ⇒ ⇒ 先前只查了 legacy `iptables -S` 与 `ipset`(hk-vm 用 nft + ipset 为空)⇒ ⇒ **漏了 nft 那一层** |
+| ⇒ ⇒ 但我们的出口 IP **确实没有被封** | hk-vm `nft list chain ip filter f2b-sshd \| grep 39.144.78.132`; `fail2ban-client status sshd`; `grep 39.144.78.132 /var/log/fail2ban.log` | nft 链未命中; 38 个在封名单里**不含** `39.144.78.132`; fail2ban 日志里 grep 我们 IP = **0 条** |
+| ⇒ ⇒ **hk-vm 与 tencent-sv 的成因确实不同** | 同上 | tencent-sv 是云镜按「暴力破解」自动封禁; hk-vm **没有**封我们 |
+| **MaxStartups 假设被证伪** | hk-vm `ps -eo args \| grep "sshd -D"` | `sshd: /usr/sbin/sshd -D [listener] **0 of 10-100 startups**` ⇒ ⇒ 挂死当时**没有**未认证连接积压 |
+| 机器负载/内存不足**被排除** | hk-vm `free -m`; `uptime` | `Mem: 960 total / 306 used / 74 free / 653 available`; load **0.00** |
+| 生效配置已取到 | hk-vm `sshd -T` | `maxstartups 10:30:100`、`maxsessions 10`、`usepam yes`、`logingracetime 120`、`loglevel INFO` |
+| 挂死期间有 **4 个滞留的已认证会话** | hk-vm `ps -eo pid,ppid,stat,etime,args \| grep sshd` | `sshd: root` ×4, etime 分别 01:26:01 / 01:01:39 / 01:01:20 / 01:01:19 |
+| ⚠ **该机没有可用的 sshd 日志** | hk-vm `journalctl -u sshd -n 12` | `-- No entries --`; 无 `/var/log/secure`、无 `/var/log/auth.log` |
+
+⇒ ⇒ **hk-vm 的根因仍未定位**: 已排除「被封禁」(fail2ban 38 条在封名单不含我们, nft 规则未命中)、「MaxStartups 积压」(`0 of 10-100 startups`)、「机器负载/内存不足」(load 0.00 / 653 MB available)三条 ⇒ ⇒ ⚠ **判定所需的原始证据取不到**(该机无 sshd 日志)⇒ ⇒ 只能记为**未定位**, 不得写成已证实 ⇒ ⇒ 处置见 §一·八(防封白名单 + 自证探针)。
+
+#### 一·四、放大器: 代理把「隧道全断」放大成「控制面全灭」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 代理把「隧道全断」放大成「控制面全灭」 | exec-host-01 代理日志(事故窗口) | 连续 `ERROR [FAIL] peer=... target=controlplane.tailscale.com:443 err=socks5://127.0.0.1:17893 -> ConnectionRefusedError ... 17891 ... 17892 ...` |
+| e2e 复现 | exec-host-01 `curl --proxy http://127.0.0.1:17890 https://controlplane.tailscale.com/` | `curl: (56) CONNECT tunnel failed, response 502` / HTTP 000 |
+| ⇒ ⇒ 放大器的开关在代理 ExecStart | exec-host-01 `systemctl cat ts-controlplane-proxy.service` | ExecStart 带 `--no-direct-fallback` ⇒ ⇒ 三条隧道全断时对**每笔**请求返回 502, 不回落直连 |
+| ⇒ ⇒ 事故时刻三条 SOCKS **全部无监听** | exec-host-01 `ss -ltn` | 只有 17890 在听; 17891 / 17892 / 17893 **三条 SOCKS 全部无监听** |
+
+#### 一·五、直连退路本身是好的 + 数据面当时未断
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **直连退路本身是好的**(这是恢复的关键) | exec-host-01 `curl --noproxy '*' https://controlplane.tailscale.com/` | HTTP 302, 耗时 0.57s / 0.86s / 1.16s / 2.68s / 4.03s / 7.36s |
+| 复现代理直连的那段代码路径也通 | exec-host-01 `asyncio.open_connection("controlplane.tailscale.com", 443)` | 2.43s 成功, peer `192.200.0.104` |
+| IPv6 是**快速失败**而不是黑洞 | 同上 | IPv6 立即失败(0.02s, 无路由) ⇒ ⇒ asyncio 会快速落到 IPv4 |
+| DNS 未被污染 | exec-host-01 `getent hosts controlplane.tailscale.com`; `dig @8.8.8.8 controlplane.tailscale.com` | 两者均给出 192.200.0.107 / 113 / 114 等正确 A 记录 |
+| MBP 侧直连也正常, 且出口 IP 未被封 | MBP `curl --noproxy '*' https://controlplane.tailscale.com/`; tencent-sv 上看 `SSH_CONNECTION` | MBP 直连 HTTP 302 / 1.42s; MBP 出口 IP = `1.202.145.2`(`SSH_CONNECTION=1.202.145.2 65303 10.4.0.3 22`), 未被封, 且 MBP 能免密登入 tencent-sv |
+| ⇒ ⇒ **数据面当时未断** | 四台 mac 之间 `tailscale ping`; `tailscale status --json` | 走 192.168.77.x LAN 直连路径, 互相 1-6ms; `BackendState=Running`, `Health=[]`; 推理路由全程实测 200 |
+
+#### 一·六、已落地的修复(实测证据)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 修复 1: 三条隧道加 drop-in 把退避拉长 | exec-host-01 `cat /etc/systemd/system/<unit>.service.d/10-backoff.conf` | `[Service]` + `RestartSec=30` ⇒ ⇒ 保留 systemd 的自动恢复能力, 把**每秒重试降为每 30 秒一次** |
+| 修复 2: 代理加 drop-in 去掉禁用直连降级的参数 | exec-host-01 `cat /etc/systemd/system/ts-controlplane-proxy.service.d/10-direct-fallback.conf` | 重写 ExecStart 去掉 `--no-direct-fallback`; 三条 `--upstream` 顺序不变(17893 → 17891 → 17892) ⇒ ⇒ 隧道全断时不再 502, 回落直连 |
+| 修复 3: tencent-sv 侧解封 | tencent-sv `iptables -S YJ-FIREWALL-INPUT \| grep 39.144.78.132` | 删除针对 39.144.78.132 的 tcp/22 与 udp/22 两条 REJECT ⇒ 实测剩余命中 **0** |
+| ⇒ ⇒ 放行必须放**链首** | tencent-sv `iptables -S YJ-FIREWALL-INPUT`; `iptables -S INPUT` | 在 `YJ-FIREWALL-INPUT` **链首**插入 `-s 39.144.78.132/32 -p tcp -m tcp --dport 22 -j ACCEPT`; INPUT 链首也插了同内容 ACCEPT 作双保险 ⇒ ⇒ 原因: 云镜 agent 会把 `-j YJ-FIREWALL-INPUT` 重插到 INPUT 第 1 条, 白名单放 INPUT 里会被顶到后面而失效 |
+| 修复 4: tencent-sv 侧持久守护 | tencent-sv `systemctl is-active fleet-ssh-allowlist.timer` | `/usr/local/sbin/fleet-ssh-allowlist.sh`(幂等补 ACCEPT) + `fleet-ssh-allowlist.service`(oneshot) + `fleet-ssh-allowlist.timer`(`OnBootSec=2min` / `OnUnitActiveSec=5min` / `Persistent=true`) ⇒ ⇒ 实测 timer = **active** ⇒ ⇒ 仓内 SSOT 已落 `hosts/tencent-sv/`(提交 `cc976f2`) |
+| ⇒ ⇒ 修复后代理与隧道链路实测全绿 | exec-host-01 `systemctl is-active ts-proxy-tunnel-*`; `ss -ltn`; `wg show`; 代理 e2e `curl --proxy ...`; 四台 `tailscale status --json` | 三条隧道全部 `active`; 127.0.0.1:17891 / 17892 / 17893 三条 SOCKS 全部 **LISTEN**; `wg show` 的 `latest handshake: 1 minute`; 代理 e2e 连续 3 次 HTTP 302(1.57s / 1.61s / 1.43s); 代理日志出现 `INFO [ALLOW] ... via=socks5://127.0.0.1:17893`(回到 SOCKS 优先路径); 四台 mac `BackendState=Running` 且 `Health=[]` |
+
+#### 一·七、watchdog v2 已实际替换上线(不是待部署)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ **watchdog v2 已实际部署**到 exec-host-01 | exec-host-01 `sha256sum /usr/local/bin/ts_proxy_watchdog.sh` | `343fb20af71f1458ac72656b5a8ac75d082bd7c8e7a274faf6291dc16660e864` ⇒ ⇒ 与仓内 `tools/ts_proxy_watchdog.sh` **逐字节一致**(本机 `shasum -a 256 tools/ts_proxy_watchdog.sh` 同值) |
+| 旧版留了备份可回滚 | exec-host-01 `ls -l /usr/local/bin/ts_proxy_watchdog.sh.bak-*`; 对备份 `sha256sum` | 旧版备份为 `/usr/local/bin/ts_proxy_watchdog.sh.bak-<UTC 时间戳>`, 旧版 sha = `1625decc8f1badb36140db0cc159a64dfd6dd533bd8c1426e72e950359242786` ⇒ ⇒ 与仓内旧版(提交 `909c875`)逐字节一致 |
+| ⇒ ⇒ 部署后手动跑一轮: **零副作用** | exec-host-01 手动执行 `/usr/local/bin/ts_proxy_watchdog.sh` | 退出码 **0**、**输出 0 行**(全部健康, 无 WARN 无 HEAL); `/run/ts-proxy-watchdog/` 下**未生成任何失败计数文件**; 三条隧道 `NRestarts` 未变(sv=2 / hk=2 / wg-hk=0); 三条 SOCKS 端口仍在听; 代理 e2e HTTP 302 |
+| ⇒ ⇒ 旧版留下的行为就是对照证据 | exec-host-01 `journalctl -u ts-proxy-watchdog`(14:32-14:36) | `HEAL restarting ts-proxy-tunnel-sv.service after 2 consecutive failures`; `WARN ts-proxy-tunnel-wg-hk.service (socks5:17893 HTTP 000000) consecutive_failures=2/2` ⇒ ⇒ 旧版**既会制造重启**, 又会把 curl 失败值拼成 `000000`(`\|\| echo 000` 的老 bug), 两个坑都在同一条日志里可见 |
+
+#### 一·八、hk-vm 侧已落地的两件事 + 用户裁决
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 处置 1: 加**防封白名单**(防重演 tencent-sv 那次) | hk-vm 改 `/etc/fail2ban/jail.local` 的 `[sshd]` 段 | 加 `ignoreip = 127.0.0.1/8 ::1 39.144.78.132`; 原文件已备份为 `jail.local.bak-<UTC 时间戳>`; `fail2ban-client reload` ⇒ `OK` |
+| ⇒ ⇒ 白名单已生效 | hk-vm `fail2ban-client get sshd ignoreip` | **多行**输出: `These IP addresses/networks are ignored: \|- 127.0.0.0/8 \|- 39.144.78.132 \`- ::1` ⇒ ⇒ ⚠ 是多行, **不是**单行 |
+| ⚠ 过程中踩到的坑 1: 运行时改不了 | hk-vm `fail2ban-client set sshd ignoreip <ip>` | 该机 fail2ban **1.0.2** 报 `Invalid command 'ignoreip' (no set action or not yet implemented)` ⇒ ⇒ **必须改配置文件** |
+| ⚠ 过程中踩到的坑 2: 直接追加 `[sshd]` 段会重复 | hk-vm 直接在 `jail.local` 末尾追加 `[sshd]` | 报 `Failed during configuration: section 'sshd' already exists` ⇒ ⇒ 必须**并入既有段** |
+| 处置 2: 上**自证探针**(为「把根因坐实」) | hk-vm `/usr/local/sbin/hk-sshd-probe.sh` + `hk-sshd-probe.service` + `hk-sshd-probe.timer` | timer = `OnBootSec=15s` / `OnUnitActiveSec=30s` / `Persistent=true`; 每 30 秒往 `/var/log/hk-sshd-probe.log` 写一行: sshd listener 的 startups 计数 / sshd 子进程数 / :22 established 数 / load / MemAvailable / fail2ban 当前封禁数 / 我们 IP 是否进了 f2b 链 |
+| ⇒ ⇒ 探针首行实测 | hk-vm `head -1 /var/log/hk-sshd-probe.log` | `2026-12-08 15:40:20 listen=[[listener] 0 of 10-100 startups] kids=6 est=5 load=0.00 0.00 0.00 memavail=683732KB f2b_banned=38 ours_in_f2b=0` ⇒ ⇒ **下一次再挂死时, 证据会自动留下**(不再依赖已丢失的日志) |
+| ⇒ ⇒ **用户裁决**: hk-vm 这条隧道**保留** | 用户裁决 | 保留 17892 隧道; 并由用户做**一次带外(Vultr 控制台)操作重启 sshd**, 把根因坐实 ⇒ ⇒ ⚠ **待执行动作**, 不是已完成的修复 |
+
+### 二、事故二: 中枢 unit-mac-03 网关「静默回落到错误模型」
+
+#### 二·一、现象: HTTP 200 但 `system_fingerprint` 是错的
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 现象: 网关两条路由返回 **HTTP 200**, 但模型是错的 | 04 网关 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` | `mini-chat` 与 `vision-lite` 都 **200**, 但 `system_fingerprint` 是 **`glm-ocr`**(一个 OCR 模型) ⇒ ⇒ **按 `system_fingerprint` 才看得出来, 光看 HTTP 200 会漏判** |
+| ⇒ ⇒ 同一时刻逐条 fingerprint | 同上 | `mini-chat fp=glm-ocr`、`ocr fp=glm-ocr`、`vision-lite fp=glm-ocr`、`fast fp=qwen/qwen3.5-9b`、`mid fp=google/gemma-4-12b-qat` ⇒ ⇒ **三条中枢路由全部指向同一个模型** |
+| ⇒ ⇒ 网关配置本身没问题, 三条都指向中枢 | `hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 第 182/191/196 行(线上 `litellm-config.yaml` 同) | mini-chat / ocr / vision-lite 三条的 `api_base` 都是 `http://100.93.88.38:1234/v1`(= 中枢 LM Studio) ⇒ ⇒ 故障在**中枢模型池**, 不在网关 |
+
+#### 二·二、根因链
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 根因 1: 中枢当时池里只有 **1 个实例** | 中枢 `lms ps --json` | `[{"identifier":"glm-ocr","modelKey":"glm-ocr","path":"ggml-org/GLM-OCR-GGUF/GLM-OCR-Q8_0.gguf","deviceIdentifier":null,"ttlMs":1800000,"contextLength":131072,"parallel":4,"status":"idle"}]` ⇒ ⇒ 是 **JIT 实例**(带 30 分钟 TTL)、**ctx=131072**(远超我们定的 32768)、**parallel=4** |
+| ⇒ ⇒ 这个 JIT 实例扛着 9.65 GB | 中枢 `ps -o rss= -p 83470`; `ps` 看该进程命令行 | `9654912` KB, 命令行 `--model /Users/xiamingxing/.lmstudio/models/ggml-org/GLM-OCR-GGUF/GLM-OCR-Q8_0.gguf --parallel 4` ⇒ ⇒ 大 ctx 造成的 KV cache 是内存大户 |
+| 根因 2: 三个业务 id 的**常驻形态**实例都不在池 | 同上 `lms ps --json` | `qwen/qwen3-vl-4b` / `google/gemma-4-e4b` / `glm-ocr` 三个业务 id 的常驻实例**都不在池** ⇒ ⇒ 池里那个 `glm-ocr` 是 **JIT 形态**(TTL 1800000 + ctx 131072), 与 §0.16 记的正确常驻形态(TTL 为空 + ctx 32768)不符 ⇒ ⇒ `ocr` 路由「看起来对」只是 identifier 恰好撞上 |
+| ⇒ ⇒ LM Studio 对**未知 model 名**静默回落到当时唯一在池的实例 | 中枢直连 1234 逐个 model 名实测 | `model=qwen/qwen3-vl-4b` ⇒ `system_fingerprint=glm-ocr`; `model=google/gemma-4-e4b` ⇒ `glm-ocr`; `model=glm-ocr` ⇒ `glm-ocr` ⇒ ⇒ **qwen 与 gemma 的请求都被 glm-ocr 应答** |
+| 根因 3: JIT 实例空闲 30 分钟自动卸载, 而**没有任何东西**按业务 id 载回来 | 中枢 `~/.lmstudio/settings.json` 的 `developer.jitModelTTL` | `{"enabled": true, "ttlSeconds": 1800}` ⇒ ⇒ 业务 id 实例被挤掉/过期后, 没有任何机制把它们按业务 id 载回来 ⇒ ⇒ 这正是本次必须把 §0.16 交付的常驻守护**装到真机**的原因 |
+
+#### 二·三、已落地的修复(实测证据)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 修复 1: 中枢装上仓内的 M1 常驻守护 | 中枢 `scripts/sync_unit_mac03.sh --push --host unit-mac-03`(`hosts/unit-mac-03/`) | `~/.local/bin/lmstudio-resident-guard.sh` + `~/.config/fleet-ops/lmstudio-resident-models.conf`(SSOT: `qwen3-vl-4b-instruct-mlx`→`qwen/qwen3-vl-4b` ctx 32768; `gemma-4-e4b-it`→`google/gemma-4-e4b` ctx 65536; `glm-ocr`→`glm-ocr` ctx 32768; `RESIDENT_REQUIRE_LOCAL=1`)+ 用户域 LaunchAgent `com.fleetops.lmstudio-resident-guard`(`StartInterval=300` / `KeepAlive{SuccessfulExit=false}` / `ThrottleInterval=60`) ⇒ ⇒ **补上了 §0.18 §五 记的「守护尚未在真机安装」这条缺口** |
+| ⇒ ⇒ 守护首轮**因内存不足跳过**(不是失败) | 中枢守护日志 | `event=skip_low_memory identifier=qwen/qwen3-vl-4b ... mem_available_mb=4619 mem_required_mb=6144 mem_total_mb=24576`; `event=summary resident=0 loaded=0 skipped=1 failed=0` |
+| 修复 2: **精确**卸载 JIT 实例(**不用** `lms unload --all`) | 中枢 `lms unload glm-ocr` | `Model "glm-ocr" unloaded.`; `lms ps --json` 变 `[]`; `ps` 里 9.65 GB 的 llama-server 消失; `vm_stat` Pages free 从 47964 涨到 **830433**(≈13.3 GB) ⇒ ⇒ 腾出空间 |
+| 修复 3: 守护再跑一轮, 三个业务 id 全部 load_ok | 中枢守护日志; `lms ps --json` | `event=summary resident=0 loaded=3 skipped=0 failed=0`; 三条 `identifier` = `qwen/qwen3-vl-4b`(key `qwen3-vl-4b-instruct-mlx`, ctx 32768, **ttl=null**)、`google/gemma-4-e4b`(key `gemma-4-e4b-it`, ctx 65536, ttl=null)、`glm-ocr`(key `glm-ocr`, ctx 32768, ttl=null) ⇒ ⇒ **TTL 为空 = 不再 30 分钟自动卸载** |
+| ⇒ ⇒ 守护幂等复测通过 | 中枢守护日志(第二轮) | `event=resident identifier=qwen/qwen3-vl-4b ...`、`event=resident identifier=google/gemma-4-e4b ...`、`event=resident identifier=glm-ocr ...`、`event=summary resident=3 loaded=0 skipped=0 failed=0` ⇒ ⇒ **不重复载入** |
+| ⇒ ⇒ 网关复测 5/5 PASS 且 fingerprint 逐条正确 | 04 网关逐条复测 | `mini-chat fp=google/gemma-4-e4b`、`ocr fp=glm-ocr`、`vision-lite fp=qwen/qwen3-vl-4b`、`fast fp=qwen/qwen3.5-9b`、`mid fp=google/gemma-4-12b-qat` ⇒ ⇒ 静默回落已消除 |
+
+#### 二·四、配套改造(跨仓, 已落地): identifier 生成改业务 id
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⇒ ⇒ `local-ops` 仓把 identifier 生成从 `omlxc-<sha256(modelKey)[:16]>` 改为**业务 id** | `local-ops` 仓 commit `d63db52` | 新增 `config/lms_identifiers.toml`; `bin/_lms_load_guard.py` 的 `stable_identifier` 命中映射表即返回业务 id, 未命中仍退回 `omlxc-<sha>` ⇒ ⇒ 正面回答 §0.18 §六 第 5 条的**路径②** |
+| ⇒ ⇒ 中枢只取这两个文件落地, **未碰节点本地 WIP** | 中枢 `git checkout origin/main -- bin/_lms_load_guard.py config/lms_identifiers.toml` | 只取这两个文件; `bin/aictl` / `bin/lms-resident` / `bin/mini-disks` / `bin/omlx-ensure-loop.sh` 的本地改动**原样保留** |
+| ⇒ ⇒ 中枢实测映射生效 | 中枢 `/opt/homebrew/bin/python3`(3.15.2, 有 `tomllib`) | `stable_identifier('qwen3-vl-4b-instruct-mlx')` = `qwen/qwen3-vl-4b`; `('gemma-4-e4b-it')` = `google/gemma-4-e4b`; `('glm-ocr')` = `glm-ocr`; 未命中键 = `omlxc-e3b0380289041ced` |
+| ⇒ ⇒ 受控形状判定随之改变, 且 JIT 裸 modelKey 仍判 False | 中枢同一次实跑 | `is_controlled_identifier('glm-ocr','qwen/qwen3-vl-4b')` = True; JIT 裸 modelKey 仍判 False |
+
+### 三、事故三: 中枢 unit-mac-03 的 tailscaled 进程消失(15:05 → 15:27)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 15:05 时中枢 tailscaled 还正常 | 中枢 `tailscale status --json` | `BackendState=Running`、`Health=[]` |
+| 15:27 时 tailscaled **进程已消失** | 中枢 `ps -Ao comm= \| grep -c tailscaled` | **0** |
+| CLI 连不上本地服务 | 中枢 `tailscale status` | `failed to connect to local Tailscale service; is Tailscale running?` |
+| ⇒ ⇒ 中枢因此掉出 tailnet | MBP `tailscale ping -c 2 100.93.88.38` | `timed out` / `no reply`(unit-mac-01 侧同样超时) |
+| 网关三条走中枢的路由随之无响应 | MBP 打 `mini-chat` | 无响应(而 `fast`/`mid` 走对端, 仍正常) |
+| ⇒ ⇒ 但中枢的**模型服务本身正常** | 04 上 `curl http://192.168.77.203:1234/v1/models` | **HTTP 200** ⇒ ⇒ 掉的是 tailnet 控制面, 不是推理服务 |
+| ⇒ ⇒ 三个业务 id 实例仍在、ctx 正确、TTL 空 | 中枢 `lms ps --json` | `qwen/qwen3-vl-4b(ctx=32768,ttl=None)`、`google/gemma-4-e4b(ctx=65536,ttl=None)`、`glm-ocr(ctx=32768,ttl=None)` ⇒ ⇒ §二 的常驻修复**未回退** |
+| 恢复需要 root | 中枢 `sudo -n -l` | 只有 `powermetrics` 免密; `(ALL) ALL` 需要密码 |
+| ⚠⚠⚥ **订正: 「launchd 作业被卸载(bootout)」是误判** | 非 root 执行 `launchctl print system/...` | **一律**返回 `Could not find service`(实测连 `com.apple.sshd`、`com.apple.mDNSResponder` 也一样返回 `Bad request. Could not find service`)⇒ ⇒ 那是**权限假象**, 不是「作业被卸载」⇒ ⇒ 事实只是「**tailscaled 进程没了**」; 作业是否仍被 launchd 持有、会不会被 launchd 自动拉起, **只有 root 下才看得见** |
+| ⚠ **死因未取到直接证据** | 中枢 `/var/log/tailscaled.log`; `syslog` 轮转记录 | daemon 的 stdout/stderr 落在 `/var/log/tailscaled.log`, 该文件在 `Dec 8 13:30:04` 被 newsyslog 以 `size>1024K` 轮转(`logfile turned over due to size>1024K`), 此后 daemon 的输出随被压缩的旧文件一起丢失; 非 root 也读不到系统级 jetsam 记录 ⇒ ⇒ **直接证据取不到** |
+| ⚠ **时间窗与内存压力重合, 但只是相关不是因果** | 中枢 `vm_stat`; `sysctl vm.swapusage`; `uptime` | 15:03 载入三模型后 free pages 从 830433(≈13.3 GB)掉到 **16290**(≈260 MB)、swap used 从 698.06M 涨到 920.94M、load average **5.93** ⇒ ⇒ **疑似**内存压力, **未取到直接证据** |
+
+⇒ ⇒ **定性**: 中枢 tailscaled **进程消失**, 事实层面只有这一条 ⇒ ⇒ 随后的「作业是否被 launchd 持有」**非 root 看不见**, 前一版把它写成「被 bootout」是**误判**, 本节显式订正 ⇒ ⇒ 死因**未取到直接证据**, 只能记为「**疑似内存压力, 未证实**」⇒ ⇒ ⚠ **不做单变量对照**(不再重放三模型载入以复现), 靠 §一·八 的探针思路与后续观察留证。
+
+### 四、⚠ 显式订正: §0.18 §八·二 的「中枢 8 条名字指向 MBP 的 placement」已被实测证伪
+
+> 本节订正 §0.18 §八·二 的**一条误读**: 「名字指向 MBP」是读错字段造成的结论, **「疑配置错位」不成立**。§0.18 其余正文与本节 §一 - §二 的全部结论继续有效。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 本机 hostname 与 §0.18 的读法对不上 | 中枢 `hostname` | `unit-mac-03` ⇒ ⇒ 提示 `macmini-m4pro-24g` 可能是**本机旧名**而不是别的机器 |
+| ⇒ ⇒ `[[nodes]]` 只有两条, 且 `macmini-m4pro-24g` 就是本机 | 中枢 `~/.config/omlxc/config.toml` 的 `[[nodes]]` | `macmini-m4pro-24g`(= 本机, 旧名)、`y7000p-rtx4070-8g`(对端) |
+| ⇒ ⇒ `[[backends]]` 四条的 base_url **全部正确** | 同上 `[[backends]]` | `macmini-m4pro-24g-lm_studio` → `http://127.0.0.1:1234`(**本机** LM Studio); `macmini-m4pro-24g-omlx-app` → `http://127.0.0.1:8000`(本机 oMLX); `macmini-m4pro-24g-ollama` → `http://127.0.0.1:11434`(本机 Ollama); `y7000p-rtx4070-8g-lm_studio` → `http://100.64.43.36:1234`(对端 y7000p) |
+| ⇒ ⇒ placements 按 backend 计数**自洽** | 同上, 按 `backend_id` 分组统计 placements | `macmini-m4pro-24g-lm_studio` **12** 条、`macmini-m4pro-24g-omlx-app` **5** 条、`macmini-m4pro-24g-ollama` **5** 条、`y7000p-rtx4070-8g-lm_studio` **3** 条 ⇒ ⇒ 合计 **22** 条挂**本机**后端(127.0.0.1), **3** 条挂**对端** y7000p |
+
+⇒ ⇒ **订正**: backend id 里的 `macmini-m4pro-24g` 是**本机自己的旧名**(现 hostname 为 `unit-mac-03`), 不是 MBP, 也不是配置错位 ⇒ ⇒ `base_url` 与 placements 的归属**全部自洽** ⇒ ⇒ 「名字指向 MBP」是误读, 「疑配置错位」**不成立** ⇒ ⇒ §0.18 §八·二 的该条**从遗留清单划掉**。
+
+⚠ **但仍要保留一条(不是故障)**: 这些 backend id 是**旧主机名**, 与现 hostname `unit-mac-03` 不一致 ⇒ ⇒ **命名陈旧**, 读表时容易误判成「别的机器」⇒ ⇒ **路由本身正确, 不影响功能** ⇒ ⇒ 是否改名归一由用户裁决 ⇒ ⇒ 台账口径: **命名陈旧, 路由正确, 改名与否待裁决**。
+
+### 五、用户裁决记录(2026-12-08)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 裁决 1: **模型策略 SSOT 收在 `local-ops`** —— 业务 identifier + context + parallel + ttl 一并写进 `local-ops` 的 `config/lms_identifiers.toml`; fleet-ops 的中枢守护 conf 改为**按它生成**; `aictl` / `runtime-guard` **不再无条件带 `--ttl 1800`** | 承接 §二·四 的路径② 与 §七 的「runtime-guard / aictl TTL 与 ctx 口径不一致」 | ⚠ **实施中**, 落地后再补 commit 号 ⇒ ⇒ 本节**不代拍**、也不写成已闭合 |
+| 裁决 2: **hk-vm 隧道保留**, 并由用户做**一次带外(Vultr 控制台)操作重启 sshd**, 把根因坐实 | §一·三 已排除封禁 / MaxStartups / 负载内存三条, 而判定所需原始证据取不到(该机无 sshd 日志) | ⚠ **待执行**(用户侧带外操作)⇒ ⇒ 本节**不代拍** |
+| 裁决 3: **代理直连降级常态保留** —— SOCKS 优先, 三条全断时自动走本机直连作为**最后一级兜底** | 这**已经是线上现状**(drop-in `10-direct-fallback.conf` 去掉了 `--no-direct-fallback`, 实测 e2e 连续 3 次 HTTP 302)⇒ ⇒ 写成**设计的一部分**, 不是临时兜底 | ✅ **已生效**; ⚠ 代价见下 |
+
+⇒ ⇒ **裁决 3 的代价必须写明**: 直连降级**绕过**原设计里「域名交由海外 VPS 解析」(SOCKS5 ATYP=0x03)那一层 ⇒ ⇒ 理论上暴露给 **DNS 污染** ⇒ ⇒ 本机实测 DNS 未被污染(`getent hosts controlplane.tailscale.com` 与 `dig @8.8.8.8` 都给出 192.200.0.107 / 113 / 114)⇒ ⇒ 这是**权衡, 不是无风险** ⇒ ⇒ 常态保留的代价由用户承担。
+
+### 六、结论
+
+1. ⇒ ⇒ 事故一的**触发源是我们自己**: 三条隧道 unit 的 `Restart=always` + `RestartSec=1` + `StartLimitIntervalSec=0` ⇒ ⇒ 每秒一次 root SSH 登录尝试, 持续数小时 ⇒ ⇒ 被腾讯云云镜判定暴力破解并封禁出口 IP `39.144.78.132`(13:01:14 与 13:11:23 两次, 各 7260 秒)。
+2. ⇒ ⇒ 事故一的**放大器是代理的 `--no-direct-fallback`**: 三条隧道全断 ⇒ 每笔请求 502 ⇒ ⇒ 四台 unit-mac 同时掉出 tailnet ⇒ ⇒ 而 exec-host-01 直连控制面本来是好的 ⇒ ⇒ 修复杠杆点因此是**退避**与**直连降级**两处, 而不是「再修一条隧道」。
+3. ⇒ ⇒ **hk-vm 与 tencent-sv 的成因确实不同** ⇒ ⇒ tencent-sv 是云镜按「暴力破解」自动封禁; hk-vm 有 fail2ban 但**没有**封我们(38 条在封名单不含我们, nft 规则未命中)⇒ ⇒ ⚠ hk-vm 的根因**仍未定位**(已排除封禁 / MaxStartups 积压 / 负载内存三条), 且**判定所需的原始证据取不到**(该机无 sshd 日志)⇒ ⇒ 处置是**防封白名单 + 自证探针**, 不是已坐实的根因。
+4. ⇒ ⇒ 事故二的根因是**「池里只剩一个 JIT 实例」+「未知 model 名静默回落」**: HTTP 200 掩盖了 `system_fingerprint` 错 ⇒ ⇒ 复测**必须**核对 `system_fingerprint`。
+5. ⇒ ⇒ 事故三的**事实只有一条**: 中枢 `tailscaled` **进程消失**(15:05 正常 → 15:27 进程数 0)⇒ ⇒ ⚠ 「作业被 bootout」是**权限假象造成的误判**(非 root `launchctl print` 一律返回 `Could not find service`)⇒ ⇒ 死因**未取到直接证据**, 只能记「**疑似内存压力, 未证实**」。
+6. ⇒ ⇒ 三起事故的共同形状是**「静默降级」**: 隧道全断但代理不给兜底 / 模型不在池但 LM Studio 不报 400 / 进程没了但非 root 看不见作业状态 ⇒ ⇒ 共同教训: **健康检查必须核对「响应内容」而不只是「连接成功」**, 且**权限不足时看到的状态可能全是假象**。
+7. ⇒ ⇒ 本轮只落账, 不改配置: 仓内新增 `§0.19` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(裁决 1 的实施、裁决 2 的带外重启、runtime-guard 口径收敛、MLX 模型来源登记)全部留在 §七。
+
+### 七、遗留项
+
+⚠ **代理 stall 的代码级根因仍未定位** —— §0.17 §五 记的那条**依旧成立**: 本次只证明了「三隧道全断 + 无直连降级 ⇒ 控制面全灭」这条**放大链路**, **不得**把它写成 10:20 那次的根因。
+⚠ **hk-vm 的 sshd 挂死根因仍未定位** —— 已排除封禁 / MaxStartups 积压 / 负载内存三条, 但该机**无 sshd 日志** ⇒ ⇒ 判定所需原始证据**取不到** ⇒ ⇒ 只能靠 §一·八 的自证探针在下一次挂死时留证 ⇒ ⇒ ⚠ **待用户带外(Vultr 控制台)重启 sshd 后才能坐实**。
+⚠ **hk-vm 无带外通道** —— 该机若再次挂死, 只能靠带外通道(Vultr 控制台一类)才能救 ⇒ ⇒ 目前**无带外通道**, 是一处结构性单点 ⇒ ⇒ ⚠ 裁决 2 的带外操作是**待执行动作**, 不是已完成的修复。
+⚠ **云镜的具体触发阈值不可见** —— 我们能证明的是「封禁确实发生、规则形态(两条 REJECT)、TTL(7260 秒)、时间点(13:01:14 / 13:11:23)」⇒ ⇒ 触发阈值不可见 ⇒ ⇒ 只能靠**把重试频率降到 30 秒**来规避, 不能靠「知道阈值」来预防。
+⚠ **直连降级会绕过 SOCKS 的「域名交由海外 VPS 解析」** —— SOCKS5 的 ATYP=0x03 那一层语义在直连路径下消失 ⇒ ⇒ **有 DNS 污染风险**(本次实测 DNS 干净, 但这是**权衡, 不是无风险**)⇒ ⇒ ⚠ 裁决 3 已把它定为**常态保留**, 代价由用户承担。
+⚠ **runtime-guard / aictl 的 TTL 与 ctx 口径与守护不一致** —— 中枢 `bin/runtime-guard` 的 `CONTEXT_LIMIT=32768` / `PARALLEL_LIMIT=1` / `CONTROLLED_TTL_SECONDS=1800` 与守护的 ctx(gemma 65536) / parallel=4 / 无 TTL **口径不一致** ⇒ ⇒ runtime-guard 在中枢当前**未被调度**(无 cron、无 LaunchAgent 命中)所以暂时不打架, 但一旦被调度, 它会把守护载入的实例判成 drift 并按 32768/1/TTL1800 重载 ⇒ ⇒ **必须收敛成单一真源**; ⚠ 裁决 1 正是为此, **实施中**。
+⚠ **`local-ops` 的 `bin/aictl` 与 `bin/runtime-guard` 仍带 `--ttl 1800`** —— 用它们加载的实例**同样会 30 分钟自动卸载** ⇒ ⇒ 与 §二 根因 3 是同一个洞的另一个入口 ⇒ ⇒ 裁决 1 已包含此项, **实施中**。
+⚠ **`lms ps` 在 LM Link 下不稳定** —— 同一分钟内两次调用给出的实例集合**不同**; `lms ps` 整条命令会因 `peer_keepalive_timeout` 失败而**不吐表头** ⇒ ⇒ **空输出 ≠ 模型被卸载** ⇒ ⇒ 判读口径: 必须用**能成功执行**的 `lms ps`(看得到表头)作证据, 或用 `/v1/models` 与网关实测交叉验证。
+⚠ **中枢内存现状紧张(2026-12-08 15:28 实测)** —— `vm_stat` free pages **16290**(≈260 MB)、active 333964、inactive 331004; `sysctl vm.swapusage` ⇒ `total = 2048.00M  used = 896.94M  free = 1151.06M`; `uptime` ⇒ load average **5.93 6.06 4.64**; 中枢本机两个 llama-server RSS 分别 **5204208 KB** 与 **3277760 KB** ⇒ ⇒ ⚠ swap 读数随时间波动(15:03 后一轮实测 used = 920.94M), **当前值**以 15:28 的 896.94M 为准, **不是趋势归因** ⇒ ⇒ 后续若再加模型**需重新评估**。
+⚠ **中枢 tailscaled 进程消失的死因未证实** —— 疑似内存压力(时间窗与 free pages 掉到 16290 重合), 但 `/var/log/tailscaled.log` 已在 `Dec 8 13:30:04` 被 newsyslog 以 `size>1024K` 轮转, 输出随旧文件一起丢失 ⇒ ⇒ **未取到直接证据** ⇒ ⇒ 作业是否仍被 launchd 持有**只有 root 下才看得见** ⇒ ⇒ ⚠ 需 root 侧确认后再定论。
+⚠ **MLX 模型的真实磁盘来源路径未在台账登记** —— 中枢 `~/.lmstudio/models/` 下只有 `ggml-org` 与 `lmstudio-community` 两个目录, 而守护用的 MLX 模型 key 是 `qwen3-vl-4b-instruct-mlx` / `gemma-4-e4b-it` ⇒ ⇒ `lms load <key>` 能解析到, 但**台账查不到它在哪** ⇒ ⇒ 需要补登记模型来源路径。
+⚠ **backend id 是旧主机名(命名陈旧, 不是故障)** —— `macmini-m4pro-24g` 系是本机旧名, 与现 hostname `unit-mac-03` 不一致 ⇒ ⇒ 读表容易误判成「别的机器」⇒ ⇒ **路由正确, 改名与否待用户裁决**(§四 已把 §0.18 的「疑配置错位」证伪并划掉)。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

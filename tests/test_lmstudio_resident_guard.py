@@ -27,6 +27,7 @@ REPO = Path(__file__).resolve().parent.parent
 HOST_DIR = REPO / "hosts" / "unit-mac-03"
 GUARD = HOST_DIR / "bin" / "lmstudio-resident-guard.sh"
 CONF = HOST_DIR / "conf" / "lmstudio-resident-models.conf"
+POLICY_MIRROR = HOST_DIR / "conf" / "lms-model-policy.toml"
 PLIST = HOST_DIR / "launchd" / "com.fleetops.lmstudio-resident-guard.plist"
 README = HOST_DIR / "README.md"
 SYNC = REPO / "scripts" / "sync_unit_mac03.sh"
@@ -164,6 +165,26 @@ def read_conf(path: Path) -> dict:
 def conf_order(conf: dict) -> list:
     count = int(conf["MODEL_COUNT"])
     return [conf[f"MODEL_{i}_IDENTIFIER"] for i in range(1, count + 1)]
+
+
+def parse_policy_mirror(path: Path) -> dict:
+    """读 local-ops 策略的**镜像** ⇒ {modelKey: {"identifier":…, "context":…}}。
+
+    ⚠ 仓内**没有 PyYAML**, 但 TOML 用标准库 `tomllib`(3.11+)。
+    ⚠ 镜像不是真源 —— 真源在 local-ops 仓 `config/lms_identifiers.toml`;
+      这里只是让仓内能把「策略 → conf → 网关」这条口径链闭合校验。
+    """
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover
+        raise unittest.SkipTest("解释器没有 tomllib")
+    with path.open("rb") as handle:
+        data = tomllib.load(handle)
+    out = {}
+    for key, entry in (data.get("models") or {}).items():
+        if isinstance(entry, dict):
+            out[key] = {"identifier": entry.get("identifier"), "context": entry.get("context")}
+    return out
 
 
 def code_only(script: str) -> str:
@@ -333,6 +354,23 @@ class SsotContents(unittest.TestCase):
         for route, ident in GATEWAY_ROUTES.items():
             self.assertEqual(routes.get(route), ident, f"网关路由 {route} 的上游 id 与守护口径不一致")
         self.assertEqual(sorted(routes[route] for route in GATEWAY_ROUTES), sorted(conf_order(read_conf(CONF))))
+
+    def test_gateway_routes_also_match_the_local_ops_policy(self):
+        # ⚠ 2026-12-08: 口径链要闭合 —— **网关路由 ⇄ conf ⇄ local-ops 策略**。
+        #   conf 的 IDENTIFIER / CONTEXT 现在是「按 local-ops 策略生成」的
+        #   ⇒ 策略改了必须一路走到网关, 否则又是一份各自为政的数据。
+        policy = parse_policy_mirror(POLICY_MIRROR)
+        conf = read_conf(CONF)
+        for route, ident in GATEWAY_ROUTES.items():
+            model_key = EXPECTED_KEY[ident]
+            self.assertIn(model_key, policy, f"策略镜像里没有 {model_key}")
+            self.assertEqual(policy[model_key]["identifier"], ident,
+                             f"网关路由 {route} 的上游 id 与 local-ops 策略({model_key})不一致")
+            self.assertEqual(policy[model_key]["context"], EXPECTED_CONTEXT[ident],
+                             f"{model_key} 的上下文与既定口径不一致")
+            index = EXPECTED_ORDER.index(ident) + 1
+            self.assertEqual(conf[f"MODEL_{index}_IDENTIFIER"], ident)
+            self.assertEqual(int(conf[f"MODEL_{index}_CONTEXT"]), EXPECTED_CONTEXT[ident])
 
 
 class PlistTemplate(unittest.TestCase):

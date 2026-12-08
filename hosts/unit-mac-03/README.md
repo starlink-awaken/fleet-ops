@@ -28,8 +28,56 @@ LM Studio **不报 400**, 而是**静默回落到当时唯一在池的 `glm-ocr`
 | 仓库路径 | 落到中枢上 | 作用 |
 |---|---|---|
 | `bin/lmstudio-resident-guard.sh` | `~/.local/bin/lmstudio-resident-guard.sh` | 常驻守护: 巡检三个目标 identifier, 缺了按 qwen -> gemma -> glm-ocr 补载 |
-| `conf/lmstudio-resident-models.conf` | `~/.config/fleet-ops/lmstudio-resident-models.conf` | **单一数据源**: 三个模型的 key / identifier / 上下文 / 最小可用内存 + 判定口径 |
+| `conf/lmstudio-resident-models.conf` | `~/.config/fleet-ops/lmstudio-resident-models.conf` | 守护要用的清单: 三个模型的 key / identifier / 上下文 / 最小可用内存 + 判定口径。**identifier 与 context 由 local-ops 策略生成**(见下) |
+| `conf/lms-model-policy.toml` | **不落中枢** | local-ops `config/lms_identifiers.toml` 的**只读镜像**, 只为让 CI 能校验(见下) |
 | `launchd/com.fleetops.lmstudio-resident-guard.plist` | `~/Library/LaunchAgents/com.fleetops.lmstudio-resident-guard.plist` | 用户域 LaunchAgent 模板(占位符 `__HOME__` / `__USER__`) |
+
+## SSOT 方向: 模型策略的真源在 local-ops 仓
+
+**模型策略(业务 identifier + context + parallel + ttl)的唯一真源是 local-ops 仓的
+`config/lms_identifiers.toml`** —— 本仓(以及中枢上的 `aictl` / `lms-resident` / `runtime-guard`)
+都从那一份取。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 真源文件 | local-ops 仓 `config/lms_identifiers.toml` | 三个模型登记了 identifier / context / parallel(ttl 缺省 = 常驻) |
+| 中枢上的真源路径 | `~/local-ops/config/lms_identifiers.toml` | 部署时以中枢上这份为准 |
+| 本仓的生成脚本 | `scripts/sync_lms_policy.py` | 按 modelKey 对齐生成 conf 里的 `MODEL_*_IDENTIFIER` / `MODEL_*_CONTEXT` |
+| 仓内镜像 | `hosts/unit-mac-03/conf/lms-model-policy.toml` | **只是镜像**, 让 CI(没有 local-ops 仓)也能校验 |
+
+### 字段归属边界(改之前先读)
+
+| 字段 | 归属 | 来源 |
+|---|---|---|
+| `MODEL_<序号>_IDENTIFIER` | **生成** | local-ops 策略的 `identifier` |
+| `MODEL_<序号>_CONTEXT` | **生成** | local-ops 策略的 `context` |
+| `MODEL_<序号>_KEY` | fleet-ops 侧 | LM Studio 的 modelKey(`lms load` 的位置参数) |
+| `MODEL_<序号>_MIN_FREE_MB` | fleet-ops 侧 | 载入前要求的最小可用内存(运维参数) |
+| `RESIDENT_REQUIRE_LOCAL` | fleet-ops 侧 | 判定口径(是否只认本机 `Device=Local`) |
+| `RESIDENT_RELOAD_COOLDOWN` | fleet-ops 侧 | 同一 identifier 两次载入的最小间隔(运维参数) |
+
+⇒ 生成脚本**只改**前两行, 其余逐字保留。
+
+### 生成与校验
+
+```bash
+# 校验: conf 的 IDENTIFIER / CONTEXT 与策略是否一致(退出码 1 = 有漂移, 只读)
+scripts/sync_lms_policy.py --check
+
+# 按策略重写 conf 里的 IDENTIFIER / CONTEXT(幂等)
+scripts/sync_lms_policy.py --write
+
+# 校验仓内镜像与 conf 一致
+scripts/sync_lms_policy.py --policy hosts/unit-mac-03/conf/lms-model-policy.toml \
+  --conf hosts/unit-mac-03/conf/lmstudio-resident-models.conf --check
+
+# 校验中枢上的真源与部署产物一致(ssh 到中枢)
+ssh unit-mac-03 'python3 ~/local-ops/…/sync_lms_policy.py --policy ~/local-ops/config/lms_identifiers.toml \
+  --conf ~/.config/fleet-ops/lmstudio-resident-models.conf --check'
+```
+
+⚠ 生成是**按 modelKey 对齐**的: 策略的键 ⇄ conf 的 `MODEL_<序号>_KEY`, 必须一一对应。
+conf 里的某个模型在策略里查不到 ⇒ **报错退出非 0**(不许悄悄沿用旧值 —— 那就是两份数据)。
 
 ## 守护脚本的行为契约
 
@@ -69,6 +117,22 @@ scripts/sync_unit_mac03.sh
 
 同步是"先备份再覆盖": 中枢上原文件会被复制成 `<原名>.bak-<时间戳>`。
 
+⚠ **push 模式的顺序**(2026-12-08 起): 先把仓里的 conf 拷到中枢上, 再用**中枢上的 local-ops 真源**
+(`~/local-ops/config/lms_identifiers.toml`)生成 conf 里的 `MODEL_*_IDENTIFIER` / `MODEL_*_CONTEXT`,
+最后才落盘 + 下发守护脚本与 plist。
+⇒ **生成失败 ⇒ 明确报错并以非 0 退出**, 不会带着没生成的 conf 继续下发(不许假成功)。
+⇒ 落盘的 conf = fleet-ops 侧的字段(来自仓里) + 策略侧的字段(来自中枢上的真源)。
+
+### 回滚
+
+```bash
+# 中枢上: 把备份改回去, 再重跑一次守护
+ls -t ~/.config/fleet-ops/lmstudio-resident-models.conf.bak-* | head -1
+cp ~/.config/fleet-ops/lmstudio-resident-models.conf.bak-<时间戳> \
+   ~/.config/fleet-ops/lmstudio-resident-models.conf
+ssh unit-mac-03 'launchctl kickstart -k gui/$(id -u)/com.fleetops.lmstudio-resident-guard'
+```
+
 ⚠ 本同步脚本**不需要 sudo** —— 落点是用户域 LaunchAgent(`~/Library/LaunchAgents`),
 `launchctl bootstrap gui/$(id -u)` 在用户自己的 GUI 域里操作即可。
 ⇒ 与 unit-mac-04 的系统域作业不同(那边要 `/Library/LaunchAgents` + sudo)。
@@ -96,3 +160,12 @@ curl -s --noproxy '*' -m 150 -H 'Content-Type: application/json' \
 ## 密钥
 
 本目录**不需要任何密钥** —— 守护脚本只调本机 `lms` CLI, 不碰云端 Provider。
+
+## ⚠ 遗留
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 仓内镜像 `conf/lms-model-policy.toml` 需与 local-ops 真源同步 | `scripts/sync_lms_policy.py --policy ../local-ops/config/lms_identifiers.toml --check` | 真源改了而镜像没同步 ⇒ 仓内测试 `tests/test_resident_conf_policy.py` 判红 |
+| ⚠ 镜像**不是**第二份真源 | `hosts/unit-mac-03/conf/lms-model-policy.toml` 文件头 | 真源永远是 local-ops 仓的 `config/lms_identifiers.toml`; 部署以中枢上的真源为准 |
+| ⚠ `runtime-guard` / `aictl` 对**未登记**模型仍沿用 `ttl=1800` | local-ops `bin/aictl`(`DEFAULT_LOAD_TTL_SECONDS`)、`bin/runtime-guard`(`CONTROLLED_TTL_SECONDS`) | 策略表里没登记的模型走历史兜底(避免按需加载全部变常驻 ⇒ 中枢 24 GB 内存回归) |
+| ⚠ 守护不传 `--parallel` | `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` | LM Studio 默认即 4; 策略里的 `parallel = 4` 与守护实测口径一致 |

@@ -10,6 +10,12 @@
 #   --check   只比对漂移, 不写任何东西(退出码 1 = 有漂移)
 #   默认      同步文件 + 装/刷 launchd 作业
 #
+# ⚠ 2026-12-08 口径裁决: **模型策略的真源收在 local-ops 仓**
+#   (`config/lms_identifiers.toml`)。push 模式因此多一步:
+#   **先从中枢上的 local-ops 真源生成 conf 的 IDENTIFIER / CONTEXT, 再下发**。
+#   生成失败 ⇒ 明确报错并以非 0 退出(不许假成功, 更不许带着没生成的 conf 继续下发)。
+#   ⇒ 落盘的 conf = fleet-ops 侧的字段(来自仓里) + 策略侧的字段(来自中枢上的真源)。
+#
 # ⚠ 本脚本**不需要 sudo**: 落点是用户域 LaunchAgent(~/.local/bin 与 ~/Library/LaunchAgents),
 #   launchctl bootstrap gui/$(id -u) 在用户自己的 GUI 域里操作, 普通用户即可。
 #   ⇒ 与 unit-mac-04 的系统域作业不同(那边要 /Library/LaunchAgents + sudo)。
@@ -26,12 +32,28 @@ JOB="com.fleetops.lmstudio-resident-guard"
 MODE="push"
 LOAD_LAUNCHD=1
 TS="$(date +%Y%m%d-%H%M%S)"
+# ⚠ 中枢上 local-ops 仓的位置(相对中枢的 $HOME) —— 策略真源就在它下面。
+LMS_POLICY_REL="${LMS_POLICY_REL:-local-ops/config/lms_identifiers.toml}"
+GENERATOR="$REPO_ROOT/scripts/sync_lms_policy.py"
+
+# ⚠ 远端 python 必须能 import tomllib(3.11+)。中枢的 /usr/bin/python3 是 3.9 ⇒ 没有 tomllib,
+#   直接用 command -v python3 会让脚本在中枢上解析不了策略表。逐个候选实测, 不猜。
+# ⚠ 这段是**在远端展开**的 ⇒ 必须保持字面量(不本地展开 $PY / $cand)。
+# shellcheck disable=SC2016
+REMOTE_PY_SNIPPET='PY=""
+for cand in "$(command -v python3 || true)" /opt/homebrew/bin/python3.13 /usr/local/bin/python3.13; do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  if "$cand" -c "import tomllib" >/dev/null 2>&1; then PY="$cand"; break; fi
+done
+[ -n "$PY" ] || { echo "找不到带 tomllib 的 python3(3.11+)" >&2; exit 2; }
+'
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check)      MODE="check"; shift ;;
     --push)       MODE="push"; shift ;;
     --host)       HOST="$2"; shift 2 ;;
+    --policy-rel) LMS_POLICY_REL="$2"; shift 2 ;;
     --no-launchd) LOAD_LAUNCHD=0; shift ;;
     -h|--help)    sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
@@ -40,6 +62,10 @@ done
 
 if [ ! -d "$SRC" ]; then
   echo "找不到仓库副本: $SRC" >&2
+  exit 2
+fi
+if [ ! -f "$GENERATOR" ]; then
+  echo "找不到策略生成脚本: $GENERATOR" >&2
   exit 2
 fi
 
@@ -62,8 +88,11 @@ REMOTE_AGENTS="$REMOTE_HOME/Library/LaunchAgents"
 
 FILES=(
   "bin/lmstudio-resident-guard.sh|$REMOTE_BIN/lmstudio-resident-guard.sh"
-  "conf/lmstudio-resident-models.conf|$REMOTE_CONF/lmstudio-resident-models.conf"
 )
+
+# ⚠ conf 不在上面这个列表里: 它要先按**中枢上的 local-ops 真源**生成(见 push 模式第一步),
+#   生成结果才是要落盘的那一份 ⇒ 不能直接把仓里的副本推上去覆盖。
+REMOTE_CONF_FILE="$REMOTE_CONF/lmstudio-resident-models.conf"
 
 remote_sha() {
   ssh_cmd "if [ -f '$1' ]; then shasum -a 256 '$1' | awk '{print \$1}'; else echo -; fi"
@@ -85,6 +114,17 @@ if [ "$MODE" = "check" ]; then
       drift=1
     fi
   done
+  # conf: 远端落盘的是**按中枢上的 local-ops 真源生成**的结果 ⇒ 与仓里那份
+  #   (镜像口径)比 sha; 不一致 = 镜像/仓里的 conf 与真源漂移了, 需要收敛。
+  conf_rel="conf/lmstudio-resident-models.conf"
+  local_sha="$(shasum -a 256 "$SRC/$conf_rel" | awk '{print $1}')"
+  rem_sha="$(remote_sha "$REMOTE_CONF_FILE")"
+  if [ "$rem_sha" = "$local_sha" ]; then
+    say "  OK      $conf_rel"
+  else
+    say "  DRIFT   $conf_rel   本地 ${local_sha:0:12}  远端 ${rem_sha:0:12}"
+    drift=1
+  fi
   # launchd 作业单独查(远端是渲染后的, 本地是模板, 比 sha 没意义 => 比是否已加载)
   if ssh_cmd "launchctl print gui/\$(id -u)/$JOB >/dev/null 2>&1"; then
     say "  LOADED  $JOB"
@@ -105,6 +145,31 @@ fi
 say "同步 -> $HOST  (时间戳 $TS)"
 hr
 
+# ---------- 第一步: 从中枢上的 local-ops 真源生成 conf ----------
+# ⚠ 真源 = 中枢上 local-ops 仓的策略表(默认 ~/local-ops/config/lms_identifiers.toml)。
+#   生成失败 ⇒ 立即报错退出(不许假成功, 也不许带着没生成的 conf 继续下发)。
+REMOTE_STAGE="/tmp/.fo-m03-sync-$TS"
+REMOTE_CONF_STAGE="$REMOTE_STAGE/lmstudio-resident-models.conf"
+REMOTE_POLICY="$REMOTE_HOME/$LMS_POLICY_REL"
+
+say "生成 conf: 真源 $REMOTE_POLICY"
+ssh_cmd "rm -rf '$REMOTE_STAGE' && mkdir -p '$REMOTE_STAGE'"
+scp -q -o BatchMode=yes -o ConnectTimeout=20 "$SRC/conf/lmstudio-resident-models.conf" "$HOST:$REMOTE_CONF_STAGE"
+scp -q -o BatchMode=yes -o ConnectTimeout=20 "$GENERATOR" "$HOST:$REMOTE_STAGE/sync_lms_policy.py"
+
+if ssh_cmd "set -e
+$REMOTE_PY_SNIPPET
+\"\$PY\" '$REMOTE_STAGE/sync_lms_policy.py' --policy '$REMOTE_POLICY' --conf '$REMOTE_CONF_STAGE' --write"; then
+  say "  已按真源生成 conf"
+else
+  say "  !! 生成 conf 失败(真源: $REMOTE_POLICY)"
+  say "  !! 中枢上的 local-ops 策略必须存在, 且每个模型都要有 context 字段"
+  say "  !! (旧的扁平 [identifiers] 写法只有 identifier ⇒ 生成不了 context)"
+  hr
+  exit 1
+fi
+
+# ---------- 第二步: 下发文件 ----------
 for pair in "${FILES[@]}"; do
   rel="${pair%%|*}"; dst="${pair#*|}"
   src="$SRC/$rel"
@@ -120,6 +185,16 @@ for pair in "${FILES[@]}"; do
     echo ok"
   say "  写入 $dst"
 done
+
+# conf: 落盘的是**生成结果**(仓里的副本只是 fleet-ops 侧字段的来源)
+ssh_cmd "set -e
+  mkdir -p \"\$(dirname '$REMOTE_CONF_FILE')\"
+  if [ -f '$REMOTE_CONF_FILE' ]; then cp -p '$REMOTE_CONF_FILE' '$REMOTE_CONF_FILE.bak-$TS'; fi
+  cat '$REMOTE_CONF_STAGE' > '$REMOTE_CONF_FILE'
+  chmod 644 '$REMOTE_CONF_FILE'
+  rm -rf '$REMOTE_STAGE'
+  echo ok"
+say "  写入 $REMOTE_CONF_FILE"
 
 # ---------- launchd 作业 ----------
 if [ "$LOAD_LAUNCHD" = 1 ]; then

@@ -2067,6 +2067,136 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.20 2026-12-08 exec-host-01 nic0 物理链路掉线 7 分 15 秒 ⇒ 整机对外失联(2026-12-08 15:54-16:05)
+
+> **为什么有这一节**: §0.19 落的是「隧道全灭 + 网关静默回落 + tailscaled 进程消失」, 本节落的是**当天的第四起事故**: exec-host-01 的 nic0 (r8169 / RTL8125) **物理链路掉线 7 分 15 秒**, 整机对外失联, 而机器**全程未重启**。
+> ⇒ ⇒ 这起**不能混写**: 前三起是「我们自己制造」或「软件层消失」, 这一起是**物理链路层**断, 证据面在 `journalctl -k`, 与软件层无关。
+> ⚠ 本节同时落**三项显式订正**: ①「整机失联 = 硬件挂死, 需现场断电重启」是错的; ②「hk-vm sshd 挂死」不成立; ③ 隧道端口映射此前记错, 且测试 scheme 错配会产生假故障。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.19 的任何既有正文; ⚠ 本节只交付**仓内文件**, 真机侧动作一律留在 §九 遗留项。
+
+### 一、事故四: exec-host-01 nic0 物理链路掉线 7 分 15 秒 ⇒ 整机对外失联
+
+#### 一·一、机器从未重启: 不是关机, 也不是硬件挂死
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 机器**从未重启**(不是关机, 不是硬件挂死) | `journalctl --list-boots` / `uptime -s` | boot 0 = `2026-12-04 14:40:41 CST` 连续至 `2026-12-08 16:04:53 CST`; `uptime` = `up 4 days, 1:23`; `uptime -s` = `2026-12-04 14:40:38` |
+
+#### 一·二、网卡链路掉线与桥随之禁用
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 网卡链路掉线 | `journalctl -k --since "15:40"` | `Dec 08 15:54:44 exec-host-01 kernel: r8169 0000:02:00.0 nic0: Link is Down` |
+| 桥随之禁用 | 同上 | `Dec 08 15:54:44 exec-host-01 kernel: vmbr0: port 1(nic0) entered disabled state` |
+| 链路恢复 | 同上 | `Dec 08 16:01:59 exec-host-01 kernel: r8169 0000:02:00.0 nic0: Link is Up - 2.5Gbps/Full - flow control off` |
+| 桥恢复转发 | 同上 | `Dec 08 16:01:59 exec-host-01 kernel: vmbr0: port 1(nic0) entered blocking state` → `entered forwarding state` |
+
+#### 一·三、失联期表现: 出站全失败 / LAN 全灭 / VM 一并失联
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 失联期出站全失败 | exec-host-01 `journalctl -u ts-proxy-tunnel-*` | `ssh: connect to host 43.173.115.36 port 22: No route to host`; `ssh: connect to host 143.203.52.36 port 22: No route to host`; `ssh: connect to host 10.200.77.1 port 22: Connection timed out` |
+| 失联期 LAN 全灭 | MBP | `ping -c 5 192.168.77.10` 100% 丢; `nc -z 192.168.77.10 22/8006/17890/3128` 全 FAIL; `tailscale ping 100.100.39.106` no reply |
+| ⚠ ARP 缓存造成「还活着」的假象 | unit-mac-01 `arp -n 192.168.77.10` | 仍显示 `38:5:25:39:48:ea`; 非 root `arp -d` 报 `Operation not permitted` 无法刷新 ⇒ ⇒ 不能据此判活 |
+| VM 一并失联 | unit-vm-01(.11)/unit-vm-02(.12) | SSH 均 `Connection timed out during banner exchange` |
+
+#### 一·四、恢复链: systemd 重建隧道 → watchdog 判定恢复 → e2e 复测通过
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 恢复后 systemd 重建隧道 | `systemctl show ts-proxy-tunnel-* -p ExecMainStartTimestamp` | sv `16:02:04`、hk `16:02:07`、wg-hk `16:02:36`; `NRestarts` = 18 / 19 / 3(`RestartSec=30`) |
+| watchdog 判定恢复 | `journalctl -u ts-proxy-watchdog` | `16:03:36 RECOVERED ts-proxy-tunnel-wg-hk.service (socks5:17893 HTTP 302)`; `16:03:37 RECOVERED ts-proxy-tunnel-sv.service (socks5:17891 HTTP 302)`; `16:03:38 RECOVERED ts-proxy-tunnel-hk.service (socks5:17892 HTTP 302)` |
+| 三隧道 SOCKS5 e2e 恢复 | exec-host-01 | `curl --proxy socks5h://127.0.0.1:1789x` → 17891 HTTP 302 1.31s、17892 HTTP 302 0.99s、17893 HTTP 302 1.14s |
+| 代理 e2e 恢复 | exec-host-01 | `curl --proxy http://127.0.0.1:17890` → 连续 3 次 HTTP 302(1.20s / 1.56s / 1.66s) |
+
+#### 一·五、网卡长期丢包
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 网卡长期丢包 | `ip -s link show nic0` | `RX: bytes 5195744754 packets 18534751 errors 0 dropped 11828 missed 0`; `TX: bytes 10385214997 packets 15538385 errors 0 dropped 4 carrier 0` |
+
+⇒ ⇒ **定性**: 本次**不是关机、不是硬件挂死、不是软件层消失**, 而是 **nic0 物理链路掉线** ⇒ ⇒ 机器全程在跑, 只是对外不可达 ⇒ ⇒ 7 分 15 秒后链路自行恢复, systemd 与 watchdog 依次把三条隧道与控制面代理拉回正常。
+
+### 二、watchdog v2 的真实战例: 本次事故中它没有制造二次故障
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 启动宽限生效 | `journalctl -u ts-proxy-watchdog` | `16:01:24 WARN skip restart ts-proxy-tunnel-wg-hk.service: unit 仅 active 92s, 未满 120s 启动窗口(隧道可能还在 TCP 连接中, 尚未 bind 出 SOCKS 端口); 不重启` |
+| 不与 systemd 抢重启 | 同上 | `16:01:24 WARN skip restart ts-proxy-tunnel-sv.service: unit 当前不是 active; 交回 systemd 自己的 Restart=always + RestartSec=30 恢复, watchdog 不叠加重启`(hk 同款) |
+| 未再触发云镜封禁 | tencent-sv `grep -E "task:add rules" /usr/local/qcloud/YunJing/log/hids.log` | 15:40 之后**无**新增封禁记录 |
+| 白名单持久化有效 | tencent-sv `iptables -S YJ-FIREWALL-INPUT` | 链首 `-A YJ-FIREWALL-INPUT -s 39.144.78.132/32 -p tcp -m tcp --dport 22 -j ACCEPT`(云镜 agent 会把 `-j YJ-FIREWALL-INPUT` 重插到 INPUT 第 1 条 ⇒ ⇒ 白名单必须落在链首) |
+| 守护定时重插 | tencent-sv `systemctl is-active fleet-ssh-allowlist.timer` | `active`; `16:05:01 fleet-ssh-allowlist.service: Finished Re-assert fleet SSH allowlist inside Tencent Yunjing firewall chain.` |
+
+⇒ ⇒ watchdog v2 在本次事故里**没有制造二次故障**: 启动窗口宽限与「交回 systemd」两条策略都按设计生效 ⇒ ⇒ §0.19 §一·六 落的那次「每秒一次 root SSH 登录尝试」的重启风暴**没有复发**(15:40 之后云镜无新增封禁)⇒ ⇒ 这条是**正面战例**, 与 §0.19 记录的旧版行为(`HEAL restarting ...` + `socks5:17893 HTTP 000000`)形成对照。
+
+### 三、⚠ 订正一: 「exec-host-01 整机失联 = 硬件挂死, 需现场断电重启」是错的
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **先前判断「整机失联 = 硬件挂死, 需现场断电重启」是错的** | `journalctl --list-boots` / `journalctl -k --since "15:40"` | boot 0 = `2026-12-04 14:40:41 CST` 连续至 `2026-12-08 16:04:53 CST` ⇒ ⇒ 机器**全程未重启、未宕机** |
+| 真实根因 = RTL8125 (r8169) 物理链路掉线 7 分 15 秒 | `journalctl -k --since "15:40"` | `15:54:44 ... r8169 0000:02:00.0 nic0: Link is Down` → `16:01:59 ... Link is Up - 2.5Gbps/Full` ⇒ ⇒ 掉线 7 分 15 秒 |
+| ⇒ ⇒ 与 `systemctl restart wg-quick@wg-tsproxy.service` **无因果关系** | 该 restart 的返回时刻 vs 掉线时刻 | restart 于 `15:52:10` 成功返回(当时 `latest handshake: 5 seconds ago`、`10.200.77.1:22 OPEN`), 链路掉线发生在 **2.5 分钟之后**; 且同一 restart 之后的隧道在 16:01:59 的自愈链中**正常工作** ⇒ ⇒ restart 不是触发源 |
+| ⇒ ⇒ 台账 2026-12-04 那次「关机后 LAN:22 与 Tailnet 均无响应」与本次**不同形** | hosts.toml exec-host-01 条目 2026-12-04 记录 | 那次是**关机**(先 `qm shutdown 101/102`, 再 `systemctl poweroff`), 本次是**链路掉线且机器仍在跑** ⇒ ⇒ 不可套用为同形先例 |
+| ⇒ ⇒ 用户裁决「现场给 exec-host-01 断电重启」**前提不成立, 无需执行** | 本节 §三 取证 | ⇒ ⇒ 机器没有重启, 链路在 16:01:59 自行恢复 ⇒ ⇒ 断电重启反而会**额外制造**一次停机 |
+
+### 四、⚠ 订正二: 「hk-vm sshd 挂死」不成立
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **「hk-vm sshd 挂死」不成立** | hk-vm `/var/log/hk-sshd-probe.log` | 共 **32 行**, 区间 `15:40:20 → 16:05:58`, **逐行正常**: `listen=[[listener] 0 of 10-100 startups] kids=6 est=5 load=0.00 0.00 0.00 memavail=683732KB f2b_banned=38 ours_in_f2b=0`; `grep -vE "listen=\[\[listener\]" /var/log/hk-sshd-probe.log` 返回**空** |
+| hk-vm 侧一切正常 | hk-vm `uptime`; `systemctl is-active ssh sshd`; `ss -ltn` | `up 51 days, 12:56`, load `0.00 0.00 0.00`; `active active`; `0.0.0.0:22` 与 `[::]:22` LISTEN |
+| MBP 直连 hk-vm 正常 | MBP `ssh -o BatchMode=yes root@143.203.52.36` | OK |
+| fail2ban 未封我们 | hk-vm `fail2ban-client get sshd ignoreip`; `fail2ban-client status sshd`; `nft list chain ip filter f2b-sshd \| grep -c 39.144.78.132` | ignoreip = `127.0.0.0/8 \| 39.144.78.132 \| ::1`; `Currently banned: 38`, 封禁名单**不含** 39.144.78.132; nft 链命中数 = **0** |
+| ⇒ ⇒ 之前观测到的「hk-vm SSH 连不上」实为 **exec-host-01 侧 nic0 掉线导致的对端连接失败假象** | §一·三 取证 | ⇒ ⇒ 失联期 hk-vm 侧的 sshd 一直在**正常 listen** |
+| ⇒ ⇒ 用户裁决②(Vultr 控制台带外重启 hk-vm sshd 以坐实根因)**前提不成立, 应撤销** | 本节 §四 取证 | ⇒ ⇒ hk-vm **无需任何重启** ⇒ ⇒ 探针继续保留(30s 一次)作为将来真挂死时的留证手段 |
+
+### 五、⚠ 订正三: 隧道端口映射此前记错, 且测试 scheme 错配会产生假故障
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 真实端口映射(此前记错) | exec-host-01 `ps -eo pid,etimes,cmd` | `ts-proxy-tunnel-sv` → `ssh -NT … -D 127.0.0.1:17891 root@43.173.115.36`; `ts-proxy-tunnel-hk` → `ssh -NT … -D 127.0.0.1:17892 root@143.203.52.36`; `ts-proxy-tunnel-wg-hk` → `ssh -NT … -D 127.0.0.1:17893 root@10.200.77.1` |
+| 控制面代理自身监听与上游顺序 | exec-host-01 `systemctl show ts-controlplane-proxy -p ExecStart` | 自身监听 `17890`, `ExecStart` 实参 = `--bind 192.168.77.10 --bind 127.0.0.1 --port 17890 --upstream 127.0.0.1:17893 --upstream 127.0.0.1:17891 --upstream 127.0.0.1:17892` ⇒ ⇒ **wg-hk 优先**; 且运行时**已不含** `--no-direct-fallback` ⇒ ⇒ 直连降级已生效 |
+| ⇒ ⇒ 三个隧道是 **SOCKS5** 协议, 测它必须用 `curl --proxy socks5h://127.0.0.1:1789x` | exec-host-01 e2e | 用 `--proxy http://127.0.0.1:1789x` 会得到 `curl: (56) Proxy CONNECT aborted` + `HTTP 000` ⇒ ⇒ 那是**协议错配假象, 不是隧道故障** |
+| ⇒ ⇒ 此前一次误判即由此产生 | 同上 | ⇒ ⇒ 测隧道前先确认 scheme, 不要用 HTTP CONNECT 去打 SOCKS5 端口 |
+
+### 六、顺带落账: hk-vm 自证探针已上线且判定能力已验证
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 探针已上线 | hk-vm `hk-sshd-probe.service` / `hk-sshd-probe.timer` | `/usr/local/sbin/hk-sshd-probe.sh` + `hk-sshd-probe.service` + `hk-sshd-probe.timer`(30s) ⇒ ⇒ 写 `/var/log/hk-sshd-probe.log` |
+| 首行样例 | hk-vm `head -1 /var/log/hk-sshd-probe.log` | `2026-12-08 15:40:20 listen=[[listener] 0 of 10-100 startups] kids=6 est=5 load=0.00 0.00 0.00 memavail=683732KB f2b_banned=38 ours_in_f2b=0` |
+| ⇒ ⇒ 判定能力已被实战验证 | hk-vm 探针 32 行全量 + `grep -vE "listen=\[\[listener\]"` | 探针在本次「疑似挂死」窗口内**逐行正常** ⇒ ⇒ **反证**了「hk-vm sshd 挂死」⇒ ⇒ 探针的判读能力(看 listener 是否还在 + kids/est/load/memavail)因此被实战验证 |
+| fail2ban 白名单已改**既有** `[sshd]` 段 | hk-vm `/etc/fail2ban/jail.local`(原文件备份 `jail.local.bak-<UTC>`) | 既有 `[sshd]` 段加 `ignoreip = 127.0.0.1/8 ::1 39.144.78.132` ⇒ ⇒ `fail2ban-client get sshd ignoreip` = `127.0.0.0/8 \| 39.144.78.132 \| ::1` |
+| ⚠ 踩坑一: fail2ban 1.0.2 不支持 `fail2ban-client set sshd ignoreip` | hk-vm `fail2ban-client set sshd ignoreip` | 该子命令不存在 ⇒ ⇒ **必须改 `jail.local`** |
+| ⚠ 踩坑二: 追加重复 `[sshd]` 段会报错 | hk-vm `fail2ban-client reload` | `section 'sshd' already exists` ⇒ ⇒ 只能改**既有**段, 不能新增 |
+
+### 七、用户裁决记录(2026-12-08 16:0x)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 裁决 1: **「现场给 exec-host-01 断电重启」撤销** | 本节 §三 取证 | ⇒ ⇒ 前提不成立(机器全程未重启, 链路已自愈)⇒ ⇒ **无需执行** |
+| 裁决 2: **「Vultr 控制台带外重启 hk-vm sshd」撤销** | 本节 §四 取证 | ⇒ ⇒ 前提不成立(hk-vm sshd 全程正常)⇒ ⇒ **应撤销**, hk-vm 无需任何重启 |
+| 裁决 3: **hk-vm 自证探针保留** | 本节 §六 | ⇒ ⇒ 30s 一次的 `hk-sshd-probe` 继续保留, 作为将来真挂死时的留证手段 |
+
+### 八、结论
+
+1. ⇒ ⇒ 事故四的根因是 **nic0 (r8169 / RTL8125) 物理链路掉线 7 分 15 秒**(15:54:44 → 16:01:59)⇒ ⇒ 机器全程未重启、未宕机, 断电重启**不是**正确处置。
+2. ⇒ ⇒ 失联期的一切外部现象都是这一条物理链路断的下游表现: 出站 `No route to host`、LAN 全灭、两台 VM 一并超时、ARP 缓存造成的「还活着」假象。
+3. ⇒ ⇒ **三项订正全部落地**: ①「整机挂死」不成立; ②「hk-vm sshd 挂死」不成立(实为本机侧链路掉线的假象); ③ 隧道端口映射此前记错, 且 SOCKS5 必须用 `socks5h://` 测(`http://` 会产出协议错配假象)。
+4. ⇒ ⇒ watchdog v2 在本次事故里**没有制造二次故障**(启动宽限 + 交回 systemd 两条策略生效), 且 15:40 之后云镜无新增封禁 ⇒ ⇒ 这是与 §0.19 旧版行为对照的**正面战例**。
+5. ⇒ ⇒ 共同教训仍然是 §0.19 §六 那一条: **健康检查必须核对「响应内容」而不只是「连接成功」**——本次多一次误判就是「用错 scheme 测 SOCKS5」造成的; 而「hk-vm sshd 挂死」则是**没看探针原始行**就下结论。
+6. ⇒ ⇒ 本轮只落账, 不改配置: 仓内新增 `§0.20` + `inventory/hosts.toml` 的追加式订正; ⚠ 真机侧动作(网线/端口 A/B 定位、r8169 固件与 EEE 参数复核)全部留在 §九。
+
+### 九、遗留项
+
+⚠ **nic0 掉线复发风险** —— `ip -s link show nic0` 显示 `RX dropped 11828`(长期累计)、`errors 0`; r8169 驱动在高负载/异常协商下会丢包甚至掉 PHY ⇒ ⇒ **还需要什么才能收敛**: a) 该机**无带外管理口(无 IPMI)**, 再掉线只能现场处理; b) 换网线 / 换交换机端口做 A/B 定位; c) 复核 r8169 固件版本与 EEE / 节能参数。
+⚠ **网线 / 交换机端口 / 网卡三者无法从主机侧区分** —— 主机只看到 `r8169 … nic0: Link is Down` ⇒ ⇒ **还需要什么才能收敛**: 取对端交换机日志, 或做物理换线 A/B 对照, 否则三者不可分辨。
+⚠ **10:20 那次代理 stall 的代码级根因仍未定位** —— 本轮只证明了「三隧道全断 + 无直连降级 ⇒ 控制面全灭」这条**放大链路**(§0.19 §七 已记, 继续成立)⇒ ⇒ **还需要什么才能收敛**: 代理侧加可复现的 stall 抓取(连接级时序日志), 或在可控条件下重放。
+⚠ **中枢 tailscaled 死因未取到直接证据** —— `/var/log/tailscaled.log` 在 `Dec 8 13:30:04` 被 newsyslog 轮转吞掉后续输出, 非 root 看不到 jetsam; 时间窗与内存压力重合但**仅相关非因果**(§0.19 §七 已记, 继续成立)⇒ ⇒ **还需要什么才能收敛**: root 侧确认 launchd 作业持有状态与 jetsam 记录, 并给该日志配一个不被 size 轮转吞掉的落盘路径。
+⚠ **ARP 缓存判活口径** —— 非 root `arp -d` 报 `Operation not permitted` ⇒ ⇒ **还需要什么才能收敛**: 判活改用「主动建连 + 应用层应答」(`nc -z` + `curl`), 不用 ARP 表条数当依据。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

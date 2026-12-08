@@ -1,0 +1,14 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=SSH SOCKS5 tunnel to hk-vm (backup for Tailscale controlplane proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17892 root@143.203.52.36
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

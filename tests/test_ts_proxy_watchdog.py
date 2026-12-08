@@ -1,21 +1,116 @@
-"""ts_proxy_watchdog 单元测试: 端到端代理探测、自愈阈值与 curl 退出码取值口径。
+"""ts_proxy_watchdog 单元测试(v2): 隧道退避重启策略 + 端到端代理探测 + curl 取值口径。
 
 背景 (2026-12-08 实测事故):
-    代理进程未重启、三条 SOCKS5 上行全部健康, 但代理的请求处理链路在 10:22-10:29
-    完全静默 (日志在 10:00:03 之后到 10:29:29 之间无任何条目), 导致 unit-mac-01..04
-    同时无法访问 Tailscale 控制面并掉出 tailnet。
-    旧版 watchdog 只探测各条 SOCKS 上行与代理进程存活, 无法发现该故障面;
-    本测试锁定新增的端到端探测行为。
+    13:00-14:40 三条 SOCKS5 隧道全灭, 四台单位实验网 mac 同时掉出 tailnet。
+    触发源是我们自己的隧道重启风暴: base unit 原本 Restart=always + RestartSec=1 +
+    StartLimitIntervalSec=0 => 每秒一次 root SSH 登录尝试, 持续数小时 =>
+    腾讯云「云镜主机安全」判定暴力破解并封禁我们的出口 IP(两次 ttl:7260)。
+
+    旧版 watchdog 的策略是「探测失败即 systemctl restart 隧道 unit」, 这个动作本身就是
+    制造 SSH 登录的机器, 会加重上面的封禁; v2 把它改成「三个条件同时满足才重启」:
+        (a) unit 当前 active; (b) 已 active 满 120 秒; (c) 连续失败 >= 3 次;
+    外加同一 unit 两次主动重启之间至少间隔 300 秒。
+
+    10:22-10:29 那一轮是另一个故障面: 代理进程活着、日志完全静默, 逐条探测 SOCKS 上行
+    发现不了, 只有经代理自身发一次真实 CONNECT 请求才能发现 => 端到端探测保留, 且代理
+    的失败计数必须与隧道计数分开。
 """
+import datetime
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 WATCHDOG = Path(__file__).resolve().parent.parent / "tools" / "ts_proxy_watchdog.sh"
 
+STATE_DIR_LITERAL = 'STATE_DIR="/run/ts-proxy-watchdog"'
+
+# 假 systemctl: 只实现 watchdog 用到的子命令, 调用全部记进 ${FAKE_LOG}
+FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+echo "systemctl $*" >> "${FAKE_LOG}"
+unit_arg=""
+for a in "$@"; do
+  case "$a" in
+    *.service|*.timer) unit_arg="$a" ;;
+  esac
+done
+case "$1" in
+  is-active)
+    for u in ${FAKE_INACTIVE_UNITS:-}; do
+      if [ "$unit_arg" = "$u" ]; then exit 3; fi
+    done
+    exit 0
+    ;;
+  list-unit-files)
+    echo "${unit_arg} enabled"
+    exit 0
+    ;;
+  show)
+    printf 'ActiveEnterTimestamp=%s\\n' "${FAKE_ACTIVE_TS:-}"
+    exit 0
+    ;;
+  restart)
+    echo "RESTART ${unit_arg}" >> "${FAKE_LOG}"
+    exit 0
+    ;;
+esac
+exit 0
+"""
+
+# 假 curl: 按端口返回 http_code; 退出码可模拟 curl 失败
+FAKE_CURL = """#!/usr/bin/env bash
+is_proxy=0
+port=""
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    --socks5-hostname) port="${a##*:}" ;;
+  esac
+  case "$a" in
+    --proxy) is_proxy=1 ;;
+  esac
+  prev="$a"
+done
+if [ "$is_proxy" = "1" ]; then
+  printf '%s' "${FAKE_PROXY_CODE:-302}"
+  exit "${FAKE_PROXY_RC:-0}"
+fi
+code="${FAKE_SOCKS_CODE:-000}"
+old_ifs="$IFS"
+IFS=','
+for pair in ${FAKE_SOCKS_CODES:-}; do
+  p="${pair%%=*}"
+  c="${pair#*=}"
+  if [ "$p" = "$port" ]; then code="$c"; fi
+done
+IFS="$old_ifs"
+printf '%s' "$code"
+exit "${FAKE_SOCKS_RC:-0}"
+"""
+
+# 假 date: 补上 GNU 的 `-d "<YYYY-MM-DD HH:MM:SS>" +%s`(watchdog 用它换算 active 时长)
+FAKE_DATE = """#!/usr/bin/env bash
+if [ "${1:-}" = "-d" ]; then
+  ts="$2"
+  if /bin/date -j -f "%Y-%m-%d %H:%M:%S" "$ts" "+%s" >/dev/null 2>&1; then
+    exec /bin/date -j -f "%Y-%m-%d %H:%M:%S" "$ts" "+%s"
+  fi
+  exec /bin/date -d "$ts" "+%s"
+fi
+exec /bin/date "$@"
+"""
+
 
 def _read_watchdog() -> str:
     return WATCHDOG.read_text(encoding="utf-8")
+
+
+def _local_ts(offset_seconds: int) -> str:
+    """本机 localtime 风格的 systemd 时间戳(脚本按 localtime 解析)。"""
+    moment = datetime.datetime.now().astimezone() + datetime.timedelta(seconds=offset_seconds)
+    return moment.strftime("%a %Y-%m-%d %H:%M:%S %Z")
 
 
 class WatchdogSourceContractTests(unittest.TestCase):
@@ -80,127 +175,211 @@ class WatchdogSourceContractTests(unittest.TestCase):
     def test_script_passes_strict_mode(self):
         self.assertIn("set -euo pipefail", self.src)
 
+    def test_tunnel_thresholds_are_constants(self):
+        """v2 的三条门槛必须常量化, 便于现场按机器调整。"""
+        self.assertRegex(self.src, r"(?m)^TUNNEL_FAIL_THRESHOLD=3$", "TUNNEL_FAIL_THRESHOLD 必须是 3")
+        self.assertRegex(self.src, r"(?m)^TUNNEL_MIN_ACTIVE_SEC=120$", "TUNNEL_MIN_ACTIVE_SEC 必须是 120")
+        self.assertRegex(
+            self.src,
+            r"(?m)^TUNNEL_MIN_RESTART_INTERVAL=300$",
+            "TUNNEL_MIN_RESTART_INTERVAL 必须是 300",
+        )
+
+    def test_tunnel_restart_is_gated_by_all_three_conditions(self):
+        """隧道重启必须同时受 active / active 时长 / 连续失败次数 三道闸门约束。"""
+        self.assertIn("unit_is_active", self.src, "必须先判断 unit 当前是否 active")
+        self.assertIn("unit_active_seconds", self.src, "必须取 unit 的 active 时长")
+        self.assertRegex(self.src, r"age\s*<\s*TUNNEL_MIN_ACTIVE_SEC")
+        self.assertRegex(self.src, r"curr\s*<\s*TUNNEL_FAIL_THRESHOLD")
+        self.assertRegex(self.src, r"delta\s*<\s*TUNNEL_MIN_RESTART_INTERVAL")
+
+    def test_inactive_unit_is_never_restarted(self):
+        """unit 非 active 时必须交回 systemd 的 Restart=always, 不叠加重启。"""
+        self.assertIn("交回 systemd 自己的 Restart=always", self.src)
+        self.assertRegex(self.src, r"if\s+!\s*unit_is_active\s+\"\$unit\"")
+
+    def test_skip_reason_is_logged_as_warn(self):
+        """不满足条件时必须打 WARN 说明为什么没重启, 而不是静默跳过。"""
+        self.assertIn("WARN skip restart", self.src)
+
+    def test_never_kills_foreign_processes(self):
+        """守护脚本不得 pkill / kill 任何不是自己启动的进程(注释里提到不算)。"""
+        code = "\n".join(
+            line for line in self.src.splitlines() if not line.lstrip().startswith("#")
+        )
+        for pattern in (r"\bpkill\b", r"\bkillall\b", r"\bkill\s+-9\b"):
+            self.assertNotRegex(code, pattern, f"watchdog 不得使用 {pattern}")
+
 
 class WatchdogBehaviorTests(unittest.TestCase):
-    """行为级断言: 用假 systemctl/curl 驱动脚本, 验证自愈真的发生。"""
+    """行为级断言: 用假 systemctl/curl/date 驱动脚本, 验证自愈真的发生。"""
 
-    def _run_with_fakes(self, tmpdir: Path, fake_bin: Path) -> str:
-        import os
-        import subprocess
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.fake_bin = self.root / "bin"
+        self.fake_bin.mkdir(parents=True, exist_ok=True)
+        self.state = self.root / "state"
+        self.log = self.root / "calls.log"
+        for name, body in (
+            ("systemctl", FAKE_SYSTEMCTL),
+            ("curl", FAKE_CURL),
+            ("date", FAKE_DATE),
+        ):
+            path = self.fake_bin / name
+            path.write_text(body, encoding="utf-8")
+            path.chmod(0o755)
 
+    def _run(self, **env_extra: str) -> str:
         env = dict(os.environ)
-        env["PATH"] = f"{fake_bin}:{env['PATH']}"
-        # 覆盖 STATE_DIR 指向临时目录, 避免污染真实 /run
-        src = _read_watchdog().replace(
-            'STATE_DIR="/run/ts-proxy-watchdog"', f'STATE_DIR="{tmpdir}"'
-        )
-        script = tmpdir / "watchdog_under_test.sh"
+        env["PATH"] = f"{self.fake_bin}:{env['PATH']}"
+        env["FAKE_LOG"] = str(self.log)
+        env.update(env_extra)
+        src = _read_watchdog().replace(STATE_DIR_LITERAL, f'STATE_DIR="{self.state}"')
+        script = self.root / "watchdog_under_test.sh"
         script.write_text(src, encoding="utf-8")
         script.chmod(0o755)
-
         result = subprocess.run(
             ["bash", str(script)],
             capture_output=True,
             text=True,
             env=env,
-            timeout=60,
+            timeout=120,
         )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def _make_fakes(self, fake_bin: Path, *, proxy_code: str, socks_code: str = "200") -> Path:
-        fake_bin.mkdir(parents=True, exist_ok=True)
-        systemctl = fake_bin / "systemctl"
-        systemctl.write_text(
-            "#!/usr/bin/env bash\n"
-            'echo "systemctl $*" >> "${FAKE_LOG}"\n'
-            'if [[ "$1" == "is-active" ]]; then exit 0; fi\n'
-            "exit 0\n",
-            encoding="utf-8",
+    def _calls(self) -> str:
+        return self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+
+    def _restart_count(self, unit: str) -> int:
+        return sum(1 for line in self._calls().splitlines() if line.strip() == f"RESTART {unit}")
+
+    def _failing_sv(self, **extra: str) -> dict:
+        """只让 17891(ts-proxy-tunnel-sv.service)那条 SOCKS 探测失败。"""
+        env = {
+            "FAKE_SOCKS_CODES": "17891=000,17892=200,17893=200",
+            "FAKE_PROXY_CODE": "302",
+        }
+        env.update(extra)
+        return env
+
+    def test_inactive_tunnel_unit_is_not_restarted(self):
+        """unit 非 active ⇒ watchdog 不重启它(交回 systemd 自己的 Restart=always)。"""
+        env = self._failing_sv(
+            FAKE_INACTIVE_UNITS="ts-proxy-tunnel-sv.service",
+            FAKE_ACTIVE_TS=_local_ts(-600),
         )
-        systemctl.chmod(0o755)
-
-        curl = fake_bin / "curl"
-        curl.write_text(
-            "#!/usr/bin/env bash\n"
-            'if [[ "$*" == *"--proxy"* ]]; then\n'
-            f'  printf "%s" "{proxy_code}"\n'
-            "  exit 0\n"
-            "fi\n"
-            f'printf "%s" "{socks_code}"\n'
-            "exit 0\n",
-            encoding="utf-8",
+        out = ""
+        for _ in range(4):
+            out = self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            0,
+            "unit 非 active 时不得重启隧道",
         )
-        curl.chmod(0o755)
-        return fake_bin
+        self.assertIn("skip restart ts-proxy-tunnel-sv.service", out)
+        self.assertIn("不是 active", out)
 
-    def test_healthy_proxy_is_not_restarted(self):
-        import tempfile
+    def test_tunnel_under_min_active_age_is_not_restarted(self):
+        """unit 刚起来不到 120 秒 ⇒ 不重启(还在启动窗口, 可能尚未 bind 出 SOCKS 端口)。"""
+        env = self._failing_sv(FAKE_ACTIVE_TS=_local_ts(-60))
+        out = ""
+        for _ in range(4):
+            out = self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            0,
+            "active 时长不足 120 秒时不得重启隧道",
+        )
+        self.assertIn("启动窗口", out)
 
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            fake_bin = self._make_fakes(root / "bin", proxy_code="302")
-            log = root / "calls.log"
-            import os
+    def test_tunnel_restart_needs_three_consecutive_failures(self):
+        """连续失败 < 3 次不重启; 攒够 3 次且其余条件满足才重启。"""
+        env = self._failing_sv(FAKE_ACTIVE_TS=_local_ts(-600))
+        out1 = self._run(**env)
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-sv.service"), 0)
+        self.assertIn("consecutive_failures=1/3", out1)
+        out2 = self._run(**env)
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-sv.service"), 0)
+        self.assertIn("consecutive_failures=2/3", out2)
+        out3 = self._run(**env)
+        self.assertIn("consecutive_failures=3/3", out3)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            1,
+            "连续失败 3 次且 active/active 时长都满足时必须重启隧道",
+        )
 
-            os.environ["FAKE_LOG"] = str(log)
-            out = self._run_with_fakes(root, fake_bin)
+    def test_second_tunnel_restart_is_blocked_by_cooldown(self):
+        """同一 unit 两次主动重启间隔 < 300 秒 ⇒ 第二次不再重启。"""
+        env = self._failing_sv(FAKE_ACTIVE_TS=_local_ts(-600))
+        for _ in range(3):
+            self._run(**env)
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-sv.service"), 1)
+        out = ""
+        for _ in range(3):
+            out = self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            1,
+            "冷却期内不得再次重启同一 unit",
+        )
+        self.assertIn("冷却期", out)
 
-            self.assertNotIn(
-                "HEAL restarting ts-controlplane-proxy.service",
-                out,
-                "端到端探测健康时不得重启代理",
-            )
-            calls = log.read_text(encoding="utf-8") if log.exists() else ""
-            self.assertNotIn(
-                "restart ts-controlplane-proxy.service",
-                calls,
-                "健康时不得对代理执行 systemctl restart",
-            )
+    def test_proxy_e2e_failure_restarts_proxy_and_keeps_counters_independent(self):
+        """端到端探测连续失败达阈值 ⇒ 重启代理; 代理计数与隧道计数互不干扰。"""
+        env = self._failing_sv(
+            FAKE_SOCKS_CODES="17891=200,17892=200,17893=200",
+            FAKE_PROXY_CODE="000",
+        )
+        out1 = self._run(**env)
+        self.assertEqual(self._restart_count("ts-controlplane-proxy.service"), 0)
+        self.assertIn("WARN ts-controlplane-proxy.service", out1)
+        state_files = sorted(p.name for p in self.state.iterdir())
+        self.assertEqual(
+            state_files,
+            ["ts-controlplane-proxy.service.fails"],
+            "隧道全健康时不得产生任何隧道的失败计数文件",
+        )
+        out2 = self._run(**env)
+        self.assertIn("HEAL restarting ts-controlplane-proxy.service", out2)
+        self.assertEqual(self._restart_count("ts-controlplane-proxy.service"), 1)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            0,
+            "代理探测失败不得牵连隧道重启",
+        )
 
-    def test_proxy_restart_triggered_after_threshold(self):
-        """端到端探测连续失败达阈值 => 必须重启代理(本次事故缺失的动作)。"""
-        import os
-        import tempfile
+    def test_curl_failure_reports_code_000_not_concatenated_code(self):
+        """curl 失败时 code 必须是 000, 不是被拼出来的 000000。"""
+        env = self._failing_sv(FAKE_SOCKS_CODES="17891=000", FAKE_SOCKS_RC="7")
+        out = self._run(**env)
+        self.assertIn("(socks5:17891 HTTP 000)", out)
+        self.assertNotIn("000000", out)
 
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            fake_bin = self._make_fakes(root / "bin", proxy_code="000")
-            log = root / "calls.log"
-            os.environ["FAKE_LOG"] = str(log)
-
-            # 第一次: 计数到 1, 不重启
-            out1 = self._run_with_fakes(root, fake_bin)
-            self.assertIn("WARN ts-controlplane-proxy.service", out1)
-            self.assertNotIn("HEAL restarting ts-controlplane-proxy.service", out1)
-            calls1 = log.read_text(encoding="utf-8") if log.exists() else ""
-            self.assertNotIn("restart ts-controlplane-proxy.service", calls1)
-
-            # 第二次: 计数达阈值 => 重启
-            out2 = self._run_with_fakes(root, fake_bin)
-            self.assertIn("HEAL restarting ts-controlplane-proxy.service", out2)
-            calls2 = log.read_text(encoding="utf-8") if log.exists() else ""
-            self.assertIn("restart ts-controlplane-proxy.service", calls2)
-
-    def test_failure_counter_resets_after_recovery(self):
-        import os
-        import tempfile
-
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            fake_bin = root / "bin"
-            fake_bin.mkdir(parents=True, exist_ok=True)
-            # 先造一次失败(计数=1), 再造健康(应清零并报 RECOVERED)
-            self._make_fakes(fake_bin, proxy_code="000")
-            os.environ["FAKE_LOG"] = str(root / "calls.log")
-            self._run_with_fakes(root, fake_bin)
-
-            # 换成健康版本
-            self._make_fakes(fake_bin, proxy_code="200")
-            out = self._run_with_fakes(root, fake_bin)
-            self.assertIn("RECOVERED ts-controlplane-proxy.service", out)
+    def test_health_codes_pass_and_clear_failure_counter(self):
+        """健康码判定为通过, 并把失败计数清零。"""
+        fail_file = self.state / "ts-proxy-tunnel-sv.service.fails"
+        for code in ("200", "301", "302", "307", "308"):
+            with self.subTest(code=code):
+                # 先造一次失败(计数=1)
+                self._run(**self._failing_sv(FAKE_SOCKS_CODES="17891=000,17892=200,17893=200"))
+                self.assertTrue(fail_file.exists())
+                # 再换成健康码: 判定通过 + 计数清零 + 报 RECOVERED
+                out = self._run(
+                    **self._failing_sv(FAKE_SOCKS_CODES=f"17891={code},17892=200,17893=200")
+                )
+                self.assertNotIn("WARN ts-proxy-tunnel-sv.service", out, f"健康码 {code} 必须判定为通过")
+                self.assertIn("RECOVERED ts-proxy-tunnel-sv.service", out)
+                self.assertFalse(
+                    fail_file.exists(),
+                    f"健康码 {code} 之后失败计数必须被清零",
+                )
 
     def test_never_uses_batch_unload_or_wildcard_restart(self):
-        """守护脚本不得做批量停服类动作(只允许重启自己管的那一个 unit)。"""
+        """守护脚本不得做批量停服类动作(只允许重启自己管的那几个 unit)。"""
         src = _read_watchdog()
         restarts = re.findall(r"systemctl restart \"?([^\s\"']+)", src)
         for target in restarts:

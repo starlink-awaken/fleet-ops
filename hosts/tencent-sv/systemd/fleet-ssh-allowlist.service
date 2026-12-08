@@ -1,0 +1,8 @@
+[Unit]
+Description=Maintain SSH allowlist rule for the fleet egress IP (YunJing firewall)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fleet-ssh-allowlist.sh

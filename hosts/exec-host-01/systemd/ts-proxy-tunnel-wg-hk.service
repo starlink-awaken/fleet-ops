@@ -1,0 +1,14 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=SSH SOCKS5 tunnel to hk-vm over WireGuard UDP underlay (RST-immune primary)
+After=network-online.target wg-quick@wg-tsproxy.service
+Wants=wg-quick@wg-tsproxy.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=2 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17893 root@10.200.77.1
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

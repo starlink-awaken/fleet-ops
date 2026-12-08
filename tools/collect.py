@@ -161,6 +161,10 @@ EXTRA_PROBES = _load_extra_probes()
 # 2026-11-04 扩展: cpu_pct/swap_pct/net 字节/温度。全程 POSIX sh(远端可能是 dash);
 # macOS 分支用绝对路径 —— 本机 PATH 里 ~/.local/bin 的 procs 会遮蔽 top(launchd PATH 同序)。
 PROBE = r"""
+skip_cpu_sample=0
+for probe_arg in "$@"; do
+  if [ "$probe_arg" = "skip_cpu_sample" ]; then skip_cpu_sample=1; fi
+done
 os=$(uname -s)
 echo "os=$os"
 if [ "$os" = Linux ]; then
@@ -199,8 +203,12 @@ else
   fi
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
-  # top 第一采样是开机均值,-l 2 取末行;-s 1 即差分间隔
-  echo "cpu_pct=$(/usr/bin/top -l 2 -n 0 -s 1 | awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}')"
+  if [ "$skip_cpu_sample" -eq 1 ]; then
+    echo "cpu_pct="
+  else
+    # top 第一采样是开机均值,-l 2 取末行;-s 1 即差分间隔
+    echo "cpu_pct=$(/usr/bin/top -l 2 -n 0 -s 1 | awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}')"
+  fi
   echo "swap_pct=$(sysctl -n vm.swapusage | awk -F'[= ]+' '{for(i=1;i<=NF;i++){if($i=="used")u=$(i+1); if($i=="total")t=$(i+1)}} END{gsub(/M/,"",u);gsub(/M/,"",t); if(t+0>0) printf "%.1f", 100*u/t; else printf "0.0"}')"
   # 只统计 <Link#> 行,否则每接口多地址行重复计数
   /usr/sbin/netstat -ib | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
@@ -807,6 +815,11 @@ def parse_nas_storage(text: str) -> dict:
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
+    if h.get("zone") == "mobile" and h.get("os") == "macos":
+        # A two-sample top invocation hung for >40s on the mobile MBP, turning a
+        # successful SSH connection into a false host-down. Keep liveness probing
+        # independent from this optional metric on mobile macOS nodes.
+        args.append("skip_cpu_sample")
     if h["zone"] == "lab":
         args.append("egress")
     if h["os"] == "windows" or h["status"] == "unregistered":

@@ -1,6 +1,8 @@
 """冷握手的 Tailscale 连接在同一轮采集里重试一次。"""
 import subprocess
 import sys
+import os
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +20,18 @@ def lab_host():
         "status": "active",
         "ssh_alias": "285h-01",
         "aliases": [],
+    }
+
+
+def mobile_mac_host():
+    return {
+        "id": "infer-01",
+        "zone": "mobile",
+        "os": "macos",
+        "status": "active",
+        "ssh_alias": "mbp-ts",
+        "role": "workstation",
+        "aliases": ["mbp-ts"],
     }
 
 
@@ -180,6 +194,46 @@ class ProbeRetryTest(unittest.TestCase):
         self.assertEqual(res["state"], "down")
         self.assertEqual(res["observation_result"], "timeout")
         self.assertEqual(run.call_count, 1)
+
+    def test_mobile_macos_probe_skips_the_blocking_top_sample(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            sentinel = Path(tmp) / "top-was-called"
+            fake_uname = bin_dir / "uname"
+            fake_uname.write_text("#!/bin/sh\nprintf '%s\\n' Darwin\\n")
+            fake_uname.chmod(0o755)
+            fake_top = bin_dir / "top"
+            fake_top.write_text(f"#!/bin/sh\nprintf called > {sentinel}\nprintf 'CPU usage: 1% user, 2% sys, 97% idle\\n'\n")
+            fake_top.chmod(0o755)
+            script = collect.PROBE.replace("/usr/bin/top", str(fake_top))
+            env = {**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"}
+
+            result = subprocess.run(
+                ["/bin/sh", "-s", "--", "skip_cpu_sample"],
+                input=script,
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(sentinel.exists(), "mobile probe executed the blocking top command")
+        self.assertIn("os=Darwin", result.stdout)
+        self.assertIn("cpu_pct=\n", result.stdout)
+        self.assertIn("swap_pct=", result.stdout)
+        self.assertIn("net_rx_bytes=", result.stdout)
+
+    def test_mobile_macos_probe_passes_skip_flag_to_remote_shell(self):
+        with patch.object(collect, "pick_ssh_name", return_value="mbp-ts"), \
+             patch.object(collect.subprocess, "run", return_value=completed(
+                 0, stdout="os=Darwin\nload1=1.0\nmem_free_pct=50\n")) as run:
+            result = collect.probe_host(mobile_mac_host(), "unit-mac-03", False)
+
+        self.assertEqual(result["state"], "up")
+        command = run.call_args.args[0]
+        self.assertEqual(command[-2:], ["--", "skip_cpu_sample"])
 
     def test_local_probe_runs_once(self):
         me = lab_host()

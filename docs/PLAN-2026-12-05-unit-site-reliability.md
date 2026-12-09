@@ -2852,11 +2852,27 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | ⚠ `test_derp_map_check.py` 的期望值换了 | 该文件的 `CERT_TARGET` | 从 `sha256-raw:bd17d60d…` 改成 **CN 形式** `"derp.fshwjw.top"`(它是"期望值文件里的那个值"的代理)⇒ ⇒ 退出码用例现在对着**真实配置**跑 |
 | ✅ 全量 | `TZ=UTC python3 -B -m unittest discover -s tests` | **871 OK**(原 870 + 新 1), skipped 3 ⇒ ⇒ 零红灯 |
 
-### 九、本节带来的遗留状态变化
+### 九、⚠⚠⚥ 中枢侧落地: 改控制台与同步工具之间有一个**必然的假告警窗口**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 控制台改完的瞬间, 中枢的**旧工具**立刻开始报**假漂移** | 中枢 `~/.local/state/fleet-ops/derp_tls.json`(切换后、部署前) | `map_status: "DRIFT"` / `missing_regions: [901]` / `unsupported_regions: [901]` / `total: 1` ⇒ ⇒ **901 掉出拨测集合**, 只剩 900 在探 |
+| ⚠⚠⚥ 而且它**升起了告警** | 中枢 `~/.local/state/fleet-ops/alerts.json` | `unit-mac-03/derp-map` **firing**(报文: DERP 地图监控缺少在册区域 [901] / 含未支持区域 [901])⇒ ⇒ 这条是**本次切换自己造成的假告警**(工具里的 `DERP_ENDPOINTS` 还是 sha256-raw 钉法那一版)⇒ ⇒ **不能留着** |
+| ⚠ 中枢的 checkout 落后 26 个提交 | 中枢 `git -C ~/Project/fleet-ops rev-list --left-right --count origin/main...HEAD` | `26  0` ⇒ ⇒ 工作区**无本地修改**(只有未跟踪文件)⇒ ⇒ 快进是安全的 |
+| ⚠ 快进前先做**路径碰撞检查** | 中枢未跟踪文件 vs incoming 树 | 中枢未跟踪的 `launchd/com.fleetops.hawkui.plist.tmpl` / `launchd/com.fleetops.world-observatory.plist.tmpl` / `tools/deploy-ops-hub-daemons.sh` / `world_observatory/` 与 incoming **无路径重叠** ⇒ ⇒ 拉取**不会覆盖**它们 |
+| ⚠⚠ 中枢**不跑**被改动的 watchdog | 中枢 `launchctl list` + plist 目录 | 无 `ts_proxy_watchdog` 相关作业 ⇒ ⇒ incoming 里 `tools/ts_proxy_watchdog.sh`(+184 行)的 v3 改动**不会在中枢生效**(它跑在 exec-host-01)⇒ ⇒ 且 `tools/cycle.sh` 在 incoming 范围里**未变** ⇒ ⇒ 周期作业的调度口径不动 |
+| ✅ 快进 | 中枢 `git pull --ff-only origin main` | HEAD = `ea42514`, ahead/behind = `0 0`; `tools/derp_tls_check.py` / `tools/derp_map_check.py` / `config/derp_map.toml` 的 sha256 与仓内**逐字节相同**(`e535f7ed…` / `b4905db2…` / `771c8c91…`) |
+| ✅ 重跑工具(与 cycle.sh **同一条**命令) | 中枢 `uv run --script tools/derp_tls_check.py --notify` | 「DERP 探测完成, 地图 **OK**, 可用 **2/2**」+ `[OK] derp-bj 294.5ms 证书余 74.1 天` + `[OK] derp-sh 256.5ms 证书余 74.1 天` |
+| ✅ 假告警**收口** | 中枢 `alerts.json` + `derp_tls.json` | `unit-mac-03/derp-map` → **resolved**; `map_status=OK`, `ok=2/2`, `missing=[]`, `unsupported=[]`, 两个端点都 `ok=true` |
+| ✅ 四个作业仍 exit 0 | 中枢 `launchctl list` | `com.fleetops.cycle` / `com.local.lms-resident` / `com.fleetops.lm-drift-pair` / `com.fleetops.lmstudio-resident-guard` ⇒ ⇒ last exit code **均为 0** |
+
+⇒ ⇒ **结论**: 「改控制台」与「同步工具」之间有一个**必然的假告警窗口** —— 旧工具会把新形态判成 unsupported 并升起 derp-map 告警 ⇒ ⇒ 这个窗口**两侧顺序都躲不掉**(先改工具 ⇒ 旧控制台形态不匹配; 先改控制台 ⇒ 旧工具形态不匹配)⇒ ⇒ ⇒ 能做的是**把窗口压到最短**: 改控制台 → 同步工具 → 重跑(本节实测**全程约 3 分钟**)⇒ ⇒ ⇒ 窗口内**不要把那条 derp-map 告警当成真的故障去排查**(它说的就是"控制台与仓内不一致", 而不一致正是本次操作的**目的**)。
+
+### 十、本节带来的遗留状态变化
 
 | 遗留 | 原状态 | 本节后的状态 |
 |---|---|---|
-| W7-B5 derpMap | 901 仍指 bd-bj(控制台一处, 4.5×) | ✅ **已执行**: 控制台 901 = `derp.fshwjw.top`(CN 形式), 仓内五处同批同步, 两个检查器收口(§0.27 §六那行 "本轮剩下最划算的一个动作" ⇒ ⇒ **关闭**) |
+| W7-B5 derpMap | 901 仍指 bd-bj(控制台一处, 4.5×) | ✅ **已执行**: 控制台 901 = `derp.fshwjw.top`(CN 形式), 仓内五处同批同步, 两个检查器收口, **中枢工具已下发并重跑**(假告警窗口已关, 本节 §九)⇒ ⇒ (§0.27 §六那行 "本轮剩下最划算的一个动作" ⇒ ⇒ **关闭**) |
 | derpMap 节点形态(钉法) | 未定 | ✅ **订正为 CN 形式**(§三)⇒ ⇒ 理由已写进 `config/derp_map.toml` 与工具注释 ⇒ ⇒ 不会再被"顺手改成指纹钉住" |
 | 跨中继冗余 | 有(两台独立中继, 901 挂 → 自动切 900) | ⚠ **没了**(900 与 901 同机)⇒ ⇒ 且单位侧代理挡住公共 DERP 这条后路 ⇒ ⇒ 兜底 = bd-bj 保持 derper 存活 + 改指它是分钟级动作(配方在 RUNBOOK)⇒ ⇒ 已写进 NETWORK-ARCHITECTURE §6/§7 |
 | 控制台 API key | 旧 key 已失效 | ⚠⚠ **新增暴露面**: 用户本轮给的 key 明文在对话记录里 ⇒ ⇒ 用户已明示"后面我清理就行"⇒ ⇒ **待用户在控制台 Keys 页 revoke** |

@@ -1,0 +1,163 @@
+// Tailscale 访问控制策略 (HuJSON) — 运维中枢全网接入补丁
+// Tailnet: starling-lungfish.ts.net
+//
+// 【本文件依据 2026-12-09 实测生效 ACL 生成】
+// 实测 netmap PacketFilter 只有 3 条规则:
+//   rule[0] src=[个人身份节点: mobile-phone-01/home-mac-02/mbp] → dst=0.0.0.0/0 全端口
+//   rule[1] src=[home-mac-01, unit-mac-03] → dst=[mbp] 全端口
+//   rule[2] src=[home-mac-01, unit-mac-03] → dst=[mbp]:22
+// ⇒ 除个人身份节点外, 其余 tagged 节点对中枢没有任何出站放行, 故访问中枢被拒。
+//
+// 【本补丁的目标】
+//   1. 保留既有行为: 个人身份节点仍可访问全网全端口 (rule[0] 不动)。
+//   2. 开放中枢 inbound: 全体 tagged 节点 → 中枢服务端口 (3000/18633/443)。
+//   3. 开放运维通道: 全体 tagged 节点 → 中枢 SSH (22), 供跨机维护。
+//   4. 收敛推理网格: 推理节点之间只放行已登记的模型服务端口。
+//
+// 【应用方式】
+//   Tailscale 控制台 → Settings → Access Controls → 粘贴本文件 → Save。
+//   应用后用 `tools/verify-ops-hub-reach.sh` 在各节点实测验证。
+//
+// ⚠ 上线前请确认 group:admin 成员列表与实际管理员账号一致。
+
+{
+  "acls": [
+    // ── 1. 管理员与个人身份节点: 全网全端口 (沿用既有 rule[0] 语义) ──────
+    {
+      "action": "accept",
+      "src": ["group:admin"],
+      "dst": ["*:*"]
+    },
+
+    // ── 2. 中枢 inbound: 全体 tagged 节点 → 中枢双服务 ────────────────
+    // unit-mac-03 是 fleet-ops 采集中枢与运维驾驶舱宿主。
+    {
+      "action": "accept",
+      "src": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "dst": [
+        "tag:hub:3000",    // HawkUI-Fleet 多机运维面板
+        "tag:hub:18633",   // 世界观察台 V0.1 只读驾驶舱
+        "tag:hub:443",     // Tailscale Serve HTTPS 入口
+        "tag:hub:80"       // Tailscale Serve HTTP 入口
+      ]
+    },
+
+    // ── 3. 运维通道: 全体 tagged 节点 → 中枢 SSH (Tailscale SSH) ────────
+    {
+      "action": "accept",
+      "src": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "dst": ["tag:hub:22"]
+    },
+
+    // ── 4. 中枢 → 全网: 采集器需要主动拉取各节点指标 ─────────────────
+    {
+      "action": "accept",
+      "src": ["tag:hub"],
+      "dst": [
+        "tag:inference:*",
+        "tag:worker:*",
+        "tag:storage:*",
+        "tag:hv:*",
+        "tag:ops:*",
+        "tag:net:*"
+      ]
+    },
+
+    // ── 5. 推理网格互通: 只放行已登记的模型与存储端口 ─────────────────
+    {
+      "action": "accept",
+      "src": ["tag:inference"],
+      "dst": [
+        "tag:inference:1234",  // LM Studio
+        "tag:inference:4000",  // Aetherforge Gateway
+        "tag:inference:8000",  // oMLX
+        "tag:inference:9290",  // LLM Gateway
+        "tag:inference:18080", // Splash / vLLM
+        "tag:storage:445",     // SMB 模型卷挂载
+        "tag:storage:2049"     // NFS 存储卷挂载
+      ]
+    },
+
+    // ── 6. 工作节点上报: 仅允许上报监控与读取内部包代理 ────────────────
+    {
+      "action": "accept",
+      "src": ["tag:worker"],
+      "dst": [
+        "tag:hub:3000",
+        "tag:ops:53",
+        "tag:ops:9090"
+      ]
+    },
+
+    // ── 7. 虚拟化宿主与备份通道 ─────────────────────────────────────────
+    {
+      "action": "accept",
+      "src": ["tag:hv"],
+      "dst": [
+        "tag:storage:8007",  // Proxmox Backup Server
+        "tag:storage:2049"   // NFS 备份卷
+      ]
+    }
+  ],
+
+  // 节点标签归属
+  "tagOwners": {
+    "tag:hub": ["group:admin"],
+    "tag:inference": ["group:admin"],
+    "tag:worker": ["group:admin"],
+    "tag:storage": ["group:admin"],
+    "tag:hv": ["group:admin"],
+    "tag:ops": ["group:admin"],
+    "tag:net": ["group:admin"]
+  },
+
+  // 管理员组
+  "groups": {
+    "group:admin": [
+      "xiamingxing725@github",
+      "xiamingxing725@gmail.com"
+    ]
+  },
+
+  // Tailscale SSH 集中鉴权: 管理员免密登录全网 tagged 节点
+  "ssh": [
+    {
+      "action": "accept",
+      "src": ["group:admin"],
+      "dst": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "users": ["root", "xiamingxing", "ubuntu", "debian"]
+    }
+  ],
+
+  // 允许中枢节点承载 Tailscale Serve / Funnel
+  "nodeAttrs": [
+    {
+      "target": ["tag:hub"],
+      "attr": ["funnel", "https"]
+    }
+  ]
+}

@@ -155,6 +155,7 @@ def plan(conf_text: str, policy: dict) -> dict:
     conf = read_conf(conf_text)
     planned: dict = {}
     missing: list = []
+    conf_keys = {model_key for _index, model_key in model_entries(conf)}
     for index, model_key in model_entries(conf):
         entry = policy.get(model_key)
         if entry is None:
@@ -179,6 +180,15 @@ def plan(conf_text: str, policy: dict) -> dict:
         }
     if missing:
         fail("策略里缺少这些模型 ⇒ 无法生成 conf 的 IDENTIFIER / CONTEXT / PARALLEL / TTL: " + "; ".join(missing))
+    # ⚠ 2026-12-09 反向检查: 策略里登记了、**conf 里没有**的模型。
+    #   ⇒ 它不会被中枢常驻守护加载 ⇒ 网关按那个 id 请求会 404 / 静默回落。
+    #   ⇒ ⇒ 不许静默放过 ⇒ 报错退出非 0(两条路都要堵)。
+    #   ⚠ 放在「正向」检查之后 ⇒ 这样「conf 里的模型策略没登记」仍先报原来那条错,
+    #   只有正向齐了才报反向 ⇒ 错误信息指向最根本的那一条。
+    extra = sorted(key for key in policy if key not in conf_keys)
+    if extra:
+        fail("策略里登记了这些模型, 但中枢 conf 的 MODEL_<序号>_KEY 里没有 ⇒ "
+             "它们不会被常驻守护加载(网关按该 id 请求会 404): " + "; ".join(extra))
     return planned
 
 

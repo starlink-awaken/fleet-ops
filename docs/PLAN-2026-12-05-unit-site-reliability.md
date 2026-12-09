@@ -2391,6 +2391,70 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.23 2026-12-09 09:45-09:55 用户裁决「纠正权归策略读取层」的落地(裁决 B)
+
+> **为什么单独开一节**: §0.22 末的遗留项「谁有权覆盖常驻实例」已由用户裁决(2026-12-09)
+> ⇒ ⇒ 本节落账落地过程、**实测到的三道门**、以及最终形成的**职责边界**。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.22 的任何既有正文。
+
+### 一、裁决与最终形态
+
+**用户裁决(2026-12-09)**: 纠正权归**策略读取层** —— 让 local-ops 的 `lms-resident` 在中枢被调度起来, **不复制第二份纠正实现**。
+
+⇒ ⇒ 落地后的职责边界(两个守护**不重叠**):
+
+| 角色 | 组件 | 干什么 | 不干什么 |
+|---|---|---|---|
+| **形状真源** | local-ops `config/lms_identifiers.toml` | 登记每个模型的 `identifier` / `context` / `parallel` / `ttl` | —— |
+| **在位 + 补载 + 可见** | fleet-ops `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` | 缺失 ⇒ 按 conf 顺序补载; 在位 ⇒ 比对形状并**上报** `event=shape_drift` | **不纠正**(代码里不许出现 unload) |
+| **形状纠正** | local-ops `bin/lms-resident`(policy 口径) | 在位但形状与策略不符 ⇒ 按策略**重载** | **不补载**(缺失的让位给上面的守护) |
+
+⇒ ⇒ 三处(策略表 / 中枢 conf / `lms-resident` 的常驻集)**全部由策略表派生** ⇒ ⇒ 没有第二份清单。
+
+### 二、⚠⚠⚥ 原样搬过去会被**三道门**挡死(全部实测)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 门一: 常驻清单是空的 | 中枢 `~/.config/aictl/services.yaml` | 软链 ⇒ `local-ops/config/aictl/services.macmini.yaml` 的 `lms_resident: []` ⇒ ⇒ `main()` 的 `if not want: return` ⇒ ⇒ **直接退出, 什么都不做** |
+| 门二: 没有 weights 外置卷 | 中枢 `ls /Volumes`; 中枢 `/opt/homebrew/bin/python3 -c "from fleet_volume import mount_of; print(mount_of('weights'))"` | `/Volumes` 只有 `Macintosh HD` + `Recovery`; `mount_of('weights')` ⇒ **`None`** ⇒ ⇒ `if not weights_dir: return` ⇒ ⇒ **第二道门挡死** |
+| 门三: GPU 上限读不到 | 中枢 `sysctl -n iogpu.wired_limit_mb` | **`0`** ⇒ ⇒ 旧门控 `if wired and (wired - used < size + 8)` 短路 ⇒ ⇒ **形同虚设**(读不到 ≠ 无限额) |
+| ⚠ 附带: 已占用算多了 | 中枢 `lms ps` | 对端 y7000p 的 `qwythos-…`(10.74 GB)也在同一张表里 ⇒ ⇒ 旧 `used` 把它算进本机占用 ⇒ ⇒ **凭空多算 10 G** ⇒ ⇒ 门控永远说不够 |
+| ⚠ 附带: 纠正会自己制造空窗 | 旧 `_reconcile_key` | 顺序是「先 unload 再 load」⇒ ⇒ 中间那个「模型不在池」的窗口里, 网关请求会 **JIT 补一个默认形状的实例** ⇒ ⇒ 于是 load 失败("already exists")⇒ ⇒ **纠正永远收不住** |
+
+⇒ ⇒ **所以 B 不是"把脚本拷过去"**, 而是要把门与顺序一起按中枢口径改对。
+
+### 三、本轮改动(local-ops `743b2ea` + `491a6ef`)
+
+1. **常驻集来源新增 `policy` 口径** ⇒ 从 `config/lms_identifiers.toml` **派生**(不手写第二份清单), 顺序取策略表登记顺序(qwen → gemma → glm-ocr, 与 fleet-ops conf 一致 ⇒ 不反序 ⇒ 不触发 Metal 显存不足); 缺省仍走老口径(`services.yaml` 的 `lms_resident` 列表)⇒ ⇒ **MBP 行为完全不变**(该列表缺省为空 ⇒ 什么都不做)。
+2. **`policy` 口径不要求 weights 外置卷** ⇒ 中枢的权重在内置盘(`~/.lmstudio/models`)。
+3. **`policy` 口径只做形状纠正** ⇒ 缺失的模型「让位给 fleet-ops 中枢常驻守护」⇒ ⇒ 两个守护职责不重叠。
+4. **纠正顺序改为「先试直接 load, 失败才 unload+load」** ⇒ LM Studio 的 `developer.unloadPreviousJITModelOnLoad = true` ⇒ 直接 load 同 identifier 会**自动替换** JIT 的默认形状实例 ⇒ ⇒ 不必先卸载 ⇒ ⇒ **不制造空窗**。
+5. **内存记账只算本机实例**(`_is_local`)⇒ ⇒ 对端 peer 的实例不占本机内存。
+6. **`iogpu.wired_limit_mb` 读不到时回落到 `hw.memsize`**(读不到 ≠ 无限额); 余量常数可配(缺省 8 = MBP 老行为, 中枢 2 G)。
+7. **日志加 2 MB 轮转**; `policy` 口径每轮留一行巡检摘要, 且**如实报出本轮动作**(none / reconciled / reloaded / deferred / handed-over / loaded / missing / failed)⇒ ⇒ ⚠ 首版摘要写死「本轮无动作」, 真机一跑就发现与事实不符(已当场改掉 —— **日志说谎比没有日志更坏**)。
+8. **中枢专属文件两份**: `config/aictl/lms-resident.unit-mac-03.yaml`(清单)＋ `launchd/unit-mac-03/com.local.lms-resident.plist`(作业, 用 `LMS_RESIDENT_SERVICES` 指过去)⇒ ⇒ **不动 `services.macmini.yaml`**(家用的 mini 也在用它)⇒ ⇒ 两台机互不影响。
+
+### 四、现场验证
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 作业已装且在跑 | 中枢 `launchctl print gui/$(id -u)/com.local.lms-resident` | `state = running`, `program = /Users/xiamingxing/local-ops/bin/lms-resident` ⇒ ⇒ 环境变量 `LMS_RESIDENT_SERVICES` 已指向中枢专属清单 |
+| 真机跑一轮: **无动作** | 中枢手动跑 `lms-resident` | `巡检 source=policy targets=3 本机实例=3 对端实例=0 余量门槛=2G 动作=无` ⇒ ⇒ 常驻集 = 策略表派生(3 个)⇒ ⇒ 形状已对 ⇒ ⇒ 不纠正、不空窗 |
+| ⚠ 纠正路径(**桩**验证, 零生产风险) | 中枢用假 `lms` + 假 HOME + 漂移实例(parallel 1 / ttl 1800000) | 桩记录: **`LOAD: load glm-ocr --context-length 32768 --identifier glm-ocr --parallel 4 -y`**, **没有 UNLOAD** ⇒ ⇒ 形状按策略下发(`--parallel 4`、**不传 `--ttl`** = 常驻)⇒ ⇒ 日志: `动作=handed-over,handed-over,reconciled` ⇒ ⇒ **纠正路径成立且无空窗** |
+| 缺失的模型**不抢** | 同上 | `↷ qwen3-vl-4b-instruct-mlx: 不在本池 ⇒ 让位给 fleet-ops 中枢常驻守护` ⇒ ⇒ 职责不重叠 |
+| 中枢 local-ops 已跟上 | 中枢 `git rev-parse --short HEAD` + `git status --porcelain` | `491a6ef` = `origin/main`, 工作区干净 |
+| 策略与 conf 的**双向**一致性 | fleet-ops `scripts/sync_lms_policy.py --check` | 正常: `无漂移` (rc=0); ⚠ 造一个「策略多一个模型」的漂移 ⇒ **rc=2** 且明确报 `策略里登记了这些模型, 但中枢 conf 的 MODEL_<序号>_KEY 里没有 ⇒ 它们不会被常驻守护加载(网关按该 id 请求会 404): extra-model` ⇒ ⇒ 两条路都堵 |
+| 仓回归 | local-ops `python3 -m unittest tests.test_lms_resident tests.test_lms_policy` | **49 OK**(新增 11 + 1 条动作标记用例)⇒ ⇒ fleet-ops 全量见 §0.22 的 835 tests OK 口径, 本次改动只加检查器 ⇒ ⇒ CI 见提交记录 |
+
+### 五、遗留项
+
+⚠ **中枢 `lms-resident` 的部署还不在 SSOT 路径上** —— 本轮是**手工**装的 plist(中枢不跑 local-ops 的 `install.sh`, 那个脚本会链一整批 plist)⇒ ⇒ **需要什么才能收敛**: 把「从中枢上的 local-ops 取 plist + 清单 ⇒ 装 ⇒ bootstrap」这一步并进 fleet-ops 的 `scripts/sync_unit_mac03.sh`(它已经在用同样的手法从中枢上的 local-ops 真源生成 conf ⇒ 同一路子)⇒ ⇒ 否则下次重装系统/换盘, 这个作业会丢。
+⚠ **纠正路径只在桩上验证过** —— 真实漂移**刻意没有在生产制造**(制造它会让网关在窗口里落到错模型 ⇒ 就是 §0.19 的事故模式)⇒ ⇒ **需要什么才能收敛**: 等下一次自然漂移(JIT 打过来)时, 看中枢的 `lms-resident.log` 与 fleet-ops 守护的 `event=shape_drift` 是否**成对出现** ⇒ ⇒ 成对 = 纠正链路闭环。
+⚠ **gemma 的默认形状 JIT 加载, 触发方仍未直接证实** —— §0.22 已把范围收窄到 gemma 一个模型 + JIT 一条路径; 纠正链路现在能兜住它, 但「是谁点的」仍无原文 ⇒ ⇒ 仍需查 LM Studio 请求日志里那个时间窗有没有 `POST /v1/chat/completions`。
+⚠ **巡检日志的增长率** —— `policy` 口径每 120 s 一行 ⇒ 约 720 行/天 ⇒ ⇒ 已加 2 MB 轮转兜底 ⇒ ⇒ 但轮转只留 `.1` 一份, 需要长期留存的话还要加按天分档。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

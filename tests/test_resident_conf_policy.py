@@ -257,6 +257,22 @@ class GeneratorTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, "策略缺模型必须报错退出非 0")
             self.assertIn("缺少这些模型", proc.stderr)
 
+    def test_policy_extra_model_is_rejected(self):
+        """⚠ 2026-12-09: **反向**也要查 —— 策略里多登记的模型(conf 里没有)
+        ⇒ 它不会被中枢常驻守护加载 ⇒ 网关按那个 id 请求会 404 / 静默回落。
+        ⇒ ⇒ 不许静默放过 ⇒ 报错退出非 0。
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            policy = Path(temp) / "policy.toml"
+            policy.write_text(
+                MIRROR.read_text(encoding="utf-8")
+                + '\n[models.extra-model]\nidentifier = "biz/extra"\ncontext = 4096\nparallel = 1\n',
+                encoding="utf-8",
+            )
+            proc = run_generator("--policy", str(policy), "--conf", str(CONF), "--check")
+            self.assertNotEqual(proc.returncode, 0, "策略多出模型必须报错退出非 0")
+            self.assertIn("extra-model", proc.stderr)
+
     def test_missing_policy_file_fails_loudly(self):
         proc = run_generator("--policy", "/nonexistent/policy.toml", "--conf", str(CONF), "--check")
         self.assertNotEqual(proc.returncode, 0)

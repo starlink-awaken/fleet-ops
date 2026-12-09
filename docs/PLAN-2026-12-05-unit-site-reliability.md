@@ -2709,7 +2709,7 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | 10:20 代理 stall | 代码级根因未取到 | ⚠ 不变 ⇒ ⇒ 但**新增关联**: 15:26-16:04 的人工处置紧随其后 ⇒ ⇒ 代理 stall 可能是**待修问题**(tailscaled 被人工重启期间控制面不可用)⇒ ⇒ 仍需代码级根因 |
 | W7-nvidia/glm 路由 | 待定 | ⚠ **决策材料已备**(不下结论): 网关侧 `nvidia` = NVIDIA NIM(40 RPM 免费层)、`glm` = 智谱 `glm-4.7-flash`(需 `max_tokens>50`、reasoning)⇒ ⇒ 两条都**没有** fallback ⇒ ⇒ 成本/速率/能力差异摆在那里, 取舍属业务决策 |
 | W7-F21 权重口径 | 待裁决重标定 | ⚠ **决策材料已备**(不下结论): 中枢在役三模型实测 ≈ **10.9 GB**(glm-ocr 1.43 + gemma 6.33 + qwen 3.10)⇒ ⇒ 与 72 GB 预算的差距**不在中枢**, 而在 unit-mac-04 的 10 个本地按需槽位 ⇒ ⇒ 重标定的对象是**04 那侧**, 不是中枢 ⇒ ⇒ 需在 04 上复测一次才谈得上裁决 |
-| W7-B5 derpMap | 901 仍指 bd-bj | ⚠ **现状已量**: `tools/derp_map_check.py` 判 **DRIFT** ⇒ ⇒ 901 的**实际值仍是** `120.48.23.127`(0.0998 MB/s), 而仓内 SSOT 期望 `derp.fshwjw.top`(0.452 MB/s)⇒ ⇒ ⇒ **控制台那一改一直没做** ⇒ ⇒ 零成本改动仍在, 收益 **4.5×** ⇒ ⇒ 属控制台动作(需用户执行) |
+| W7-B5 derpMap | 901 仍指 bd-bj | ⚠⚠⚥ **由「零成本提速」升格为「当前跨节点数据面带宽的实际瓶颈」**(本节 §八): 中枢 `netcheck` = `Nearest DERP: Beijing`、`status` 里各 peer 全是 `active; relay "bjc"` ⇒ ⇒ 跨节点 relay 流量**正在**走 region 901 ⇒ ⇒ 而 901 实际仍是 `120.48.23.127`(**0.0998 MB/s**), 仓内 SSOT 期望 `derp.fshwjw.top`(**0.452 MB/s**)⇒ ⇒ ⇒ **4.5×, 零代码, 控制台一处改动** ⇒ ⇒ `tools/derp_map_check.py` 判 **DRIFT** ⇒ ⇒ **本轮剩下最划算的一个动作** |
 | W7-B6 凭据/CGNAT | 待定 | ⚠ **现状已量**(部分): 中枢与 MBP 的出口 IP 仍是共用的 `39.144.78.132` ⇒ ⇒ 任一边的封禁/风控**互相牵连** ⇒ ⇒ 端口映射方案在没有独立出口 IP 的前提下**不成立** ⇒ ⇒ 仍需用户侧决策 ⇒ ⇒ ⚠ **本节 §七 把它升格为「路径丢包归因的前置条件」** |
 
 ### 七、⚠ 路径丢包的**判别式测试已做**(收敛条件 b)⇒ ⇒ **当前不复现, 但测试本身被前置条件挡住**
@@ -2724,6 +2724,22 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ⇒ ⇒ **结论**: ① **12-08 那次的路径丢包当前不复现** —— 三个观测点全部 5/5 成功、**零丢包**, 单位出口这一侧只比境外 VPS 慢约 50-70 ms(202-270 vs 149-157 ms)⇒ ⇒ ⇒ **现在无法把当时的丢包归到「风控」还是「线路质量」, 也不该 retroactively 猜**; ② ⚠⚠ **判别式测试 (b) 本身被前置条件挡住** —— 台账 §十 早就写过「MBP 与 exec-host-01 同 NAT 同出口 ⇒ MBP 不是独立对照」, 本节**补上第三个**: **中枢的单位出口也是 `39.144.78.132`** ⇒ ⇒ ⇒ **单位侧三台(MBP / exec-host-01 / 中枢)共用一个出口**, 境外对照点(hk-vm)走的是**另一条路径** ⇒ ⇒ ⇒ **要真做出 (b), 前置条件是先有一条「同目标、不同出口」的路径** ⇒ ⇒ ⇒ **这正是 W7-B6 的内容** ⇒ ⇒ **W7-B6 由「待定」升格为「路径丢包归因的前置条件」**。
 ⇒ ⇒ 另: c)(腾讯云侧 mtr)仍需在 tencent-sv 上做(本轮未做, 只读探测没上那台机)⇒ ⇒ a)(工单)属用户侧动作。
+
+### 八、⚠⚠ 10:20 代理 stall 的**代码级根因**: 代理白名单**只放行控制面**, 公共 DERP 一律 403
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 代理白名单 = **控制面 4 个域名** | exec-host-01 `/usr/local/bin/ts_controlplane_proxy.py` `DEFAULT_ALLOW_HOSTS` | `controlplane.tailscale.com` / `login.tailscale.com` / `log.tailscale.com` / `log.tailscale.io` ⇒ ⇒ **没有任何 `derp*.tailscale.com`** |
+| ⚠ 直连白名单 = **只有 5 个自建 DERP** | 同上 `DEFAULT_DIRECT_HOSTS` | `derp.fshwjw.top` / `derp-bj.fshwjw.top` / `derp-bj2.fshwjw.top` / `120.48.23.127` / `derp-light.fshwjw.top` ⇒ ⇒ ⇒ **公共 DERP 两个白名单都不在** |
+| ⚠⚠⚥ 于是公共 DERP **一律 403** | 同上 判定逻辑: `allow_socks = is_allowed(host, ...)` / `allow_direct = (not allow_socks) and is_allowed(host, ...)` ⇒ ⇒ 两者都 false ⇒ ⇒ `LOG.warning("[DENY] ...")` + 回 `403 Forbidden` | ⇒ ⇒ **12-08 10:29 那批 `[DENY] peer=192.168.77.203 req='CONNECT derp27d.tailscale.com:443'`(以及 derp11f/12e/10c/18c/15c/5f/1i/3g/6c/26c/14d/23c/9e/21c/2e/28c/17c/20c/25c/16c/13c/7g/8f 共 23 个)** ⇒ ⇒ **就是这条规则的产物** |
+| ⚠⚠ 而单位网是**对称 NAT** ⇒ ⇒ 必须靠 DERP 中继 | 台账 S11 | `MappingVariesByDestIP=true`, 两端无公网 IPv6, PCP/NAT-PMP/UPnP 全灭 ⇒ ⇒ 直连靠打洞 ⇒ ⇒ 打洞不成立时**只能走 DERP** ⇒ ⇒ ⇒ **数据面被代理封成「只剩自建 DERP」** |
+| ⚠⚠⚥ 实测: 中枢**现在走的就是自建 DERP** | 中枢 `tailscale netcheck` | `Nearest DERP: Beijing` + `IPv4: yes, 39.144.78.132:61320` ⇒ ⇒ `status` 里各 peer 全是 `active; relay "bjc"` ⇒ ⇒ **跨节点流量确实在 DERP 上中继** |
+| ⚠⚠⚥ 而 region 901 **至今仍指慢的那台** | fleet-ops `tools/derp_map_check.py` | 判 **DRIFT**: 901 实际 `120.48.23.127`(bd-bj, **0.0998 MB/s**)vs 仓内 SSOT 期望 `derp.fshwjw.top`(**0.452 MB/s**)⇒ ⇒ ⇒ **控制台那一改一直没做** |
+| ⚠ 代理此刻**没有**在拒 DERP | exec-host-01 `journalctl -u ts-controlplane-proxy --since -30min \| grep derp` | **无输出** ⇒ ⇒ 因为中枢只用自建 DERP ⇒ ⇒ 公共 DERP 的 403 只在**tailscaled 尝试公共 region** 时才会触发(12-08 10:29 那批就是这种情形) |
+
+⇒ ⇒ **结论**: §0.17 记的「10:20 代理 stall **代码级根因未取到**」⇒ ⇒ **本节取到**: 代理的**白名单只覆盖控制面**(4 个域名)+ **自建 DERP**(5 个主机名)⇒ ⇒ **公共 `derp*.tailscale.com` 一律 403** ⇒ ⇒ 而单位网是对称 NAT、数据面**必须**靠 DERP ⇒ ⇒ ⇒ **代理把 DERP 数据面挡在了自建那一套里** ⇒ ⇒ ⇒ 而自建 region 901 又还指着 0.0998 MB/s 的 bd-bj ⇒ ⇒ ⇒ **两件事是同一条链的两端**。
+⇒ ⇒ **⇒ ⇒ W7-B5(derpMap)由「零成本提速」升格为「当前跨节点数据面带宽的实际瓶颈」**: 现在 fleet 的跨节点 relay 全走 `relay "bjc"` ⇒ ⇒ 换指 `derp.fshwjw.top` = **4.5×** ⇒ ⇒ 且**零代码**(Tailscale 控制台一处改动)⇒ ⇒ 仓内 SSOT 早已是期望值 ⇒ ⇒ 控制台改完 `tools/derp_map_check.py --check` 即判绿 ⇒ ⇒ **这是本轮剩下最划算的一个动作**(属控制台动作, 需用户执行)。
+⇒ ⇒ ⚠ **另一条更彻底的路**: 代理白名单补公共 DERP(需改代理源码 = 生产改动, 需批准 + 回归)⇒ ⇒ 但**不必要** —— 只要把 derpMap 钉到自建 DERP, 就不需要代理放行公共 DERP ⇒ ⇒ ⇒ **优先做 B5, 不动代理**。
 
 ---
 

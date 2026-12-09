@@ -13,6 +13,8 @@
   key-expiry     清单里在册节点(未打 Tag)的 Tailnet 密钥将在 30/7 天内过期或已过期
   generated      generated/ 与清单不一致(忘了 make gen)
   expiry-calendar 到期真源(config/expiry.toml)与人读日历(docs/OPERATIONS-CALENDAR.md)对不上
+  collect-launch 中枢的 collect 步被改回「经 uv 包装启动」⇒ ⇒ launchd 下访问实验室网段
+                会被系统拒绝(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 这条只在中枢上查
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -45,6 +47,9 @@ EXPIRY_CONFIG = CONFIG / "expiry.toml"
 CALENDAR_DOC = REPO / "docs" / "OPERATIONS-CALENDAR.md"
 CALENDAR_ONCE_SECTION = "一次性到期"
 CALENDAR_PERIODIC_SECTION = "周期事件"
+CYCLE_SCRIPT = REPO / "tools" / "cycle.sh"
+COLLECT_SCRIPT = "tools/collect.py"
+LAB_LAN_HUB = "unit-mac-03"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _MONTHLY_RE = re.compile(r"^每月\s*(\d{1,2})\s*日$")
 
@@ -385,6 +390,89 @@ def expiry_calendar_findings_from_disk() -> list[dict]:
     return expiry_calendar_findings(events, calendar_text)
 
 
+def _hub_branch_bodies(cycle_text: str, hub: str) -> list[list[str]]:
+    """产出中枢分支的「then 段」正文(到 else / fi 为止; 支持嵌套 if)。
+
+    只取 then 段 ⇒ ⇒ else 分支(非中枢节点用的 uv 路径)不参与判定 ——
+    中枢走的是 then 段, 判错分支等于没判。
+    """
+    lines = cycle_text.splitlines()
+    out: list[list[str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r"\s*if\b", line) and re.search(r'"\$ME"\s*=\s*' + re.escape(hub), line):
+            body: list[str] = []
+            depth = 0
+            j = i + 1
+            while j < len(lines):
+                s = lines[j].strip()
+                if depth == 0 and (s == "fi" or s.startswith("else")):
+                    break
+                if re.match(r"if\b", s):
+                    depth += 1
+                elif s == "fi":
+                    depth -= 1
+                body.append(lines[j])
+                j += 1
+            out.append(body)
+            i = j
+        i += 1
+    return out
+
+
+def collect_launch_findings(cycle_text: str, hub: str = LAB_LAN_HUB) -> list[dict]:
+    """纯函数: 核对中枢的 collect 步是否被改回「经 uv 包装启动」。
+
+    契约(2026-12-09 实测根因): launchd 拉起的 `uv run --script` 进程访问实验室网段
+    (192.168.77.0/24)会被系统拒绝(connect() ⇒ errno=65 EHOSTUNREACH)⇒ ⇒ 中枢那一轮
+    采集把 16 台 lab 机全判 down ⇒ ⇒ 告警面被投影成 16 条 reach 假告警。
+    同一台机、同一秒、同一个解释器二进制, 直接执行 ⇒ ⇒ 全部可达 ⇒ ⇒ 变量是**启动路径**
+    (uv 包装), 不是解释器身份、不是并发、不是目标机故障。
+
+    ⇒ ⇒ 中枢的 collect 步必须用绝对路径的解释器直接跑, 不能经 uv 包装。
+    这条不变量此前只写在 cycle.sh 的一行注释里 ⇒ ⇒ 并发改动顺手拍平时没有任何工具会发现
+    ⇒ ⇒ 现在它是机器可判的契约。
+
+    读不到/结构变了 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    bodies = _hub_branch_bodies(cycle_text, hub)
+    steps: list[str] = []
+    for body in bodies:
+        for ln in body:
+            s = ln.strip()
+            if s.startswith("step collect ") and COLLECT_SCRIPT in s:
+                steps.append(s[len("step collect "):].split("||")[0].strip())
+    if not steps:
+        return [{"kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                 "msg": (f"cycle.sh 里找不到中枢({hub})的 collect 步 ⇒ ⇒ 采集走哪条路径已不可知 "
+                         f"⇒ ⇒ 请人工核对(可能是特例分支被拍平)")}]
+    for step in steps:
+        if "uv run" in step:
+            findings.append({
+                "kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                "msg": (f"中枢 collect 步经 uv 包装启动 ⇒ ⇒ launchd 下访问实验室网段会被系统拒绝"
+                        f"(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 请改用绝对路径的解释器直接跑: {step}"),
+            })
+        elif not re.search(r"(^|\s)/\S*python", step):
+            findings.append({
+                "kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                "msg": f"中枢 collect 步未使用绝对路径的解释器 ⇒ ⇒ 采集路径不可知 ⇒ ⇒ 请人工核对: {step}",
+            })
+    return findings
+
+
+def collect_launch_findings_from_disk() -> list[dict]:
+    """读 cycle.sh 再核对。读不到 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。"""
+    try:
+        text = CYCLE_SCRIPT.read_text()
+    except OSError as exc:
+        return [{"kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                 "msg": f"周期脚本读不到: {CYCLE_SCRIPT} ({exc.__class__.__name__})"}]
+    return collect_launch_findings(text)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -404,6 +492,9 @@ def run(*, notify_on: bool = False) -> dict:
     findings += expiry_calendar_findings_from_disk()
     if is_collector():
         findings += known_hosts_gaps(hosts, local_id=local_host_id())
+        # 中枢专属: 采集步若被改回 uv 包装 ⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 提前发现,
+        # 不等 5 分钟后的告警面被 16 条 reach 假告警淹没才发现。
+        findings += collect_launch_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     try:
         state = json.loads((state_dir() / "state.json").read_text())

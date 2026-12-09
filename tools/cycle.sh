@@ -43,7 +43,14 @@ step alert_recover uv run --script tools/notify.py recover || echo "$(stamp) ale
 
 echo "$(stamp) == collect"
 if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
-  # 单位 M4 的 launchd 采集已实测直启可达，uv 路径返回 errno=65。
+  # 中枢(M4 Pro)的采集必须用绝对路径的解释器直接跑, 不能经 uv 包装。
+  # 2026-12-09 实测根因: launchd 拉起的 `uv run --script` 进程访问实验室网段
+  # (192.168.77.0/24)会被系统拒绝(connect() ⇒ errno=65 EHOSTUNREACH)⇒ ⇒ 16 台 lab 机
+  # 整体假 down ⇒ ⇒ 告警面被投影成 16 条 reach 假告警。
+  # 同一台机、同一秒、同一个解释器二进制: 直接执行 ⇒ 全部可达; 经 uv 包装 ⇒ 全部 65
+  # ⇒ ⇒ 变量是启动路径, 不是解释器身份、不是并发、不是目标机故障。
+  # ⚠ 这条不变量由 tools/drift_check.py 的 collect-launch 检查项机器兜底
+  #   (中枢每小时查一次, 拍平即 crit)⇒ ⇒ 不要只靠这行注释。
   step collect /opt/homebrew/bin/python3.13 -B tools/collect.py --notify || echo "$(stamp) collect rc=$?"
 else
   step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"

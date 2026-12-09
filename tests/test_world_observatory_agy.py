@@ -708,3 +708,1055 @@ def test_task0447_medium1_launchagent_template_has_no_mutable_worktree_path():
     assert "agy-track-b-round2-v02" not in parsed["WorkingDirectory"]
     assert "UNINSTALLED-PLACEHOLDER" in parsed["WorkingDirectory"]
     assert parsed["XWorldGenesisTemplateStatus"] == "NON_INSTALLABLE_UNTIL_VERSIONED_RELEASE_AND_APPROVAL"
+
+
+# --- 8. J01-C1 Amendment 01: Fleet Ops /api/service-health Consumer Semantics & View A Visibility ---
+
+
+def _source_shaped_shadow_coverage(now_epoch: int, *, state: str = "FRESH", unpaired_host: str | None = None) -> dict:
+    """A successful producer-shaped shadow projection, including bounded consumer facts."""
+    hosts = ("infra-ops-01", "infra-net-01", "exec-host-01", "vm-code-01", "vm-browser-01")
+    routes = {"infra-ops-01": "local", "infra-net-01": "lan", "exec-host-01": "lan", "vm-code-01": "lan", "vm-browser-01": "lan"}
+    projected_hosts, history_hosts = {}, {}
+    for host in hosts:
+        paired = host != unpaired_host
+        projected_hosts[host] = {
+            "state": "SAMPLED", "reason": None, "observed_at": now_epoch, "route": routes[host],
+            "pair_state": "PAIRED" if paired else "UNPAIRED", "pair_reason": None,
+            "m6_observed_at": now_epoch if paired else None,
+        }
+        history_hosts[host] = {
+            "site_paired_samples": 1, "m6_paired_samples": 1 if paired else 0,
+            "matched_pairs": 1 if paired else 0, "paired_cycles": 1 if paired else 0,
+            "unpaired_cycles": 0 if paired else 1,
+        }
+    totals = {field: sum(row[field] for row in history_hosts.values()) for field in next(iter(history_hosts.values()))}
+    paired_hosts = len(hosts) if unpaired_host is None else len(hosts) - 1
+    return {
+        "state": state, "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+        "observed_at": now_epoch, "compared_at": now_epoch, "age_seconds": 20,
+        "reason": None, "comparison_reason": None, "hosts": projected_hosts,
+        "counts": {"sampled_hosts": len(hosts), "paired_hosts": paired_hosts, "source_reasons": {}, "pair_reasons": {}},
+        "coverage": {
+            "started_at": now_epoch - 120, "window_seconds": 604_800,
+            "has_pairs_for_all_hosts": unpaired_host is None, "hosts": history_hosts, "totals": totals,
+        },
+    }
+
+
+def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_payloads(monkeypatch, tmp_path: Path):
+    """J01-C1 Amendment 01: HTTP 200 with nested DEGRADED shadow_coverage/open_service NEVER yields NORMAL or age=0."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 39
+
+    # Case 1: Live degraded shape (FRESH age=39, shadow_coverage=DEGRADED 0/5 paired, open_service=1)
+    degraded_payload = {
+        "state": "FRESH",
+        "observed_at": now_epoch,
+        "age_seconds": 39,
+        "shadow_coverage": {
+            "state": "DEGRADED",
+            "reason": "incomplete_cycle",
+            "counts": {"sampled_hosts": 5, "paired_hosts": 0, "source_reasons": {}, "pair_reasons": {"invalid_central_envelope": 5}},
+        },
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
+            "counts": {"open_service": 1, "open_source": 0, "events": 128},
+        },
+    }
+
+    monkeypatch.setattr(collectors, "_probe_http", lambda url, timeout=2.0, parse_json=True: (200, degraded_payload, None))
+    view_a_env = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)
+    view_b_env = view_b["service_health"]
+
+    for env in (view_a_env, view_b_env):
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert env["age_seconds"] == 39
+        assert env["source_time_utc"] is not None
+        assert "shadow_coverage=DEGRADED" in env["note"]
+        assert "0/5 paired" in env["note"]
+        assert "open_service=1" in env["note"]
+        deg = env["data"]["degradation_summary"]
+        assert deg["shadow_coverage"]["state"] == "DEGRADED"
+        assert deg["shadow_coverage"]["counts"]["paired_hosts"] == 0
+        assert deg["service_incidents"]["counts"]["open_service"] == 1
+
+    # Case 2: Fresh all-healthy payload -> NORMAL + FRESH + real age_seconds
+    healthy_payload = {
+        "state": "FRESH",
+        "observed_at": now_epoch,
+        "age_seconds": 39,
+        "shadow_coverage": _source_shaped_shadow_coverage(now_epoch),
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
+            "counts": {"open_service": 0, "open_source": 0, "events": 0},
+        },
+        "endpoints": {"gateway": {"status": "PASS"}},
+    }
+    monkeypatch.setattr(collectors, "_probe_http", lambda url, timeout=2.0, parse_json=True: (200, healthy_payload, None))
+    ok_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    ok_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (ok_a, ok_b):
+        assert env["state"] == "NORMAL"
+        assert env["freshness"] == "FRESH"
+        assert env["age_seconds"] == 39
+        assert env["source_time_utc"] is not None
+
+
+def test_j01_amendment01_preserves_producer_shaped_nested_shadow_and_incident_facts(monkeypatch, tmp_path: Path):
+    """Both views consume the nested Fleet Ops contract without flattening or inventing zeroes."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    shadow = _source_shaped_shadow_coverage(now_epoch, state="DEGRADED", unpaired_host="infra-net-01")
+    shadow.update({"reason": "incomplete_cycle", "comparison_reason": "pair_mismatch"})
+    shadow["hosts"]["infra-net-01"]["pair_reason"] = "invalid_central_envelope"
+    shadow["counts"]["source_reasons"] = {"stale": 1}
+    shadow["counts"]["pair_reasons"] = {"invalid_central_envelope": 1}
+    payload = {
+        "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+        "shadow_coverage": shadow,
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "STALE", "updated_at": now_epoch - 880, "age_seconds": 900,
+            "counts": {"open_service": 2, "open_source": 1, "events": 3},
+        },
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        return (200, payload, None) if url.endswith("/api/service-health") else (200, {"hosts": []}, None)
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        summary = env["data"]["degradation_summary"]
+        shadow = summary["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert shadow["counts"]["sampled_hosts"] == 5
+        assert shadow["counts"]["paired_hosts"] == 4
+        assert shadow["counts"]["pair_reasons"] == {"invalid_central_envelope": 1}
+        assert shadow["observed_at_utc"] is not None
+        assert shadow["age_seconds"] == 20
+        assert shadow["freshness"] == "FRESH"
+        assert shadow["hosts"]["infra-net-01"]["pair_state"] == "UNPAIRED"
+        assert shadow["hosts"]["infra-net-01"]["pair_reason"] == "invalid_central_envelope"
+        assert shadow["hosts"]["infra-net-01"]["observed_at_utc"] is not None
+        assert shadow["hosts"]["infra-ops-01"]["m6_observed_at_utc"] is not None
+        assert shadow["coverage"]["started_at_utc"] is not None
+        assert shadow["coverage"]["window_seconds"] == 604_800
+        assert shadow["coverage"]["has_pairs_for_all_hosts"] is False
+        assert shadow["coverage"]["hosts"]["infra-net-01"]["unpaired_cycles"] == 1
+        assert shadow["coverage"]["totals"]["matched_pairs"] == 4
+        assert "route" not in json.dumps(shadow)
+        incidents = summary["service_incidents"]
+        assert incidents["ledger_status"] == "STALE"
+        assert incidents["updated_at_utc"] is not None
+        assert incidents["age_seconds"] == 900
+        assert incidents["freshness"] == "STALE"
+        assert incidents["counts"] == {"open_service": 2, "open_source": 1, "events": 3}
+        assert "open_service=2" in env["note"]
+
+
+def test_j01_amendment01_malformed_shadow_coverage_or_host_fields_are_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """Missing required producer coverage/host fields are explicit unknowns, never fresh fallbacks."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    missing_coverage = _source_shaped_shadow_coverage(now_epoch)
+    del missing_coverage["coverage"]["totals"]
+    malformed_coverage = _source_shaped_shadow_coverage(now_epoch)
+    malformed_coverage["coverage"]["window_seconds"] = "604800"
+    missing_host_time = _source_shaped_shadow_coverage(now_epoch)
+    del missing_host_time["hosts"]["infra-net-01"]["m6_observed_at"]
+
+    for shadow, expected_note in (
+        (missing_coverage, "shadow_coverage.coverage=UNKNOWN"),
+        (malformed_coverage, "shadow_coverage.coverage=UNKNOWN"),
+        (missing_host_time, "shadow_coverage.hosts=UNKNOWN"),
+    ):
+        payload = {
+            "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+            "shadow_coverage": shadow,
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0},
+            },
+        }
+        monkeypatch.setattr(
+            collectors, "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控", enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert expected_note in env["note"]
+
+
+def test_j01_amendment01_producer_stale_shadow_keeps_missing_time_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """The producer's detail-free STALE projection cannot acquire consumer-synthesized timing."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "STALE", "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert shadow["state"] == "STALE"
+        assert shadow["observed_at_utc"] is None
+        assert shadow["age_seconds"] is None
+        assert shadow["freshness"] == "UNKNOWN"
+        assert shadow["hosts"] is None and shadow["coverage"] is None
+        assert "shadow_coverage=STALE" in env["note"]
+        assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.coverage=UNKNOWN" in env["note"]
+
+
+def test_j01_amendment01_producer_unavailable_shadow_keeps_detail_unknown_in_both_views(monkeypatch, tmp_path: Path):
+    """The producer's detail-free UNAVAILABLE projection cannot acquire consumer-synthesized facts."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "UNAVAILABLE", "scope": "partial", "source": "infra-ops-01", "central_source": "control-01",
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert shadow["state"] == "UNAVAILABLE"
+        assert shadow["observed_at_utc"] is None
+        assert shadow["age_seconds"] is None
+        assert shadow["freshness"] == "UNKNOWN"
+        assert shadow["counts"] is None
+        assert shadow["hosts"] is None and shadow["coverage"] is None
+        assert "shadow_coverage=UNAVAILABLE" in env["note"]
+        assert "shadow_coverage.counts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+        assert "shadow_coverage.coverage=UNKNOWN" in env["note"]
+
+
+def test_j01_amendment01_missing_nested_producer_counts_are_unknown_not_zero(monkeypatch, tmp_path: Path):
+    """Absent producer `counts` is an explicit unknown rather than a synthetic zero incident count."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+        "shadow_coverage": {"state": "DEGRADED"},
+        "service_incidents": {"mode": "shadow", "ledger_status": "FRESH"},
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None) if url.endswith("/api/service-health") else (200, {"hosts": []}, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        summary = env["data"]["degradation_summary"]
+        assert env["state"] == "ANOMALY"
+        assert summary["shadow_coverage"]["counts"] is None
+        assert summary["service_incidents"]["counts"] is None
+        assert summary["service_incidents"]["freshness"] == "UNKNOWN"
+        assert "open_service=0" not in env["note"]
+
+
+def test_j01_amendment01_incomplete_shadow_hosts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """A 5/5 count cannot replace the producer's complete per-host coverage contract."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for hosts in (
+        {},
+        {"infra-net-01": {"state": "SAMPLED", "pair_state": "PAIRED", "reason": None, "pair_reason": None}},
+    ):
+        payload = {
+            "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+            "shadow_coverage": {
+                "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+                "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}},
+                "hosts": hosts,
+            },
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0},
+            },
+        }
+        monkeypatch.setattr(
+            collectors, "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控", enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            shadow = env["data"]["degradation_summary"]["shadow_coverage"]
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert shadow["counts"] == {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}}
+            assert shadow["hosts_complete"] is False
+            assert "shadow_coverage.hosts=UNKNOWN" in env["note"]
+
+
+def test_j01_amendment01_partial_incident_counts_are_unknown_not_zero_in_both_views(monkeypatch, tmp_path: Path):
+    """A missing producer incident counter invalidates the whole count object, never a zero."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    payload = {
+        "state": "FRESH", "observed_at": now_epoch, "age_seconds": 20,
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+            "counts": {"open_service": 0, "open_source": 0},
+        },
+    }
+    monkeypatch.setattr(
+        collectors, "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控", enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        incidents = env["data"]["degradation_summary"]["service_incidents"]
+        assert env["state"] == "ANOMALY"
+        assert env["freshness"] == "FRESH"
+        assert incidents["counts"] is None
+        assert "service_incidents.counts=UNKNOWN" in env["note"]
+        assert "open_service=0" not in env["note"]
+
+
+def test_j01_amendment01_unknown_top_level_state_or_status_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """A current HTTP 200 payload with unknown source semantics is never NORMAL/FRESH."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    cases = (
+        {"state": "private-state-marker", "observed_at": now_epoch, "age_seconds": 20},
+        {"state": "FRESH", "status": "private-status-marker", "observed_at": now_epoch, "age_seconds": 20},
+    )
+    for payload in cases:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, payload=payload: (200, payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert "private-state-marker" not in json.dumps(env, ensure_ascii=False)
+            assert "private-status-marker" not in json.dumps(env, ensure_ascii=False)
+
+
+def test_j01_amendment01_fail_closed_edge_cases_unavailable_stale_nested_and_missing_time(monkeypatch):
+    """J01-C1 Amendment 01: UNAVAILABLE, STALE, INVALID/OVERDUE/UNREACHABLE, and missing/future time fail closed."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 25
+
+    cases = [
+        # Top-level UNAVAILABLE -> ANOMALY + UNKNOWN + age=None
+        ({"state": "UNAVAILABLE", "observed_at": now_epoch, "age_seconds": 25}, "ANOMALY", "UNKNOWN", None),
+        # Stale >600s without degradation -> STALE + STALE + age=900
+        ({"state": "FRESH", "observed_at": now_epoch - 875, "age_seconds": 900}, "STALE", "STALE", 900),
+        # Stale + degraded -> ANOMALY + STALE (anomaly never masked)
+        ({"state": "STALE", "observed_at": now_epoch - 875, "age_seconds": 900, "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 1}}, "ANOMALY", "STALE", 900),
+        # Nested backup/endpoint failures -> ANOMALY + FRESH
+        (
+            {
+                "state": "FRESH",
+                "observed_at": now_epoch,
+                "age_seconds": 25,
+                "config_backup": {"status": "INVALID"},
+                "respire_backup": {"status": "OVERDUE"},
+                "unit_service_health": {"status": "UNREACHABLE"},
+                "unit_endpoint_alerts": {"firing": 2},
+                "endpoints": {"node-a": {"status": "DEGRADED"}},
+            },
+            "ANOMALY",
+            "FRESH",
+            25,
+        ),
+        # Missing age_seconds and observed_at -> fail closed UNKNOWN / UNKNOWN / None (never NORMAL/FRESH/0)
+        ({"state": "FRESH"}, "UNKNOWN", "UNKNOWN", None),
+        # Future skew > 5s with no age_seconds -> fail closed UNKNOWN
+        ({"state": "FRESH", "observed_at": int(datetime.now(timezone.utc).timestamp()) + 3600}, "UNKNOWN", "UNKNOWN", None),
+    ]
+
+    for payload, exp_state, exp_fresh, exp_age in cases:
+        monkeypatch.setattr(collectors, "_probe_http", lambda url, timeout=2.0, parse_json=True, _p=payload: (200, _p, None))
+        env = collectors._probe_service_liveness(
+            "HawkUI-Fleet", "http://127.0.0.1:3000/api/service-health", role="设备与服务实时监控", enable_live_http=True
+        )
+        assert env["state"] == exp_state, f"payload={payload} got state={env['state']}"
+        assert env["freshness"] == exp_fresh, f"payload={payload} got freshness={env['freshness']}"
+        assert env["age_seconds"] == exp_age, f"payload={payload} got age={env['age_seconds']}"
+
+
+def test_j01_amendment01_world_js_renders_degradation_and_source_age_with_xss_escaping():
+    """J01-C1 Amendment 01: View A service card renders source age, shadow_coverage, incidents, and escapes XSS."""
+    js_path = REPO_ROOT / "world_observatory/web/world.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const els = new Map();
+function getEl(id) {
+  if (!els.has(id)) {
+    els.set(id, { id, innerHTML: '', textContent: '', value: '', addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} } });
+  }
+  return els.get(id);
+}
+const ctx = {
+  document: { getElementById: getEl, querySelectorAll: () => [], addEventListener: () => {} },
+  fetch: async () => { throw new Error('offline'); },
+  console, String, Number, Array, Object, Date, Math, JSON, encodeURIComponent,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+const api = ctx.__WORLD_OBSERVATORY_RENDER__;
+const hostile = '<img src=x onerror="pwn()">';
+
+api.renderViewA({
+  phase: { stage: 'P0.4+', observatory_mode: 'READ_ONLY' },
+  services: [{
+    source: 'http://127.0.0.1:3000/api/service-health',
+    state: 'ANOMALY',
+    state_label: '异常',
+    note: 'HawkUI service-health degraded (FRESH): shadow_coverage=DEGRADED (0/5 paired)',
+    observed_at: '2026-12-07T01:50:00Z',
+    source_time_utc: '2026-12-07T01:49:21Z',
+    age_seconds: 39,
+    freshness: 'FRESH',
+    data: {
+      name: hostile,
+      role: '设备与服务实时监控',
+      summary: {
+        shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' },
+      },
+      degradation_summary: {
+        source_state: 'FRESH',
+        degradation_reasons: ['shadow_coverage=DEGRADED'],
+        shadow_coverage: {
+          state: 'DEGRADED',
+          reason: 'invalid_central_envelope',
+          counts: { sampled_hosts: 5, paired_hosts: 0, source_reasons: {}, pair_reasons: { invalid_central_envelope: 5 } },
+        },
+        service_incidents: { counts: { open_service: 1, open_source: 0, events: 1 } },
+      },
+    },
+  }],
+  cockpit_compute_freshness: { state: 'NORMAL', state_label: '正常', source_time_utc: '2026-12-07T01:49:00Z', age_seconds: 60, note: 'ok' },
+  architecture_roles: {},
+  pending_decisions: { decision_count: 0, p0_count: 0 },
+  dag: { data: { work_packages: [] } },
+  agy_capability: { data: {} },
+});
+
+const html = els.get('service-grid').innerHTML;
+if (!html.includes('2026-12-07T01:49:21Z') || !html.includes('39s')) {
+  throw new Error('Missing source_time_utc or age_seconds in View A card: ' + html);
+}
+if (!html.includes('shadow=DEGRADED (0/5 paired)') || !html.includes('invalid_central_envelope:5') || !html.includes('open_service=1')) {
+  throw new Error('Missing structured degradation details in View A card: ' + html);
+}
+if (html.includes('<img src=x') || !html.includes('&lt;img src=x onerror=&quot;pwn()&quot;&gt;')) {
+  throw new Error('XSS escaping failed in service card: ' + html);
+}
+api.renderViewA({
+  services: [{
+    source: 'http://127.0.0.1:3000/api/service-health',
+    state: 'NORMAL', state_label: '正常', note: 'ok', observed_at: '2026-12-07T01:50:00Z', freshness: 'STALE',
+    data: {
+      name: 'HawkUI-Fleet',
+      summary: { shadow_coverage: { state: 'DEGRADED', reason: 'summary-private-marker' } },
+      degradation_summary: {
+        shadow_coverage: {
+          state: 'DEGRADED', reason: 'reason-private-marker',
+          counts: { sampled_hosts: 5, paired_hosts: 0, source_reasons: {}, pair_reasons: { invalid_central_envelope: 5, 'pair-private-marker': 9 } },
+        },
+        service_incidents: { mode: 'mode-private-marker', counts: { open_service: 0, open_source: 0, events: 0 } },
+        error: 'error-private-marker',
+      },
+    },
+  }],
+  phase: {}, architecture_roles: {}, pending_decisions: {}, dag: { data: {} }, agy_capability: { data: {} },
+});
+if (['summary-private-marker', 'reason-private-marker', 'pair-private-marker', 'mode-private-marker', 'error-private-marker'].some(
+  (marker) => els.get('service-grid').innerHTML.includes(marker)
+)) {
+  throw new Error('View A rendered uncontracted health detail: ' + els.get('service-grid').innerHTML);
+}
+if (!els.get('service-grid').innerHTML.includes('invalid_central_envelope:5')) {
+  throw new Error('View A omitted recognized pair reason: ' + els.get('service-grid').innerHTML);
+}
+if (!els.get('service-grid').innerHTML.includes('data-state="STALE"')) {
+  throw new Error('View A visually promoted stale source data to NORMAL: ' + els.get('service-grid').innerHTML);
+}
+console.log(JSON.stringify({ view_a_degradation_and_xss_ok: true }));
+"""
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout)["view_a_degradation_and_xss_ok"] is True
+
+
+def test_j01_amendment01_low1_non_dict_json_fails_closed_error_in_view_a_and_view_b(monkeypatch, tmp_path: Path):
+    """LOW-1 regression: HTTP 200 with valid non-dict JSON on /api/service-health fails closed to ERROR in both views."""
+    from world_observatory import collectors
+
+    for non_dict_payload in ([], ["ok"], "ok", 123, True, False, None):
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _p=non_dict_payload: (200, _p, None),
+        )
+        view_a_env = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b_env = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a_env, view_b_env):
+            assert env["state"] == "ERROR", f"payload={non_dict_payload!r} got state={env['state']}"
+            assert env["freshness"] == "UNKNOWN", f"payload={non_dict_payload!r} got freshness={env['freshness']}"
+            assert env["age_seconds"] is None, f"payload={non_dict_payload!r} got age={env['age_seconds']}"
+            assert env["source_time_utc"] is None, f"payload={non_dict_payload!r} got source_time={env['source_time_utc']}"
+        if non_dict_payload is not None:
+            assert type(non_dict_payload).__name__ in view_a_env["note"]
+
+
+def test_j01_amendment01_missing_invalid_or_future_source_time_with_age_fails_closed(monkeypatch, tmp_path: Path):
+    """A reported age cannot substitute for a missing, invalid, or future source observation time."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "age_seconds": 39},
+        {"state": "FRESH", "observed_at": "not-a-timestamp", "age_seconds": 39},
+        {"state": "FRESH", "observed_at": now_epoch + 3600, "age_seconds": 39},
+    ]
+
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert env["source_time_utc"] is None
+
+
+def test_j01_amendment01_invalid_preferred_observed_at_cannot_fall_back_to_legacy_time(monkeypatch, tmp_path: Path):
+    """An explicitly invalid or future observed_at cannot be masked by a valid legacy timestamp."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "observed_at": "invalid", "ts": datetime.fromtimestamp(now_epoch - 20, timezone.utc).isoformat(), "age_seconds": 20},
+        {"state": "FRESH", "observed_at": now_epoch + 3600, "generated_at": datetime.fromtimestamp(now_epoch - 20, timezone.utc).isoformat(), "age_seconds": 20},
+    ]
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "UNKNOWN"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert env["source_time_utc"] is None
+
+
+def test_j01_amendment01_fractional_age_seconds_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Fractional age_seconds is invalid; it must not be truncated to a healthy zero-second age."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 0.5,
+    }
+    monkeypatch.setattr(
+        collectors,
+        "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        assert env["state"] == "ERROR"
+        assert env["freshness"] == "UNKNOWN"
+        assert env["age_seconds"] is None
+        assert "age_seconds=non_integral" in env["data"]["degradation_summary"]["degradation_reasons"]
+
+
+def test_j01_amendment01_top_level_degradation_states_never_project_normal(monkeypatch):
+    """Explicit unhealthy upstream state tokens must survive a fresh age reading."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for state in ("DEGRADED", "INVALID", "OVERDUE", "UNREACHABLE"):
+        payload = {"state": state, "observed_at": now_epoch, "age_seconds": 20}
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        env = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        assert env["state"] == "ANOMALY", f"state={state} projected as {env['state']}"
+        assert env["freshness"] == "FRESH"
+
+
+def test_j01_amendment01_top_level_stale_status_remains_stale_in_both_views(monkeypatch, tmp_path: Path):
+    """A fresh transport response cannot promote an upstream status=STALE payload."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    payload = {
+        "state": "FRESH",
+        "status": "STALE",
+        "observed_at": now_epoch,
+        "age_seconds": 20,
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        if url.endswith("/api/service-health"):
+            return 200, payload, None
+        return 200, {"hosts": []}, None
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+
+    for env in (view_a, view_b):
+        assert env["state"] == "STALE"
+        assert env["freshness"] == "STALE"
+        assert env["age_seconds"] == 20
+        assert env["data"]["degradation_summary"]["source_status"] == "STALE"
+
+
+def test_j01_amendment01_age_and_source_time_mismatch_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Conflicting age_seconds and observed_at cannot make either view report healthy freshness."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    payloads = [
+        {"state": "FRESH", "observed_at": now_epoch - 900, "age_seconds": 39},
+        {"state": "FRESH", "observed_at": now_epoch - 39, "age_seconds": 900},
+    ]
+    for payload in payloads:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+            assert "age_timestamp_mismatch" in env["note"]
+
+
+def test_j01_amendment01_extreme_integer_timestamp_and_age_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """JSON-representable extreme integers cannot raise or project a healthy status."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    cases = [
+        ({"state": "FRESH", "observed_at": 10**400, "age_seconds": 20}, "UNKNOWN"),
+        ({"state": "FRESH", "observed_at": now_epoch, "age_seconds": 10**400}, "ERROR"),
+    ]
+
+    for payload, expected_state in cases:
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == expected_state
+            assert env["freshness"] == "UNKNOWN"
+            assert env["age_seconds"] is None
+
+
+def test_j01_amendment01_extreme_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Unrepresentable incident counters become explicit anomalies instead of raising or zeroing out."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for count_key in ("open_service", "open_source"):
+        payload = {
+            "state": "FRESH",
+            "observed_at": now_epoch,
+            "age_seconds": 20,
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": 0, "open_source": 0, "events": 0, count_key: 10**400},
+            },
+        }
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert f"service_incidents.{count_key}=out_of_range" in env["note"]
+
+
+def test_j01_amendment01_business_capped_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """The fixed business boundary accepts 1,000,000 and rejects 1,000,001 in both views."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for count, expected_out_of_range in ((1_000_000, False), (1_000_001, True)):
+        payload = {
+            "state": "FRESH",
+            "observed_at": now_epoch,
+            "age_seconds": 20,
+            "service_incidents": {
+                "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                "counts": {"open_service": count, "open_source": 0, "events": 0},
+            },
+        }
+
+        def probe(url, timeout=2.0, parse_json=True, _payload=payload):
+            if url.endswith("/api/service-health"):
+                return 200, _payload, None
+            return 200, {"hosts": []}, None
+
+        monkeypatch.setattr(collectors, "_probe_http", probe)
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            assert env["state"] == "ANOMALY"
+            assert ("service_incidents.open_service=out_of_range" in env["note"]) is expected_out_of_range
+
+
+def test_j01_amendment01_invalid_service_incident_counts_fail_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Fractional, string, and boolean incident counts are invalid rather than silently becoming zero."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp()) - 20
+    for count_key in ("open_service", "open_source"):
+        for invalid_count in (0.5, "1", True):
+            payload = {
+                "state": "FRESH",
+                "observed_at": now_epoch,
+                "age_seconds": 20,
+                "service_incidents": {
+                    "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 20,
+                    "counts": {"open_service": 0, "open_source": 0, "events": 0, count_key: invalid_count},
+                },
+            }
+            monkeypatch.setattr(
+                collectors,
+                "_probe_http",
+                lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+            )
+            view_a = collectors._probe_service_liveness(
+                "HawkUI-Fleet",
+                "http://127.0.0.1:3000/api/service-health",
+                role="设备与服务实时监控",
+                enable_live_http=True,
+            )
+            view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+            for env in (view_a, view_b):
+                assert env["state"] == "ANOMALY"
+                assert env["freshness"] == "FRESH"
+                assert f"service_incidents.{count_key}=invalid" in env["note"]
+
+
+def test_j01_amendment01_view_a_does_not_echo_arbitrary_upstream_body(monkeypatch):
+    """View A exposes the bounded degradation projection, never the entire upstream payload."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 20,
+        "shadow_coverage": {"state": "DEGRADED", "sampled_hosts": 5, "paired_hosts": 0},
+        "internal_diagnostic_blob": "synthetic-private-marker",
+    }
+    monkeypatch.setattr(
+        collectors,
+        "_probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, payload, None),
+    )
+
+    env = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+
+    assert "summary" not in env["data"]
+    assert "synthetic-private-marker" not in json.dumps(env)
+    assert env["data"]["degradation_summary"]["shadow_coverage"]["state"] == "DEGRADED"
+
+
+def test_j01_amendment01_view_b_only_exposes_contracted_service_health_projection(monkeypatch, tmp_path: Path):
+    """View B preserves contracted degradation facts without forwarding arbitrary source fields."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "status": "DEGRADED",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 20,
+        "shadow_coverage": {
+            "state": "DEGRADED",
+            "counts": {"sampled_hosts": 5, "paired_hosts": 0, "source_reasons": {}, "pair_reasons": {"invalid_central_envelope": 5}},
+        },
+        "service_incidents": {
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+            "age_seconds": 20, "counts": {"open_service": 1, "open_source": 0, "events": 0},
+        },
+        "internal_diagnostic_blob": "synthetic-private-marker",
+        "endpoints": {"private-internal": {"status": "DEGRADED"}},
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        if url.endswith("/api/service-health"):
+            return 200, payload, None
+        return 200, {"hosts": []}, None
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    env = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+
+    assert set(env["data"]) == {"http_status", "source_state", "source_status", "degradation_summary"}
+    encoded = json.dumps(env)
+    assert "synthetic-private-marker" not in encoded
+    assert "private-internal" not in encoded
+    assert env["data"]["source_state"] == "FRESH"
+    assert env["data"]["source_status"] == "DEGRADED"
+    summary = env["data"]["degradation_summary"]
+    assert summary["shadow_coverage"]["counts"]["paired_hosts"] == 0
+    assert summary["shadow_coverage"]["counts"]["pair_reasons"] == {"invalid_central_envelope": 5}
+    assert summary["service_incidents"]["counts"]["open_service"] == 1
+
+
+def test_j01_amendment01_sanitizes_nested_reason_error_mode_and_counts_in_both_views(monkeypatch, tmp_path: Path):
+    """Only Fleet Ops reason codes and bounded counts may cross either consumer envelope."""
+    from world_observatory import collectors
+
+    payload = {
+        "state": "FRESH",
+        "observed_at": int(datetime.now(timezone.utc).timestamp()) - 20,
+        "age_seconds": 20,
+        "ok": False,
+        "error": "error-private-marker",
+        "shadow_coverage": {
+            "state": "DEGRADED",
+            "reason": "reason-private-marker",
+            "counts": {
+                "sampled_hosts": 10**400,
+                "paired_hosts": -1,
+                "source_reasons": {},
+                "pair_reasons": {
+                    "invalid_central_envelope": 5,
+                    "pair-private-marker": 9,
+                    "invalid_a_envelope": 10**400,
+                },
+            },
+        },
+        "service_incidents": {
+            "mode": "mode-private-marker", "ledger_status": "FRESH",
+            "updated_at": int(datetime.now(timezone.utc).timestamp()) - 20, "age_seconds": 20,
+            "counts": {"open_service": 1, "open_source": 0, "events": 0},
+        },
+    }
+
+    def probe(url, timeout=2.0, parse_json=True):
+        if url.endswith("/api/service-health"):
+            return 200, payload, None
+        return 200, {"hosts": []}, None
+
+    monkeypatch.setattr(collectors, "_probe_http", probe)
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        "http://127.0.0.1:3000/api/service-health",
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    for env in (view_a, view_b):
+        encoded = json.dumps(env)
+        for marker in ("error-private-marker", "reason-private-marker", "pair-private-marker", "mode-private-marker"):
+            assert marker not in encoded
+        assert "ok=false(error=UPSTREAM_REPORTED)" in env["note"]
+        summary = env["data"]["degradation_summary"]
+        shadow = summary["shadow_coverage"]
+        assert shadow["reason"] is None
+        assert shadow["unknown_reason_count"] == 1
+        assert shadow["counts"] is None
+        assert shadow["unknown_pair_reason_count"] == 2
+        assert summary["service_incidents"]["mode"] == "UNKNOWN"
+
+
+def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypatch, tmp_path: Path):
+    """Non-finite age_seconds (Infinity/-Infinity/NaN) and non-standard JSON constants fail closed."""
+    from world_observatory import collectors
+
+    now_dt = datetime.now(timezone.utc)
+    now_epoch = int(now_dt.timestamp()) - 15
+
+    # 1. Direct evaluator calls with non-finite floats must never raise OverflowError/ValueError
+    for bad_age in (float("inf"), float("-inf"), float("nan")):
+        res = collectors._evaluate_fleet_service_health(
+            {"state": "FRESH", "observed_at": now_epoch, "age_seconds": bad_age},
+            now_dt=now_dt,
+        )
+        assert res["state"] == "ERROR"
+        assert res["freshness"] == "UNKNOWN"
+        assert res["age_seconds"] is None
+        assert "age_seconds=non_finite" in res["degradation_summary"]["degradation_reasons"]
+
+    # 2. Exercise real JSON parsing through a fake transport with no socket or request.
+    raw_body = f'{{"state":"FRESH","observed_at":{now_epoch},"age_seconds":Infinity}}'.encode("utf-8")
+
+    class _FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            return False
+
+        def read(self, limit):
+            assert limit >= len(raw_body)
+            return raw_body
+
+    monkeypatch.setattr(collectors.urllib.request, "urlopen", lambda request, timeout: _FakeResponse())
+    url = "http://127.0.0.1:3000/api/service-health"
+    status, data, err = collectors._probe_http(url)
+    assert status == 200
+    assert data is None
+    assert err and "Invalid JSON payload" in err
+
+    view_a = collectors._probe_service_liveness(
+        "HawkUI-Fleet",
+        url,
+        role="设备与服务实时监控",
+        enable_live_http=True,
+    )
+    assert view_a["state"] == "ERROR"
+    assert view_a["freshness"] == "UNKNOWN"
+    assert view_a["age_seconds"] is None
+
+    view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+    assert view_b["state"] == "ERROR"
+    assert view_b["freshness"] == "UNKNOWN"
+    assert view_b["age_seconds"] is None

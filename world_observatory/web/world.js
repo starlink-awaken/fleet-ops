@@ -2,6 +2,35 @@
 
 (function () {
   let latestHosts = [];
+  const SHADOW_REASON_CODES = new Set([
+    "central_host_unavailable", "central_invalid_file", "central_invalid_json", "central_missing",
+    "central_time_mismatch", "central_unreadable", "clock_error", "clock_unverified", "cycle_mismatch",
+    "incomplete_cycle", "invalid_a_envelope", "invalid_a_host", "invalid_a_identity", "invalid_b_envelope",
+    "invalid_central_envelope", "invalid_central_source", "invalid_comparison", "invalid_exporter",
+    "invalid_file", "invalid_json", "invalid_metrics", "invalid_pve_envelope", "invalid_pve_exporter",
+    "invalid_route", "invalid_vm_envelope", "invalid_vm_exporter", "invalid_site", "invalid_site_source",
+    "invalid_source", "invalid_timestamp", "missing", "pair_mismatch", "pair_unavailable",
+    "pve_observation_unavailable", "route_failed", "sample_attempt_mismatch", "sample_gap",
+    "sample_payload_changed", "sample_time_regressed", "site_cycle_unavailable", "site_sample_unavailable",
+    "source_unavailable", "stale", "unreadable", "vm_observation_unavailable",
+  ]);
+
+  function boundedCount(value, maximum) {
+    return Number.isInteger(value) && value >= 0 && value <= maximum ? value : null;
+  }
+
+  function knownShadowReason(value) {
+    return typeof value === "string" && SHADOW_REASON_CODES.has(value) ? value : null;
+  }
+
+  function knownPairReasonEntries(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    return Object.entries(value).flatMap(([reason, count]) => {
+      const safeReason = knownShadowReason(reason);
+      const safeCount = boundedCount(count, 21_000);
+      return safeReason !== null && safeCount !== null ? [[safeReason, safeCount]] : [];
+    }).slice(0, 3);
+  }
 
   function esc(val) {
     return String(val == null ? "" : val)
@@ -69,15 +98,52 @@
     const svcGrid = document.getElementById("service-grid");
     svcGrid.innerHTML = (a.services || []).map((env) => {
       const d = env.data || {};
+      const deg = d.degradation_summary || null;
+      const freshness = String(env.freshness || "").toUpperCase();
+      const visibleState = env.state === "NORMAL" && ["STALE", "UNKNOWN", "MISSING"].includes(freshness)
+        ? freshness : env.state;
+      const sc = deg && deg.shadow_coverage;
+      const inc = deg && deg.service_incidents;
+      const degReasons = (deg && Array.isArray(deg.degradation_reasons)) ? deg.degradation_reasons : [];
+      const detailParts = [];
+      if (sc && typeof sc === "object") {
+        const scState = ["FRESH", "DEGRADED", "STALE", "UNAVAILABLE", "PASS", "OK", "NORMAL", "HEALTHY"].includes(sc.state) ? sc.state : "UNKNOWN";
+        const shadowCounts = sc.counts && typeof sc.counts === "object" && !Array.isArray(sc.counts) ? sc.counts : null;
+        const paired = boundedCount(shadowCounts && shadowCounts.paired_hosts, 21_000);
+        const sampled = boundedCount(shadowCounts && shadowCounts.sampled_hosts, 21_000);
+        const pairTxt = paired !== null && sampled !== null ? ` (${paired}/${sampled} paired)` : "";
+        const scReason = knownShadowReason(sc.reason);
+        const prEntries = knownPairReasonEntries(shadowCounts && shadowCounts.pair_reasons).map(([k, v]) => `${k}:${v}`).join(", ");
+        detailParts.push(`shadow=${scState}${pairTxt}${scReason ? ` [${scReason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
+      }
+      if (inc && typeof inc === "object") {
+        const incidentCounts = inc.counts && typeof inc.counts === "object" && !Array.isArray(inc.counts) ? inc.counts : null;
+        const openService = boundedCount(incidentCounts && incidentCounts.open_service, 1_000_000);
+        const openSource = boundedCount(incidentCounts && incidentCounts.open_source, 1_000_000);
+        if ((openService || 0) > 0 || (openSource || 0) > 0) {
+          detailParts.push(`incidents: open_service=${openService}, open_source=${openSource}`);
+        }
+      }
+      if (detailParts.length === 0 && degReasons.length > 0) {
+        detailParts.push(degReasons.slice(0, 3).join("; "));
+      }
+      const detailHtml = detailParts.length > 0
+        ? `<div class="small mono mt-4">降级明细: ${esc(detailParts.join(" · "))}</div>`
+        : "";
+      const srcLine = (env.source_time_utc !== undefined || env.age_seconds !== undefined)
+        ? `<div class="small mono muted">来源时间: ${esc(env.source_time_utc || "UNKNOWN")} · age=${esc(fmtAge(env.age_seconds))}</div>`
+        : "";
       return `
         <div class="card-item">
           <div class="item-head">
             <strong>${esc(d.name || env.source)}</strong>
-            ${badgeHtml(env.state, `${env.state_label} ${env.state}`)}
+            ${badgeHtml(visibleState, `${env.state_label} ${visibleState}`)}
           </div>
           <div class="small muted">${esc(d.role || "")}</div>
           <div class="small mono muted">${esc(env.source)}</div>
           <div class="small mt-6">${esc(env.note)}</div>
+          ${detailHtml}
+          ${srcLine}
           <div class="small mono muted">观测: ${esc(env.observed_at)} · ${esc(env.freshness)}</div>
         </div>
       `;

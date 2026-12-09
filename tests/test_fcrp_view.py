@@ -97,6 +97,8 @@ def test_fcrp_view_maps_fresh_healthy_to_normal() -> None:
 
     assert env["state"] == "NORMAL"
     assert env["freshness"] == "FRESH"
+    assert env["observed_at"] == observed_at
+    assert env["source_time_utc"] == observed_at
 
 
 def test_fcrp_view_maps_fresh_degraded_to_anomaly() -> None:
@@ -114,6 +116,8 @@ def test_fcrp_view_maps_fresh_degraded_to_anomaly() -> None:
 
     assert env["state"] == "ANOMALY"
     assert env["freshness"] == "FRESH"
+    assert env["observed_at"] == observed_at
+    assert env["source_time_utc"] == observed_at
 
 
 def test_fcrp_view_preserves_stale_state() -> None:

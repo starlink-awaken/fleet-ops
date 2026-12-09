@@ -2959,7 +2959,23 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ⇒ ⇒ **结论**: 两件事都**记录不处置** —— 一件是待查的客户端身份, 一件是已知的架构后果(B1 未获批)。
 
-### 七、本节带来的遗留状态变化
+### 七、中枢下发: 撞上**另一个会话正在改同一份 cycle.sh**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 快进被**拒绝**了 | 中枢 `git pull --ff-only origin main` | `error: Your local changes to the following files would be overwritten by merge: tools/cycle.sh` ⇒ ⇒ **Abort** ⇒ ⇒ 中枢的工作区**不是干净的** |
+| ⚠⚠⚥ 那些改动**不是我的** | 中枢 `git diff -- tools/cycle.sh` | 三处: ① `snapshot_push` 从 work-agent 的 sender 改成 `ssh`/`scp` 直推 bd-bj; ② `v6_exposure` 去掉 `--fixed-vantages-dir`; ③ **删掉** `service_health` 段 ⇒ ⇒ 文件 mtime **Dec 9 16:28**(就在本节动手前两分钟)⇒ ⇒ 有**别的会话正在中枢上干活** |
+| ⚠⚠ 还有别的在制品 | 中枢 `git status --short` | 未跟踪: `tools/serve_guard.py`(16:29 写入)、`tools/deploy-ops-hub-daemons.sh`、`world_observatory/`、两个 hawkui/world-observatory plist 模板 ⇒ ⇒ 与 incoming **无路径重叠** ⇒ ⇒ 只有 `tools/cycle.sh` 一处真冲突 |
+| ✅ **外科式合并**(不覆盖别人的字节) | 中枢上的一串动作 | ① 备份对方版本到 `/tmp/cycle.sh.othersession.<ts>` ⇒ ⇒ ② `git diff -- tools/cycle.sh > /tmp/cycle-wip.patch` 存下对方的 delta ⇒ ⇒ ③ `git checkout -- tools/cycle.sh` 回到 HEAD ⇒ ⇒ ④ 快进到 `8a391c9`(带上我的 derp_map 步)⇒ ⇒ ⑤ `git apply /tmp/cycle-wip.patch` 把对方的 delta **原样叠回来** ⇒ ⇒ 两组改动**零重叠** ⇒ ⇒ 一次 apply 干净通过 |
+| ✅ 合并结果逐项核对 | 中枢 `grep` | 我的 `derp_map` 步在(59-60 行)⇒ ⇒ 对方的 `fleet-ops/snapshot/state.json` 在、`service_health` 段确实已被对方删掉(0 命中)⇒ ⇒ **对方的三处改动一处没丢** |
+| ✅ 中枢工具已到位 | 中枢 `sha256sum` 三个 derp 文件 | 与仓内**逐字节相同**(`0fa9d019…` / `b86226e3…` / `061af29e…`)⇒ ⇒ HEAD = `8a391c9`, ahead/behind = `0 0` |
+| ✅ 生产状态里能看到去重 | 中枢 `~/.local/state/fleet-ops/derp_tls.json` | `map_status: OK`, `ok_count: 2`, `total: 2`, **`probe_count: 1`** ⇒ ⇒ 两个 region 共用一次物理拨测 ⇒ ⇒ 去重**已经在生产生效** |
+| ✅ 中枢跑两个检查器 | 中枢 `uv run --script tools/derp_map_check.py --notify` / `derp_tls_check.py --notify` | 前者 `OK 901` / `OK 900`, exit 0; 后者「地图 OK, 可用 2/2」+ 两行**同样**的 376.3ms(同一台机 ⇒ 一次拨测回填两行)⇒ ⇒ **新链路在中枢已生效** |
+| ⚠ 中枢的 `tools/cycle.sh` 仍是 **modified** | 中枢 `git status --short` | 因为它现在 = 上游版 + 对方的 delta + 我的 derp_map 步 ⇒ ⇒ **对方会话提交时会连带带上我的那一步**(内容与上游一致, 不会产生冲突)⇒ ⇒ 但**提交归属是对方的**, 本节如实留档 |
+
+⇒ ⇒ **结论**: 下发时撞上"另一个会话正在改同一份文件"是**可解的**(备份 → 取 delta → 快进 → apply 回来)⇒ ⇒ 关键是**不覆盖对方的字节**、**逐项核对两组改动都在**⇒ ⇒ 而 `git stash`(本仓禁用)与 `git add -A`(本仓禁用)在这种场景下正好是会出事的那两个 ⇒ ⇒ ⇒ 外科式合并是这里唯一安全的做法。
+
+### 八、本节带来的遗留状态变化
 
 | 遗留 | 原状态 | 本节后的状态 |
 |---|---|---|

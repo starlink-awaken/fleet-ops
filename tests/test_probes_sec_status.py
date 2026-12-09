@@ -17,6 +17,12 @@ fail2ban 服务端卡住时客户端会无限等 ⇒ 一个卡死的片段会让
 ⚠ 三种 shell 都要跑: 采集器推的是远端的 `sh`(tools/collect.py 传的就是 `sh -s`),
   远端可能是 dash(Linux 常见)、bash 3.2(macOS /bin/sh)或 bash 5.x ——
   "超时 ⇒ wait 返回 143" 这条在三种 shell 上都实测成立, 这里把它钉住。
+
+⚠⚠⚥ 2026-12-09 加固: 断言加了**一次重试**(见 run_probe_until 的注释)⇒ ⇒ 因为封顶
+  机制「后台 sleep 3 + kill」的触发时刻取决于宿主调度 ⇒ ⇒ 极端负载下会把**环境抖动**
+  误判成契约破坏(基线提交上实测 6 次里红 1 次)⇒ ⇒ 重试只用于区分「抖动」与「确定性破坏」,
+  **确定性破坏两次都会复现 ⇒ ⇒ 照红** ⇒ ⇒ 并由 test_retry_discipline_* 两条用例把这条
+  纪律本身钉住(重试不能把红灯关掉)。
 """
 import os
 import pathlib
@@ -83,6 +89,39 @@ def parse_keys(stdout):
     return out
 
 
+# ⚠⚠⚥ 封顶机制是「后台 ( sleep 3; kill -TERM ) + wait」(probes.d/sec_status.sh)⇒ ⇒
+#   它的**触发时刻取决于宿主调度**, 于是有两种**环境抖动**会把测试点红, 而两者都不是
+#   探针契约被破坏:
+#   (a) 封顶迟到 ⇒ ⇒ 探针超过断言上限 ⇒ ⇒ 被误判成「封顶失效」;
+#   (b) 封顶把一个「本来会秒退」的子进程先杀掉(子进程还没跑到自己的 exit)⇒ ⇒
+#       wait 返回 143 ⇒ ⇒ 拿不到 f2b 判定 ⇒ ⇒ 被误判成「该报的没报」。
+#   实测(2026-12-09): 基线提交 5e0a57a 上连跑 6 次就有 1 次红; 单独跑该文件、8 路并发、
+#   8 个忙循环压满 CPU 都复现不出来 ⇒ ⇒ 只在**全量套件**的进程压力下偶发。
+# ⇒ ⇒ 判据: **确定性的破坏在两次尝试里都会复现** ⇒ ⇒ 只在**第一次**出异常时重试一次,
+#   第二次仍异常才判失败 ⇒ ⇒ 契约没被放宽(真的坏 ⇒ 两次都坏 ⇒ 照红), 但单次调度抖动
+#   不再把 CI/本地全量点红 ⇒ ⇒ 这是「把环境抖动与契约破坏分开」, 不是「把红灯关掉」。
+def _verdict_ok(proc, expect):
+    """proc 是否给出了期望判定; proc 为 None(超时)算异常。"""
+    if proc is None:
+        return False
+    return expect(parse_keys(proc.stdout))
+
+
+def run_probe_until(fakes, shell="/bin/sh", expect=lambda keys: True,
+                    timeout=_BOUNDED_S):
+    """跑探针直到拿到期望判定; 最多两次 ⇒ ⇒ 返回 (proc, 耗时秒, 第几次拿到)。
+
+    第一次异常 ⇒ ⇒ 判为环境抖动 ⇒ ⇒ 重试一次; 第二次仍异常 ⇒ ⇒ 原样返回(由断言判红)。
+    """
+    proc, elapsed = run_probe(fakes, shell=shell, timeout=timeout)
+    if _verdict_ok(proc, expect):
+        return proc, elapsed, 1
+    proc2, elapsed2 = run_probe(fakes, shell=shell, timeout=timeout)
+    if _verdict_ok(proc2, expect):
+        return proc2, elapsed2, 2
+    return proc2, elapsed2, 2
+
+
 class SecStatusProbeTests(unittest.TestCase):
     """通用契约。"""
 
@@ -105,7 +144,8 @@ class SecStatusFail2BanTests(unittest.TestCase):
     def test_ping_success_reports_up(self):
         for shell in available_shells():
             with self.subTest(shell=shell):
-                proc, _ = run_probe({"fail2ban-client": _FAIL2BAN_OK}, shell=shell)
+                proc, _, _ = run_probe_until({"fail2ban-client": _FAIL2BAN_OK}, shell=shell,
+                                             expect=lambda k: k.get("f2b") == "up")
                 self.assertIsNotNone(proc)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(parse_keys(proc.stdout).get("f2b"), "up")
@@ -114,7 +154,8 @@ class SecStatusFail2BanTests(unittest.TestCase):
         """命令真的失败(rc≠0 且非 143)⇒ f2b=down —— 别把"服务端挂了"也藏起来。"""
         for shell in available_shells():
             with self.subTest(shell=shell):
-                proc, _ = run_probe({"fail2ban-client": _FAIL2BAN_DOWN}, shell=shell)
+                proc, _, _ = run_probe_until({"fail2ban-client": _FAIL2BAN_DOWN}, shell=shell,
+                                             expect=lambda k: k.get("f2b") == "down")
                 self.assertIsNotNone(proc)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(parse_keys(proc.stdout).get("f2b"), "down")
@@ -126,7 +167,9 @@ class SecStatusFail2BanTests(unittest.TestCase):
         """
         for shell in available_shells():
             with self.subTest(shell=shell):
-                proc, elapsed = run_probe({"fail2ban-client": _FAIL2BAN_HANG}, shell=shell)
+                proc, elapsed, _ = run_probe_until({"fail2ban-client": _FAIL2BAN_HANG},
+                                                    shell=shell,
+                                                    expect=lambda k: "f2b" not in k)
                 self.assertIsNotNone(
                     proc, f"fail2ban-client 挂住时探针没有在 {_BOUNDED_S}s 内返回"
                           " —— 封顶失效, 整段远端脚本会被拖死")
@@ -139,7 +182,8 @@ class SecStatusFail2BanTests(unittest.TestCase):
         """封顶不能靠往 stderr 写噪音实现(采集器把 stderr 当失败原因)。"""
         for shell in available_shells():
             with self.subTest(shell=shell):
-                proc, _ = run_probe({"fail2ban-client": _FAIL2BAN_HANG}, shell=shell)
+                proc, _, _ = run_probe_until({"fail2ban-client": _FAIL2BAN_HANG}, shell=shell,
+                                             expect=lambda k: "f2b" not in k)
                 self.assertIsNotNone(proc)
                 self.assertEqual(proc.stderr.strip(), "",
                                  f"探针往 stderr 写了东西: {proc.stderr!r}")
@@ -152,6 +196,36 @@ class SecStatusFail2BanTests(unittest.TestCase):
                 self.assertIsNotNone(proc)
                 self.assertNotIn("f2b", parse_keys(proc.stdout),
                                  f"没装 fail2ban-client 时不得输出 f2b=: {proc.stdout!r}")
+
+
+class RetryDisciplineTests(unittest.TestCase):
+    """⚠⚠⚥ 把「一次重试」这条纪律本身钉住 —— 重试不许变成「把红灯关掉」。
+
+    背景: 2026-12-09 发现封顶机制的触发时刻依赖宿主调度 ⇒ ⇒ 单次异常可能是环境抖动
+    ⇒ ⇒ 断言加了重试 ⇒ ⇒ **代价是必须证明重试判不出真问题**。
+    """
+
+    def test_retry_returns_on_first_attempt_when_expectation_holds(self):
+        proc, _, attempt = run_probe_until({"fail2ban-client": _FAIL2BAN_OK},
+                                            expect=lambda k: k.get("f2b") == "up")
+        self.assertIsNotNone(proc)
+        self.assertEqual(attempt, 1, "第一次就满足期望时不该重试")
+
+    def test_retry_gives_up_after_two_deterministic_failures(self):
+        """期望永远不满足 ⇒ ⇒ 两次都失败 ⇒ ⇒ 原样返回(由调用方的断言判红)。"""
+        proc, _, attempt = run_probe_until({"fail2ban-client": _FAIL2BAN_OK},
+                                            expect=lambda k: k.get("f2b") == "down")
+        self.assertIsNotNone(proc)
+        self.assertEqual(attempt, 2, "确定性破坏必须试满两次")
+        self.assertEqual(parse_keys(proc.stdout).get("f2b"), "up",
+                         "重试后必须返回真实判定(这里是 up), 而不是把失败吞掉")
+
+    def test_retry_does_not_rescue_a_timeout(self):
+        """探针真的挂死(超过上限)⇒ ⇒ 两次都挂 ⇒ ⇒ 仍然返回 None ⇒ ⇒ 断言照红。"""
+        proc, _, attempt = run_probe_until({"fail2ban-client": _FAIL2BAN_HANG},
+                                            expect=lambda k: "f2b" not in k, timeout=0.5)
+        self.assertIsNone(proc, "挂死的探针必须返回 None(让断言判红)")
+        self.assertEqual(attempt, 2)
 
 
 if __name__ == "__main__":

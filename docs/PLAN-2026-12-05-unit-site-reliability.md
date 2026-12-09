@@ -4948,13 +4948,14 @@ A7 既有红灯清零(只碰无人改动的文件)
 | ✅ 中枢 lint 自检 | 中枢 `/opt/homebrew/bin/python3.13 -B tools/drift_check.py --json` | `collect-launch findings: 0`; 总 findings 2 条(都是既有的 mbp-5-rex 漂移)⇒ ⇒ **新检查项已进环且不误报** |
 | ✅ 采集面未受影响 | 中枢 `~/Library/Logs/fleet-ops/cycle.log` | **up=29 down=4** ⇒ ⇒ 只剩 embp2014 / 285h-02 / bwg2 / compute-i9-01 |
 | ✅ 告警面未新增 | 中枢 `alerts.json` | firing **18**; reach 4 条(全是真故障)⇒ ⇒ **无 collect-launch 类告警** |
-| ✅ CI | `gh run list --branch main` | `48290481660` success(python 3.12) |
+| ✅ CI | `gh run list --branch main` | `48290481660`(§0.32)与 `48293306665`(§0.33 + flaky 加固)均 **success**(python 3.12)⇒ ⇒ 本地 `TZ=UTC` 全量 **908 OK**(skipped=3)⇒ ⇒ 两边一致 |
+| ✅ 第二次下发(配方复验) | 中枢 `git pull --ff-only` + `git apply --3way` | 中枢 `3659858..d7a3665` 快进 ⇒ ⇒ 3-way **这次干净应用**(仓内 cycle.sh 未变 ⇒ ⇒ 无冲突)⇒ ⇒ 配方在「有冲突」与「无冲突」两种情形下都验证过 |
 
 ### 五、⚠ 本节带来的遗留状态变化
 
 | 项 | 变化 |
 |---|---|
-| 中枢 HEAD | `6e30777` → **`3659858`**(与 origin/main 一致)⇒ ⇒ §0.32 的契约与 §0.32 台账都已落到中枢 |
+| 中枢 HEAD | `6e30777` → **`d7a3665`**(与 origin/main 一致)⇒ ⇒ §0.32 的契约、§0.33 的台账、flaky 加固都已落到中枢; 两次下发都走「备份 → 导出 WIP → checkout -- → pull --ff-only → 3-way → 复原形状」 |
 | 中枢 `tools/cycle.sh` | 仍是 ` M`(未暂存)⇒ ⇒ **形状与下发前一致** ⇒ ⇒ 并发会话继续在自己那份 WIP 上工作即可 |
 | 中枢未跟踪文件 | 5 项**原样保留**, 本轮未碰 |
 | ⚠⚠⚥ 分支合入仍会打回假 down | 并发会话本地 HEAD `a6a4f21` 的 cycle.sh 已拍平中枢特例 ⇒ ⇒ **它一旦合入, 会覆盖掉本轮下发的带特例版本** ⇒ ⇒ 仓内单测(CI 红)与中枢 lint(每小时 crit)就是为这一刻准备的 ⇒ ⇒ 但**合入顺序仍需协调** |

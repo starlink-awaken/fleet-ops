@@ -37,6 +37,7 @@ from world_observatory.provenance import (
 
 # Pinned authoritative digests for immutable sealed Genesis evidence (MED-1)
 MAX_SAFE_EPOCH_SECONDS = 253_402_300_799  # 9999-12-31T23:59:59Z, datetime's maximum UTC epoch.
+SOURCE_TIME_AGE_TOLERANCE_S = 5  # Producer age is sampled before delivery; allow only transport/rounding drift.
 MAX_INCIDENT_COUNT = 1_000_000  # Domain cap: an incident counter must remain a plausible bounded count.
 MAX_SHADOW_COUNT = 21_000  # Fleet Ops SHADOW_MAX_COUNT; consumer never trusts unbounded upstream values.
 SHADOW_REASON_CODES = frozenset({
@@ -200,6 +201,10 @@ def _source_timing(raw_observed: Any, raw_age: Any, stated: str) -> tuple[str | 
         return observed_iso, None if observed_dt is None or age is None else age, "UNKNOWN"
     if observed_dt is None or age is None:
         return observed_iso, None, "UNKNOWN"
+    if raw_age is not None:
+        derived_age = max(0, int((now_dt - observed_dt).total_seconds()))
+        if abs(age - derived_age) > SOURCE_TIME_AGE_TOLERANCE_S:
+            return observed_iso, None, "UNKNOWN"
     return observed_iso, age, classify_freshness(age, 600)
 
 
@@ -381,7 +386,7 @@ def _evaluate_fleet_service_health(
     if sh_age is not None and derived_age is not None and age_raw is not None:
         # The source age is sampled before delivery. Allow only small
         # transport/rounding drift; conflicting clocks fail closed.
-        if abs(sh_age - max(0, derived_age)) > 5:
+        if abs(sh_age - max(0, derived_age)) > SOURCE_TIME_AGE_TOLERANCE_S:
             age_timestamp_mismatch = True
             sh_age = None
 
@@ -478,6 +483,8 @@ def _evaluate_fleet_service_health(
             reasons.append(f"shadow_coverage.unknown_pair_reason_count={unknown_pair_reason_count}")
         if unknown_host_fact_count:
             reasons.append(f"shadow_coverage.unknown_host_fact_count={unknown_host_fact_count}")
+        if sc_freshness == "UNKNOWN":
+            reasons.append("shadow_coverage.freshness=UNKNOWN")
 
     incidents_summary: dict[str, Any] | None = None
     inc = sh_data.get("service_incidents")
@@ -515,8 +522,10 @@ def _evaluate_fleet_service_health(
             reasons.append(f"service_incidents.open_source={open_src_error}")
         if isinstance(counts, dict) and events_error:
             reasons.append(f"service_incidents.events={events_error}")
-        if ledger_status in {"STALE", "CLOCK_SKEW", "UNAVAILABLE", "UNKNOWN"} or inc_freshness == "UNKNOWN":
+        if ledger_status in {"STALE", "CLOCK_SKEW", "UNAVAILABLE", "UNKNOWN"}:
             reasons.append(f"service_incidents.ledger_status={ledger_status}")
+        if inc_freshness == "UNKNOWN":
+            reasons.append("service_incidents.freshness=UNKNOWN")
         if incident_counts is not None and ((open_svc or 0) > 0 or (open_src or 0) > 0):
             reasons.append(f"service_incidents(open_service={open_svc}, open_source={open_src})")
 

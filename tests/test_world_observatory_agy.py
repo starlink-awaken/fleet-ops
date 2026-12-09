@@ -791,9 +791,9 @@ def test_j01_amendment01_view_a_and_view_b_parity_for_live_degraded_and_healthy_
         "state": "FRESH",
         "observed_at": now_epoch,
         "age_seconds": 39,
-        "shadow_coverage": _source_shaped_shadow_coverage(now_epoch),
+        "shadow_coverage": _source_shaped_shadow_coverage(now_epoch + 19),
         "service_incidents": {
-            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch, "age_seconds": 39,
+            "mode": "shadow", "ledger_status": "FRESH", "updated_at": now_epoch + 19, "age_seconds": 20,
             "counts": {"open_service": 0, "open_source": 0, "events": 0},
         },
         "endpoints": {"gateway": {"status": "PASS"}},
@@ -1445,6 +1445,97 @@ def test_j01_amendment01_age_and_source_time_mismatch_fails_closed_in_both_views
             assert env["freshness"] == "UNKNOWN"
             assert env["age_seconds"] is None
             assert "age_timestamp_mismatch" in env["note"]
+
+
+def test_j01_amendment01_nested_source_time_age_mismatch_fails_closed_in_both_views(monkeypatch, tmp_path: Path):
+    """Fresh parent data cannot mask contradictory nested producer timing."""
+    from world_observatory import collectors
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+    current_epoch = now_epoch - 20
+    complete_hosts = {
+        host: {
+            "state": "SAMPLED",
+            "pair_state": "PAIRED",
+            "reason": None,
+            "pair_reason": None,
+            "observed_at": current_epoch,
+            "m6_observed_at": current_epoch,
+        }
+        for host in collectors.SHADOW_HOSTS
+    }
+    complete_coverage_rows = {
+        host: {
+            "site_paired_samples": 1,
+            "m6_paired_samples": 1,
+            "matched_pairs": 1,
+            "paired_cycles": 1,
+            "unpaired_cycles": 0,
+        }
+        for host in collectors.SHADOW_HOSTS
+    }
+    complete_shadow = {
+        "state": "FRESH",
+        "observed_at": current_epoch,
+        "age_seconds": 20,
+        "counts": {"sampled_hosts": 5, "paired_hosts": 5, "source_reasons": {}, "pair_reasons": {}},
+        "hosts": complete_hosts,
+        "coverage": {
+            "started_at": current_epoch,
+            "window_seconds": 604800,
+            "has_pairs_for_all_hosts": True,
+            "hosts": complete_coverage_rows,
+            "totals": {
+                "site_paired_samples": 5,
+                "m6_paired_samples": 5,
+                "matched_pairs": 5,
+                "paired_cycles": 5,
+                "unpaired_cycles": 0,
+            },
+        },
+    }
+    complete_incidents = {
+        "mode": "shadow",
+        "ledger_status": "FRESH",
+        "updated_at": current_epoch,
+        "age_seconds": 20,
+        "counts": {"open_service": 0, "open_source": 0, "events": 0},
+    }
+    cases = (
+        ("shadow_coverage", "observed_at", "age_seconds", "shadow_coverage"),
+        ("service_incidents", "updated_at", "age_seconds", "service_incidents"),
+    )
+    for nested_key, timestamp_key, age_key, summary_key in cases:
+        shadow = dict(complete_shadow)
+        incidents = dict(complete_incidents)
+        target = shadow if nested_key == "shadow_coverage" else incidents
+        target[timestamp_key] = now_epoch - 900
+        target[age_key] = 20
+        payload = {
+            "state": "FRESH",
+            "observed_at": current_epoch,
+            "age_seconds": 20,
+            "shadow_coverage": shadow,
+            "service_incidents": incidents,
+        }
+        monkeypatch.setattr(
+            collectors,
+            "_probe_http",
+            lambda url, timeout=2.0, parse_json=True, _payload=payload: (200, _payload, None),
+        )
+        view_a = collectors._probe_service_liveness(
+            "HawkUI-Fleet",
+            "http://127.0.0.1:3000/api/service-health",
+            role="设备与服务实时监控",
+            enable_live_http=True,
+        )
+        view_b = collectors.collect_view_b_topology(tmp_path, enable_live_http=True)["service_health"]
+        for env in (view_a, view_b):
+            nested = env["data"]["degradation_summary"][summary_key]
+            assert env["state"] == "ANOMALY"
+            assert env["freshness"] == "FRESH"
+            assert nested["age_seconds"] is None
+            assert nested["freshness"] == "UNKNOWN"
 
 
 def test_j01_amendment01_extreme_integer_timestamp_and_age_fail_closed_in_both_views(monkeypatch, tmp_path: Path):

@@ -2573,6 +2573,52 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.26 2026-12-09 14:1x-14:3x `lms ps` 偶发空 stdout 的根因归案 + 读取加重试
+
+> **为什么单独开一节**: §0.25 只把「读失败」**如实报出来**(不再冒充零实例), 但**没有让它不再发生** ⇒ ⇒ 一次抖动仍然**丢掉一整轮巡检** ⇒ ⇒ 漂移撞上那一轮 ⇒ ⇒ 成对证据**依然攒不出来**。
+> ⇒ ⇒ 本节把根因归到**两个可分别处置的层面**, 并给出两侧的**重试**实现。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.25 的任何既有正文。
+
+### 一、根因: 两种失败形态, 都是**瞬时抖动**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 失败形态一: LM Link 对端 peer 保活超时 | 中枢轮询 `lms ps --json` | stderr = `Error: LM Link connection entered error state peer_keepalive_timeout` ⇒ ⇒ **rc=1 + stdout 完全为空** ⇒ ⇒ 表格形态 `lms ps` **同样失败** |
+| ⚠ 失败形态二: **并发竞态** | 同上(2026-12-09 14:1x 复测时抓到) | stderr = `Error: This model has already been unloaded` ⇒ ⇒ 同一个 `lms` 命令**与另一个 lms 调用(卸载/载入)撞车** ⇒ ⇒ 也是 rc=1 + stdout 空 |
+| ⚠ 失败率**是波动的**, 不是固定比例 | 中枢两轮实测 | 第一轮 19 次里 **4 次**失败(≈21%); 第二轮 20 次里 **1 次**失败(5%); 第三轮 30 次里 1 次 ⇒ ⇒ **不能按固定比例建模** ⇒ ⇒ 只能按「偶发」来防 |
+| ⚠⚠ **立即重试 100% 成功、间隔 0 秒** | 中枢实测(失败后立刻重试) | 失败后**立即**再调一次 ⇒ ⇒ **rc=0、间隔 0 秒** ⇒ ⇒ 又跑 8 轮定位故障窗口: 两次抓到失败, **两次都是立即重试即恢复** ⇒ ⇒ **故障是瞬时的, 不是持续不可用** |
+| ⚠ 失败点在 **CLI 连 LM Studio daemon** 那一步 | 中枢 `lms link status` vs `lms ps` | `lms link status` 显示 `Status: Online` 且能列出 peer 的**已载入模型实例** ⇒ ⇒ LM Link 侧**看是好的** ⇒ ⇒ 但同一时刻 `lms ps` 失败 ⇒ ⇒ 失败不在模型池, 也不在 link 状态查询 ⇒ ⇒ 在 `lms ps` 取实例清单这条路径上 |
+| ⚠ LM Link 自带 tailscaled **进程不在 `ps` 里** | 中枢 `ps -axo` 过滤 tailscaled | 只有系统那一个(`--port 41642`)⇒ ⇒ LM Link 自己的 state(`~/.lmstudio/.internal/lm-link-state/.../tailscaled.state`, profile `tail1cb745.ts.net`)**没有对应进程** ⇒ ⇒ LM Link 的连接状态机**残缺** ⇒ ⇒ 这是 CLI 侧报 `peer_keepalive_timeout` 的**合理来源** ⇒ ⇒ ⚠ 但**改 LM Studio 内部状态不属于本仓可控范围** ⇒ ⇒ 只能**在客户端侧吃掉这个抖动** |
+
+⇒ ⇒ **结论**: 根因在 **LM Studio / LM Link 侧**(对端 peer 保活超时 + LM Link 自带 tailscaled 进程缺失)⇒ ⇒ 本仓**不该**去改 LM Studio 内部状态(不可控、且改坏了影响对端路由)⇒ ⇒ 正确处置是**客户端侧重试**: 实测故障是瞬时的, 立即重试 100% 成功。
+
+### 二、修复: 两侧的实例面读取都加重试
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ local-ops `d2f64a7`: 读取**重试 3 次**(间隔 1 秒) | local-ops `bin/lms-resident` `_read_ps()` + `PS_READ_ATTEMPTS` / `PS_READ_RETRY_SLEEP` | 瞬时抖动被吃掉 ⇒ ⇒ 连续失败才抛 `PsUnavailable` ⇒ ⇒ 本轮明确跳过、绝不冒充零实例 ⇒ ⇒ 代价最坏多花 2 秒 ⇒ ⇒ 对 120 秒一轮**完全可忽略** |
+| ⚠ fleet-ops: 守护**同样重试 3 次** | fleet-ops `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` `fetch_lms_ps()` + `GUARD_PS_ATTEMPTS` | 与纠正方同一套口径 ⇒ ⇒ 一次抖动不再**丢掉一整轮巡检** ⇒ ⇒ 漂移撞上那个窗口 ⇒ ⇒ 守护**仍能观测到** ⇒ ⇒ 与纠正动作**配得上对** |
+| ⚠ 真的读到 `[]` ⇒ ⇒ **不重试** | 同上 | 「池里确实没有」不是故障 ⇒ ⇒ 不白等 ⇒ ⇒ 仍然走「缺失补载」口径 |
+| ⚠ 重试预算**有上限** | local-ops `PS_READ_ATTEMPTS = 3` / fleet-ops `GUARD_PS_ATTEMPTS = 3` | 否则故障持续时会一直卡着、launchd 刷屏 ⇒ ⇒ 3 次 × 1 秒 = 最多多花 2 秒 |
+
+### 三、真机验证: 前 2 次失败、第 3 次成功 ⇒ **两侧都不丢轮**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 守护: 假 `lms` 的 `ps` **前 2 次失败** | 中枢用假 `lms` + 假 HOME 驱动真脚本 | 假 lms 被调用 **3 次** ⇒ ⇒ 守护日志尾行 `event=summary resident=3 loaded=0 skipped=0 failed=0 drifted=0` ⇒ ⇒ **巡检正常完成** ⇒ ⇒ 日志里**没有** `event=lms_ps_failed` ⇒ ⇒ 重试救回 |
+| ⚠ 纠正方: 同样前 2 次失败 | 同上 | 假 lms 被调用 **4 次**(含 `ls` 一次)⇒ ⇒ 纠正方日志: `巡检 source=policy targets=3 本机实例=3 对端实例=0 余量门槛=2G 动作=无` ⇒ ⇒ **如实报出「本机实例=3」** ⇒ ⇒ **没有**「实例面读取失败 ⇒ 跳过本轮」那行 ⇒ ⇒ **没有**谎报「本机实例=0」 |
+| 中枢已部署 | 中枢 `git rev-parse --short HEAD` + 守护文件 sha | local-ops `c60c71e`→`d2f64a7`(`git log --format='%h %p' -1 d2f64a7` = `d2f64a7 c60c71e` ⇒ ⇒ `git merge --ff-only` 的真实前一提交)= `origin/main`, 工作区干净); fleet-ops 守护已由 `sync_unit_mac03.sh` 下发 ⇒ ⇒ 两侧重试**都在中枢生效** |
+| ⚠ **带重试的持续实测: 40 轮零彻底失败** | 中枢连续 40 轮读取(每轮最多 3 次) | **40 轮全部成功**, 彻底失败 **0** ⇒ ⇒ `lms ps` 总调用 **43 次**(含 3 次重试)⇒ ⇒ 故障率从「约 5-21% 的轮次会丢」降到 **0** ⇒ ⇒ 成对证据的采集链路**不再因读失败而断** |
+
+### 四、遗留项
+
+⚠ **LM Link 自带 tailscaled 进程缺失的根因未修** —— 本节只把它**归案**(LM Studio / LM Link 侧)⇒ ⇒ 本仓**不**改 LM Studio 内部状态(不可控, 且会影响对端路由)⇒ ⇒ 症状由客户端侧重试**吃掉** ⇒ ⇒ 若要根治, 需要 LM Studio 侧修复或重启 LM Studio(会中断在役模型 ⇒ ⇒ **不在本轮做**)。
+⚠ **LM Link 对端 peer 保活超时本身未修** —— 那是**对端**(y7000p / MBP)的网络可达性问题 ⇒ ⇒ 归入既有的「路径丢包机制未证实」那条遗留。
+⚠ **自然漂移的成对证据仍未产生** —— 自然漂移至今 0 次 ⇒ ⇒ 采集器已就位、每 300 s 自动扫 ⇒ ⇒ 一旦发生就自动落档 ⇒ ⇒ **下轮核验只需看** `~/.local/share/fleet-ops/lm-drift-pair-evidence.log`。
+⚠ **gemma 默认形状 JIT 加载的触发方仍未直接证实** —— §0.25 §五 的遗留**原样保留**。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

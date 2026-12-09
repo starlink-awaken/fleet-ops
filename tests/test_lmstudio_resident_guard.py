@@ -447,6 +447,71 @@ class SyncScript(unittest.TestCase):
         self.assertIn('JOB="com.fleetops.lmstudio-resident-guard"', self.body)
         self.assertIn("launchd/$JOB.plist", self.body)
 
+    def test_sync_installs_the_local_ops_lms_resident_job(self):
+        # ⚠ 2026-12-09(裁决 B: 形状纠正权归策略读取层): 中枢的形状纠正作业
+        #   也必须由本脚本装 ⇒ 否则换盘/重装系统它就丢了(本轮之前是手工装的)。
+        self.assertIn("com.local.lms-resident", self.body)
+        self.assertIn("local-ops/launchd/unit-mac-03/com.local.lms-resident.plist", self.body)
+        self.assertIn("local-ops/config/aictl/lms-resident.unit-mac-03.yaml", self.body)
+
+    def test_the_plist_source_is_the_remote_local_ops_repo_not_a_local_copy(self):
+        # ⚠ 本仓**不许**留第二份 plist(留副本 = 第二份真源 = 又一次口径分裂)
+        #   ⇒ 真源在中枢的 local-ops 仓 ⇒ 脚本从 $REMOTE_HOME/$LMS_RESIDENT_PLIST_REL 取。
+        local_plists = sorted(p.name for p in (HOST_DIR / "launchd").iterdir())
+        self.assertNotIn("com.local.lms-resident.plist", local_plists,
+                         "本仓不得留 lms-resident plist 的副本(真源在中枢的 local-ops 仓)")
+        self.assertRegex(self.body, r"\$REMOTE_HOME/\$LMS_RESIDENT_PLIST_REL")
+
+    def test_missing_remote_plist_fails_loudly_instead_of_faking_success(self):
+        # ⚠ 中枢的 local-ops 若落后 ⇒ 那个仓里没这个 plist ⇒ 必须报错退出, 不许假成功。
+        self.assertIn("中枢的 local-ops 仓里缺东西", self.body)
+        self.assertIn("先在中枢上同步 local-ops", self.body)
+
+    def test_idempotency_contract_is_explicit_for_both_jobs(self):
+        # ⚠ 两个作业同一套口径: plist 内容一致且作业已加载 ⇒ **完全不动**
+        #   ⇒ 连跑两次, 第二次一定无副作用(也不会打断正在跑的一轮 load)。
+        self.assertEqual(self.body.count("已一致且已加载 ⇒ 不动(幂等)"), 2,
+                         "resident-guard 与 local-ops 作业都必须是幂等路径")
+
+    def test_file_delivery_is_idempotent_too(self):
+        # ⚠⚠ 2026-12-09: 作业层幂等还不够 —— **文件下发层**也必须幂等:
+        #   目标文件内容与已装的一致 ⇒ 不 scp、不写盘、不留 .bak
+        #   ⇒ 连跑两次的第二个 run 在文件层也是零副作用(mtime 不变、.bak 不增)。
+        #   ⇒ 两个落点: FILES 循环(守护脚本) + conf 落盘(按真源生成的那份)。
+        self.assertEqual(self.body.count("已一致 ⇒ 不写(幂等)"), 2,
+                         "FILES 循环与 conf 落盘都必须是「一致就不写」的路径")
+        # 判据必须是 sha 比对(内容一致), 不能靠 mtime/时间戳。
+        self.assertRegex(self.body, r"local_sha=.*\n.*cur_sha=.*\n.*if \[ \"\$cur_sha\" = \"\$local_sha\" \]",
+                         "FILES 循环必须先比 sha 再决定写不写")
+        self.assertRegex(self.body, r"conf_stage_sha=.*\n.*conf_cur_sha=.*\n.*if \[ \"\$conf_stage_sha\" = \"\$conf_cur_sha\" \]",
+                         "conf 落盘必须先比 sha 再决定写不写")
+
+    def test_file_write_path_is_still_reachable(self):
+        # ⚠ 幂等不等于「永远不写」—— 变了必须真写, 且仍然留 .bak(可回滚)。
+        self.assertIn("cp -p '$dst' '$dst.bak-$TS'", self.body)
+        self.assertIn("cp -p '$REMOTE_CONF_FILE' '$REMOTE_CONF_FILE.bak-$TS'", self.body)
+
+    def test_bak_is_only_left_when_content_actually_changed(self):
+        # ⚠⚠ .bak 语义必须统一成「**内容真的变了**才留旧版」。
+        #   否则「内容一致、只是作业没加载」这条补救路径会每次堆一个内容相同的 .bak
+        #   ⇒ 既污染落点目录, 又让「幂等 ⇒ .bak 不增」这条判据站不住。
+        self.assertIn("guard_changed", self.body)
+        self.assertIn("lms_res_changed", self.body)
+        self.assertRegex(self.body, r"if \[ '\$guard_changed' = 1 \]; then\n\s+if \[ -f '\$REMOTE_AGENTS/\$JOB\.plist' \]")
+        self.assertRegex(self.body, r"if \[ '\$lms_res_changed' = 1 \]; then\n\s+if \[ -f '\$REMOTE_AGENTS/\$LMS_RESIDENT_JOB\.plist' \]")
+
+    def test_unchanged_plist_is_not_rewritten_when_only_reloading(self):
+        # ⚠⚠⚠ 「内容一致、只是作业没加载」⇒ 只需 bootout+bootstrap 把作业装回去,
+        #   **不许重写 plist** ⇒ 否则白改 mtime(严格幂等就断了)。
+        #   ⇒ plist 的写动作必须被 guard_changed / lms_res_changed 门住。
+        body = self.body
+        guard_write = body.index("cp /tmp/$JOB.plist '$REMOTE_AGENTS/$JOB.plist'")
+        guard_guard = body.index("if [ '$guard_changed' = 1 ]; then", body.index("安装 launchd 作业"))
+        self.assertLess(guard_guard, guard_write, "guard plist 的写动作必须在 guard_changed 门内")
+        lms_write = body.index("cat '$lms_res_src' > '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist'")
+        lms_guard = body.index("if [ '$lms_res_changed' = 1 ]; then", body.index("安装 local-ops 作业"))
+        self.assertLess(lms_guard, lms_write, "lms-resident plist 的写动作必须在 lms_res_changed 门内")
+
     def test_sync_never_loads_models(self):
         self.assertNotIn("lms load", code_only(self.body), "同步脚本不负责载入模型(那是守护脚本的事)")
 

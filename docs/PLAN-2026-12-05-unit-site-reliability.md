@@ -2455,6 +2455,65 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.24 2026-12-09 11:2x-11:4x 中枢 `lms-resident` 作业纳入 `sync_unit_mac03.sh` + 幂等契约闭环
+
+> **为什么单独开一节**: §0.23 §五 的第一条遗留(「中枢 `lms-resident` 的部署还不在 SSOT 路径上」)已由本轮收敛 ⇒ ⇒ 本节落账**纳管方式**、**幂等契约的四条路径**与**真机连跑两次的现场证据**。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.23 的任何既有正文。
+
+### 一、纳管方式: plist 真源在中枢的 local-ops 仓, 本仓不留副本
+
+`scripts/sync_unit_mac03.sh` 现在同时管两个作业, 口径完全一致:
+
+| 作业 | plist 真源 | 本仓是否留副本 |
+|---|---|---|
+| `com.fleetops.lmstudio-resident-guard` | fleet-ops 仓 `hosts/unit-mac-03/launchd/`(渲染后装) | 模板在仓里(它就是真源) |
+| `com.local.lms-resident` | **中枢上的 local-ops 仓** `~/local-ops/launchd/unit-mac-03/com.local.lms-resident.plist` | **不留**(留副本 = 第二份真源 = 又一次口径分裂) |
+
+⇒ ⇒ 脚本从**中枢的 local-ops 仓**取 plist 与清单(`config/aictl/lms-resident.unit-mac-03.yaml`), 前置检查缺任一份就**明确报错退出 1**(不许假成功)⇒ ⇒ 中枢 local-ops 落后时不会被静默跳过。
+
+⇒ ⇒ 仓内检查器 `tests/test_lmstudio_resident_guard.py::SyncScript::test_the_plist_source_is_the_remote_local_ops_repo_not_a_local_copy` 锁住「本仓不得留 `com.local.lms-resident.plist` 副本」。
+
+### 二、⚠⚠⚥ 幂等契约: 上一轮只做到了**作业层**, 文件层每次都覆盖写
+
+**本轮开跑前发现的事实**: 上一轮(11:18:47 / 11:18:51 两次 push)在中枢留下 `lmstudio-resident-guard.sh.bak-*` 与 `lmstudio-resident-models.conf.bak-*` **各 2 个** ⇒ ⇒ 说明**文件下发段是无条件覆盖写** ⇒ ⇒ 严格意义上**不幂等**(每次改 mtime、每次多一个 `.bak`)⇒ ⇒ 作业层「不动」并不等于整体幂等。
+
+⇒ ⇒ 本轮把幂等口径**统一到三层**(作业层 / 文件层 / `.bak` 语义):
+
+| 层 | 判据 | 一致时的动作 |
+|---|---|---|
+| launchd 作业 | plist sha 一致 **且** 作业已加载 | **完全不动**(不重装、不 kickstart、不打断正在跑的一轮 load) |
+| 文件下发(`FILES` 循环 + conf 落盘) | 目标文件 sha 与待下发内容一致 | **不 scp、不写盘、不留 `.bak`** ⇒ ⇒ mtime 不变 |
+| `.bak` 语义 | 内容**真的变了** | 才留旧版 ⇒ ⇒ 「内容一致、只是作业没加载」这条补救路径**不留垃圾 `.bak`** |
+
+⇒ ⇒ 另修一处连带问题: 「内容一致、只是作业未加载」原本会**重写 plist**(白改 mtime)⇒ ⇒ 现在改为**只 bootout + bootstrap**, 连 mtime 都不动。
+
+### 三、现场验证: unit-mac-03 连跑两次 + 重装路径 + 写路径
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| check 模式只读 | `bash scripts/sync_unit_mac03.sh --check` | `OK bin/lmstudio-resident-guard.sh` / `OK conf/lmstudio-resident-models.conf` / `LOADED com.fleetops.lmstudio-resident-guard` / `OK com.local.lms-resident.plist` / `LOADED com.local.lms-resident` ⇒ ⇒ `结论: 无漂移`(rc=0)⇒ ⇒ check 分支内 `scp ` / `install ` / `cp ` / `rm ` / `launchctl bootstrap` **全部不出现** |
+| ⚠ **连跑两次**(幂等) | `bash scripts/sync_unit_mac03.sh` × 2(11:27:05 / 11:27:12) | 两次都输出 **两行** `已一致且已加载 ⇒ 不动(幂等)` + **两行** `已一致 ⇒ 不写(幂等)`(bin 与 conf)⇒ ⇒ rc 均为 0 |
+| ⚠ 文件指纹**零变化** | 中枢 `shasum -a 256` + `stat -f %m`(跑前 / 跑后) | 四个文件 sha **逐字相同**且 **mtime 完全不变**: `e0b9740a6fb8f968` com.local.lms-resident.plist / `689104cbec650a3e` com.fleetops…guard.plist / `f0243d77c11d6c28` lmstudio-resident-guard.sh / `ae8f9b0eb4bda00a` lmstudio-resident-models.conf |
+| ⚠ `.bak` **零新增** | 中枢三个落点目录 `find -name '*.bak-*'` | 本轮两个时间戳(`20261209-112705` / `20261209-112712`)命中数 **0** ⇒ ⇒ 对照上一轮的 4 个 ⇒ ⇒ 缺口确实补上了 |
+| launchd 状态 | 中枢 `launchctl print gui/$(id -u)/<job>` | 两个作业都 **LOADED**; `com.local.lms-resident` ⇒ `program = /Users/xiamingxing/local-ops/bin/lms-resident`、`runs = 1`、`last exit code = 0`; `com.fleetops.lmstudio-resident-guard` ⇒ `program = /bin/bash`、`runs = 2`、`last exit code = 0` |
+| ⚠ **可重装**(作业被卸载后能装回) | 中枢 `launchctl bootout` 两个作业 → 再跑一次脚本 | 两个作业都**装回**(LOADED)⇒ ⇒ 且因为内容没变 ⇒ ⇒ **mtime 与指纹仍逐字不变、`.bak` 仍零新增** ⇒ ⇒ 补救路径也无副作用 |
+| ⚠ **可改写**(内容真变了会真写 + 留 `.bak`) | **假远端沙箱**(假 `ssh`/`scp`/`launchctl` + 假 HOME, 预置内容不同的已装文件) | 脚本输出 `写入 …/lmstudio-resident-guard.sh` / `写入 …/lmstudio-resident-models.conf` ⇒ ⇒ 已装内容与仓里 **sha 逐字相同** ⇒ ⇒ 旧版留在 `.bak-20261209-113742` 里(内容是 `# OLD CONTENT`)⇒ ⇒ 紧接着第二次跑 ⇒ ⇒ **全幂等**、`.bak` **未增**(2 → 2) |
+| ⚠ 写路径**不在生产制造** | 同上 | 真实漂移**刻意不在生产制造**(制造它会让网关在窗口里落到错模型 ⇒ 就是 §0.19 的事故模式)⇒ ⇒ 写路径只在**假远端沙箱**里验证 |
+| 模型池未受影响 | 中枢 `lms ps` | 三个目标全在位且形状正确: `qwen/qwen3-vl-4b` ctx=32768 parallel=4 / `google/gemma-4-e4b` ctx=65536 parallel=4 / `glm-ocr` ctx=32768 parallel=4, 全部 `Device = Local` |
+| 日志证据 | 中枢两个日志 | 守护: `event=shape_ok` ×3 + `event=summary resident=3 loaded=0 skipped=0 failed=0 drifted=0` ⇒ ⇒ 形状全对、无漂移; `lms-resident`: `巡检 source=policy targets=3 本机实例=3 对端实例=0 余量门槛=2G 动作=无` ⇒ ⇒ 纠正方**本轮无动作**(形状已对)⇒ ⇒ 两个守护职责不重叠(§0.23 的边界成立) |
+| 暂存区自清理 | 中枢 `find /tmp -maxdepth 1 -name '.fo-m03-sync-*'` | **0** ⇒ ⇒ 三次 push 后无残留 |
+| 仓回归 | fleet-ops `python3 -m unittest tests.test_lmstudio_resident_guard` | **42 OK**(原 34 + 本轮新增 8: 纳管 lms-resident 作业 / plist 真源在远端 / 缺 plist 必须报错 / 两作业幂等路径 / 文件层幂等 / 写路径仍可达 / `.bak` 只在真变时留 / 未变不重写 plist)⇒ ⇒ 全量见提交记录 |
+
+### 四、遗留项
+
+⚠ **`sync_unit_mac03.sh` 的幂等只保证「与仓内一致」, 不保证「与真源一致」** —— conf 的四列是**按中枢上的 local-ops 真源生成**后再下发 ⇒ ⇒ 若中枢 local-ops 的策略表变了而 conf 还没重新生成, 脚本会**如实把新生成的内容下发**(⇒ 这是对的)⇒ ⇒ 但**仓内那份 conf 镜像**会因此与中枢不一致 ⇒ ⇒ 需要仓内 CI 用 `sync_lms_policy.py --check` 兜住(§0.23 已加双向一致性检查)⇒ ⇒ 中枢真源改动后**必须同步回仓内镜像**, 否则 CI 会判红。
+⚠ **纠正路径仍未在生产实测过** —— §0.23 §五 的第二条遗留**原样保留**: 真实漂移刻意未在生产制造 ⇒ ⇒ 仍需等下一次自然漂移时看 `lms-resident.log` 与 `event=shape_drift` 是否成对出现。
+⚠ **gemma 默认形状 JIT 加载的触发方仍未直接证实** —— §0.23 §五 第三条**原样保留**。
+⚠ **巡检日志约 720 行/天** —— §0.23 §五 第四条**原样保留**(已加 2 MB 轮转, 长期留存需按天分档)。
+⚠ **中枢上的 local-ops 必须先跟上** —— 本脚本依赖中枢 local-ops 仓里有 `launchd/unit-mac-03/com.local.lms-resident.plist` 与 `config/aictl/lms-resident.unit-mac-03.yaml` ⇒ ⇒ 中枢 local-ops 落后时脚本会**明确报错退出 1**(设计行为, 不是 bug)⇒ ⇒ 当前中枢 `491a6ef` 已含。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

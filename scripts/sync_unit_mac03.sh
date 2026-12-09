@@ -22,6 +22,22 @@
 #   若 bootstrap 在 SSH 会话里失败(中枢没有登录中的 GUI 会话), 脚本会明确报出
 #   需要人工在机器上执行的那一条命令, 并以非 0 退出 -- 不假装成功。
 #
+# ⚠⚠ 2026-12-09(裁决 B: 形状纠正权归策略读取层): 中枢上还要装 **local-ops 的
+#   lms-resident 作业** —— 它负责「在位但形状与策略不符 ⇒ 按策略纠正」。
+#   ⚠ 它的 plist 真源在**中枢上的 local-ops 仓**里 ⇒ 本脚本从那里取,
+#     本仓**不留副本**(留副本 = 第二份真源 = 又一次口径分裂)。
+#   ⚠ 中枢上 local-ops 若落后 ⇒ 那个仓里就没这个 plist ⇒ 前置检查会明确报错。
+#
+# ⚠⚠⚠ **幂等契约**(两个作业 + 文件下发, 同一套口径):
+#   · plist 内容与已装的一致、且作业已加载 ⇒ **完全不动**(不重装、不 kickstart)
+#     ⇒ ⇒ 连跑两次, 第二次一定无副作用, 也不会打断正在跑的一轮
+#        (lms-resident 一次 load 可能几十秒);
+#     ⇒ 内容变了、或作业没加载 ⇒ 才 bootout + bootstrap。
+#   · **文件层同口径**: 目标文件内容与已装的一致 ⇒ **不 scp、不写盘、不留 .bak**
+#     ⇒ ⇒ 连跑两次的第二个 run 在文件层也是零副作用(mtime 不变、.bak 不增)。
+# ⚠ 远端的 /tmp 暂存区(REMOTE_STAGE / FILES 的 tmp)每次跑完都会清掉
+#   ⇒ 它不属于「安装产物」, 不参与幂等口径。
+#
 # ⚠ 本脚本**不会**执行 lms load / 任何模型动作: 载入由中枢上的守护脚本负责。
 set -euo pipefail
 
@@ -35,6 +51,16 @@ TS="$(date +%Y%m%d-%H%M%S)"
 # ⚠ 中枢上 local-ops 仓的位置(相对中枢的 $HOME) —— 策略真源就在它下面。
 LMS_POLICY_REL="${LMS_POLICY_REL:-local-ops/config/lms_identifiers.toml}"
 GENERATOR="$REPO_ROOT/scripts/sync_lms_policy.py"
+
+# ⚠⚠ 2026-12-09(裁决 B: 形状纠正权归策略读取层): 中枢还要装 **local-ops 的
+#   lms-resident 作业** —— 它负责「在位但形状与策略不符 ⇒ 按策略纠正」。
+#   ⚠⚠ 它的 plist **不在本仓** ⇒ 真源在**中枢上的 local-ops 仓**里
+#   ⇒ ⇒ 本脚本从那里取, **不在本仓留副本**(留副本 = 第二份真源 = 又一次口径分裂)。
+#   ⚠ 中枢上 local-ops 的版本落后 ⇒ 中枢的 local-ops 仓里就没有这个 plist
+#   ⇒ ⇒ 前置检查会明确报出来(不许假成功)。
+LMS_RESIDENT_JOB="com.local.lms-resident"
+LMS_RESIDENT_PLIST_REL="${LMS_RESIDENT_PLIST_REL:-local-ops/launchd/unit-mac-03/com.local.lms-resident.plist}"
+LMS_RESIDENT_SERVICES_REL="${LMS_RESIDENT_SERVICES_REL:-local-ops/config/aictl/lms-resident.unit-mac-03.yaml}"
 
 # ⚠ 远端 python 必须能 import tomllib(3.11+)。中枢的 /usr/bin/python3 是 3.9 ⇒ 没有 tomllib,
 #   直接用 command -v python3 会让脚本在中枢上解析不了策略表。逐个候选实测, 不猜。
@@ -138,6 +164,25 @@ if [ "$MODE" = "check" ]; then
     say "  ABSENT  $JOB  (launchd 作业未加载)"
     drift=1
   fi
+  # ⚠ local-ops 的 lms-resident 作业(形状纠正方): 它的 plist 真源在**中枢的 local-ops 仓**里
+  #   ⇒ 两端的 sha 都在中枢上取 ⇒ 这一段是**只读**的。
+  lms_res_src_sha="$(ssh_cmd "if [ -f '$REMOTE_HOME/$LMS_RESIDENT_PLIST_REL' ]; then shasum -a 256 '$REMOTE_HOME/$LMS_RESIDENT_PLIST_REL' | awk '{print \$1}'; else echo -; fi")"
+  lms_res_dst_sha="$(remote_sha "$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist")"
+  if [ "$lms_res_src_sha" = "-" ]; then
+    say "  MISSING $LMS_RESIDENT_PLIST_REL  (中枢的 local-ops 仓里还没有这个 plist)"
+    drift=1
+  elif [ "$lms_res_src_sha" = "$lms_res_dst_sha" ]; then
+    say "  OK      $LMS_RESIDENT_JOB.plist"
+  else
+    say "  DRIFT   $LMS_RESIDENT_JOB.plist   源 ${lms_res_src_sha:0:12}  已装 ${lms_res_dst_sha:0:12}"
+    drift=1
+  fi
+  if ssh_cmd "launchctl print gui/\$(id -u)/$LMS_RESIDENT_JOB >/dev/null 2>&1"; then
+    say "  LOADED  $LMS_RESIDENT_JOB"
+  else
+    say "  ABSENT  $LMS_RESIDENT_JOB  (launchd 作业未加载)"
+    drift=1
+  fi
   hr
   if [ "$drift" = 0 ]; then
     say "结论: 无漂移"
@@ -176,10 +221,19 @@ else
 fi
 
 # ---------- 第二步: 下发文件 ----------
+# ⚠⚠ 幂等口径(与两个 launchd 作业同一套): **内容与已装的一致 ⇒ 完全不动**
+#   ⇒ 不 scp、不写盘、不产生 .bak ⇒ 连跑两次的第二个 run 在**文件层**也是零副作用
+#   (mtime 不变、.bak 不增)⇒ 而不只是「作业没被重装」。
 for pair in "${FILES[@]}"; do
   rel="${pair%%|*}"; dst="${pair#*|}"
   src="$SRC/$rel"
   [ -f "$src" ] || { say "  跳过(仓库里没有): $rel"; continue; }
+  local_sha="$(shasum -a 256 "$src" | awk '{print $1}')"
+  cur_sha="$(remote_sha "$dst")"
+  if [ "$cur_sha" = "$local_sha" ]; then
+    say "  已一致 ⇒ 不写(幂等)  $dst"
+    continue
+  fi
   tmp="/tmp/.fo-m03-sync-${TS}-$(basename "$dst")"
   scp -q -o BatchMode=yes -o ConnectTimeout=20 "$src" "$HOST:$tmp"
   ssh_cmd "set -e
@@ -193,14 +247,22 @@ for pair in "${FILES[@]}"; do
 done
 
 # conf: 落盘的是**生成结果**(仓里的副本只是 fleet-ops 侧字段的来源)
-ssh_cmd "set -e
+# ⚠ 幂等: 生成结果与已装的一致 ⇒ 不写盘、不留 .bak(同上面的口径)。
+conf_stage_sha="$(ssh_cmd "shasum -a 256 '$REMOTE_CONF_STAGE' | awk '{print \$1}'")"
+conf_cur_sha="$(remote_sha "$REMOTE_CONF_FILE")"
+if [ "$conf_stage_sha" = "$conf_cur_sha" ]; then
+  say "  已一致 ⇒ 不写(幂等)  $REMOTE_CONF_FILE"
+  ssh_cmd "rm -rf '$REMOTE_STAGE'"
+else
+  ssh_cmd "set -e
   mkdir -p \"\$(dirname '$REMOTE_CONF_FILE')\"
   if [ -f '$REMOTE_CONF_FILE' ]; then cp -p '$REMOTE_CONF_FILE' '$REMOTE_CONF_FILE.bak-$TS'; fi
   cat '$REMOTE_CONF_STAGE' > '$REMOTE_CONF_FILE'
   chmod 644 '$REMOTE_CONF_FILE'
   rm -rf '$REMOTE_STAGE'
   echo ok"
-say "  写入 $REMOTE_CONF_FILE"
+  say "  写入 $REMOTE_CONF_FILE"
+fi
 
 # ---------- launchd 作业 ----------
 if [ "$LOAD_LAUNCHD" = 1 ]; then
@@ -210,32 +272,106 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
   rendered="/tmp/$JOB.plist"
   sed -e "s|__HOME__|$REMOTE_HOME|g" -e "s|__USER__|$(id -un)|g" \
       "$SRC/launchd/$JOB.plist" > "$rendered"
-  scp -q -o BatchMode=yes -o ConnectTimeout=20 "$rendered" "$HOST:/tmp/$JOB.plist"
-  rm -f "$rendered"
-
-  if ssh_cmd "set -e
-    cp /tmp/$JOB.plist '$REMOTE_AGENTS/$JOB.plist'
-    rm -f /tmp/$JOB.plist
-    launchctl bootout gui/\$(id -u)/$JOB 2>/dev/null || true
-    launchctl bootstrap gui/\$(id -u) '$REMOTE_AGENTS/$JOB.plist'
-    launchctl kickstart -k gui/\$(id -u)/$JOB 2>/dev/null || true
-    echo '  已加载 $JOB'"; then
-    say "  已加载 $JOB"
+  # ⚠⚠ 幂等口径(与下面 local-ops 作业同一套): **渲染结果与已装的一致、且作业已加载
+  #   ⇒ 完全不动** ⇒ 连续跑两次本脚本, 第二次一定不重装、不打断正在跑的一轮。
+  guard_new_sha="$(shasum -a 256 "$rendered" | awk '{print $1}')"
+  guard_cur_sha="$(remote_sha "$REMOTE_AGENTS/$JOB.plist")"
+  # ⚠⚠⚠ .bak 语义: **只在内容真的变了时才留旧版**。
+  #   「内容一致、只是作业没加载」⇒ 重装但不留 .bak(否则每次补加载都堆一个内容相同的 .bak)。
+  if [ "$guard_new_sha" = "$guard_cur_sha" ]; then guard_changed=0; else guard_changed=1; fi
+  if [ "$guard_new_sha" = "$guard_cur_sha" ] \
+     && ssh_cmd "launchctl print gui/\$(id -u)/$JOB >/dev/null 2>&1"; then
+    say "  已一致且已加载 ⇒ 不动(幂等)"
+    rm -f "$rendered"
   else
-    say "  !! bootstrap 失败(中枢多半没有登录中的 GUI 会话, SSH 会话里 gui 域不可用)"
-    say "  !! 需要人工在 unit-mac-03 上执行:"
-    say "     launchctl bootstrap gui/\$(id -u) $REMOTE_AGENTS/$JOB.plist"
-    say "     launchctl kickstart -k gui/\$(id -u)/$JOB"
-    hr
-    exit 1
+    # ⚠⚠⚠ 内容没变 ⇒ **不重写 plist**(已在正确位置, 重写只会白改 mtime)
+    #   ⇒ 只做 bootout + bootstrap 把作业装回去 ⇒ 连 mtime 都不动。
+    if [ "$guard_changed" = 1 ]; then
+      scp -q -o BatchMode=yes -o ConnectTimeout=20 "$rendered" "$HOST:/tmp/$JOB.plist"
+      rm -f "$rendered"
+    else
+      rm -f "$rendered"
+    fi
+
+    if ssh_cmd "set -e
+      if [ '$guard_changed' = 1 ]; then
+        if [ -f '$REMOTE_AGENTS/$JOB.plist' ]; then cp -p '$REMOTE_AGENTS/$JOB.plist' '$REMOTE_AGENTS/$JOB.plist.bak-$TS'; fi
+        cp /tmp/$JOB.plist '$REMOTE_AGENTS/$JOB.plist'
+        rm -f /tmp/$JOB.plist
+      fi
+      launchctl bootout gui/\$(id -u)/$JOB 2>/dev/null || true
+      launchctl bootstrap gui/\$(id -u) '$REMOTE_AGENTS/$JOB.plist'
+      launchctl kickstart -k gui/\$(id -u)/$JOB 2>/dev/null || true
+      echo '  已加载 $JOB'"; then
+      say "  已加载 $JOB"
+    else
+      say "  !! bootstrap 失败(中枢多半没有登录中的 GUI 会话, SSH 会话里 gui 域不可用)"
+      say "  !! 需要人工在 unit-mac-03 上执行:"
+      say "     launchctl bootstrap gui/\$(id -u) $REMOTE_AGENTS/$JOB.plist"
+      say "     launchctl kickstart -k gui/\$(id -u)/$JOB"
+      hr
+      exit 1
+    fi
   fi
 else
   say "  跳过 launchd 安装(--no-launchd)"
 fi
 
+# ---------- local-ops 的 lms-resident 作业(形状纠正方) ----------
+# ⚠⚠ 幂等口径: **plist 内容与已装的一致、且作业已加载 ⇒ 完全不动**
+#   ⇒ 重复执行不打断正在跑的一轮(它一次 load 可能几十秒)⇒ 也不制造任何额外动作。
+#   ⇒ 内容变了 / 作业没加载 ⇒ 才 bootout + bootstrap。
+# ⚠⚠⚠ 这也是 resident-guard 那段与这段的**共同口径**: 内容没变就不重装
+#   ⇒ ⇒ 连续跑两次本脚本, 第二次一定是「不动」。
+if [ "$LOAD_LAUNCHD" = 1 ]; then
+  say "安装 local-ops 作业 $LMS_RESIDENT_JOB"
+  lms_res_src="$REMOTE_HOME/$LMS_RESIDENT_PLIST_REL"
+  lms_res_services="$REMOTE_HOME/$LMS_RESIDENT_SERVICES_REL"
+  # ⚠ 前置检查: 两个文件都得在中枢的 local-ops 仓里(它才是真源)⇒ 缺了就明确报错。
+  if ! ssh_cmd "test -f '$lms_res_src' && test -f '$lms_res_services'"; then
+    say "  !! 中枢的 local-ops 仓里缺东西(它才是这两个文件的真源):"
+    say "     $LMS_RESIDENT_PLIST_REL"
+    say "     $LMS_RESIDENT_SERVICES_REL"
+    say "  !! ⇒ 先在中枢上同步 local-ops, 再重跑本脚本"
+    hr
+    exit 1
+  fi
+  lms_res_new_sha="$(ssh_cmd "shasum -a 256 '$lms_res_src' | awk '{print \$1}'")"
+  lms_res_cur_sha="$(remote_sha "$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist")"
+  # ⚠⚠⚠ .bak 语义与上面一致: **只在内容真的变了时才留旧版**。
+  if [ "$lms_res_new_sha" = "$lms_res_cur_sha" ]; then lms_res_changed=0; else lms_res_changed=1; fi
+  if [ "$lms_res_new_sha" = "$lms_res_cur_sha" ] \
+     && ssh_cmd "launchctl print gui/\$(id -u)/$LMS_RESIDENT_JOB >/dev/null 2>&1"; then
+    say "  已一致且已加载 ⇒ 不动(幂等)"
+  else
+    if ssh_cmd "set -e
+      mkdir -p '$REMOTE_AGENTS'
+      if [ '$lms_res_changed' = 1 ]; then
+        if [ -f '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist' ]; then cp -p '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist' '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist.bak-$TS'; fi
+        cat '$lms_res_src' > '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist'
+        chmod 644 '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist'
+      fi
+      launchctl bootout gui/\$(id -u)/$LMS_RESIDENT_JOB 2>/dev/null || true
+      launchctl bootstrap gui/\$(id -u) '$REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist'
+      echo ok"; then
+      say "  写入并加载 $LMS_RESIDENT_JOB"
+    else
+      say "  !! bootstrap 失败(中枢多半没有登录中的 GUI 会话, SSH 会话里 gui 域不可用)"
+      say "  !! 需要人工在 unit-mac-03 上执行:"
+      say "     launchctl bootstrap gui/\$(id -u) $REMOTE_AGENTS/$LMS_RESIDENT_JOB.plist"
+      hr
+      exit 1
+    fi
+  fi
+else
+  say "  跳过 local-ops 作业安装(--no-launchd)"
+fi
+
 hr
 say "完成。"
 say "验证: ssh $HOST 'launchctl print gui/\$(id -u)/$JOB | head -20'"
+say "      ssh $HOST 'launchctl print gui/\$(id -u)/$LMS_RESIDENT_JOB | head -20'"
 say "      ssh $HOST 'lms ps'"
 say "      ssh $HOST 'tail -20 $REMOTE_HOME/.local/share/fleet-ops/lmstudio-resident-guard.log'"
+say "      ssh $HOST 'tail -5 $REMOTE_HOME/.local/log/lms-resident.log'"
 say "      ssh $HOST 'curl -s --noproxy \"*\" http://127.0.0.1:1234/v1/models'"

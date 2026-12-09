@@ -21,6 +21,7 @@ from world_observatory.provenance import make_envelope
 READBACK_REL = "genesis-collaboration/evidence/track-i-federated-config-projection-readback-20261207T0007CST.json"
 FCRP_IMPL_REL = "genesis-collaboration/agx-exec/fcrp-candidate/fcrp.py"
 FRESHNESS_TTL_S = 86400  # 24h；候选默认，正式值须 Owner 按源 SLO 指定
+FUTURE_TIMESTAMP_TOLERANCE_S = 5
 
 
 def _sha256(path: Path) -> str:
@@ -79,8 +80,10 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
     age: int | None = None
     try:
         obs = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
-        age = max(0, int((datetime.now(timezone.utc) - obs).total_seconds()))
-        source_state = "STALE" if age > FRESHNESS_TTL_S else "HEALTHY"
+        elapsed_seconds = (datetime.now(timezone.utc) - obs).total_seconds()
+        if elapsed_seconds >= -FUTURE_TIMESTAMP_TOLERANCE_S:
+            age = max(0, int(elapsed_seconds))
+            source_state = "STALE" if age > FRESHNESS_TTL_S else "HEALTHY"
     except (ValueError, TypeError):
         pass
 

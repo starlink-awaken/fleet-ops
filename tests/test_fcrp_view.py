@@ -160,6 +160,21 @@ def test_fcrp_view_preserves_stale_state() -> None:
     assert env["freshness"] == "STALE"
 
 
+def test_fcrp_view_rejects_future_source_time() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        observed_at = (datetime.now(timezone.utc) + timedelta(seconds=6)).isoformat()
+        _write_readback(root, observed_at=observed_at, implementation="11-fields-contract@20261206")
+        env = collect_fcrp_view(root)
+
+    assert env["state"] == "UNKNOWN"
+    assert env["freshness"] == "UNKNOWN"
+    assert env["age_seconds"] is None
+    assert env["observed_at"] == observed_at
+
+
 def test_fcrp_view_no_credentials_in_output() -> None:
     genesis_root = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
     if not genesis_root.is_dir():

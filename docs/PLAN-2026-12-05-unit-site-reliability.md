@@ -2609,12 +2609,14 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 | ⚠ 纠正方: 同样前 2 次失败 | 同上 | 假 lms 被调用 **4 次**(含 `ls` 一次)⇒ ⇒ 纠正方日志: `巡检 source=policy targets=3 本机实例=3 对端实例=0 余量门槛=2G 动作=无` ⇒ ⇒ **如实报出「本机实例=3」** ⇒ ⇒ **没有**「实例面读取失败 ⇒ 跳过本轮」那行 ⇒ ⇒ **没有**谎报「本机实例=0」 |
 | 中枢已部署 | 中枢 `git rev-parse --short HEAD` + 守护文件 sha | local-ops `c60c71e`→`d2f64a7`(`git log --format='%h %p' -1 d2f64a7` = `d2f64a7 c60c71e` ⇒ ⇒ `git merge --ff-only` 的真实前一提交)= `origin/main`, 工作区干净); fleet-ops 守护已由 `sync_unit_mac03.sh` 下发 ⇒ ⇒ 两侧重试**都在中枢生效** |
 | ⚠ **带重试的持续实测: 40 轮零彻底失败** | 中枢连续 40 轮读取(每轮最多 3 次) | **40 轮全部成功**, 彻底失败 **0** ⇒ ⇒ `lms ps` 总调用 **43 次**(含 3 次重试)⇒ ⇒ 故障率从「约 5-21% 的轮次会丢」降到 **0** ⇒ ⇒ 成对证据的采集链路**不再因读失败而断** |
+| ⚠ **推送后 CI 判绿** | `gh run watch 48243079114 --exit-status`; 本地 `TZ=UTC python3 -m unittest discover -s tests` | fleet-ops `4ac4e5d`(= `origin/main`)的 CI `48243079114` **success** —— 清单同步检查 + 单元测试 + shellcheck **三项全绿** ⇒ ⇒ 本地 **CI 等价环境**(CI runner 是 UTC, 中枢是 CST=UTC+8)下 **864 OK (skipped=3)** ⇒ ⇒ 两边一致 |
+| ⚠ **部署一致性 + 部署后零丢轮** | 中枢 `shasum -a 256 ~/.local/bin/lmstudio-resident-guard.sh`; 日志统计 | 远端守护 sha256 = `ad2ab7dc…d310` ⇒ ⇒ **与仓内文件逐字节相同** ⇒ ⇒ 守护日志(2026-12-08T07:00:59Z ~ 2026-12-09T06:19:41Z, 211 KB, 未轮转)**284 轮 summary / 0 条 `event=lms_ps_failed`** ⇒ ⇒ 纠正方重试落盘(14:12:18)之后 **5 轮巡检 / 0 条读失败**(此前那唯一 1 条在 **14:00:25**, 是**重试上线前**)⇒ ⇒ 三个作业 `last exit code = 0`(runs 35 / 83 / 5)⇒ ⇒ ⚠ 部署后**在线窗口短**(守护仅 2 轮), 强证据仍是上面那 40 轮 |
 
 ### 四、遗留项
 
 ⚠ **LM Link 自带 tailscaled 进程缺失的根因未修** —— 本节只把它**归案**(LM Studio / LM Link 侧)⇒ ⇒ 本仓**不**改 LM Studio 内部状态(不可控, 且会影响对端路由)⇒ ⇒ 症状由客户端侧重试**吃掉** ⇒ ⇒ 若要根治, 需要 LM Studio 侧修复或重启 LM Studio(会中断在役模型 ⇒ ⇒ **不在本轮做**)。
 ⚠ **LM Link 对端 peer 保活超时本身未修** —— 那是**对端**(y7000p / MBP)的网络可达性问题 ⇒ ⇒ 归入既有的「路径丢包机制未证实」那条遗留。
-⚠ **自然漂移的成对证据仍未产生** —— 自然漂移至今 0 次 ⇒ ⇒ 采集器已就位、每 300 s 自动扫 ⇒ ⇒ 一旦发生就自动落档 ⇒ ⇒ **下轮核验只需看** `~/.local/share/fleet-ops/lm-drift-pair-evidence.log`。
+⚠ **自然漂移的成对证据仍未产生** —— 自然漂移至今 0 次 ⇒ ⇒ 采集器已就位、每 300 s 自动扫 ⇒ ⇒ 一旦发生就自动落档 ⇒ ⇒ **下轮核验只需看** `~/.local/share/fleet-ops/lm-drift-pair-evidence.log`。⚠⚠⚥ **判据说明**: 采集器**只在有新鲜成对时才建这个文件**(`if fresh:` 才 `open(..., "a")`)⇒ ⇒ 所以 **`ls` 报「文件不存在」本身就是「还没有漂移成对」的判据**, 不是采集器没跑 —— 它跑过的证据是 `~/.local/state/fleet-ops/lm-drift-pair.state`(本轮实测: mtime 14:19:55, 内容 `[]` = 已扫过、零成对)⇒ ⇒ `--status` 口径: 观测面 0 / 纠正面 0 / 纠正动作 0 / 成对 0/0。
 ⚠ **gemma 默认形状 JIT 加载的触发方仍未直接证实** —— §0.25 §五 的遗留**原样保留**。
 
 ---

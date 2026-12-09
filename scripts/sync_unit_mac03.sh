@@ -38,13 +38,16 @@ GENERATOR="$REPO_ROOT/scripts/sync_lms_policy.py"
 
 # ⚠ 远端 python 必须能 import tomllib(3.11+)。中枢的 /usr/bin/python3 是 3.9 ⇒ 没有 tomllib,
 #   直接用 command -v python3 会让脚本在中枢上解析不了策略表。逐个候选实测, 不猜。
-# ⚠ 2026-12-09 加固: 候选表**不再硬编码小版本** ⇒ 逐个探测 homebrew 前缀下的
-#   python3 / python3.1* ⇒ 中枢当前有 3.12/3.13/3.14/3.15 四个, 将来只装其中一个也能用
+# ⚠ 2026-12-09 加固: 候选表**不再硬编码单一小版本** ⇒ 逐个探测 homebrew 前缀下的
+#   python3 与 python3.11–3.16 ⇒ 中枢当前有 3.12/3.13/3.14/3.15 四个, 将来只装一个也能用
 #   (原先只列 3.13 ⇒ brew 清理掉 3.13 就会硬失败)。
+# ⚠⚠ 候选表里**不许用 glob**: 远端默认 shell 是 **zsh** ⇒ zsh 对"无匹配"的 glob 直接
+#   报 "no matches found" 并中断整个 for ⇒ 实测 2026-12-09 部署就是这样失败的
+#   ⇒ 改成显式枚举(每个候选仍是实测 import tomllib, 不猜)。
 # ⚠ 这段是**在远端展开**的 ⇒ 必须保持字面量(不本地展开 $PY / $cand)。
 # shellcheck disable=SC2016
 REMOTE_PY_SNIPPET='PY=""
-for cand in "$(command -v python3 || true)" /opt/homebrew/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3.1* /usr/local/bin/python3.1*; do
+for cand in "$(command -v python3 || true)" /opt/homebrew/bin/python3 /usr/local/bin/python3 /opt/homebrew/bin/python3.11 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.15 /opt/homebrew/bin/python3.16 /usr/local/bin/python3.11 /usr/local/bin/python3.12 /usr/local/bin/python3.13 /usr/local/bin/python3.14 /usr/local/bin/python3.15 /usr/local/bin/python3.16; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
   if "$cand" -c "import tomllib" >/dev/null 2>&1; then PY="$cand"; break; fi
 done

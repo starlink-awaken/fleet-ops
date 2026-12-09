@@ -39,6 +39,11 @@ GUARD_STATE="${GUARD_STATE:-$HOME/.local/share/fleet-ops/lmstudio-resident-guard
 GUARD_LMS="${GUARD_LMS:-$HOME/.lmstudio/bin/lms}"
 GUARD_MIN_FREE_MB="${GUARD_MIN_FREE_MB:-2048}"
 GUARD_RELOAD_COOLDOWN="${GUARD_RELOAD_COOLDOWN:-1800}"
+# ⚠⚠ 2026-12-09(中枢实测): 实例面读取的**重试**次数。
+#   实测 `lms ps` 偶发失败并返回空 stdout(LM Link peer 保活超时 / 与并发 lms 调用撞车)
+#   ⇒ ⇒ **立即重试 100% 成功、间隔 0 秒** ⇒ ⇒ 故障是瞬时抖动 ⇒ ⇒ 必须重试。
+#   ⚠ 3 次 × 1 秒退避 = 最坏多花 2 秒 ⇒ ⇒ 对 300 秒一轮的巡检完全可忽略。
+GUARD_PS_ATTEMPTS="${GUARD_PS_ATTEMPTS:-3}"
 GUARD_LOG_MAX_BYTES="${GUARD_LOG_MAX_BYTES:-1048576}"
 HOST_TAG="unit-mac-03"
 
@@ -163,21 +168,36 @@ resolve_lms() {
 
 fetch_lms_ps() {
   local lms="$1"
-  LMS_PS_OUT="$("$lms" ps --json 2>/dev/null || true)"
-  if [ -z "$LMS_PS_OUT" ]; then
-    LMS_PS_OUT="$("$lms" ps 2>/dev/null || true)"
-  fi
-  # ⚠⚠⚥ 2026-12-09: **错误文本不能当数据解析**。
-  #   实测中枢 `lms ps` 在 LM Link 对端 peer 超时时返回 rc=1 + stdout 空
-  #   (stderr 才有 `Error: LM Link connection entered error state peer_keepalive_timeout`)
-  #   ⇒ ⇒ 正常情况下两边都空 ⇒ ⇒ `[ -n ]` 判失败 ⇒ ⇒ 走 `event=lms_ps_failed` 整轮跳过。
-  #   ⚠ 但只要哪个版本的 CLI 把错误写进 **stdout**, 上面的表格回退就会把错误文本
-  #   当成实例表去解析 ⇒ ⇒ 形状全判成 unknown ⇒ ⇒ 可能误判成「漂移」或「不在位」。
-  #   ⇒ ⇒ 这里显式拒收任何含 Error/error 的输出 ⇒ ⇒ 一律当「读不到」处理。
-  case "$LMS_PS_OUT" in
-    *Error*|*error*|*ERROR*) LMS_PS_OUT=""; return 1 ;;
-  esac
-  [ -n "$LMS_PS_OUT" ]
+  local attempt out
+  # ⚠⚠⚥ 2026-12-09(中枢实测): `lms ps` 会**偶发**失败并返回**空 stdout**, 两种形态:
+  #   (a) `Error: LM Link connection entered error state peer_keepalive_timeout`
+  #       —— LM Link 对端 peer 保活超时;
+  #   (b) `Error: This model has already been unloaded`
+  #       —— 与另一个 `lms` 调用(卸载/载入)撞车。
+  #   ⚠⚠ 实测**立即重试 100% 成功、间隔 0 秒** ⇒ ⇒ 故障是**瞬时抖动**
+  #   ⇒ ⇒ 所以这里**重试**几轮再放弃 ⇒ ⇒ 否则一次抖动就白白丢掉一整轮巡检
+  #   (⇒ ⇒ 漂移恰好撞上那一轮 ⇒ ⇒ `event=shape_drift` 观测不到 ⇒ ⇒
+  #   ⇒ ⇒ 与纠正方的纠正动作**配不成对**)。
+  for (( attempt = 1; attempt <= GUARD_PS_ATTEMPTS; attempt++ )); do
+    LMS_PS_OUT="$("$lms" ps --json 2>/dev/null || true)"
+    if [ -z "$LMS_PS_OUT" ]; then
+      LMS_PS_OUT="$("$lms" ps 2>/dev/null || true)"
+    fi
+    # ⚠⚠⚥ **错误文本不能当数据解析**。
+    #   实测中枢 `lms ps` 在 LM Link 对端 peer 超时时返回 rc=1 + stdout 空
+    #   (stderr 才有 `Error: LM Link connection entered error state peer_keepalive_timeout`)
+    #   ⇒ ⇒ 正常情况下两边都空 ⇒ ⇒ `[ -n ]` 判失败 ⇒ ⇒ 走 `event=lms_ps_failed` 整轮跳过。
+    #   ⚠ 但只要哪个版本的 CLI 把错误写进 **stdout**, 上面的表格回退就会把错误文本
+    #   当成实例表去解析 ⇒ ⇒ 形状全判成 unknown ⇒ ⇒ 可能误判成「漂移」或「不在位」。
+    #   ⇒ ⇒ 这里显式拒收任何含 Error/error 的输出 ⇒ ⇒ 一律当「读不到」处理。
+    case "$LMS_PS_OUT" in
+      *Error*|*error*|*ERROR*) LMS_PS_OUT="" ;;
+    esac
+    [ -n "$LMS_PS_OUT" ] && return 0
+    # ⚠ 还有一轮就放弃 ⇒ ⇒ 先歇一下再试(实测故障是瞬时的, 歇 1 秒就好)。
+    [ "$attempt" -lt "$GUARD_PS_ATTEMPTS" ] && sleep 1
+  done
+  return 1
 }
 
 # ---------------- 实例面读取(按 identifier 取实例的形状与所在设备) ----------------

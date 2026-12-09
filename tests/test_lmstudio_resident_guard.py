@@ -548,6 +548,18 @@ class SyncScript(unittest.TestCase):
         self.assertIn("event=lms_ps_failed", body,
                       "读不到时必须报 lms_ps_failed 并整轮跳过")
 
+    def test_guard_retries_the_instance_read(self):
+        # ⚠⚠ 2026-12-09(中枢实测): `lms ps` 偶发失败并返回**空 stdout**
+        #   (LM Link peer 保活超时 / 与并发 lms 调用撞车)
+        #   ⚠ 实测**立即重试 100% 成功、间隔 0 秒** ⇒ ⇒ 故障是**瞬时抖动**
+        #   ⇒ ⇒ 守护必须重试 ⇒ ⇒ 否则一次抖动就丢掉一整轮巡检
+        #   ⇒ ⇒ 漂移撞上那一轮就观测不到 ⇒ ⇒ 与纠正动作配不成对。
+        body = GUARD.read_text(encoding="utf-8")
+        self.assertIn("GUARD_PS_ATTEMPTS", body, "守护必须有实例面读取的重试预算")
+        self.assertRegex(body, r"for \(\( attempt = 1; attempt <= GUARD_PS_ATTEMPTS; attempt\+\+ \)\)",
+                         "读取必须放进重试循环")
+        self.assertIn("sleep 1", body, "重试之间要有一点退避")
+
 
 class GuardBehaviour(unittest.TestCase):
     """用假 lms 驱动守护脚本 —— 真实机器上不会执行任何 lms load。"""

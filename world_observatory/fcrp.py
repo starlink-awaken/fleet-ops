@@ -1,0 +1,97 @@
+"""FCRP 只读视图 collector（CFG-1A 集成候选）。
+
+把 Genesis 仓库内已入库的联邦配置只读投影（FCRP）作为观察台新增只读视图消费。
+严格只读：不读取任何生产配置正文、不发起网络请求、不摄入凭据、不写权威。
+
+数据源：genesis-collaboration/evidence/track-i-federated-config-projection-readback-20261207T0007CST.json
+契约：genesis-collaboration/contracts/track-b-tri-track-j01-j06-consumer-interface-matrix-20261206.json:54-68
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sys
+from pathlib import Path
+from typing import Any
+
+from world_observatory.provenance import make_envelope
+
+# 已入库回执（只读源）；相对 genesis_root
+READBACK_REL = "genesis-collaboration/evidence/track-i-federated-config-projection-readback-20261207T0007CST.json"
+FCRP_IMPL_REL = "genesis-collaboration/agx-exec/fcrp-candidate/fcrp.py"
+FRESHNESS_TTL_S = 86400  # 24h；候选默认，正式值须 Owner 按源 SLO 指定
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
+    """构造 FCRP 只读视图（envelope 包装），零生产读取。"""
+    readback_path = genesis_root / READBACK_REL
+    impl_path = genesis_root / FCRP_IMPL_REL
+
+    if not readback_path.is_file():
+        return make_envelope(
+            state="MISSING",
+            source=f"genesis://{READBACK_REL}",
+            data={"reason": "FCRP 回执源不存在"},
+            freshness="UNKNOWN",
+            note="FCRP readback source absent",
+        )
+
+    raw = readback_path.read_bytes()
+    import json
+    readback = json.loads(raw.decode("utf-8"))
+    assessment = readback.get("assessment", {})
+    implementation = assessment.get(
+        "federated_config_readonly_projection_implementation", "UNKNOWN"
+    )
+    fleet = readback.get("fleet_ops", {})
+    observed_at = readback.get("observed_at")
+    # 只按源时间判新鲜度，不用采集时刻洗白（与候选修复一致）
+    from datetime import datetime, timezone
+    state = "UNKNOWN"
+    age: int | None = None
+    try:
+        obs = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+        age = max(0, int((datetime.now(timezone.utc) - obs).total_seconds()))
+        state = "STALE" if age > FRESHNESS_TTL_S else "HEALTHY"
+    except (ValueError, TypeError):
+        pass
+
+    if implementation == "NOT_FOUND_IN_OBSERVED_TRACKED_CHECKOUT":
+        state = "DEGRADED" if state == "HEALTHY" else state
+
+    projection = {
+        "config_id": "federated-config-readonly-projection",
+        "authority_ref": f"evidence://{readback_path.stem}",
+        "owner": "Track-I / Fleet Ops Owner（待本人签收）",
+        "target_ref": f"unit-mac-03:{fleet.get('path', 'UNKNOWN')}@{fleet.get('head', 'UNKNOWN')}",
+        "desired_revision": "11-fields-contract@20261206",
+        "observed_revision": implementation,
+        "drift_state": "DRIFT" if implementation != "11-fields-contract@20261206" else "NONE",
+        "last_verified_at": observed_at,
+        "change_receipt": readback.get("evidence_id", "UNKNOWN"),
+        "rollback_ref": "N/A（只读投影，无生产写入）",
+        "recovery_status": assessment.get("recovery_status", "UNKNOWN"),
+        "adoption_level": "L0（候选，未采纳）",
+    }
+
+    impl_sha = _sha256(impl_path) if impl_path.is_file() else None
+    return make_envelope(
+        state=state,
+        source=f"genesis://{READBACK_REL}",
+        data=projection,
+        observed_at=observed_at,
+        source_time_utc=observed_at,
+        freshness="STALE" if state == "STALE" else "UNKNOWN",
+        age_seconds=age,
+        freshness_threshold_s=FRESHNESS_TTL_S,
+        sha256=_sha256(readback_path),
+        evidence_refs=[f"genesis://{READBACK_REL}#assessment"],
+        note=(
+            f"FCRP 只读候选；实现器 SHA-256={impl_sha or 'MISSING'}；"
+            "候选经 kimi 独立复核 PASS（14/14），未采纳、未接生产"
+        ),
+    )

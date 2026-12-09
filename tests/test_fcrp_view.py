@@ -1,0 +1,69 @@
+"""FCRP 只读视图测试（CFG-1A 集成候选）。
+
+确定性、离线：不启动真实服务、不读生产配置、无网络。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from world_observatory.fcrp import collect_fcrp_view  # noqa: E402
+
+
+def test_fcrp_view_envelope_shape() -> None:
+    genesis_root = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+    if not genesis_root.is_dir():
+        pytest.skip("Genesis root not present")
+    env = collect_fcrp_view(genesis_root)
+    for key in ("state", "source", "observed_at", "freshness", "sha256", "data", "note"):
+        assert key in env, key
+    assert env["state"] in ("HEALTHY", "DEGRADED", "ERROR", "STALE", "MISSING", "UNKNOWN")
+    assert env["source"].startswith("genesis://")
+
+
+def test_fcrp_view_11_fields() -> None:
+    genesis_root = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+    if not genesis_root.is_dir():
+        pytest.skip("Genesis root not present")
+    data = collect_fcrp_view(genesis_root)["data"]
+    required = [
+        "config_id", "authority_ref", "owner", "target_ref", "desired_revision",
+        "observed_revision", "drift_state", "last_verified_at", "change_receipt",
+        "rollback_ref", "recovery_status",
+    ]
+    assert all(f in data for f in required)
+
+
+def test_fcrp_view_read_only_and_unadopted() -> None:
+    genesis_root = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+    if not genesis_root.is_dir():
+        pytest.skip("Genesis root not present")
+    env = collect_fcrp_view(genesis_root)
+    assert "未采纳" in env["note"]
+    assert env["data"]["adoption_level"].startswith("L0")
+    assert env["data"]["rollback_ref"].startswith("N/A")
+    assert "POST" not in env["data"] and "write" not in env["data"]
+
+
+def test_fcrp_view_missing_source_degrades() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        env = collect_fcrp_view(Path(tmp))
+    assert env["state"] == "MISSING"
+
+
+def test_fcrp_view_no_credentials_in_output() -> None:
+    genesis_root = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+    if not genesis_root.is_dir():
+        pytest.skip("Genesis root not present")
+    import json
+    blob = json.dumps(collect_fcrp_view(genesis_root)).lower()
+    for hint in ("password=", "api_key=", "secret=", "bearer "):
+        assert hint not in blob

@@ -31,6 +31,7 @@ from world_observatory.collectors import (
     collect_view_e_knowledge,
     collect_view_f_value,
 )
+from world_observatory.fcrp import collect_fcrp_view
 from world_observatory.knowledge_layer import clusters_kos_readonly, search_kos_readonly
 from world_observatory.preflight import run_preflight
 from world_observatory.provenance import iso_utc
@@ -205,6 +206,10 @@ def make_handler(
                 return
             if route == "/api/observatory/full":
                 self._send_json(200, collect_full_snapshot(resolved_genesis, enable_live_http=enable_live_http))
+                return
+            if route == "/api/observatory/fcrp":
+                # FCRP 只读候选视图：仅消费已入库回执，不读生产配置、无网络
+                self._send_json(200, collect_fcrp_view(resolved_genesis))
                 return
 
             self._send_bytes(404, b"Not Found\n")

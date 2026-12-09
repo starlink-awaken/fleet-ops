@@ -51,17 +51,25 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
     observed_at = readback.get("observed_at")
     # 只按源时间判新鲜度，不用采集时刻洗白（与候选修复一致）
     from datetime import datetime, timezone
-    state = "UNKNOWN"
+    source_state = "UNKNOWN"
     age: int | None = None
     try:
         obs = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
         age = max(0, int((datetime.now(timezone.utc) - obs).total_seconds()))
-        state = "STALE" if age > FRESHNESS_TTL_S else "HEALTHY"
+        source_state = "STALE" if age > FRESHNESS_TTL_S else "HEALTHY"
     except (ValueError, TypeError):
         pass
 
     if implementation == "NOT_FOUND_IN_OBSERVED_TRACKED_CHECKOUT":
-        state = "DEGRADED" if state == "HEALTHY" else state
+        source_state = "DEGRADED" if source_state == "HEALTHY" else source_state
+
+    # FCRP's configuration-domain states are more specific than the
+    # Observatory envelope vocabulary.  Convert them at this boundary so a
+    # fresh source never raises from make_envelope with an unsupported state.
+    state = {
+        "HEALTHY": "NORMAL",
+        "DEGRADED": "ANOMALY",
+    }.get(source_state, source_state)
 
     projection = {
         "config_id": "federated-config-readonly-projection",
@@ -85,7 +93,13 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
         data=projection,
         observed_at=observed_at,
         source_time_utc=observed_at,
-        freshness="STALE" if state == "STALE" else "UNKNOWN",
+        freshness=(
+            "STALE"
+            if source_state == "STALE"
+            else "FRESH"
+            if source_state in ("HEALTHY", "DEGRADED")
+            else "UNKNOWN"
+        ),
         age_seconds=age,
         freshness_threshold_s=FRESHNESS_TTL_S,
         sha256=_sha256(readback_path),

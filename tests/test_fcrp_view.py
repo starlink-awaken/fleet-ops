@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import sys
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,32 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from world_observatory.fcrp import collect_fcrp_view  # noqa: E402
+from world_observatory.fcrp import FRESHNESS_TTL_S, collect_fcrp_view  # noqa: E402
+
+
+READBACK_REL = (
+    "genesis-collaboration/evidence/"
+    "track-i-federated-config-projection-readback-20261207T0007CST.json"
+)
+
+
+def _write_readback(root: Path, *, observed_at: str, implementation: str) -> None:
+    path = root / READBACK_REL
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "evidence_id": "test-fcrp",
+                "observed_at": observed_at,
+                "assessment": {
+                    "federated_config_readonly_projection_implementation": implementation,
+                    "recovery_status": "UNKNOWN",
+                },
+                "fleet_ops": {"path": "/tmp/fleet-ops", "head": "test"},
+            }
+        ),
+        encoding="utf-8",
+    )
 
 
 def test_fcrp_view_envelope_shape() -> None:
@@ -24,7 +51,7 @@ def test_fcrp_view_envelope_shape() -> None:
     env = collect_fcrp_view(genesis_root)
     for key in ("state", "source", "observed_at", "freshness", "sha256", "data", "note"):
         assert key in env, key
-    assert env["state"] in ("HEALTHY", "DEGRADED", "ERROR", "STALE", "MISSING", "UNKNOWN")
+    assert env["state"] in ("NORMAL", "ANOMALY", "ERROR", "STALE", "MISSING", "UNKNOWN")
     assert env["source"].startswith("genesis://")
 
 
@@ -57,6 +84,49 @@ def test_fcrp_view_missing_source_degrades() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         env = collect_fcrp_view(Path(tmp))
     assert env["state"] == "MISSING"
+
+
+def test_fcrp_view_maps_fresh_healthy_to_normal() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        observed_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        _write_readback(root, observed_at=observed_at, implementation="11-fields-contract@20261206")
+        env = collect_fcrp_view(root)
+
+    assert env["state"] == "NORMAL"
+    assert env["freshness"] == "FRESH"
+
+
+def test_fcrp_view_maps_fresh_degraded_to_anomaly() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        observed_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        _write_readback(
+            root,
+            observed_at=observed_at,
+            implementation="NOT_FOUND_IN_OBSERVED_TRACKED_CHECKOUT",
+        )
+        env = collect_fcrp_view(root)
+
+    assert env["state"] == "ANOMALY"
+    assert env["freshness"] == "FRESH"
+
+
+def test_fcrp_view_preserves_stale_state() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        observed_at = (datetime.now(timezone.utc) - timedelta(seconds=FRESHNESS_TTL_S + 5)).isoformat()
+        _write_readback(root, observed_at=observed_at, implementation="11-fields-contract@20261206")
+        env = collect_fcrp_view(root)
+
+    assert env["state"] == "STALE"
+    assert env["freshness"] == "STALE"
 
 
 def test_fcrp_view_no_credentials_in_output() -> None:

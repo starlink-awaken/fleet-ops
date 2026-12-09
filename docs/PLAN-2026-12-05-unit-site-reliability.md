@@ -2365,8 +2365,23 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
    ⚠ **只上报不纠正**: 纠正(卸载重载)与本脚本的硬约束冲突 —— 代码里不许出现任何卸载动作(批量卸载会连带卸载 LM Link 对端 y7000p 的模型)⇒ ⇒ 纠正权留给**策略表的读取层**(local-ops 的 `lms-resident` / `aictl`, 它们按同一份策略表 reconcile)。
 2. **形状真源补两列** —— `scripts/sync_lms_policy.py` 的生成范围从 `IDENTIFIER`/`CONTEXT` 扩到 `IDENTIFIER`/`CONTEXT`/`PARALLEL`/`TTL` ⇒ ⇒ conf 里 `MODEL_<n>_PARALLEL` / `MODEL_<n>_TTL` **不再手写** ⇒ ⇒ 形状核对有 SSOT 可比 ⇒ ⇒ `TTL` 空值 = 常驻(与 local-ops 侧 `resident=True` 同一语义), 字段不存在 = 未登记(守护跳过该项)⇒ ⇒ 两个语义在 conf 里用「空值 vs 缺行」区分。
 3. **降级不再静默** —— `bin/_lms_load_guard.py`(local-ops)的四条降级路径(无 tomllib / 文件读不到 / 解析失败 / 解析成功但零登记)现在都会调 `_degrade()` ⇒ ⇒ **落日志**(`~/.local/state/aictl/lms-policy.log`)＋ **写 stderr**(三个调用方被 launchd 拉起 ⇒ stderr 进它们的日志)⇒ ⇒ 并新增 `policy_degraded_reason()` 供调用方报进自己的状态面 ⇒ ⇒ ⚠ 判据按裁决① 的 SSOT 方向: **不引第二套 TOML 子集解析器**(那会变成第二个真源)⇒ ⇒ 走「明确报错并落日志」这一支。
+4. **⚠⚠⚥ 部署脚本踩到 zsh 的 glob 陷阱(当场抓到并修掉)** —— 给 `scripts/sync_unit_mac03.sh` 的远端解释器候选表加 glob(`/opt/homebrew/bin/python3.1*`)后, 部署在「生成 conf」这一步失败 ⇒ ⇒ 原因: 中枢 SSH 的默认 shell 是 **zsh** ⇒ zsh 对**无匹配**的 glob 直接报 `no matches found` 并**中断整个 for** ⇒ ⇒ 好在脚本按设计**拒绝假成功**(生成失败即报错退出, 没半推)⇒ ⇒ 已改成**显式枚举** python3.11–3.16(仍逐个实测 `import tomllib`, 不猜)⇒ ⇒ ⚠ 另注: 远端解释器的候选表原先硬编码 `python3.13`, 而中枢 homebrew 实际装的是 3.12/3.13/3.14/3.15 四个 ⇒ brew 清理掉 3.13 就会硬失败 ⇒ ⇒ 一并改成探测式 ⇒ ⇒ ⚠ 另注: 仓里另两处 `*/bin/*` 是 `case` **模式**不是文件名生成 ⇒ 不受 zsh nomatch 影响(已复核)。
 
-### 五、遗留项
+### 五、现场验证(2026-12-09 09:35-09:40 真机)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 守护已上线且**形状全对** | 中枢 `~/.local/bin/lmstudio-resident-guard.sh` | `event=shape_ok identifier=qwen/qwen3-vl-4b ... ctx=32768 parallel=4 ttl=resident` / `google/gemma-4-e4b ... ctx=65536 parallel=4 ttl=resident` / `glm-ocr ... ctx=32768 parallel=4 ttl=resident` ⇒ ⇒ `event=summary resident=3 loaded=0 skipped=0 failed=0 drifted=0` ⇒ ⇒ **零动作、零漂移** |
+| conf 的形状列由**中枢真源**生成 | 中枢 `~/.config/fleet-ops/lmstudio-resident-models.conf` | `MODEL_<n>_PARALLEL=4` / `MODEL_<n>_TTL=`(空=常驻) ⇒ ⇒ 由 `scripts/sync_lms_policy.py --write` 在中枢上按 local-ops 真源生成 ⇒ ⇒ **不是手写** |
+| 降级**真的会喊**(这正是 12-08 骗过我的那一步) | 中枢 `/usr/bin/python3`(3.9.6, 无 tomllib) 读策略 | stderr 打出 `event=policy_degraded reason=tomllib_missing ... python=3.9.6` ⇒ ⇒ 并落盘 `~/.local/state/aictl/lms-policy.log` ⇒ ⇒ `policy_degraded_reason()` 返回 `tomllib_missing: ...` ⇒ ⇒ **现在自己报警** |
+| 正常解释器**不误报** | 中枢 `/opt/homebrew/bin/python3`(3.15.2, 三个脚本 shebang 实际用的) | 三个模型 id/ctx/par/ttl/resident **全部正确** ⇒ ⇒ `degraded = None` ⇒ ⇒ 降级日志文件**不存在** ⇒ ⇒ 无噪声 |
+| 中枢 local-ops 已跟上 | 中枢 `git log --oneline -1` + `git status --porcelain` | HEAD = `25713f1` = `origin/main`, 工作区干净 ⇒ ⇒ **无冲突快进**(中枢此刻已无同伴 WIP) |
+| 网关 5 条路由 fingerprint 逐条正确 | MBP `curl` 走 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` | `mini-chat`=`google/gemma-4-e4b` / `ocr`=`glm-ocr` / `vision-lite`=`qwen/qwen3-vl-4b` / `fast`=`qwen/qwen3.5-9b` / `mid`=`google/gemma-4-12b-qat` ⇒ ⇒ **5/5 正确** |
+| 三隧道 + 代理 e2e | exec-host-01 | `ts-proxy-tunnel-{sv,hk,wg-hk}.service` 全 `active`; 17891/17892/17893 与代理 17890 全 **HTTP 302**(1.30–2.16s); `wg-session.observation` = `1796780273 15970224`(rx 在涨)⇒ ⇒ **控制面全绿** |
+| 仓回归 | fleet-ops `python3 -m unittest discover -s tests`; local-ops `python3 -m unittest tests.test_lms_policy` | fleet-ops **835 tests OK (skipped=3)**, CI `48206403286` success ⇒ ⇒ local-ops 策略用例 **32 OK**; local-ops 全量 938 tests 与 origin/main 基线 **failures/errors 完全一致**(25/37, 既有环境问题: 无 pytest 等)⇒ ⇒ **本轮改动零新增失败** |
+| ⚠ 同伴 WIP 红线**未破** | 两仓主工作区 | fleet-ops 主工作区 HEAD 仍 `2a9011e` + 41 项 WIP; local-ops 主工作区 HEAD 仍 `d63db52` + 5 项 WIP ⇒ ⇒ **原封不动**(本轮全部改动都走隔离 worktree + 中枢) |
+
+### 六、遗留项
 
 ⚠ **「谁有权覆盖常驻实例」的口径仍未裁决** —— 本轮把守护降级成**只观测**, 纠正权名义上归 local-ops 的策略读取层, 但**中枢上没有任何东西在跑那条纠正路径**(`~/.local/bin/lms-resident` 装着但**没有 LaunchAgent**, `runtime-guard` **没装**, `aictl` 也没调度)⇒ ⇒ 也就是说: 漂移现在**看得见**, 但**没有人去改它** ⇒ ⇒ **需要什么才能收敛**: 裁决二选一 —— (A) 让守护**有权纠正**(需要放开「代码里不许出现 unload」这条硬约束, 并评估对端 peer 被连带卸载的风险); (B) 让 local-ops 的 `lms-resident` 在中枢**真正被调度起来**(它内部已有 `needs_reconcile` 的卸载重载逻辑, 但它受 `aictl` 模式门控, 直接起会绕开「腾内存/让路」纪律)⇒ ⇒ 倾向 (B), 因为纠正逻辑已在策略读取层里, 不必在守护里复制第二份。
 ⚠ **gemma 的默认形状 JIT 加载, 触发方仍未直接证实** —— 本轮已把范围收窄到**唯一一个模型 + 一条路径**(不走 `lms` CLI ⇒ LM Studio JIT)⇒ ⇒ 但「是谁点了这个模型」仍无原文(12-08 17:26-17:29 窗口内只有 `/v1/models` 轮询, 无 chat 请求)⇒ ⇒ **需要什么才能收敛**: 形状核对上线后, 下一次漂移会**自动留下 `event=shape_drift` 记录**(带 observed 值)⇒ ⇒ 把它与同一时刻的 LM Studio 日志对表, 即可看出是「API 请求点名」还是「GUI 交互」⇒ ⇒ 仍需查 LM Studio 的请求日志里那个时间窗有没有对应的 `POST /v1/chat/completions`。

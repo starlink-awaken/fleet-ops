@@ -39,7 +39,7 @@
 | [`RUNBOOK-linux-baseline.md`](RUNBOOK-linux-baseline.md) | Linux 机器应用 `ansible/roles/base`（`--check --diff` 先行） |
 | [`RUNBOOK-troubleshooting.md`](RUNBOOK-troubleshooting.md) | 常见故障快速分诊与根因排查卡片（SSH / 代理 / DNS / DERP / 心跳锁） |
 | [`RECOVERY-PLAYBOOK.md`](RECOVERY-PLAYBOOK.md) | 实验网停电/断网恢复操作手册 |
-| [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01`（12-15 到期）零中断撤收手册（DERP-903 / 看门狗 / 凭据清理） |
+| [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01` 零中断撤收手册（DERP-903 / 看门狗 / 凭据清理）；⚠ 撤收已于 2026-12-03 完成，实例 2026-12-09 续费一年 → 到期 `2027-12-15` |
 | [`RUNBOOK-derp-bj-migrate-to-bd-bj.md`](RUNBOOK-derp-bj-migrate-to-bd-bj.md) | `derp-bj`（Region 901）从阿里云北京 `bj-aly` 零中断迁至百度云 `bd-bj` 手册 |
 | [`RUNBOOK-unit-mac-04-recovery.md`](RUNBOOK-unit-mac-04-recovery.md) | unit-mac-04 现场恢复手册：带外/采集通道被拒、重启后 tailnet 离线、内存告警的三分诊 + 判读表 |
 | [`MACOS-BASELINE.md`](MACOS-BASELINE.md) | macOS CLI 基线与 `Brewfile.common` 对齐规范 |

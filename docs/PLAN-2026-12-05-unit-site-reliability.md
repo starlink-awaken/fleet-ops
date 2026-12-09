@@ -4659,3 +4659,81 @@ A7 既有红灯清零(只碰无人改动的文件)
 6. **告诉我执行方式**:A 类要我直接做完(已在仓内 worktree 里可提交),还是先看 diff 再决定。
 
 **当前不需要你做任何事的状态**:A 类七项可立即执行;B 类全部等你或等现场;CGNAT/IPv6 判定不阻塞任何其他任务。
+
+---
+
+## 0.30 2026-12-09 16:5x-17:1x 到期面订正: tencent-light 续费一年 + 人读日历投影脱节 + 补一道 lint 门禁
+
+> **为什么单独开一节**: 用户 2026-12-09 口报「tencent-light-expiry 已经续费一年了」⇒ ⇒ 真源里那条到期日是旧的(2026-12-15), 日报因此天天报「🔴 最后冲刺 剩 6 天」; 顺藤摸下去发现**人读日历已经和真源脱节三项**(域名注册与实例到期的 UNKNOWN 早已补全却还写着 UNKNOWN, bwg3 重置日真源早已有 day=2 却还写着 UNKNOWN)⇒ ⇒ 本节做三件事: ① 订正到期真源并同步五处投影; ② 把 `docs/OPERATIONS-CALENDAR.md` 重写成**真源的投影**而不是另一份手抄; ③ 补一道 lint 门禁(`tools/drift_check.py` 的 `expiry-calendar`), 让这类脱节**以后自己会喊**, 不靠人记得同步。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.29 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 触发: 一句口报, 揭出到期面**两份事实**在打架
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 真源里的到期日是旧的 | `config/expiry.toml` `tencent-light-expiry` | `date = "2026-12-15"` ⇒ ⇒ 日报按 `days_warn=14` 每天报「🔴 最后冲刺」 |
+| ⚠⚠⚥ 但实例已经续费一年 | 用户 2026-12-09 口报 | 到期日实为 **2027-12-15** ⇒ ⇒ **提醒机制在喊一件已经不成立的事** |
+| ⚠ 实例确实还在线(不是退租后的残骸) | `nc -z -G 5 -w 5 82.156.154.76 22` | `Connection to 82.156.154.76 port 22 succeeded!` ⇒ ⇒ 实例在跑 ⇒ ⇒ **还在计费** |
+| ⚠ 撤收已完成项不受影响 | `docs/RUNBOOK-tencent-light-decommission.md` 执行回执 | derper 停/cron 清/ACL 903 移除/DNS 删/凭据 shred 全部已做 ⇒ ⇒ 只有**到期日**这一项要改 |
+| ⚠⚠⚥ 顺藤摸出的第二处脱节: 人读日历 vs 真源 | `docs/OPERATIONS-CALENDAR.md` vs `config/expiry.toml` | 日历「待补全」表还写着 `fshwjw.top 域名注册到期 UNKNOWN`、`tencent-sv / tencent-sh 实例到期 UNKNOWN`、`bwg3 reset_day UNKNOWN` ⇒ ⇒ **真源里三项早已有值**(2033-12-28 / 2027-09-22 / bwg3 day=2)⇒ ⇒ 日历是**过期的第二事实源** |
+| ⚠⚠⚥ 第三处脱节: 证书清单 | 同上「已核实健康」段 | 写「LE 证书 x3(derp / derp-bj / derp-light)」⇒ ⇒ derp-light 证书已随 2026-12-03 撤收作废 |
+
+⇒ ⇒ **结论**: 到期面此前是**两份手抄事实**(真源 toml + 人读日历), 两者会各说各话, 而**没有任何工具会发现** ⇒ ⇒ 这与 §0.29 在 derp 面遇到的是**同一类病**(期望值两份), 只是这次长在**文档面**而不是**代码面** ⇒ ⇒ 修法也同一套: **收敛成一份 + 加机器可判的契约**。
+
+### 二、修复: 真源改一处, 投影改成**投影**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 真源订正 | `config/expiry.toml` `tencent-light-expiry` | `date` 2026-12-15 → **2027-12-15**; `action` 追加「2026-12-09 订正: 用户口报已续费一年 ⇒ 到期日顺延, 退租同步顺延; 同日实测 82.156.154.76:22 TCP OPEN」 |
+| ✅ 人读日历重写 | `docs/OPERATIONS-CALENDAR.md` | 「待补全」表三项移出并注明订正依据; 「已核实健康」改 x2 并注明 derp-light 已作废; 三条一次性到期行按 toml `title` **逐字**书写; 表头写清契约与兜底工具 |
+| ✅ 三处引用同步 | `docs/ROADMAP.md` 第 8 行 / `docs/INDEX.md` 第 42 行 / `docs/RUNBOOK-tencent-light-decommission.md` 标题与目标段 | 三处都改成「已续费一年 ⇒ 2027-12-15」; RUNBOOK 顶部补「本文以下 Step 0-4 作为**已执行动作的留档**保留, 不再是待执行清单」 |
+| ✅ 到期日提醒真的退场了 | `daily_report.expiry_section(time.time())` | 改前有「🔴 最后冲刺: tencent-light-01 轻量机到期 剩 6 天」; 改后 **0 行** ⇒ ⇒ `days_warn` 窗口内无 false alarm |
+
+### 三、⚠⚠⚥ 加一道 lint: `drift_check.py` 的 `expiry-calendar`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 双向比对 | `tools/drift_check.py` `expiry_calendar_findings()` | 真源→日历(缺行/日期不符/标题不符) + 日历→真源(多行) ⇒ ⇒ 四个方向都判 ⇒ ⇒ 漏改与多写都抓得到 |
+| ✅ 只认两张表 | `parse_calendar_rows()` | 只解析「## 一次性到期」「## 周期事件」小节 ⇒ ⇒ 「待补全」表不会被误判成漂移 |
+| ✅ fail-closed | `expiry_calendar_findings_from_disk()` | 真源或投影**读不到** ⇒ 报 crit「读不到」, **不报「一致」** ⇒ ⇒ 读不到 ≠ 没有 |
+| ✅ note / UNKNOWN 不要求日历行 | `etype` 分支 + `_DATE_RE` | `note` 类(仅记录不告警)与 `date=UNKNOWN`(待补全)不进投影 ⇒ ⇒ 不误报 |
+| ⚠⚠ **不用改 cycle.sh** | `tools/cycle.sh:79-80` | `drift_check` 已在周期里(每小时, 带 `--notify`)⇒ ⇒ 新检查项**自动进环** ⇒ ⇒ **本轮绕开了中枢那个并发会话正在改的 `cycle.sh`** ⇒ ⇒ 零冲突下发 |
+| ⚠⚠ 告警键 | `tools/drift_check.py` `run()` | 键 = `fleet/drift-expiry-calendar-{key}`(warn)⇒ ⇒ 与既有 drift 类告警同族, 消失即自动 `notify.resolve` |
+
+### 四、⚠⚠⚥ 这道 lint **当场抓到了我自己写错的一处**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 首次跑就红 | `python3 -c "import drift_check; drift_check.expiry_calendar_findings_from_disk()"` | 报「周期事项标题与日历不一致: 真源「bwg2 KiwiVM 月重置」/ 日历「bwg2 KiwiVM 重置」」⇒ ⇒ **我写日历时把标题改了字** ⇒ ⇒ 没有这道闸, 这一处就会静默留在仓里 |
+| ✅ 改后归零 | 同上 | `expiry-calendar findings: 0` |
+
+### 五、验证
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 新增单测 | `python3 -B -m unittest tests.test_drift_expiry_calendar` | **14 项 OK**(含"仓内实况必须一致"这条自检用例) |
+| ✅ 全量单测 | `python3 -B -m unittest discover -s tests` | **895 OK**(881 → 895, 本轮 +14) |
+| ✅ 清单门禁 | `uv run --script tools/inventory_gen.py --check` | `generated/ 与清单同步` |
+| ✅ 标点体例 | `python3 -c "读台账计全角逗号/冒号"` | 全角 `,` 与 `:` 各 **0** 次 ⇒ ⇒ 与 §0-§0.29 同体例 |
+
+### 六、⚠ 本节带来的遗留状态变化
+
+| 项 | 变化 |
+|---|---|
+| tencent-light 到期日 | 2026-12-15 → **2027-12-15**(真源 + 日历 + ROADMAP + INDEX + RUNBOOK 五处同步) |
+| 日报噪声 | 「🔴 最后冲刺 剩 6 天」消失 ⇒ ⇒ 到期面重新只剩**真的临近**的项 |
+| ⚠ 空实例计费 | 2026-12-03 撤收后 derper 停/cron 清, 实例仍在线到 2027-12-15 ⇒ ⇒ **付费的空机器** ⇒ 待裁决: 作冷备(DERP 倒备候选/看门狗第四宿主/跳板)还是提前退租 |
+| ⚠ 仓内死代码 | `tools/collect.py` 的 `VPS_OBSERVER_TARGETS` 仍留 `tencent-light-01` 条目(82.156.154.76 + 主机键指纹)⇒ ⇒ 两处使用(`load_vps_observer` / `probe_official_vps`)都从 `inventory/hosts.toml` 取主机, 而该机 2026-12-03 已退场 ⇒ ⇒ **当前是死条目**; 若将来把它重新登记进清单, `load_vps_observer` 会走 `reach="lan"` + `lan_ip=82.156.154.76` 这条**不成立**的分支 ⇒ ⇒ 本轮**只留档, 未删** |
+| ⚠ 投影面 | `docs/OPERATIONS-CALENDAR.md` 从「另一份手抄」改成「真源的投影」+ 有 lint 兜着 ⇒ ⇒ 这是**投影面治理的第一个落地实例**; 其余两处投影面(derp 拓扑 43 文件手抄 / 告警键粒度=对象数)见 §0.31 |
+| 新告警键 | `fleet/drift-expiry-calendar-{key}`(warn)⇒ ⇒ 中枢每小时 `drift_check` 会自动升起/恢复 |
+
+⇒ ⇒ **结论**: 一句口报换来的是**到期面从"两份手抄"变成"一份真源 + 一道 lint"** ⇒ ⇒ 代价是两行代码级改动(纯函数 + 接线)与一份文档重写 ⇒ ⇒ 而**顺藤摸出的三处脱节**(两项 UNKNOWN + 一项证书)才是这块面真正的存量问题 ⇒ ⇒ 它们此前**一个都没被任何工具发现过**。
+
+### 七、⚠⚠⚥ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 到期面 | 订正 + 投影化 + lint 兜底, 本节闭环 |
+| ⚠ 空实例处置 | 待用户裁决(冷备 / 退租)⇒ 决定后需回写 `config/expiry.toml` 的 `action` 与本节 |
+| ⚠ 死代码清理 | `VPS_OBSERVER_TARGETS` 的 `tencent-light-01` 条目待裁决(删 / 保留以备复用) |
+| ⇒ ⇒ 下一节(§0.31) | **告警面结构**: ① reach 键分「真不可达」与「采集路径失败」; ② 域级键从"整 zone 全灭"放宽到"比例/连续 N"并与单机键互斥; ③ 投影面其余两处(derp 拓扑 43 文件 / `fleet:` 外部告警来源) |

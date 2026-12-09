@@ -12,6 +12,7 @@
   missing        清单里 active 且 reach=tailnet 的机器,tailnet 里没有对应节点
   key-expiry     清单里在册节点(未打 Tag)的 Tailnet 密钥将在 30/7 天内过期或已过期
   generated      generated/ 与清单不一致(忘了 make gen)
+  expiry-calendar 到期真源(config/expiry.toml)与人读日历(docs/OPERATIONS-CALENDAR.md)对不上
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -20,15 +21,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import (MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir,
+from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir,
                      local_host_id, state_dir)
 
 STALE_DAYS = 30
@@ -36,6 +39,14 @@ KEY_EXPIRY_WARN_DAYS = 30
 KEY_EXPIRY_CRIT_DAYS = 7
 CLI_CANDIDATES = (Path.home() / ".local/bin/tailscale", Path("/opt/homebrew/bin/tailscale"),
                   Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"))
+
+# 到期面: 真源 config/expiry.toml ↔ 人读投影 docs/OPERATIONS-CALENDAR.md(2026-12-09 加)
+EXPIRY_CONFIG = CONFIG / "expiry.toml"
+CALENDAR_DOC = REPO / "docs" / "OPERATIONS-CALENDAR.md"
+CALENDAR_ONCE_SECTION = "一次性到期"
+CALENDAR_PERIODIC_SECTION = "周期事件"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MONTHLY_RE = re.compile(r"^每月\s*(\d{1,2})\s*日$")
 
 
 def tailscale_json() -> dict | None:
@@ -262,6 +273,118 @@ def reset_suspicion(hosts: list[dict], state: dict) -> dict:
     return out
 
 
+def parse_calendar_rows(text: str) -> tuple[list[dict], list[dict]]:
+    """解析人读日历里的两张到期表: 一次性到期行 与 周期事件行。
+
+    只认「## 一次性到期」「## 周期事件」两个小节下的表格行 —— 其它小节的表(如
+    「待补全」)不是到期投影, 混进来会误判成漂移。标题列原样取出, 供逐字比对。
+    """
+    one_time: list[dict] = []
+    monthly: list[dict] = []
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if section not in (CALENDAR_ONCE_SECTION, CALENDAR_PERIODIC_SECTION):
+            continue
+        if not (line.startswith("|") and line.endswith("|")):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        head, title = cells[0], cells[1]
+        if _DATE_RE.match(head):
+            one_time.append({"date": head, "title": title})
+            continue
+        m = _MONTHLY_RE.match(head)
+        if m:
+            monthly.append({"day": int(m.group(1)), "title": title})
+    return one_time, monthly
+
+
+def expiry_calendar_findings(events: list[dict], calendar_text: str) -> list[dict]:
+    """纯函数: 比对到期真源(config/expiry.toml)与人读日历投影。
+
+    契约(与 docs/OPERATIONS-CALENDAR.md 头部一致):
+      · 真源每条 date 事件, 日历必须有一行, 日期一致且「事项」列 = title 逐字;
+      · 真源每条 monthly 事件, 日历必须有一行, 重置日一致且「事项」列 = title 逐字;
+      · 反向: 日历里的到期行也必须在真源里有对应事件(抓"真源删了但日历还留着");
+      · note 类与 date=UNKNOWN 不进日历(仅记录不告警 / 待补全)。
+
+    为什么要有这道闸: 日历是手抄投影, 2026-12-09 实测它已与真源脱节 —— 真源里
+    域名注册(2033-12-28)与实例到期(2027-09-22)早已补全, 日历却仍写 UNKNOWN;
+    tencent-light 到期日改了, 日历那一行也不会自己跟着改 ⇒ ⇒ 提醒机制本身在腐。
+    """
+    one_time, monthly = parse_calendar_rows(calendar_text)
+    findings: list[dict] = []
+    by_date = {r["date"]: r for r in one_time}
+    by_day: dict[int, dict] = {}
+    for r in monthly:
+        by_day.setdefault(r["day"], r)
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        etype = ev.get("type")
+        title = str(ev.get("title", "")).strip()
+        eid = str(ev.get("id", "")).strip() or "event"
+        if etype == "date":
+            ds = str(ev.get("date", "")).strip()
+            if not _DATE_RE.match(ds):
+                continue  # UNKNOWN / 非法日期 ⇒ 待补全, 不进投影
+            row = by_date.get(ds)
+            if row is None:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期真源有 {ds} {title}, 但日历 docs/OPERATIONS-CALENDAR.md 没有这一行"})
+            elif row["title"] != title:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期事项标题与日历不一致: 真源「{title}」/ 日历「{row['title']}」({ds})"})
+        elif etype == "monthly":
+            day = ev.get("day")
+            if not isinstance(day, int) or isinstance(day, bool):
+                continue
+            row = by_day.get(day)
+            if row is None:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期真源有每月 {day} 日 {title}, 但日历 docs/OPERATIONS-CALENDAR.md 没有这一行"})
+            elif row["title"] != title:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"周期事项标题与日历不一致: 真源「{title}」/ 日历「{row['title']}」(每月 {day} 日)"})
+
+    src_dates = {str(e.get("date", "")).strip() for e in events
+                 if isinstance(e, dict) and e.get("type") == "date"
+                 and _DATE_RE.match(str(e.get("date", "")).strip())}
+    src_days = {e.get("day") for e in events
+                if isinstance(e, dict) and e.get("type") == "monthly"
+                and isinstance(e.get("day"), int) and not isinstance(e.get("day"), bool)}
+    for r in one_time:
+        if r["date"] not in src_dates:
+            findings.append({"kind": "expiry-calendar", "key": f"calendar-{r['date']}", "severity": "warn",
+                             "msg": f"日历有 {r['date']} {r['title']}, 但到期真源 config/expiry.toml 没有这一条"})
+    for r in monthly:
+        if r["day"] not in src_days:
+            findings.append({"kind": "expiry-calendar", "key": f"calendar-day{r['day']}", "severity": "warn",
+                             "msg": f"日历有每月 {r['day']} 日 {r['title']}, 但到期真源 config/expiry.toml 没有这一条"})
+    return findings
+
+
+def expiry_calendar_findings_from_disk() -> list[dict]:
+    """从磁盘读真源与投影再对账。读不到 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。"""
+    try:
+        events = tomllib.loads(EXPIRY_CONFIG.read_text()).get("event", [])
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+        return [{"kind": "expiry-calendar", "key": "expiry.toml", "severity": "crit",
+                 "msg": f"到期真源读不到或解析失败: {EXPIRY_CONFIG} ({exc.__class__.__name__})"}]
+    try:
+        calendar_text = CALENDAR_DOC.read_text()
+    except OSError as exc:
+        return [{"kind": "expiry-calendar", "key": "OPERATIONS-CALENDAR.md", "severity": "crit",
+                 "msg": f"人读日历投影读不到: {CALENDAR_DOC} ({exc.__class__.__name__})"}]
+    return expiry_calendar_findings(events, calendar_text)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -278,6 +401,7 @@ def run(*, notify_on: bool = False) -> dict:
     if generated_stale():
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
+    findings += expiry_calendar_findings_from_disk()
     if is_collector():
         findings += known_hosts_gaps(hosts, local_id=local_host_id())
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)

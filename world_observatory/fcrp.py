@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,19 @@ FRESHNESS_TTL_S = 86400  # 24h；候选默认，正式值须 Owner 按源 SLO �
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _error_envelope(*, reason: str, sha256: str | None = None) -> dict[str, Any]:
+    """Return a contract-valid read failure without exposing receipt content."""
+    return make_envelope(
+        state="ERROR",
+        source=f"genesis://{READBACK_REL}",
+        data={"reason": reason},
+        freshness="UNKNOWN",
+        sha256=sha256,
+        evidence_refs=[f"genesis://{READBACK_REL}"],
+        note="FCRP readback source could not be parsed as a valid object",
+    )
 
 
 def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
@@ -41,13 +55,23 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
         )
 
     raw = readback_path.read_bytes()
-    import json
-    readback = json.loads(raw.decode("utf-8"))
+    readback_sha = hashlib.sha256(raw).hexdigest()
+    try:
+        readback = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _error_envelope(reason="FCRP 回执不是有效 UTF-8 JSON", sha256=readback_sha)
+    if not isinstance(readback, dict):
+        return _error_envelope(reason="FCRP 回执根对象不是 JSON object", sha256=readback_sha)
+
     assessment = readback.get("assessment", {})
+    if not isinstance(assessment, dict):
+        return _error_envelope(reason="FCRP 回执 assessment 不是 JSON object", sha256=readback_sha)
     implementation = assessment.get(
         "federated_config_readonly_projection_implementation", "UNKNOWN"
     )
     fleet = readback.get("fleet_ops", {})
+    if not isinstance(fleet, dict):
+        return _error_envelope(reason="FCRP 回执 fleet_ops 不是 JSON object", sha256=readback_sha)
     observed_at = readback.get("observed_at")
     # 只按源时间判新鲜度，不用采集时刻洗白（与候选修复一致）
     from datetime import datetime, timezone
@@ -102,7 +126,7 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
         ),
         age_seconds=age,
         freshness_threshold_s=FRESHNESS_TTL_S,
-        sha256=_sha256(readback_path),
+        sha256=readback_sha,
         evidence_refs=[f"genesis://{READBACK_REL}#assessment"],
         note=(
             f"FCRP 只读候选；实现器 SHA-256={impl_sha or 'MISSING'}；"

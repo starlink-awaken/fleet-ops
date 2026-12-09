@@ -86,6 +86,33 @@ def test_fcrp_view_missing_source_degrades() -> None:
     assert env["state"] == "MISSING"
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected_reason"),
+    [
+        (b"{invalid-json", "有效 UTF-8 JSON"),
+        (b"[]", "根对象不是 JSON object"),
+        (b'{"assessment": []}', "assessment 不是 JSON object"),
+        (b'{"fleet_ops": []}', "fleet_ops 不是 JSON object"),
+    ],
+)
+def test_fcrp_view_malformed_receipt_returns_error_envelope(
+    raw: bytes, expected_reason: str
+) -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        receipt = root / READBACK_REL
+        receipt.parent.mkdir(parents=True)
+        receipt.write_bytes(raw)
+        env = collect_fcrp_view(root)
+
+    assert env["state"] == "ERROR"
+    assert env["freshness"] == "UNKNOWN"
+    assert expected_reason in env["data"]["reason"]
+    assert env["sha256"]
+
+
 def test_fcrp_view_maps_fresh_healthy_to_normal() -> None:
     import tempfile
 

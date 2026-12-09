@@ -14,8 +14,21 @@
   ⚠ 两个日志**时基不同**(守护用 UTC, lms-resident 用本地时间)⇒ ⇒ 本脚本**按内容里的
     时间戳各自解析**, 不拿文件 mtime 当准 ⇒ ⇒ 成对判定不受时基差影响。
 
+  ⚠⚠⚥ **两种成对**(2026-12-09 补, 这是「证据攒不出来」的真堵点):
+    (a) **跨源对** —— 守护的 `event=shape_drift` 与纠正方的 `event=shape_drift` 对上了
+        ⇒ ⇒ 两仓各自观测到同一次漂移(最强证据);
+    (b) **纠正方单侧对** —— 只有纠正方观测到漂移, 但**同一轮内**它既写了漂移事实
+        又写了纠正动作 ⇒ ⇒ 那一对本身完整(观测 + 纠正)。
+    ⚠ 为什么必须有 (b): 守护每 300 s 一轮、纠正方每 120 s 一轮 ⇒ ⇒ **纠正先落地**
+      ⇒ ⇒ 漂移一出现就被纠正方收走 ⇒ ⇒ 守护那一轮只看到 shape_ok
+      ⇒ ⇒ 【守护侧根本没有漂移行】⇒ ⇒ 只认 (a) 的话**证据永远配不出来**。
+    ⚠ 单侧对**必须有纠正动作** ⇒ ⇒ 只看到漂移、没有动作(比如被 DEFERRED)不算成对。
+
   ⚠⚠ **本脚本只读不写生产状态**: 它只读两个日志 + 写自己的证据文件 ⇒ ⇒
     **绝不在生产制造漂移**(制造它会让网关在窗口里落到错模型 = §0.19 的事故模式)。
+    ⚠⚠ 2026-12-09 复核: 中枢本机 `~/.config/omlxc/config.toml` 的
+    `macmini-m4pro-24g-lm_studio` backend **真的在消费这三个常驻模型**
+    ⇒ ⇒ 生产真漂移会打到 omlxc 的探活/调用路径 ⇒ ⇒ 更不能制造。
 
 用法:
   lm-drift-pair.py --once            # 扫一遍当前日志, 落新证据(适合 cron/手动)
@@ -169,18 +182,33 @@ def pair(events: dict) -> list[dict]:
     ⚠ 配对键: **identifier 优先**(两边都记了业务 identifier)⇒ ⇒ key 只作兜底
       (identifier 缺失时用 key 对)。
     ⚠ 判定: 同一 identifier(或 key) + 两侧时间差在窗口内 ⇒ ⇒ 成对。
+
+    ⚠⚠⚥ 2026-12-09 补: **纠正方单侧成对** —— 这是「成对证据攒不出来」的**真堵点**。
+      背景: fleet-ops 守护每 300 s 一轮、local-ops 纠正方每 120 s 一轮
+      ⇒ ⇒ **纠正先于观测落地** ⇒ ⇒ 漂移一出现就被纠正方收走
+      ⇒ ⇒ 守护那一轮只看到 shape_ok ⇒ ⇒ **守护侧根本没有漂移行**
+      ⇒ ⇒ 旧的「以守护侧漂移为锚」的配对**结构上配不出对**
+      ⇒ ⇒ 采集器永远写不出证据文件(实测 `--status` 恒为 成对 0/0, 哪怕真漂了)。
+      ⇒ ⇒ 纠正方自己的日志里**同一轮内**就有「漂移事实 + 纠正动作」两行
+      (先写 `event=shape_drift`, 再写 `✔ 纠正`)⇒ ⇒ 那本身就是一对完整的
+      「观测 + 纠正」⇒ ⇒ 所以允许**单侧成对**。
+      ⚠ 守护侧也看到了 ⇒ ⇒ 升级为**跨源对**(更强的证据: 两仓各自观测到同一次漂移)。
+      ⚠ 单侧对**必须有纠正动作** ⇒ ⇒ 只有漂移事实没有动作(比如被 DEFERRED)
+      ⇒ ⇒ 不成对、不落证据(否则「看到了漂移」会被当成「纠正链路闭环」)。
     """
     pairs = []
+    used_resident = set()
     for g in events["guard"]:
         g_id, g_key = g["identifier"], g["key"]
         best = None
-        for r in events["resident"]:
+        for idx, r in enumerate(events["resident"]):
             same = (g_id and r["identifier"] == g_id) or (not g_id and g_key and r["key"] == g_key)
             if not same:
                 continue
             if abs((r["ts"] - g["ts"]).total_seconds()) > PAIR_WINDOW.total_seconds():
                 continue
             best = r
+            used_resident.add(idx)
             break
         action = None
         for a in events["actions"]:
@@ -196,8 +224,63 @@ def pair(events: dict) -> list[dict]:
             "resident_drift": best,
             "action": action,
             "paired": best is not None,
+            "kind": "cross" if best is not None else "guard-only",
+        })
+
+    # ⚠⚠ 纠正方单侧成对: 纠正方自己观测到漂移 + 同窗口内确有纠正动作 ⇒ ⇒ 那一对本身完整。
+    for idx, r in enumerate(events["resident"]):
+        if idx in used_resident:
+            continue        # 已被跨源对覆盖 ⇒ ⇒ 不再单独成对(避免同一事件入档两次)
+        r_id, r_key = r["identifier"], r["key"]
+        action = None
+        for a in events["actions"]:
+            same = (r_key and a["key"] == r_key) or (not r_key and r_id and a["key"] == r_id)
+            if not same:
+                continue
+            if abs((a["ts"] - r["ts"]).total_seconds()) > PAIR_WINDOW.total_seconds():
+                continue
+            action = a
+            break
+        if action is None:
+            continue        # ⚠ 只有漂移事实、没有纠正动作 ⇒ ⇒ 不成对(不落证据)
+        pairs.append({
+            "guard": None,
+            "resident_drift": r,
+            "action": action,
+            "paired": True,
+            "kind": "resident-only",
         })
     return pairs
+
+
+def _fingerprint(p: dict) -> str:
+    """成对证据的去重指纹。
+
+    ⚠ 跨源对用「守护原文 + 纠正面原文」⇒ ⇒ 守护连续两轮看到同一次漂移时
+      是**两条不同**的记录(两仓各自观测到)⇒ ⇒ 不会被误去重。
+    ⚠ 单侧对只有纠正面原文 ⇒ ⇒ 用它当指纹。
+    """
+    g = p.get("guard")
+    r = p.get("resident_drift")
+    if g and r:
+        return g["raw"] + "\n" + r["raw"]
+    if r:
+        return r["raw"]
+    return g["raw"] if g else ""
+
+
+def _gap(p: dict) -> str:
+    """时间差: 观测侧 ↔ 纠正动作(有观测侧用它, 否则用纠正面漂移行)。"""
+    g = p.get("guard")
+    r = p.get("resident_drift")
+    a = p.get("action")
+    if g and r:
+        return "%.0fs" % (r["ts"] - g["ts"]).total_seconds()
+    if g and a:
+        return "%.0fs" % (a["ts"] - g["ts"]).total_seconds()
+    if r and a:
+        return "%.0fs" % (a["ts"] - r["ts"]).total_seconds()
+    return "N/A"
 
 
 def _load_state() -> set:
@@ -242,12 +325,17 @@ def main(argv=None) -> int:
         print(f"纠正面漂移(lms-resident): {len(events['resident'])}")
         print(f"纠正动作: {len(events['actions'])}")
         print(f"成对: {len(paired)} / {len(pairs)}")
+        cross = sum(1 for p in paired if p.get("kind") == "cross")
+        single = sum(1 for p in paired if p.get("kind") == "resident-only")
+        print(f"  其中跨源对(守护也观测到) {cross} / 纠正方单侧对 {single}")
         return 0
 
     done = _load_state()
     fresh = []
     for p in pairs:
-        fingerprint = p["guard"]["raw"]
+        fingerprint = _fingerprint(p)
+        if not fingerprint:
+            continue
         if fingerprint in done:
             continue
         done.add(fingerprint)
@@ -261,7 +349,11 @@ def main(argv=None) -> int:
                 for p in fresh:
                     g = p["guard"]
                     fh.write("=== 成对证据 %s ===\n" % datetime.now().astimezone().isoformat(timespec="seconds"))
-                    fh.write("[观测面/fleet-ops 守护]\n%s\n" % g["raw"])
+                    if g:
+                        fh.write("[观测面/fleet-ops 守护]\n%s\n" % g["raw"])
+                    else:
+                        fh.write("[观测面/fleet-ops 守护]\n"
+                                 "(本窗口内守护未观测到 ⇒ 纠正方 120 s 一轮已先纠正 ⇒ 跨源对配不出 ⇒ 下面这行纠正面记录自成一对)\n")
                     if p["resident_drift"]:
                         fh.write("[纠正面/local-ops lms-resident]\n%s\n" % p["resident_drift"]["raw"])
                     else:
@@ -270,10 +362,13 @@ def main(argv=None) -> int:
                         fh.write("[纠正动作]\n%s\n" % p["action"]["raw"])
                     else:
                         fh.write("[纠正动作]\n(本窗口内无纠正动作)\n")
-                    gap = ""
-                    if p["resident_drift"]:
-                        gap = "%.0fs" % (p["resident_drift"]["ts"] - g["ts"]).total_seconds()
-                    fh.write("结论: %s  时间差=%s\n\n" % ("成对(纠正链路闭环)" if p["paired"] else "未成对", gap or "N/A"))
+                    if p["paired"] and p.get("kind") == "cross":
+                        verdict = "成对(跨源: 守护与纠正方各自观测到同一次漂移)"
+                    elif p["paired"]:
+                        verdict = "成对(单源: 纠正方同轮内观测到漂移并纠正)"
+                    else:
+                        verdict = "未成对"
+                    fh.write("结论: %s  时间差=%s\n\n" % (verdict, _gap(p)))
         except OSError as exc:
             print(f"!! 写证据文件失败: {exc}", file=sys.stderr)
             return 1
@@ -282,11 +377,14 @@ def main(argv=None) -> int:
     if args.verbose:
         for p in fresh:
             g = p["guard"]
-            print("成对=%s identifier=%s key=%s drift=%s" % (
-                p["paired"], g["identifier"], g["key"], g["drift"]))
-            print("  观测: %s" % g["raw"])
-            if p["resident_drift"]:
-                print("  纠正面: %s" % p["resident_drift"]["raw"])
+            r = p["resident_drift"]
+            print("成对=%s kind=%s identifier=%s key=%s drift=%s" % (
+                p["paired"], p.get("kind", "?"),
+                (g or r)["identifier"], (g or r)["key"], (g or r)["drift"]))
+            if g:
+                print("  观测: %s" % g["raw"])
+            if r:
+                print("  纠正面: %s" % r["raw"])
             if p["action"]:
                 print("  动作: %s" % p["action"]["raw"])
     else:

@@ -6,7 +6,9 @@
 
 ⚠ 用例**只读日志文件**(不碰 LM Studio, 不碰生产)⇒ ⇒ 零生产风险。
 """
+import contextlib
 import importlib.util
+import io
 import os
 import shutil
 import sys
@@ -85,7 +87,9 @@ class TimeBaseTests(unittest.TestCase):
                         "归一后同一事件的时间差应在分钟级")
 
 
-class PairingTests(unittest.TestCase):
+class _PairFixture:
+    """⚠ 两个日志 + 证据文件 + state 的**临时目录**夹具(只读日志, 零生产风险)。"""
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.guard = self.tmp / "guard.log"
@@ -124,6 +128,8 @@ class PairingTests(unittest.TestCase):
         self.guard.write_text("\n".join(guard_lines) + "\n", encoding="utf-8")
         self.resident.write_text("\n".join(resident_lines) + "\n", encoding="utf-8")
 
+
+class PairingTests(_PairFixture, unittest.TestCase):
     def test_drift_without_correction_is_not_paired(self):
         self._write([GUARD_LINE], [])
         events = PAIR_MOD.collect()
@@ -183,6 +189,64 @@ class PairingTests(unittest.TestCase):
         self._write([GUARD_LINE], [RESIDENT_DRIFT_LINE])
         self.assertEqual(PAIR_MOD.main(["--status"]), 0)
         self.assertFalse(self.evidence.exists(), "--status 不得写证据文件")
+
+
+class ResidentOnlyPairTests(_PairFixture, unittest.TestCase):
+    """⚠⚠⚥ 纠正方**单侧成对** —— 这是「成对证据攒不出来」的**真堵点**。
+
+    ⚠ 背景: fleet-ops 守护每 300 s 一轮、local-ops 纠正方每 120 s 一轮
+      ⇒ ⇒ **纠正先于观测落地** ⇒ ⇒ 漂移一出现就被纠正方收走
+      ⇒ ⇒ 守护那一轮只看到 shape_ok ⇒ ⇒ 【守护侧根本没有漂移行】
+      ⇒ ⇒ 只认「跨源对」的话, 采集器**结构上**永远配不出证据。
+    ⇒ ⇒ 纠正方自己的日志里**同一轮内**就有「漂移事实 + 纠正动作」两行 ⇒ ⇒ 那自成一对。
+    """
+
+    def test_resident_only_pair_is_formed_when_the_guard_missed_it(self):
+        # ⚠ 守护日志**空**(守护那一轮只看到 shape_ok)⇒ ⇒ 只能靠纠正方单侧成对。
+        self._write([], [RESIDENT_DRIFT_LINE, RESIDENT_ACTION_LINE])
+        pairs = PAIR_MOD.pair(PAIR_MOD.collect())
+        self.assertEqual(len(pairs), 1, "纠正方单侧只应产出一对")
+        self.assertTrue(pairs[0]["paired"], "纠正方观测到漂移 + 同轮有纠正动作 ⇒ 成对")
+        self.assertEqual(pairs[0]["kind"], "resident-only")
+        self.assertIsNone(pairs[0]["guard"], "单侧对没有守护侧记录")
+
+    def test_resident_only_pair_requires_an_action(self):
+        # ⚠ 只有漂移事实、没有纠正动作 ⇒ ⇒ 不成对 ⇒ ⇒ 不落证据
+        #   (否则「看到了漂移」会被当成「纠正链路闭环」)。
+        self._write([], [RESIDENT_DRIFT_LINE])
+        pairs = PAIR_MOD.pair(PAIR_MOD.collect())
+        self.assertEqual(len(pairs), 0, "没有纠正动作 ⇒ 不成对")
+
+    def test_resident_only_pair_needs_the_action_within_the_window(self):
+        # ⚠ 动作在**第二天** ⇒ ⇒ 超窗 ⇒ ⇒ 不成对。
+        far = "2026-12-10 13:26:35 ✔ 纠正 gemma-4-e4b-it: 直接 load 已按策略形状替换(不卸载 ⇒ 无空窗)"
+        self._write([], [RESIDENT_DRIFT_LINE, far])
+        pairs = PAIR_MOD.pair(PAIR_MOD.collect())
+        self.assertEqual(len(pairs), 0, "动作超窗 ⇒ 不成对")
+
+    def test_evidence_file_records_the_resident_only_pair_verbatim(self):
+        self._write([], [RESIDENT_DRIFT_LINE, RESIDENT_ACTION_LINE])
+        self.assertEqual(PAIR_MOD.main(["--once"]), 0)
+        text = self.evidence.read_text(encoding="utf-8")
+        self.assertIn(RESIDENT_DRIFT_LINE, text, "纠正面原文必须逐字入档")
+        self.assertIn(RESIDENT_ACTION_LINE, text, "纠正动作原文必须逐字入档")
+        self.assertIn("单源", text, "结论必须写明这是单源对")
+        self.assertIn("守护未观测到", text, "必须写明守护侧没看到(否则读者会误以为是跨源对)")
+
+    def test_cross_source_pair_is_not_duplicated_as_a_resident_only_pair(self):
+        # ⚠ 两侧都看到 ⇒ ⇒ 只产出一条**跨源对** ⇒ ⇒ 同一事件不得入档两次。
+        self._write([GUARD_LINE], [RESIDENT_DRIFT_LINE, RESIDENT_ACTION_LINE])
+        pairs = PAIR_MOD.pair(PAIR_MOD.collect())
+        self.assertEqual(len(pairs), 1, "跨源对不得再额外产出一条单侧对")
+        self.assertEqual(pairs[0]["kind"], "cross")
+
+    def test_status_reports_the_pair_breakdown(self):
+        self._write([], [RESIDENT_DRIFT_LINE, RESIDENT_ACTION_LINE])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            PAIR_MOD.main(["--status"])
+        text = buf.getvalue()
+        self.assertIn("纠正方单侧对 1", text, "--status 必须报出单侧对的数量")
 
 
 class FilePresenceTests(unittest.TestCase):

@@ -367,5 +367,82 @@ class DerpMapTailscalePathTests(unittest.TestCase):
         self.assertIsNone(eff.call_args[0][0])
 
 
+class DerpMapCheckAliasAndNotifyTests(unittest.TestCase):
+    """`--check` 兼容别名 + `--notify` 的**分键**告警(2026-12-09)。
+
+    为什么要有分键: 退出码 2 = 仓内/环境问题, **不是**控制台漂移 ⇒ ⇒ 告警必须能让人
+    一眼分清"去改控制台"与"别去改控制台", 否则就把人引到错的方向上排查。
+    """
+
+    CONFIG = str(ROOT / "config" / "derp_map.toml")
+    HOST = "test-derp-host"
+
+    CONSISTENT = {"Regions": {
+        "900": {"RegionID": 900, "Nodes": [
+            {"Name": "sh1", "RegionID": 900, "HostName": "derp.fshwjw.top"}]},
+        "901": {"RegionID": 901, "Nodes": [
+            {"Name": "bj", "RegionID": 901, "HostName": "derp.fshwjw.top",
+             "CertName": "derp.fshwjw.top"}]},
+    }}
+
+    def _run(self, effective, argv):
+        buf = io.StringIO()
+        with mock.patch.object(derp_map_check, "effective_map", return_value=effective), \
+             mock.patch.object(derp_map_check, "local_host_id", return_value=self.HOST), \
+             mock.patch.object(derp_map_check.notify, "send") as m_send, \
+             mock.patch.object(derp_map_check.notify, "resolve") as m_resolve, \
+             contextlib.redirect_stdout(buf):
+            rc = derp_map_check.main(argv)
+        return rc, m_send, m_resolve
+
+    def test_check_flag_is_an_accepted_alias(self):
+        """--check 必须是**被接受**的别名(早期版本把它当非法参数 ⇒ exit 2)。"""
+        rc, m_send, m_resolve = self._run(self.CONSISTENT, ["--config", self.CONFIG, "--check"])
+        self.assertEqual(rc, 0)
+        rc2, _, _ = self._run(self.CONSISTENT, ["--config", self.CONFIG])
+        self.assertEqual(rc2, 0)
+        # 带不带 --check 语义完全一样(都是 0 = 一致)
+        self.assertEqual(rc, rc2)
+
+    def test_notify_resolves_both_keys_when_consistent(self):
+        rc, m_send, m_resolve = self._run(
+            self.CONSISTENT, ["--config", self.CONFIG, "--notify"])
+        self.assertEqual(rc, 0)
+        m_send.assert_not_called()
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertEqual(resolved, {(self.HOST, "derp-map-ssot"), (self.HOST, "derp-map-tool")})
+
+    def test_notify_raises_drift_on_the_console_key_only(self):
+        rc, m_send, m_resolve = self._run(EFFECTIVE, ["--config", self.CONFIG, "--notify"])
+        self.assertEqual(rc, 1)
+        m_send.assert_called_once()
+        hid, check, sev, msg = m_send.call_args.args
+        self.assertEqual((hid, check), (self.HOST, "derp-map-ssot"))
+        self.assertEqual(sev, "warn")
+        self.assertIn("901", msg)
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertIn((self.HOST, "derp-map-tool"), resolved)
+        self.assertNotIn((self.HOST, "derp-map-ssot"), resolved)
+
+    def test_notify_raises_tool_problem_on_the_tool_key_only(self):
+        """退出码 2(读不到生效值)⇒ 只点亮 derp-map-tool, 且文案明说不是控制台漂移。"""
+        buf = io.StringIO()
+        with mock.patch.object(derp_map_check, "effective_map",
+                               side_effect=RuntimeError("tailscale 不可用")), \
+             mock.patch.object(derp_map_check, "local_host_id", return_value=self.HOST), \
+             mock.patch.object(derp_map_check.notify, "send") as m_send, \
+             mock.patch.object(derp_map_check.notify, "resolve") as m_resolve, \
+             contextlib.redirect_stderr(buf):
+            rc = derp_map_check.main(["--config", self.CONFIG, "--notify"])
+        self.assertEqual(rc, 2)
+        m_send.assert_called_once()
+        hid, check, sev, msg = m_send.call_args.args
+        self.assertEqual((hid, check), (self.HOST, "derp-map-tool"))
+        self.assertEqual(sev, "crit")
+        self.assertIn("不是控制台漂移", msg)
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertNotIn((self.HOST, "derp-map-ssot"), resolved)
+
+
 if __name__ == "__main__":
     unittest.main()

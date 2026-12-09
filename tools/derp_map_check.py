@@ -4,7 +4,7 @@
 # ///
 """derpMap 期望值 vs 本机生效值的一致性核对。
 
-  derp_map_check.py [--json] [--config config/derp_map.toml] [--tailscale PATH]
+  derp_map_check.py [--check] [--notify] [--json] [--config config/derp_map.toml] [--tailscale PATH]
 
 读 config/derp_map.toml 的期望值, 与 `tailscale debug derp-map` 的生效值逐字段比对:
 region 是否存在 / HostName / IPv4 / CertName。
@@ -13,19 +13,25 @@ region 是否存在 / HostName / IPv4 / CertName。
 2 = 读不到期望值文件 / 期望值文件非法 / 期望集为空 / 读不到生效值(全是仓内或环境问题,
 绝不报成"控制台漂移", 否则运维会被引到错误的方向去排查)。
 
+⚠ `--check` 是**兼容别名**: 本工具默认行为就是检查(不带 flag 即可)⇒ ⇒ 早期版本把
+  `--check` 当成非法参数拒掉(exit 2), 那属"命令写错"而非"检查没通过"⇒ ⇒ 现在接受它,
+  但**语义完全不变**(0 一致 / 1 漂移 / 2 仓内或环境问题)。
+
+⚠ `--notify` 把结果送进 fleet-ops 告警通道, 且**两个键分开**:
+  · `derp-map-ssot` —— 控制台漂移(去改控制台)
+  · `derp-map-tool` —— 工具/期望值侧的问题(**不是控制台漂移**, 别顺着控制台查)
+  退出码 2 只会点亮后者 ⇒ ⇒ 告警本身不会把人引到错的方向。
+
 为什么要有它: 改控制台的 derpMap 以前要同批同步四处仓内文件, 漏一处就是静默漂移;
 现在期望值只有一份(config/derp_map.toml), 漂移由本工具当场抓出来。
 
-那四处(本工具只负责"期望值 ↔ 生效值", 不替它们改):
-  - tools/derp_tls_check.py 的 DERP_ENDPOINTS(2026-12-09 起两条都在册 derp.fshwjw.top,
-    900 与 901 同机; 无 cert_sha256 ⇒ 走"没钉住"那一支)
+那几处(本工具只负责"期望值 ↔ 生效值", 不替它们改):
+  - ⚠ 2026-12-09 起**少了一处**: tools/derp_tls_check.py 的在册端点表**由本文件派生**
+    (load_endpoints()), 不再是手抄的第二份 ⇒ ⇒ 两处期望值再也不可能各说各话
   - probes.d/derp_tcp.sh(拨的是 DNS 名 derp-bj2.fshwjw.top 与 derp.fshwjw.top)
   - inventory/hosts.toml 的 tencent-sh / bd-bj notes
   - config/expiry.toml 的 derp-le-certs 条目
-⇒ 控制台改完derpMap, 这四处 + 本文件要同批同步, 再跑本工具收口。
-
-⚠ 本工具**不带 --check**: 默认行为就是检查(退出码 0 = 一致 / 1 = 有漂移 / 2 = 仓内或环境问题)。
-  带 --check 会被 argparse 当成非法参数拒掉(exit 2), 那属"命令写错", 不是"检查没通过"。
+⇒ 控制台改完derpMap, 这几处 + 本文件要同批同步, 再跑本工具收口。
 """
 from __future__ import annotations
 
@@ -36,6 +42,9 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+import notify
+from fleetlib import local_host_id
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
 
@@ -134,30 +143,61 @@ def effective_map(binary: str | None = None, timeout: int = 15) -> dict:
     return json.loads(proc.stdout)
 
 
+def _alert(host: str, rc: int, detail: str) -> None:
+    """把核对结果送进告警通道。**两个键分开**: 控制台漂移与工具侧问题必须能分辨。
+
+    退出码 2(读不到期望值 / 期望值非法 / 读不到生效值)⇒ ⇒ 只点亮 `derp-map-tool`
+    ⇒ ⇒ 告警文案明说"不是控制台漂移"⇒ ⇒ 不会把人引到控制台去改没坏的东西。
+    ⚠⚠ 退出码 2 时 `derp-map-ssot` **原样保留**(既不点亮也不清除): 读不到生效值 ⇒
+      **没有证据**说控制台已经一致 ⇒ ⇒ 顺手清掉它就是把一条真实的漂移静默吞掉
+      ⇒ ⇒ 这就是本仓那条「读不到 ≠ 没有」的口径。
+    """
+    if rc == 0:
+        notify.resolve(host, "derp-map-ssot")
+        notify.resolve(host, "derp-map-tool")
+    elif rc == 1:
+        notify.send(host, "derp-map-ssot", "warn", f"derpMap 与期望值不一致: {detail}")
+        notify.resolve(host, "derp-map-tool")
+    else:
+        notify.send(host, "derp-map-tool", "crit",
+                    f"derpMap 核对工具侧问题(不是控制台漂移, 别去改控制台): {detail}")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="derpMap 期望值 vs 生效值核对")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--tailscale", default=None,
                     help="tailscale CLI 路径(默认调用时按 PATH / ~/.local/bin 解析)")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check", action="store_true",
+                    help="兼容别名: 本工具默认行为就是检查, 带不带它语义完全一样")
+    ap.add_argument("--notify", action="store_true",
+                    help="把结果送进 fleet-ops 告警通道(控制台漂移与工具侧问题分两个键)")
     args = ap.parse_args(argv)
 
     # 期望值侧的问题(读不到 / TOML 非法 / 字段非法 / 期望集为空)都是仓内配置问题,
     # 退出码 2 —— 绝不能报成"控制台漂移"(那是 1), 否则排查方向会被带偏。
+    host = local_host_id() or "derp-map-check"
     try:
         expected = load_expected(args.config)
     except ExpectedConfigError as exc:
         print(str(exc), file=sys.stderr)
+        if args.notify:
+            _alert(host, 2, str(exc))
         return 2
     if not expected:
         print(f"期望值文件里没有 [[region]] 条目(什么都没检查却报一致 = 假绿灯): {args.config}",
               file=sys.stderr)
+        if args.notify:
+            _alert(host, 2, "期望值文件里没有 [[region]] 条目")
         return 2
 
     try:
         effective = effective_map(args.tailscale)
     except (OSError, subprocess.SubprocessError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"读取生效 derp-map 失败: {exc}", file=sys.stderr)
+        if args.notify:
+            _alert(host, 2, f"读取生效 derp-map 失败: {exc}")
         return 2
 
     drift = compare(expected, effective)
@@ -173,6 +213,15 @@ def main(argv=None) -> int:
         for item in drift:
             print(f"  · region {item['region_id']} 字段 {item['field']}: "
                   f"期望 {item['expected']!r} / 实际 {item['actual']!r}")
+    if args.notify:
+        if drift:
+            detail = "; ".join(
+                f"region {d['region_id']} 字段 {d['field']}: 期望 {d['expected']!r} / 实际 {d['actual']!r}"
+                for d in drift
+            )
+            _alert(host, 1, detail)
+        else:
+            _alert(host, 0, "")
     return 1 if drift else 0
 
 

@@ -24,35 +24,106 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 from typing import Callable
 
 import notify
 from fleetlib import local_host_id, state_dir as default_state_dir
 
-# 在册 DERP 中继(按 region 登记)。
+# 在册 DERP 中继(按 region 登记) —— **由 config/derp_map.toml 派生, 不再手抄第二份**。
 #
-# 2026-12-09 起 900 与 901 指的是**同一台物理中继**(tencent-sh 宿主 43.142.115.242,
+# 为什么派生: 端点表与期望值表曾是两份各说各话的副本(2026-12-09 之前), 两处不一致
+# ⇒ ⇒ **没有任何工具会发现**(derp_map_check 只看期望值表, derp_tls_check 只看端点表)
+# ⇒ ⇒ 派生之后"同批同步四处"这条靠人记的纪律, 从根上少了一处。
+#
+# 派生规则(与 node_matches 的两支严格对应):
+#   cert_name = "sha256-raw:<hex>" ⇒ 指纹钉住 ⇒ 节点 IPv4 必须等于 hostname(IP 当主机名)
+#   cert_name = "" 或 = hostname   ⇒ 按证书名(CN)验证 ⇒ 节点必须**无 IPv4**
+#   写成"一半" ⇒ **直接报错**, 不静默带病运行(否则会变成"拨测不到、也不报警")。
+#
+# ⚠ 2026-12-09 起 900 与 901 指的是**同一台物理中继**(tencent-sh 宿主 43.142.115.242,
 # HostName=derp.fshwjw.top, DERPPort 8443)——两个 region 身份、一个物理端点。
 # ⇒ ⇒ 两个条目的 host_id 相同(告警按 host 聚合, 见 update_alerts 的说明), 用 label 区分
 #      是哪个 region 的身份。
-# ⚠ 两条都**不钉证书**(无 cert_sha256): 节点的 CertName 用 CN 形式("derp.fshwjw.top"),
-#   且节点无 IPv4 ⇒ 命中 node_matches 的"没钉住"那一支(有钉住时要求 IPv4 == hostname,
-#   那是"裸 IP 当主机名"的钉法, 与按域名解析的节点形态不兼容)。
-#   ⇒ ⇒ TLS 仍按**证书名**验证(比裸 sha256 多一层名字绑定)。
 # ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位, 现为**倒备**:
-#   它不再出现在本表里(没有 region 指向它 ⇒ 不拨测、不产生端点告警);
+#   它不在本表里(没有 region 指向它 ⇒ 不拨测、不产生端点告警);
 #   它的可用性由 probes.d/derp_tcp.sh 的 derp_bj_fail 哨兵单独盯。
-DERP_ENDPOINTS: tuple[dict[str, object], ...] = (
-    {
-        "host_id": "tencent-sh",
-        "label": "derp-bj",
-        "hostname": "derp.fshwjw.top",
-        "port": 8443,
-        "region_id": 901,
-    },
-    {"host_id": "tencent-sh", "label": "derp-sh", "hostname": "derp.fshwjw.top", "port": 8443, "region_id": 900},
-)
+DERP_MAP_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
+
+
+class EndpointConfigError(Exception):
+    """期望值文件里的在册端点形态非法 —— 仓内配置问题, 不是控制台漂移。"""
+
+
+def load_endpoints(path: Path | str = DERP_MAP_CONFIG) -> tuple[dict[str, object], ...]:
+    """config/derp_map.toml → 在册端点表(唯一真源派生)。
+
+    读不到 / TOML 非法 / 字段类型非法 / 形态自相矛盾 ⇒ 抛 EndpointConfigError。
+    ⚠ 这里是**导入期**求值: 期望值文件坏掉 ⇒ 工具直接起不来 ⇒ 周期作业会显式失败,
+    绝不会带着一份"半形态"的期望值去拨测(那正好是本工具要消灭的假绿灯)。
+    """
+    p = Path(path)
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise EndpointConfigError(f"期望值文件读不到: {p} ({exc})") from exc
+    except UnicodeDecodeError as exc:
+        raise EndpointConfigError(f"期望值文件不是合法的 UTF-8 文本: {p} ({exc})") from exc
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise EndpointConfigError(f"期望值文件 TOML 非法: {p} ({exc})") from exc
+    out: list[dict[str, object]] = []
+    for row in data.get("region") or ():
+        rid = row.get("region_id")
+        if isinstance(rid, bool) or not isinstance(rid, int):
+            raise EndpointConfigError(f"期望值文件字段非法: {p} (region_id 必须是整数)")
+        hostname = row.get("hostname", "")
+        ipv4 = row.get("ipv4", "")
+        cert_name = row.get("cert_name", "")
+        host_id = row.get("host_id", "")
+        label = row.get("label", "")
+        port = row.get("port", 8443)
+        for name, value in (("hostname", hostname), ("ipv4", ipv4), ("cert_name", cert_name),
+                            ("host_id", host_id), ("label", label)):
+            if not isinstance(value, str):
+                raise EndpointConfigError(
+                    f"期望值文件字段非法: {p} (region {rid} 的 {name} 必须是字符串)")
+        if isinstance(port, bool) or not isinstance(port, int):
+            raise EndpointConfigError(
+                f"期望值文件字段非法: {p} (region {rid} 的 port 必须是整数)")
+        if not hostname:
+            raise EndpointConfigError(f"期望值文件字段非法: {p} (region {rid} 缺 hostname)")
+        endpoint: dict[str, object] = {
+            "host_id": host_id, "label": label, "hostname": hostname,
+            "port": port, "region_id": rid,
+        }
+        if cert_name.startswith("sha256-raw:"):
+            # 指纹钉住那一支: node_matches 要求节点的 IPv4 == hostname。
+            pin = cert_name.split(":", 1)[1]
+            if not pin or ipv4 != hostname:
+                raise EndpointConfigError(
+                    f"期望值文件形态自相矛盾: {p} (region {rid} 用了 sha256-raw 钉住, "
+                    f"则 ipv4 必须等于 hostname; 现在 ipv4={ipv4!r} hostname={hostname!r})")
+            endpoint["cert_sha256"] = pin
+        else:
+            # 没钉住那一支: 节点无 IPv4, CertName ∈ {"", hostname}。
+            if ipv4:
+                raise EndpointConfigError(
+                    f"期望值文件形态自相矛盾: {p} (region {rid} 未钉证书, 则 ipv4 必须留空; "
+                    f"现在 ipv4={ipv4!r})")
+            if cert_name not in ("", hostname):
+                raise EndpointConfigError(
+                    f"期望值文件形态自相矛盾: {p} (region {rid} 的 cert_name={cert_name!r} "
+                    f"既不是空也不是 hostname={hostname!r})")
+        out.append(endpoint)
+    if not out:
+        raise EndpointConfigError(f"期望值文件里没有 [[region]] 条目: {p}")
+    return tuple(out)
+
+
+DERP_ENDPOINTS: tuple[dict[str, object], ...] = load_endpoints()
 CUSTOM_REGIONS = range(900, 1000)
 MAP_TIMEOUT = 5.0
 MAP_MAX_BYTES = 1024 * 1024
@@ -407,14 +478,25 @@ def run(
     else:
         map_status = "DRIFT" if missing_regions or unsupported_regions else "OK"
     results = []
+    # ⚠ 同一个**物理端点**只拨测一次, 结果回填到它的每个 region。
+    #   为什么: 2026-12-09 起 900 与 901 是同一台中继 ⇒ ⇒ 原来每轮打两次 TLS 握手 +
+    #   两次 /derp/probe(白花一倍开销)⇒ ⇒ 而且两次结果可能不一致, 于是"同一台机
+    #   一个 region 坏、另一个好"的假象会出现 ⇒ ⇒ 按 (hostname, port, pin) 去重。
+    #   ⚠ 注意: endpoints 里仍然是**按 region** 记的(状态文件要能看出哪个 region 由哪台
+    #   中继承载)⇒ ⇒ ok_count/total 仍是"按 region 计"(两个 region 共用一台机时,
+    #   那台机挂 ⇒ 0/2)⇒ ⇒ 告警文案说的是"几个 region 通了", 不是"探了几次"。
+    probed: dict[tuple[str, int, str | None], dict] = {}
     for endpoint in endpoints:
-        if probe_fn is None:
-            reading = run_probe_child(endpoint, timeout)
-        else:
-            pin = endpoint.get("cert_sha256")
-            kwargs = {"cert_sha256": str(pin)} if pin else {}
-            reading = probe_fn(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
-        results.append({**endpoint, **reading})
+        pin = endpoint.get("cert_sha256")
+        key = (str(endpoint["hostname"]), int(endpoint["port"]),
+               str(pin) if pin else None)
+        if key not in probed:
+            if probe_fn is None:
+                probed[key] = run_probe_child(endpoint, timeout)
+            else:
+                kwargs = {"cert_sha256": str(pin)} if pin else {}
+                probed[key] = probe_fn(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
+        results.append({**endpoint, **probed[key]})
     total = len(results)
     ok_count = sum(bool(item["ok"]) for item in results)
     out = {
@@ -422,6 +504,7 @@ def run(
         "ok_count": ok_count,
         "failed_count": total - ok_count,
         "total": total,
+        "probe_count": len(probed),
         "endpoints": results,
         "map_status": map_status,
         "missing_regions": missing_regions,

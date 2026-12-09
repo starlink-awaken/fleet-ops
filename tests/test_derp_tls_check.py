@@ -1,13 +1,17 @@
-"""derp_tls_check 单元测试: 覆盖全健康、单点失败 warn、双点失败 crit 与证书临期告警。
+"""derp_tls_check 单元测试: 覆盖全健康、单点失败 warn、多点失败 crit 与证书临期告警。
 
 另有两处与本文件主题直接相关、不可省的自证:
 - fake 探针对收到的 ``cert_sha256`` **真断言**(值必须等于工具 DERP_ENDPOINTS 声明的那一个),
   期望值一律从工具取, 本文件不另写一份;
 - 夹具地图必须与工具的端点声明同步(工具改了 DERP_ENDPOINTS ⇒ 这里直接报"夹具不同步")。
 
-⚠ 2026-12-09 起 900 与 901 指向**同一台物理中继**(derp.fshwjw.top)⇒ ⇒ 两条端点的
-  hostname 相同 ⇒ ⇒ "每个端点都被拨测过"不能再按 hostname 去重断言(那会把两条并成一条),
-  这里改成按**拨测调用序列**(host, port, pin)断言。
+⚠ 2026-12-09 起 900 与 901 指向**同一台物理中继**(derp.fshwjw.top)⇒ ⇒
+  ① 探针按**物理端点**去重(同一台机只打一次 TLS)⇒ ⇒ "每个端点都被拨测过"改成按
+     **(host, port, pin) 去重后的集合**断言(按 hostname 建字典会把两条并成一条 ⇒
+     静默漏测就查不出来了);
+  ② 两个 region 的读数必然相同 ⇒ ⇒ "同机一个 region 坏、另一个好"这条场景
+     **探针路径上已经造不出来** ⇒ ⇒ 改由 update_alerts 的直接单测来锁死
+     (告警按 host 聚合: 任一 region 失败即告警, 全部通过才恢复)。
 """
 import json
 import sys
@@ -76,13 +80,13 @@ def fake_map_reader():
     return EFFECTIVE_MAP
 
 
-# 期望的拨测调用: (hostname, port, cert_sha256), 一条端点一条。
+# 期望的拨测调用: **物理端点**去重后的 (hostname, port, cert_sha256) 集合。
 # 期望值从工具的 DERP_ENDPOINTS 取, 不在本文件另写一份 ⇒ 工具改端点时测试跟着变。
-# ⚠ 用**列表**而不是按 hostname 建的字典: 900/901 现在同主机, 字典会把两条并成一条。
-EXPECTED_CALLS = [
+# ⚠ 用**集合**而不是按 hostname 建的字典: 900/901 同主机, 字典会把两条并成一条。
+EXPECTED_TARGETS = sorted({
     (str(ep["hostname"]), int(ep["port"]), ep.get("cert_sha256"))
     for ep in derp_tls_check.DERP_ENDPOINTS
-]
+})
 
 
 class DerpTlsCheckTests(unittest.TestCase):
@@ -95,7 +99,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         于是工具若把钉扎静默丢掉(kwargs 变空), 本测试必红 —— 不再是"接住了就扔"。
         """
         seen.append((host, port, cert_sha256))
-        self.assertIn((host, port, cert_sha256), EXPECTED_CALLS, "拨测了 DERP_ENDPOINTS 之外的端点")
+        self.assertIn((host, port, cert_sha256), EXPECTED_TARGETS, "拨测了 DERP_ENDPOINTS 之外的端点")
 
     def test_fixture_matches_tool_endpoint_declaration(self):
         """夹具自检: 夹具里的端点集合必须等于工具的 DERP_ENDPOINTS。
@@ -124,8 +128,11 @@ class DerpTlsCheckTests(unittest.TestCase):
 
             self.assertEqual(out["ok_count"], 2)
             self.assertEqual(out["failed_count"], 0)
-            # 被拨测的端点集合必须与工具声明一致(防"某个端点根本没被拨测"的静默漏测)
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
+            # 被拨测的**物理端点**集合必须与工具声明一致(防"某个端点根本没被拨测"的静默漏测)
+            self.assertEqual(sorted(seen), EXPECTED_TARGETS)
+            # 900 与 901 同机 ⇒ 一次 TLS 握手 ⇒ 拨测次数应等于物理端点数(不是 region 数)
+            self.assertEqual(out["probe_count"], len(EXPECTED_TARGETS))
+            self.assertEqual(len(seen), len(EXPECTED_TARGETS))
             m_send.assert_not_called()
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
             self.assertEqual(
@@ -139,47 +146,17 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(saved["ok_count"], 2)
             self.assertEqual(len(saved["endpoints"]), 2)
 
-    def test_single_failure_sends_warn_and_does_not_resolve_its_sibling(self):
-        """同一台机上的两个 region 只失败一个 ⇒ 告警, 且**不得**被另一个的成功 resolve 掉。
+    def test_shared_relay_failure_marks_every_region_on_that_relay_failed(self):
+        """同一台中继挂 ⇒ 它承载的**每个 region** 都算失败 ⇒ 聚合成一条 crit 告警。
 
-        这是 2026-12-09 的核心回归点: 900 与 901 合并到同一 host_id 之后, 告警键
-        (host/check) 会撞车 ⇒ ⇒ 若还"逐端点 resolve", 失败会被静默吞掉。
+        这是去重之后的必然结果: 一次物理拨测的结果回填到该中继的所有 region。
         """
         seen: list[tuple[str, int, str | None]] = []
-        calls = {"n": 0}
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
             self._record_call(seen, host, port, cert_sha256)
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return {"ok": False, "latency_ms": 21.0, "cert_days_left": None,
-                        "error": "ConnectionResetError: [Errno 54]"}
-            return {"ok": True, "latency_ms": 30.0, "cert_days_left": 45.0, "error": None}
-
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
-                 mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
-                                        map_reader=fake_map_reader, map_alert_host=MAP_HOST)
-
-            self.assertEqual(out["ok_count"], 1)
-            self.assertEqual(out["failed_count"], 1)
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
-            m_send.assert_called_once()
-            hid, check, sev, msg = m_send.call_args.args
-            self.assertEqual((hid, check, sev), ("tencent-sh", "derp-tls", "warn"))
-            self.assertIn("1/2", msg)
-            # 失败的那台机**不得**被同机另一个 region 的成功 resolve 掉
-            resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
-            self.assertNotIn(("tencent-sh", "derp-tls"), resolved)
-            self.assertIn((MAP_HOST, "derp-map"), resolved)
-
-    def test_two_failures_escalate_to_crit(self):
-        seen: list[tuple[str, int, str | None]] = []
-
-        def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_call(seen, host, port, cert_sha256)
-            return {"ok": False, "latency_ms": 18.0, "cert_days_left": None, "error": "TimeoutError: timed out"}
+            return {"ok": False, "latency_ms": 21.0, "cert_days_left": None,
+                    "error": "ConnectionResetError: [Errno 54]"}
 
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
@@ -188,12 +165,47 @@ class DerpTlsCheckTests(unittest.TestCase):
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
             self.assertEqual(out["failed_count"], 2)
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
-            # 同一台机 ⇒ 只发一条聚合告警(crit), 不是两条同键告警
+            self.assertEqual(out["ok_count"], 0)
+            self.assertEqual(sorted(seen), EXPECTED_TARGETS)
+            # 同一 host ⇒ 只发一条聚合告警(crit: 两个 region 都断了), 不是两条同键告警
             sent = [(c.args[0], c.args[1], c.args[2]) for c in m_send.call_args_list]
             self.assertEqual(sent, [("tencent-sh", "derp-tls", "crit")])
             # 地图本身健康 ⇒ 只解 derp-map 一条; 失败端点的 derp-tls/derp-cert 不得被解。
             self.assertEqual(m_resolve.call_args_list, [mock.call(MAP_HOST, "derp-map")])
+
+    def test_alerts_are_aggregated_per_host_not_per_region(self):
+        """同机两个 region **只坏一个**时: 必须告警, 且**不得**被同机另一个 region 的成功 resolve 掉。
+
+        这是 2026-12-09 的核心回归点: 900 与 901 落在同一个 host_id ⇒ 告警键(host/check)
+        会撞车 ⇒ ⇒ 若还"逐端点 resolve", 失败会被静默吞掉。
+        ⚠ 探针路径上造不出这种混合结果(同一物理端点只拨一次)⇒ ⇒ 这里直接喂
+        update_alerts 一份"同机一好一坏"的读数。
+        """
+        out = {
+            "ts": 0.0, "ok_count": 1, "failed_count": 1, "total": 2, "probe_count": 2,
+            "map_status": "OK", "missing_regions": [], "unsupported_regions": [],
+            "endpoints": [
+                {"host_id": "tencent-sh", "label": "derp-bj", "hostname": "derp.fshwjw.top",
+                 "port": 8443, "region_id": 901, "ok": False, "latency_ms": 21.0,
+                 "cert_days_left": None, "error": "TimeoutError: timed out", "phase": "TCP",
+                 "http_status": None},
+                {"host_id": "tencent-sh", "label": "derp-sh", "hostname": "derp.fshwjw.top",
+                 "port": 8443, "region_id": 900, "ok": True, "latency_ms": 30.0,
+                 "cert_days_left": 45.0, "error": None, "phase": "HTTP", "http_status": 200},
+            ],
+        }
+        with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+             mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
+            derp_tls_check.update_alerts(out, MAP_HOST, 14.0)
+
+        m_send.assert_called_once()
+        hid, check, sev, msg = m_send.call_args.args
+        self.assertEqual((hid, check, sev), ("tencent-sh", "derp-tls", "warn"))
+        self.assertIn("derp-bj", msg)
+        # 失败的那台机**不得**被同机另一个 region 的成功 resolve 掉
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertNotIn(("tencent-sh", "derp-tls"), resolved)
+        self.assertIn((MAP_HOST, "derp-map"), resolved)
 
     def test_expiring_cert_warns_while_tls_stays_resolved(self):
         seen: list[tuple[str, int, str | None]] = []
@@ -209,7 +221,7 @@ class DerpTlsCheckTests(unittest.TestCase):
                 derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=Path(td), cert_warn_days=14.0,
                                    map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
+            self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             m_send.assert_called_once()
             hid, check, sev, msg = m_send.call_args.args
             self.assertEqual((hid, check, sev), ("tencent-sh", "derp-cert", "warn"))
@@ -259,7 +271,7 @@ class DerpTlsCheckTests(unittest.TestCase):
 
             # 未在册的 region: 不被拨测
             self.assertNotIn(("derp.unregistered.example", 8443, None), seen)
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
+            self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             # 地图进入 DRIFT: 未在册区域被记成 unsupported, 在册区域一个不少
             self.assertEqual(out["map_status"], "DRIFT")
             self.assertEqual(out["unsupported_regions"], [903])
@@ -318,7 +330,7 @@ class DerpTlsCheckTests(unittest.TestCase):
 
             # 不产生拨测, 也不产生任何告警
             self.assertNotIn(("derp.other.example", 8443, None), seen)
-            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
+            self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             self.assertEqual(out["map_status"], "OK")
             self.assertEqual(out["unsupported_regions"], [])
             self.assertEqual(out["missing_regions"], [])
@@ -364,6 +376,76 @@ class DerpTlsCheckTests(unittest.TestCase):
             # 901 掉出拨测集合 ⇒ 只剩 900 那一条
             self.assertEqual(len(seen), 1)
             self.assertEqual(len(out["endpoints"]), 1)
+
+
+class DerpEndpointDerivationTests(unittest.TestCase):
+    """端点表由 config/derp_map.toml 派生(2026-12-09)—— 单一真源的守卫。"""
+
+    def _write(self, td, body):
+        p = Path(td) / "derp_map.toml"
+        p.write_text(body, encoding="utf-8")
+        return p
+
+    def test_endpoints_are_derived_from_the_repo_expectation_file(self):
+        """工具的端点表必须与仓内期望值文件**逐条对应**(不再手抄第二份)。"""
+        import tomllib
+        repo_toml = Path(derp_tls_check.DERP_MAP_CONFIG)
+        rows = tomllib.loads(repo_toml.read_text(encoding="utf-8"))["region"]
+        self.assertEqual(
+            [ep["region_id"] for ep in derp_tls_check.DERP_ENDPOINTS],
+            [row["region_id"] for row in rows],
+        )
+        for ep, row in zip(derp_tls_check.DERP_ENDPOINTS, rows):
+            self.assertEqual(ep["hostname"], row["hostname"])
+            self.assertEqual(ep["port"], row.get("port", 8443))
+            self.assertEqual(ep["host_id"], row["host_id"])
+            self.assertEqual(ep["label"], row["label"])
+
+    def test_half_formed_expectation_is_rejected(self):
+        """**半形态**期望值(域名 + 指纹钉住, 却没写 IPv4)必须报错, 不能静默带病运行。
+
+        为什么: node_matches 的钉住那一支要求节点 IPv4 == hostname ⇒ 这种写法
+        永远匹配不上 ⇒ 那个 region 会**静默掉出拨测集合**(看着像"在探", 其实没人看)。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, (
+                '[[region]]\nregion_id = 901\nhostname = "derp.fshwjw.top"\nipv4 = ""\n'
+                'cert_name = "sha256-raw:bd17d60d"\nhost_id = "tencent-sh"\nlabel = "derp-bj"\n'
+            ))
+            with self.assertRaises(derp_tls_check.EndpointConfigError) as ctx:
+                derp_tls_check.load_endpoints(p)
+        self.assertIn("形态自相矛盾", str(ctx.exception))
+
+    def test_unpinned_expectation_with_ipv4_is_rejected(self):
+        """没钉证书却写了 IPv4 ⇒ 同样与 node_matches 的契约冲突 ⇒ 报错。"""
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, (
+                '[[region]]\nregion_id = 901\nhostname = "derp.fshwjw.top"\nipv4 = "43.142.115.242"\n'
+                'cert_name = "derp.fshwjw.top"\nhost_id = "tencent-sh"\nlabel = "derp-bj"\n'
+            ))
+            with self.assertRaises(derp_tls_check.EndpointConfigError) as ctx:
+                derp_tls_check.load_endpoints(p)
+        self.assertIn("形态自相矛盾", str(ctx.exception))
+
+    def test_pinned_expectation_derives_the_pin(self):
+        """合法的钉住形态(裸 IP 当主机名)⇒ 派生出 cert_sha256, 且节点要 IPv4 == hostname。"""
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write(td, (
+                '[[region]]\nregion_id = 901\nhostname = "120.48.23.127"\nipv4 = "120.48.23.127"\n'
+                'cert_name = "sha256-raw:1b0676"\nhost_id = "bd-bj"\nlabel = "derp-bj2"\nport = 8443\n'
+            ))
+            endpoints = derp_tls_check.load_endpoints(p)
+        self.assertEqual(len(endpoints), 1)
+        self.assertEqual(endpoints[0]["cert_sha256"], "1b0676")
+        self.assertEqual(endpoints[0]["host_id"], "bd-bj")
+
+    def test_missing_or_empty_expectation_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(derp_tls_check.EndpointConfigError):
+                derp_tls_check.load_endpoints(Path(td) / "nope.toml")
+            empty = self._write(td, "# 没有 [[region]]\n")
+            with self.assertRaises(derp_tls_check.EndpointConfigError):
+                derp_tls_check.load_endpoints(empty)
 
 
 if __name__ == "__main__":

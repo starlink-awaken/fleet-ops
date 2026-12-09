@@ -55,6 +55,13 @@ step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stam
 echo "$(stamp) == derp_tls"
 step derp_tls uv run --script tools/derp_tls_check.py --notify || echo "$(stamp) derp_tls rc=$?"
 
+# 期望值 ↔ 控制台生效值的一致性核对(2026-12-09 进环)。
+# ⚠ 以前这个工具只靠人记得手跑 ⇒ 漂移检测器不在环里就等于没有。
+#   退出码: 1 = 控制台漂移(去改控制台) / 2 = 工具或期望值侧的问题(**不是**控制台漂移)
+#   ⇒ 两种情况在告警里是**两个键**(derp-map-ssot / derp-map-tool)⇒ 不会把人引到错的方向。
+echo "$(stamp) == derp_map"
+step derp_map uv run --script tools/derp_map_check.py --notify || echo "$(stamp) derp_map rc=$?"
+
 # 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj.
 # mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。
 step snapshot_push /opt/homebrew/bin/python3.13 -I -B /Users/xiamingxing/.local/share/work-agent/bd-bj-snapshot-writer.1TYMnHKQ/fleet_snapshot_sender.py "$STATE/state.json" --identity /Users/xiamingxing/.ssh/work-agent-bd-bj-snapshot.CDftYleV/id_ed25519 --known-hosts /Users/xiamingxing/.ssh/work-agent-bd-bj-snapshot.CDftYleV/known_hosts

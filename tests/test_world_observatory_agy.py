@@ -540,7 +540,10 @@ def test_fcrp_route_returns_error_envelope_for_malformed_receipt(tmp_path: Path)
         server.server_close()
 
 
-def test_fcrp_route_returns_error_envelope_for_nonfinite_json(tmp_path: Path):
+@pytest.mark.parametrize("nonfinite_number", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_fcrp_route_returns_error_envelope_for_nonfinite_json(
+    tmp_path: Path, nonfinite_number: str
+):
     """Non-finite JSON constants must not break strict HTTP JSON serialization."""
     receipt = tmp_path / (
         "genesis-collaboration/evidence/"
@@ -549,7 +552,8 @@ def test_fcrp_route_returns_error_envelope_for_nonfinite_json(tmp_path: Path):
     receipt.parent.mkdir(parents=True)
     receipt.write_text(
         '{"observed_at":"2026-12-09T00:00:00Z","assessment":'
-        '{"federated_config_readonly_projection_implementation":NaN},"fleet_ops":{}}',
+        '{"federated_config_readonly_projection_implementation":"OK",'
+        f'"recovery_status":{nonfinite_number}}},"fleet_ops":{{}}}}',
         encoding="utf-8",
     )
 

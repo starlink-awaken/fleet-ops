@@ -92,6 +92,7 @@ def test_fcrp_view_missing_source_degrades() -> None:
         (b"{invalid-json", "有效 UTF-8 JSON"),
         (b"[]", "根对象不是 JSON object"),
         (b'{"assessment":{"federated_config_readonly_projection_implementation":NaN}}', "有效 UTF-8 JSON"),
+        (b'{"assessment":{"recovery_status":1e999}}', "有效 UTF-8 JSON"),
         (b'{"assessment": []}', "assessment 不是 JSON object"),
         (b'{"fleet_ops": []}', "fleet_ops 不是 JSON object"),
     ],

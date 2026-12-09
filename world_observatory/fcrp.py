@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,13 @@ MAX_READBACK_BYTES = 2_097_152
 
 def _reject_non_finite_json_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _parse_finite_json_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("JSON number exceeds finite float range")
+    return parsed
 
 
 def _error_envelope(*, reason: str, sha256: str | None = None) -> dict[str, Any]:
@@ -73,7 +81,9 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
     readback_sha = hashlib.sha256(raw).hexdigest()
     try:
         readback = json.loads(
-            raw.decode("utf-8"), parse_constant=_reject_non_finite_json_constant
+            raw.decode("utf-8"),
+            parse_constant=_reject_non_finite_json_constant,
+            parse_float=_parse_finite_json_float,
         )
     except (UnicodeDecodeError, ValueError):
         return _error_envelope(reason="FCRP 回执不是有效 UTF-8 JSON", sha256=readback_sha)

@@ -2514,6 +2514,64 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.25 2026-12-09 13:3x-13:5x 自然漂移的成对证据: 查实「读失败被当成零实例」+ 建无人值守采集器
+
+> **为什么单独开一节**: §0.23 §五 / §0.24 §四 都留着同一条遗留 ——「纠正路径仍未在生产实测过, 需等下一次自然漂移看 `shape_drift` 与 `lms-resident.log` 是否**成对出现**」。
+> ⇒ ⇒ 本节去**核验**这条路径, 结果查出**两个会让「成对」根本攒不出来的真缺陷**, 并把它们修掉 + 把采集做成**无人值守**。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.24 的任何既有正文。
+
+### 一、核验的第一步: 自然漂移**至今没有发生**, 且「成对证据」有两道拦路虎
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 自然漂移**至今未发生** | 中枢 `grep -c shape_drift ~/.local/share/fleet-ops/lmstudio-resident-guard.log` | **0** ⇒ ⇒ 1540 行守护日志里**一次都没有** `event=shape_drift` ⇒ ⇒ 成对证据**无从谈起** ⇒ ⇒ 只能先**把机制备好** |
+| ⚠ 拦路虎一: **读失败被静默当成「零实例」** | 中枢 `lms-resident.log` 13:31:46 与 13:36:00 两轮 | 两轮都报 `本机实例=0 动作=handed-over,handed-over,handed-over` ⇒ ⇒ 而**夹在中间的 13:33:47 报「本机实例=3」**、守护同一时段报 `resident=3` ⇒ ⇒ **同一个池, 两边读出两个答案** |
+| ⚠ 根因: `lms ps` 在 LM Link peer 超时时**rc=1 + stdout 空** | 中枢轮询 `lms ps --json`(每 10 s 一次) | **19 次里 4 次失败(约 20%)** ⇒ ⇒ stderr 恒为 `Error: LM Link connection entered error state peer_keepalive_timeout` ⇒ ⇒ 表格形态 `lms ps` **同样失败**(rc=1 + stdout 空)⇒ ⇒ 失败是 **CLI 层面的**, 不是模型池的问题 |
+| ⚠ 旧写法把它当成「零实例」 | local-ops `bin/lms-resident` `_read_ps()` | `json.loads(result.stdout or "[]")` ⇒ ⇒ 读取失败 ⇒ **空列表** ⇒ ⇒ 三个模型全被误判「不在池」⇒ ⇒ **该轮形状纠正整轮被跳过** ⇒ ⇒ 漂移若撞上这个窗口 ⇒ ⇒ 纠正路径**不触发** ⇒ ⇒ `shape_drift` 与纠正动作**永远配不成对** |
+| ⚠ 拦路虎二: **纠正会先于观测** | 守护 `StartInterval=300` / 纠正方 `StartInterval=120` | 纠正方每 120 s 一轮、守护每 300 s 一轮 ⇒ ⇒ **纠正先落地** ⇒ ⇒ 守护那一轮往往只看到 `shape_ok` ⇒ ⇒ **只靠守护的 `shape_drift` 配不成对** |
+
+⇒ ⇒ **两道拦路虎都必须在漂移发生前修掉** ⇒ ⇒ 否则「等自然漂移」这件事永远等不到成对证据。
+
+### 二、修复一(local-ops `c60c71e`): 「读不到」与「真的没有」彻底分开
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 读失败**抛错**, 不再冒充零实例 | local-ops `bin/lms-resident` `_read_ps()` + `PsUnavailable` | rc≠0 / stdout 空 / 非 JSON / 非数组 ⇒ ⇒ 抛 `PsUnavailable` ⇒ ⇒ `main()` **明确跳过本轮**并落一行原因 ⇒ ⇒ 而「真的读到 `[]`」仍照旧走「缺失补载」口径 ⇒ ⇒ 两种情况彻底分开 |
+| ⚠ 读失败时**零动作** | 桩验证(假 `lms` 的 `ps` 恒失败) | 假 lms 收到的动作条数 **0** ⇒ ⇒ 不加载、不卸载、不纠正 ⇒ ⇒ 也不冒充零实例 |
+| ⚠ 读失败时**日志如实说** | 同上 | 日志只有一行: `实例面读取失败 ⇒ 跳过本轮(不纠正、不冒充零实例): lms ps --json 失败 rc=1: Error: LM Link connection entered error state peer_keepalive_timeout` ⇒ ⇒ **不再谎报「本机实例=0」** |
+
+### 三、修复二(local-ops `c60c71e`): 纠正方也留漂移事实(与守护同口径)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 漂移项判定**逐字照抄**旧口径 | local-ops `bin/lms-resident` `shape_drift_fields()` | 从 `needs_reconcile` 里拆出来 ⇒ ⇒ 判定口径**不擅自收紧** ⇒ ⇒ 形状已对的实例仍判「无漂移」(踩过一次: 收紧后 4 条既有用例判红 ⇒ ⇒ 已按旧实现改回) |
+| 纠正**前**先留一行漂移事实 | 同上 | `event=shape_drift identifier=google/gemma-4-e4b key=gemma-4-e4b-it drift=ctx parallel ttl observed_ctx=32768 observed_parallel=1 observed_ttl=1800000` ⇒ ⇒ **与 fleet-ops 守护的 `event=shape_drift` 同口径**(都有 identifier / key / drift 三项)⇒ ⇒ 两边可对表 |
+| ⚠ 纠正仍是**只 load 不 unload** | 桩验证(漂移实例 + 假 `lms`) | 假 lms 只收到 `LOAD load gemma-4-e4b-it --context-length 65536 --identifier google/gemma-4-e4b --parallel 4 -y` ⇒ ⇒ **无 UNLOAD** ⇒ ⇒ 不制造「模型不在池」的窗口(§0.19 的事故模式) |
+
+### 四、修复三(fleet-ops): 成对证据采集器(无人值守)
+
+⚠⚠ **为什么必须是自动的**: 自然漂移**没有固定时刻**(gemma 的默认形状 JIT 加载可能一天来几次, 也可能几天不来)⇒ ⇒ 人盯着不现实 ⇒ ⇒ 必须**无人值守**地持续采集。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 采集器落仓 | fleet-ops `hosts/unit-mac-03/bin/lm-drift-pair.py` | 扫两个日志 ⇒ ⇒ 按 **identifier + 30 分钟时间窗**配对 ⇒ ⇒ 成对了就把**两份原文 + 时间差**落进 `~/.local/share/fleet-ops/lm-drift-pair-evidence.log`; **没配上也照样入档**(「纠正链路没闭环」本身就需要证据)⇒ ⇒ 幂等(同一条漂移不重复入档) |
+| ⚠ 时基**各自解析**后归一 | 同上 `_parse_guard_ts` / `_parse_local_ts` | 守护用 UTC、纠正方用本地 ⇒ ⇒ 各自按内容里的时间戳解析 ⇒ ⇒ **不拿文件 mtime 当准** ⇒ ⇒ 配对不受时基差影响(§0.22 已经踩过一次时基坑)⇒ ⇒ 真机实测: 观测面 `05:24:25Z` ⇄ 纠正面 `13:26:31` ⇒ ⇒ 归一后时间差 **126 秒**(正确跨了 8 小时) |
+| ⚠ 采集器**只读** | fleet-ops `tests/test_lmstudio_resident_guard.py::SyncScript::test_drift_pair_collector_is_read_only` | 采集器代码里**不许出现** `lms load` / `lms unload` / `lms ps` / `subprocess` / `os.system` ⇒ ⇒ 只读日志 + 只写自己的证据与状态文件 ⇒ ⇒ **绝不在生产制造漂移** |
+| 采集作业已装并加载 | 中枢 `launchctl print gui/$(id -u)/com.fleetops.lm-drift-pair` | `program = /opt/homebrew/bin/python3`、`runs = 1`、`last exit code = 0` ⇒ ⇒ 每 300 s 一轮(比纠正方慢是**故意的** ⇒ ⇒ 一次漂移的两侧记录都会落盘之后才扫 ⇒ ⇒ 不会「只看到一半」) |
+| 真机端到端配对跑通 | 中枢用**假日志**跑 `--once --verbose` | 输出 `成对=True identifier=google/gemma-4-e4b key=gemma-4-e4b-it` + 三行原文 ⇒ ⇒ 证据文件里三段齐全 ⇒ ⇒ **时间差=126s** ⇒ ⇒ 采集器在真机解释器上确实能配 |
+| ⚠ 当前成对数是 **0** | 中枢 `lm-drift-pair.py --status` | `观测面漂移(守护): 0` / `纠正面漂移(lms-resident): 0` / `纠正动作: 0` / `成对: 0 / 0` ⇒ ⇒ **这是如实值**(还没有自然漂移)⇒ ⇒ 不是采集器失灵 |
+| 中枢 local-ops 已跟上 | 中枢 `git rev-parse --short HEAD` | `c60c71e` = `origin/main`, 工作区干净 ⇒ ⇒ 纠正方的新逻辑**已在中枢生效** |
+
+### 五、遗留项
+
+⚠ **自然漂移的成对证据仍未产生** —— 这是**预期状态**, 不是未完成: 自然漂移至今 0 次 ⇒ ⇒ 采集器已就位并每 300 s 自动扫 ⇒ ⇒ 一旦发生就会自动落档 ⇒ ⇒ **下轮核验只需看** `~/.local/share/fleet-ops/lm-drift-pair-evidence.log` 有没有新条目。
+⚠ **`lms ps` 约 20% 的调用会因 LM Link peer 超时失败** —— 已查实是 **CLI 层面**的问题(LM Link 对端 peer 超时)⇒ ⇒ **不掩盖**了(两边现在都会如实报「读不到」)⇒ ⇒ 但**根因仍在 LM Link 侧**, 未修 ⇒ ⇒ 需要时再单独归案(`lms link` 的 peer 保活配置)。
+⚠ **纠正路径的「真实漂移」仍未在生产实测** —— 桩验证已证明纠正方**会先留漂移行再纠正、且只 load 不 unload** ⇒ ⇒ 但**真实**漂移下的行为仍待下一次自然漂移验证 ⇒ ⇒ 与上一条同源。
+⚠ **gemma 默认形状 JIT 加载的触发方仍未直接证实** —— §0.24 §四 的遗留**原样保留**。
+⚠ **巡检日志约 720 行/天** —— §0.24 §四 的遗留**原样保留**。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

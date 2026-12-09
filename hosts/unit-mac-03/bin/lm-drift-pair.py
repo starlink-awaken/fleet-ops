@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""lm-drift-pair.py —— 自然漂移的「成对证据」采集器(中枢 unit-mac-03)。
+
+为什么需要它(2026-12-09):
+  §0.23 的遗留项要求「等下一次自然漂移时, 看 `lms-resident.log` 与 fleet-ops 守护的
+  `event=shape_drift` 是否**成对出现**」⇒ ⇒ 成对 = 纠正链路闭环。
+
+  ⚠⚠⚥ 但**自然漂移没有固定时刻**(gemma 的默认形状 JIT 加载一天可能来几次, 也可能几天不来)
+  ⇒ ⇒ 人盯着是不现实的 ⇒ ⇒ 本脚本**无人值守地持续采集**:
+    ① 盯 fleet-ops 守护的 `event=shape_drift`(观测面);
+    ② 盯 local-ops `lms-resident` 的 `event=shape_drift` + 纠正动作(纠正面);
+    ③ 两者**按 identifier + 时间窗配对** ⇒ ⇒ 成对了就把**两份原文 + 时间差**落进证据文件。
+
+  ⚠ 两个日志**时基不同**(守护用 UTC, lms-resident 用本地时间)⇒ ⇒ 本脚本**按内容里的
+    时间戳各自解析**, 不拿文件 mtime 当准 ⇒ ⇒ 成对判定不受时基差影响。
+
+  ⚠⚠ **本脚本只读不写生产状态**: 它只读两个日志 + 写自己的证据文件 ⇒ ⇒
+    **绝不在生产制造漂移**(制造它会让网关在窗口里落到错模型 = §0.19 的事故模式)。
+
+用法:
+  lm-drift-pair.py --once            # 扫一遍当前日志, 落新证据(适合 cron/手动)
+  lm-drift-pair.py --once --verbose  # 同上, 且把配对细节打到 stdout
+  lm-drift-pair.py --status          # 只报当前统计, 不落证据
+
+证据文件(默认):
+  ~/.local/share/fleet-ops/lm-drift-pair-evidence.log
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HOME = Path.home()
+
+# ⚠⚠ 路径必须在**调用时**读环境变量, 不能在 import 时绑成常量
+#   ⇒ ⇒ 否则测试(与任何想改路径的调用方)改了环境变量也不生效 ⇒ ⇒ 读到的永远是默认路径。
+def guard_log_path() -> Path:
+    return Path(os.environ.get("GUARD_LOG") or HOME / ".local/share/fleet-ops/lmstudio-resident-guard.log")
+
+
+def resident_log_path() -> Path:
+    return Path(os.environ.get("RESIDENT_LOG") or HOME / ".local/log/lms-resident.log")
+
+
+def evidence_path() -> Path:
+    return Path(os.environ.get("EVIDENCE_LOG") or HOME / ".local/share/fleet-ops/lm-drift-pair-evidence.log")
+
+
+def state_path() -> Path:
+    return Path(os.environ.get("EVIDENCE_STATE") or HOME / ".local/state/fleet-ops/lm-drift-pair.state")
+
+# ⚠ 配对窗口: 守护每 300 s 一轮、纠正方每 120 s 一轮 ⇒ ⇒ 两侧看到同一次漂移
+#   的时间差最坏也就几分钟 ⇒ ⇒ 窗口给 30 分钟足够宽松(宁可多配, 不漏配)。
+PAIR_WINDOW = timedelta(minutes=30)
+
+# ⚠ 守护日志: `2026-12-09T03:24:25Z level=WARN ... event=shape_drift identifier=... key=... index=2 drift=ctx parallel ttl expected_ctx=... observed_ctx=...`
+GUARD_DRIFT_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\s+.*event=shape_drift\s+(?P<rest>.*)$"
+)
+# ⚠ local-ops 纠正方(2026-12-09 起新增): `event=shape_drift identifier=... key=... drift=... observed_ctx=...`
+RESIDENT_DRIFT_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+event=shape_drift\s+(?P<rest>.*)$"
+)
+# ⚠ 纠正动作: `✔ 纠正 <key>: ...` / `↻ <key>: 直接 load 失败 ...` / `DEFERRED <key>: ...`
+#   ⚠ 注意 `✔`/`↻` 后面**可能带一个动作词**(如「纠正」)⇒ ⇒ key 允许前面有 0-4 个中文字。
+RESIDENT_ACTION_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(?P<action>[✔↻✗]|DEFERRED)\s*"
+    r"(?:纠正\s*)?(?P<key>[\w.\-]+)\s*[:：]\s*(?P<rest>.*)$"
+)
+
+
+def _field(rest: str, name: str) -> str:
+    m = re.search(rf"(?:^|\s){re.escape(name)}=([^\s]+)", rest)
+    return m.group(1) if m else ""
+
+
+def _parse_guard_ts(text: str) -> datetime:
+    """守护日志的 UTC 时间戳 ⇒ aware datetime。"""
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def _parse_local_ts(text: str) -> datetime:
+    """local-ops 日志的本地时间戳 ⇒ aware datetime(本机本地时区)。
+
+    ⚠ 为什么要显式带 tzinfo: 守护是 UTC、纠正方是本地 ⇒ ⇒ **两边必须归一到同一时基**
+      才能比较时间差 ⇒ ⇒ 否则差值会凭空差 8 小时(§0.22 已经踩过一次时基坑)。
+    """
+    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").astimezone()
+
+
+def _read_lines(path: Path) -> list[str]:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def collect() -> dict:
+    """扫两个日志 ⇒ ⇒ 抽出 {观测面漂移, 纠正面漂移, 纠正动作} 三组事件。"""
+    guard_drifts = []
+    for line in _read_lines(guard_log_path()):
+        m = GUARD_DRIFT_RE.match(line)
+        if not m:
+            continue
+        rest = m.group("rest")
+        guard_drifts.append({
+            "ts": _parse_guard_ts(m.group("ts")),
+            "identifier": _field(rest, "identifier"),
+            "key": _field(rest, "key"),
+            "drift": _field(rest, "drift"),
+            "raw": line,
+        })
+
+    resident_drifts = []
+    actions = []
+    for line in _read_lines(resident_log_path()):
+        m = RESIDENT_DRIFT_RE.match(line)
+        if m:
+            rest = m.group("rest")
+            resident_drifts.append({
+                "ts": _parse_local_ts(m.group("ts")),
+                "identifier": _field(rest, "identifier"),
+                "key": _field(rest, "key"),
+                "drift": _field(rest, "drift"),
+                "raw": line,
+            })
+            continue
+        m = RESIDENT_ACTION_RE.match(line)
+        if m:
+            actions.append({
+                "ts": _parse_local_ts(m.group("ts")),
+                "key": m.group("key"),
+                "action": m.group("action"),
+                "rest": m.group("rest"),
+                "raw": line,
+            })
+    return {"guard": guard_drifts, "resident": resident_drifts, "actions": actions}
+
+
+def pair(events: dict) -> list[dict]:
+    """把观测面的漂移与纠正面的漂移/动作配成对。
+
+    ⚠ 配对键: **identifier 优先**(两边都记了业务 identifier)⇒ ⇒ key 只作兜底
+      (identifier 缺失时用 key 对)。
+    ⚠ 判定: 同一 identifier(或 key) + 两侧时间差在窗口内 ⇒ ⇒ 成对。
+    """
+    pairs = []
+    for g in events["guard"]:
+        g_id, g_key = g["identifier"], g["key"]
+        best = None
+        for r in events["resident"]:
+            same = (g_id and r["identifier"] == g_id) or (not g_id and g_key and r["key"] == g_key)
+            if not same:
+                continue
+            if abs((r["ts"] - g["ts"]).total_seconds()) > PAIR_WINDOW.total_seconds():
+                continue
+            best = r
+            break
+        action = None
+        for a in events["actions"]:
+            same = (g_key and a["key"] == g_key) or (not g_key and g_id and a["key"] == g_id)
+            if not same:
+                continue
+            if abs((a["ts"] - g["ts"]).total_seconds()) > PAIR_WINDOW.total_seconds():
+                continue
+            action = a
+            break
+        pairs.append({
+            "guard": g,
+            "resident_drift": best,
+            "action": action,
+            "paired": best is not None,
+        })
+    return pairs
+
+
+def _load_state() -> set:
+    try:
+        return set(json_loads_list(state_path().read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return set()
+
+
+def json_loads_list(text: str) -> list:
+    import json
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _save_state(done: set) -> None:
+    import json
+    try:
+        target = state_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(sorted(done)), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="采集自然漂移的成对证据(只读)")
+    ap.add_argument("--once", action="store_true", help="扫一遍并落新证据")
+    ap.add_argument("--status", action="store_true", help="只报统计, 不落证据")
+    ap.add_argument("--verbose", action="store_true", help="把配对细节打到 stdout")
+    args = ap.parse_args(argv)
+
+    events = collect()
+    pairs = pair(events)
+    paired = [p for p in pairs if p["paired"]]
+
+    if args.status or not args.once:
+        print(f"观测面漂移(守护): {len(events['guard'])}")
+        print(f"纠正面漂移(lms-resident): {len(events['resident'])}")
+        print(f"纠正动作: {len(events['actions'])}")
+        print(f"成对: {len(paired)} / {len(pairs)}")
+        return 0
+
+    done = _load_state()
+    fresh = []
+    for p in pairs:
+        fingerprint = p["guard"]["raw"]
+        if fingerprint in done:
+            continue
+        done.add(fingerprint)
+        fresh.append(p)
+
+    if fresh:
+        try:
+            target = evidence_path()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("a", encoding="utf-8") as fh:
+                for p in fresh:
+                    g = p["guard"]
+                    fh.write("=== 成对证据 %s ===\n" % datetime.now().astimezone().isoformat(timespec="seconds"))
+                    fh.write("[观测面/fleet-ops 守护]\n%s\n" % g["raw"])
+                    if p["resident_drift"]:
+                        fh.write("[纠正面/local-ops lms-resident]\n%s\n" % p["resident_drift"]["raw"])
+                    else:
+                        fh.write("[纠正面/local-ops lms-resident]\n(本窗口内无对应漂移行)\n")
+                    if p["action"]:
+                        fh.write("[纠正动作]\n%s\n" % p["action"]["raw"])
+                    else:
+                        fh.write("[纠正动作]\n(本窗口内无纠正动作)\n")
+                    gap = ""
+                    if p["resident_drift"]:
+                        gap = "%.0fs" % (p["resident_drift"]["ts"] - g["ts"]).total_seconds()
+                    fh.write("结论: %s  时间差=%s\n\n" % ("成对(纠正链路闭环)" if p["paired"] else "未成对", gap or "N/A"))
+        except OSError as exc:
+            print(f"!! 写证据文件失败: {exc}", file=sys.stderr)
+            return 1
+    _save_state(done)
+
+    if args.verbose:
+        for p in fresh:
+            g = p["guard"]
+            print("成对=%s identifier=%s key=%s drift=%s" % (
+                p["paired"], g["identifier"], g["key"], g["drift"]))
+            print("  观测: %s" % g["raw"])
+            if p["resident_drift"]:
+                print("  纠正面: %s" % p["resident_drift"]["raw"])
+            if p["action"]:
+                print("  动作: %s" % p["action"]["raw"])
+    else:
+        print(f"新成对证据: {len(fresh)} (总成对 {len(paired)}/{len(pairs)})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

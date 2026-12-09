@@ -167,6 +167,16 @@ fetch_lms_ps() {
   if [ -z "$LMS_PS_OUT" ]; then
     LMS_PS_OUT="$("$lms" ps 2>/dev/null || true)"
   fi
+  # ⚠⚠⚥ 2026-12-09: **错误文本不能当数据解析**。
+  #   实测中枢 `lms ps` 在 LM Link 对端 peer 超时时返回 rc=1 + stdout 空
+  #   (stderr 才有 `Error: LM Link connection entered error state peer_keepalive_timeout`)
+  #   ⇒ ⇒ 正常情况下两边都空 ⇒ ⇒ `[ -n ]` 判失败 ⇒ ⇒ 走 `event=lms_ps_failed` 整轮跳过。
+  #   ⚠ 但只要哪个版本的 CLI 把错误写进 **stdout**, 上面的表格回退就会把错误文本
+  #   当成实例表去解析 ⇒ ⇒ 形状全判成 unknown ⇒ ⇒ 可能误判成「漂移」或「不在位」。
+  #   ⇒ ⇒ 这里显式拒收任何含 Error/error 的输出 ⇒ ⇒ 一律当「读不到」处理。
+  case "$LMS_PS_OUT" in
+    *Error*|*error*|*ERROR*) LMS_PS_OUT=""; return 1 ;;
+  esac
   [ -n "$LMS_PS_OUT" ]
 }
 

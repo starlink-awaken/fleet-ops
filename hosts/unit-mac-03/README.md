@@ -151,11 +151,34 @@ ssh unit-mac-03 'lms ps'
 # 守护日志
 ssh unit-mac-03 'tail -20 ~/.local/share/fleet-ops/lmstudio-resident-guard.log'
 
+# 自然漂移的「成对证据」采集器(每 300 s 自动跑)
+ssh unit-mac-03 '~/.local/bin/lm-drift-pair.py --status'
+ssh unit-mac-03 'cat ~/.local/share/fleet-ops/lm-drift-pair-evidence.log 2>/dev/null'
+
 # 端到端复测(必须核对响应体的 model / system_fingerprint, 不能只看 HTTP 200)
 curl -s --noproxy '*' -m 150 -H 'Content-Type: application/json' \
   -d '{"model":"mini-chat","messages":[{"role":"user","content":"reply OK"}],"max_tokens":8}' \
   http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions
 ```
+
+## ⚠ 自然漂移的「成对证据」
+
+**为什么需要**: 形状漂移由 LM Studio 的 JIT 默认形状加载造成(§0.22)⇒ ⇒ 自然漂移
+**没有固定时刻** ⇒ ⇒ 人盯着不现实 ⇒ ⇒ 必须**无人值守**采集。
+
+| 角色 | 组件 | 干什么 |
+|---|---|---|
+| **观测面** | fleet-ops 守护 `lmstudio-resident-guard.sh` | 每 300 s 巡检 ⇒ 报 `event=shape_drift`(只观测, 不纠正) |
+| **纠正面** | local-ops `bin/lms-resident` | 每 120 s 巡检 ⇒ 先留一行 `event=shape_drift`(同口径)⇒ 再纠正 |
+| **采集器** | 本目录 `bin/lm-drift-pair.py` + 作业 `com.fleetops.lm-drift-pair` | 每 300 s 扫两个日志 ⇒ 按 identifier + 30 分钟窗配对 ⇒ 落档 |
+
+⇒ ⇒ **成对** = 观测面报了漂移 **且** 纠正面在同一窗口内也报了漂移并动了手
+⇒ ⇒ 成对 = 纠正链路闭环; 未成对照样入档(「没闭环」本身也需要证据)。
+
+⚠ **采集器只读日志 + 只写自己的证据文件** ⇒ ⇒ **绝不在生产制造漂移**
+(制造它会让网关在窗口里落到错模型 = §0.19 的事故模式)。
+⚠ 两个日志**时基不同**(守护 UTC / 纠正面本地)⇒ ⇒ 采集器**各自解析后归一**,
+不拿文件 mtime 当准。
 
 ## 密钥
 

@@ -62,6 +62,12 @@ LMS_RESIDENT_JOB="com.local.lms-resident"
 LMS_RESIDENT_PLIST_REL="${LMS_RESIDENT_PLIST_REL:-local-ops/launchd/unit-mac-03/com.local.lms-resident.plist}"
 LMS_RESIDENT_SERVICES_REL="${LMS_RESIDENT_SERVICES_REL:-local-ops/config/aictl/lms-resident.unit-mac-03.yaml}"
 
+# ⚠⚠ 2026-12-09: 自然漂移的「成对证据」采集作业。
+#   §0.23 的遗留项要「等下一次自然漂移时看 shape_drift 与纠正动作是否成对出现」
+#   ⇒ ⇒ 自然漂移没有固定时刻 ⇒ ⇒ 必须无人值守地持续采集
+#   ⇒ ⇒ 本作业只读两个日志 + 只写自己的证据文件 ⇒ ⇒ 零生产风险。
+DRIFT_PAIR_JOB="com.fleetops.lm-drift-pair"
+
 # ⚠ 远端 python 必须能 import tomllib(3.11+)。中枢的 /usr/bin/python3 是 3.9 ⇒ 没有 tomllib,
 #   直接用 command -v python3 会让脚本在中枢上解析不了策略表。逐个候选实测, 不猜。
 # ⚠ 2026-12-09 加固: 候选表**不再硬编码单一小版本** ⇒ 逐个探测 homebrew 前缀下的
@@ -120,6 +126,7 @@ REMOTE_AGENTS="$REMOTE_HOME/Library/LaunchAgents"
 
 FILES=(
   "bin/lmstudio-resident-guard.sh|$REMOTE_BIN/lmstudio-resident-guard.sh"
+  "bin/lm-drift-pair.py|$REMOTE_BIN/lm-drift-pair.py"
 )
 
 # ⚠ conf 不在上面这个列表里: 它要先按**中枢上的 local-ops 真源**生成(见 push 模式第一步),
@@ -315,6 +322,49 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
   fi
 else
   say "  跳过 launchd 安装(--no-launchd)"
+fi
+
+# ---------- 自然漂移的「成对证据」采集作业 ----------
+# ⚠⚠ 2026-12-09: 自然漂移**没有固定时刻** ⇒ ⇒ 人盯着不现实 ⇒ ⇒ 必须无人值守采集。
+#   这个作业只读两个日志 + 只写自己的证据文件 ⇒ ⇒ 零生产风险。
+#   ⚠ 幂等口径与上面两个作业**同一套**: plist 一致且已加载 ⇒ 完全不动。
+if [ "$LOAD_LAUNCHD" = 1 ]; then
+  say "安装采集作业 $DRIFT_PAIR_JOB"
+  drift_rendered="/tmp/$DRIFT_PAIR_JOB.plist"
+  sed -e "s|__HOME__|$REMOTE_HOME|g" -e "s|__USER__|$(id -un)|g" \
+      "$SRC/launchd/$DRIFT_PAIR_JOB.plist" > "$drift_rendered"
+  drift_new_sha="$(shasum -a 256 "$drift_rendered" | awk '{print $1}')"
+  drift_cur_sha="$(remote_sha "$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist")"
+  if [ "$drift_new_sha" = "$drift_cur_sha" ]; then drift_changed=0; else drift_changed=1; fi
+  if [ "$drift_new_sha" = "$drift_cur_sha" ] \
+     && ssh_cmd "launchctl print gui/\$(id -u)/$DRIFT_PAIR_JOB >/dev/null 2>&1"; then
+    say "  已一致且已加载 ⇒ 不动(幂等)"
+    rm -f "$drift_rendered"
+  else
+    if [ "$drift_changed" = 1 ]; then
+      scp -q -o BatchMode=yes -o ConnectTimeout=20 "$drift_rendered" "$HOST:/tmp/$DRIFT_PAIR_JOB.plist"
+      rm -f "$drift_rendered"
+    else
+      rm -f "$drift_rendered"
+    fi
+    if ssh_cmd "set -e
+      if [ '$drift_changed' = 1 ]; then
+        if [ -f '$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist' ]; then cp -p '$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist' '$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist.bak-$TS'; fi
+        cp /tmp/$DRIFT_PAIR_JOB.plist '$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist'
+        rm -f /tmp/$DRIFT_PAIR_JOB.plist
+      fi
+      launchctl bootout gui/\$(id -u)/$DRIFT_PAIR_JOB 2>/dev/null || true
+      launchctl bootstrap gui/\$(id -u) '$REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist'
+      echo ok"; then
+      say "  已加载 $DRIFT_PAIR_JOB"
+    else
+      say "  !! bootstrap 失败(中枢多半没有登录中的 GUI 会话)"
+      say "  !! 需要人工在 unit-mac-03 上执行:"
+      say "     launchctl bootstrap gui/\$(id -u) $REMOTE_AGENTS/$DRIFT_PAIR_JOB.plist"
+      hr
+      exit 1
+    fi
+  fi
 fi
 
 # ---------- local-ops 的 lms-resident 作业(形状纠正方) ----------

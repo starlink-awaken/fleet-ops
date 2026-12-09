@@ -467,11 +467,13 @@ class SyncScript(unittest.TestCase):
         self.assertIn("中枢的 local-ops 仓里缺东西", self.body)
         self.assertIn("先在中枢上同步 local-ops", self.body)
 
-    def test_idempotency_contract_is_explicit_for_both_jobs(self):
-        # ⚠ 两个作业同一套口径: plist 内容一致且作业已加载 ⇒ **完全不动**
+    def test_idempotency_contract_is_explicit_for_all_jobs(self):
+        # ⚠ 三个作业同一套口径: plist 内容一致且作业已加载 ⇒ **完全不动**
         #   ⇒ 连跑两次, 第二次一定无副作用(也不会打断正在跑的一轮 load)。
-        self.assertEqual(self.body.count("已一致且已加载 ⇒ 不动(幂等)"), 2,
-                         "resident-guard 与 local-ops 作业都必须是幂等路径")
+        #   三个作业 = resident-guard / local-ops lms-resident / 自然漂移证据采集器。
+        self.assertEqual(self.body.count("已一致且已加载 ⇒ 不动(幂等)"), 3,
+                         "三个作业都必须是幂等路径")
+        self.assertIn("com.fleetops.lm-drift-pair", self.body)
 
     def test_file_delivery_is_idempotent_too(self):
         # ⚠⚠ 2026-12-09: 作业层幂等还不够 —— **文件下发层**也必须幂等:
@@ -514,6 +516,37 @@ class SyncScript(unittest.TestCase):
 
     def test_sync_never_loads_models(self):
         self.assertNotIn("lms load", code_only(self.body), "同步脚本不负责载入模型(那是守护脚本的事)")
+
+    def test_sync_installs_the_drift_pair_collector(self):
+        # ⚠ 2026-12-09: 自然漂移**没有固定时刻** ⇒ ⇒ 成对证据必须**无人值守**采集
+        #   ⇒ ⇒ 采集器必须由本脚本装(否则换盘/重装系统它就丢了)。
+        self.assertIn("com.fleetops.lm-drift-pair", self.body)
+        self.assertIn("bin/lm-drift-pair.py", self.body)
+        self.assertIn("launchd/$DRIFT_PAIR_JOB.plist", self.body)
+
+    def test_drift_pair_collector_is_read_only(self):
+        # ⚠⚠⚥ 采集器**绝不能制造漂移** —— 真实漂移刻意不在生产制造
+        #   (制造它会让网关在窗口里落到错模型 = §0.19 的事故模式)
+        #   ⇒ ⇒ 它只读两个日志、只写自己的证据文件 ⇒ ⇒ 不许碰模型。
+        collector = (HOST_DIR / "bin" / "lm-drift-pair.py").read_text(encoding="utf-8")
+        code = code_only(collector)
+        for token in ("lms load", "lms unload", "lms ps", "subprocess", "os.system"):
+            self.assertNotIn(token, code,
+                             f"采集器只许读日志, 不许有任何模型/命令动作: {token}")
+        # 它必须只写自己的证据文件与状态文件。
+        self.assertIn("evidence_path()", collector)
+        self.assertIn("state_path()", collector)
+
+    def test_guard_rejects_error_text_as_instance_data(self):
+        # ⚠⚠⚥ 2026-12-09: 实测中枢 `lms ps` 在 LM Link peer 超时时 rc=1 + stdout 空
+        #   ⇒ ⇒ 正常走 `[ -n ]` 判失败 ⇒ ⇒ 整轮跳过(lms_ps_failed)⇒ ⇒ 不会误判漂移。
+        #   ⚠ 但若某个 CLI 版本把错误写进 **stdout**, 表格回退会把它当实例表解析
+        #   ⇒ ⇒ 形状全判 unknown ⇒ ⇒ 可能误判「漂移」或「不在位」⇒ ⇒ 须显式拒收。
+        body = GUARD.read_text(encoding="utf-8")
+        self.assertRegex(body, r"\*Error\*\|\*error\*\|\*ERROR\*\)",
+                         "守护必须显式拒收错误文本当实例数据")
+        self.assertIn("event=lms_ps_failed", body,
+                      "读不到时必须报 lms_ps_failed 并整轮跳过")
 
 
 class GuardBehaviour(unittest.TestCase):

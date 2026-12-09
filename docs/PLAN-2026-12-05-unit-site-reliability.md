@@ -2622,6 +2622,98 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.27 2026-12-09 14:2x-15:0x 四条遗留的收敛: **根因订正** + **成对证据的真堵点修掉** + **tailscaled 死因还原**
+
+> **为什么单独开一节**: §0.26 把 `lms ps` 的空 stdout 归案到「LM Link 内嵌 tailscaled 进程缺失 ⇒ 状态机残缺」⇒ ⇒ 本节**实测推翻**了那半句(进程没缺, 只是名字不叫 tailscaled)⇒ ⇒ 同时找出**采集器结构上配不出对**的真堵点 ⇒ ⇒ 修掉它 ⇒ ⇒ 并把「中枢 tailscaled 死因」从「证据被轮转吞掉、不可恢复」**还原成直接证据**。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.26 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 采集器的**真堵点**: 跨源对**结构上配不出来** ⇒ ⇒ 已改成支持「纠正方单侧成对」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **纠正先于观测落地** ⇒ ⇒ **守护侧根本没有漂移行** | fleet-ops 守护 `StartInterval=300`; local-ops `com.local.lms-resident` `StartInterval=120` | 漂移一出现就被纠正方收走 ⇒ ⇒ 守护那一轮只看到 `shape_ok` ⇒ ⇒ 【守护侧没有漂移行】 |
+| ⚠⚠⚥ 旧采集器**以守护侧漂移为锚** | fleet-ops `hosts/unit-mac-03/bin/lm-drift-pair.py` `pair()` | `for g in events["guard"]:` ⇒ ⇒ 守护侧没有漂移 ⇒ ⇒ **一条对都产不出来** ⇒ ⇒ 证据文件**永远不会被创建** ⇒ ⇒ `--status` 恒为「成对 0/0」⇒ ⇒ ⚠ 这才是「成对证据攒不出来」的**真堵点**(`lms ps` 读失败只是**丢轮**, 丢轮≠配不出对) |
+| ⚠ 纠正方**自己**的日志里就有一对 | local-ops `bin/lms-resident` 纠正前先写 `event=shape_drift identifier=... key=... drift=... observed_ctx=...`, 再写 `✔ 纠正 <key>: ...` | 两行在**同一轮内先后落盘**(相差几秒)⇒ ⇒ 那本身就是一对完整的「观测 + 纠正」⇒ ⇒ 采集器本来就不认它 |
+| ⚠⚠⚥ **已改**: 支持两种成对 | fleet-ops `lm-drift-pair.py` `pair()` + `_fingerprint()` + `_gap()` | ① **跨源对**(守护也观测到)⇒ ⇒ 两仓各自看到同一次漂移(最强证据); ② **纠正方单侧对**(只有纠正方看到, 但**同窗口内有纠正动作**)⇒ ⇒ 那一对本身完整 ⇒ ⇒ ⚠ 单侧对**必须有纠正动作** ⇒ ⇒ 只看到漂移、没有动作(比如被 `DEFERRED`)⇒ ⇒ 不成对、不落证据 |
+| ⚠ 跨源对**不会**被再单列一条 | 同上 `used_resident` 集合 | 两侧都看到时只产出一条跨源对 ⇒ ⇒ 同一事件不得入档两次 |
+| ⚠ 指纹改成「守护原文 + 纠正面原文」 | 同上 `_fingerprint()` | 守护连续两轮看到同一次漂移时是**两条不同**的记录(两仓各自观测到)⇒ ⇒ 不会被误去重 |
+| ⚠ `--status` 加了分项 | 同上 `main()` | 现在报「成对: N / M」**并**分「其中跨源对(守护也观测到) X / 纠正方单侧对 Y」⇒ ⇒ 下轮核验能一眼看出是哪一类 |
+
+⇒ ⇒ **结论**: 「成对证据攒不出来」的**真堵点已修** ⇒ ⇒ 采集器现在**两种成对都能产** ⇒ ⇒ 自然漂移一旦发生(无论守护来不来得及看到)⇒ ⇒ **证据文件都会被写出来** ⇒ ⇒ §0.23 的遗留要求(「等下一次自然漂移时核对纠正路径并补交成对证据」)的**采集侧**已经具备闭环能力。
+
+⚠ **用例**: fleet-ops `tests/test_lm_drift_pair.py` 新增 6 条(单侧成对成立 / 单侧成对必须有动作 / 动作超窗不成对 / 单侧对入档逐字 / 跨源对不得重复成对 / `--status` 报分项)⇒ ⇒ 该文件 **22 OK**(原 16 + 新 6)⇒ ⇒ 全量 **864 → 870 OK**。
+
+⚠ **真机验证**(中枢, 假 HOME + 临时日志, **零生产影响**): 造一条「守护日志为空 + 纠正方有漂移事实与纠正动作」的日志 ⇒ ⇒ 采集器产出 `kind=resident-only` ⇒ ⇒ 证据文件内容逐字入档, 结论写「成对(单源: 纠正方同轮内观测到漂移并纠正) 时间差=4s」⇒ ⇒ 中枢部署后的 sha256 与仓内**逐字节相同**(`320daa14…2fc`)⇒ ⇒ 用的是 **12-08 真实漂移形状**(`observed_ctx=131072` ⇒ 按策略纠正回 65536)。
+
+### 二、⚠⚠⚥ §0.26 的根因**订正**: LM Link 内嵌 tailscaled **没死**, 进程叫 `lmlink-co`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **§0.26 那句「LM Link 自带 tailscaled 进程不在 `ps` 里 ⇒ 连接状态机残缺」是错的** | 中枢 `ps -axo pid,ppid,lstart,command \| grep -i lm-link-state` | 查不到 ⇒ ⇒ 但那只是**按 state 路径 grep 也不对**; 按**进程名**查才见: `/Users/xiamingxing/.lmstudio/extensions/frameworks/lmlink-connector-mac-arm64-apple-metal-advsimd-0.1.1/lmlink-connector`(**PID 81516**, Dec 9 14:09:19 起)⇒ ⇒ **它活着** ⇒ ⇒ §0.26 §一「进程缺失 ⇒ 状态机残缺」**撤回** |
+| ⚠ 它确实在干活 | 中枢 `lsof ~/.lmstudio/.internal/lm-link-state/.../tailscaled.log1.txt` | 写者 = `lmlink-co` PID 81516 ⇒ ⇒ 日志 mtime 实测 **14:36:56**(即当时)⇒ ⇒ 内嵌 tailscaled **正常运行** |
+| ⚠⚠⚥ **真正的失败点**: 对端不可达 | 同上 `tailscaled.log1.txt` 尾行 | `wg: [yq6Es] - Handshake did not complete after 5 seconds, retrying (try 7)` + `magicsock: disco: failed to send ping ... to 192.168.77.2:63064: write udp4 0.0.0.0:62107->192.168.77.2:63064: sendto: no route to host` |
+| ⚠ `192.168.77.2` 是**谁** | 中枢 `arp -an` = `c8:a3:62:9:9d:ad`; MBP `ifconfig en10` = `inet 192.168.77.2`, `ether 02:00:00:00:00:00`, `Hardware Port: AX88179A`, `Ethernet Address: c8:a3:62:09:9d:ad` | ⇒ **`192.168.77.2` = MBP(infer-01)的 en10 有线地址** ⇒ ⇒ 而 MBP 的 en10 是**静态配的**, MBP 此刻**不在单位实验网** ⇒ ⇒ 中枢侧那条 ARP 是**陈旧项** ⇒ ⇒ `sendto` 报 `no route to host` ⇒ ⇒ 直连路径死 |
+| ⚠ LM Link 用的是**另一套 tailnet** | 中枢 `~/.lmstudio/.internal/lm-link-state/<deviceId>/cGVyc29uYWw6bWluZ3hpbmd4aWE/...` + `tailscaled.log.conf` 的 `PublicID: 0b131ff656da4a86e5a7da29d5d26d08ef538b7fc65d1f9f1f7977f6ab51aa18` | 目录名 `cGVyc29uYWw6bWluZ3hpbmd4aWE` = base64(`personal:mingxingxia`)⇒ ⇒ **个人 tailnet**, 与舰队的 tailnet **是两套** ⇒ ⇒ 直连失败后要回落**个人 tailnet 的 DERP** ⇒ ⇒ 从单位网这条路不稳 ⇒ ⇒ 握手反复超时 ⇒ ⇒ 对端长期 `peer_keepalive_timeout` |
+| ⚠ `lms ps` 为什么**整条**失败 | 中枢 LM Studio `main.log` | `[MultiplexedModelLoadingProvider][LocalAndRemoteModelInstancesCollector] Error collecting from <peer> Error: LM Link connection entered error state peer_keepalive_timeout` ⇒ ⇒ `lms ps` 把**本机 + 对端**实例一起收集 ⇒ ⇒ 任一对端报错 ⇒ ⇒ **整条命令 rc=1 + stdout 空** ⇒ ⇒ 这是「一条对端连不上 ⇒ 本机实例面也读不到」的传导路径 |
+| ⚠ `lms link` **没有**修复类子命令 | 中枢 `lms link --help` | 只有 `enable / disable / status / set-device-name / set-preferred-device` ⇒ ⇒ 没有 repair / reconnect ⇒ ⇒ `lms ps --help` 也只有 `--json`, **没有「只看本机」选项** |
+| ⚠ 本机 peer 状态已经**全体掉线** | 中枢 `lms link status`(本轮) | `Status: Online`, 但 `xia-y7000p` / `MacBookPro M5` / `bogon` **全部 disconnected**(上一轮记录里前两者还是 connected)⇒ ⇒ 与 MBP 不在单位网一致 |
+
+⇒ ⇒ **结论(订正后)**: `lms ps` 空 stdout 的根因是 **LM Link 的对端在单位网不可达 + 个人 tailnet 的 DERP 回落不稳** ⇒ ⇒ **不是**「内嵌 tailscaled 残缺」⇒ ⇒ §0.26 §四「LM Link 自带 tailscaled 进程缺失的根因未修」那条**改写为**: 进程**在**, 缺的是**对端可达性** ⇒ ⇒ 属既有「路径丢包机制未证实」那条的同一族。
+
+### 三、⚠ 漂移的**真实形状**与触发方: ctx=131072(模型 max), 不是 32768/65536
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠ LM Studio 侧**真实发生过 ctx 漂移** | 中枢 `~/Library/Logs/LM Studio/main.log` | `Model load size estimate ... context length '131072'` 出现 **5 次** ⇒ ⇒ 而策略要求 gemma **65536** / glm-ocr **32768** ⇒ ⇒ **真实漂移确实发生过** |
+| ⚠ 五次分别是谁 | 同上, 按 `Model:` 行反推身份 | `Model: 6.52 GB` = **gemma-4-e4b-it**(6326843776 B)⇒ ⇒ 一次(12-08 14:58:41); `Model: 1.48 GB` = **glm-ocr**(1434837056 B)⇒ ⇒ 四次(09:18:22 / 11:04:51 / 14:33:55 / 14:58:45)⇒ ⇒ **gemma 与 glm-ocr 都中过招** |
+| ⚠ 131072 正是**模型的 max** | 中枢 `curl 127.0.0.1:1234/api/v0/models` | gemma `max_context_length: 131072` / `loaded_context_length: 65536`; glm-ocr 同为 131072/32768 ⇒ ⇒ 漂移形状 = **按模型 max 载入** |
+| ⚠ 默认就是「按 max」 | 中枢 `~/.lmstudio/settings.json` | `developer.defaultContextLength = {"type": "max", "value": 8192}` ⇒ ⇒ **不显式指定 context 的载入**走 default ⇒ ⇒ 取模型 max ⇒ ⇒ 与策略不符 ⇒ ⇒ **JIT 载入 = 漂移** ⇒ ⇒ 这就是 §0.25 §五 那条遗留的**触发方** ⇒ ⇒ **本节结论取代**该条 |
+| ⚠ JIT 还会**互踢** | 同上 | `developer.unloadPreviousJITModelOnLoad = true` + `developer.jitModelTTL = {"enabled": true, "ttlSeconds": 1800}` ⇒ ⇒ JIT 载入会踢掉上一个 JIT 实例, 且 30 分钟自动卸载 ⇒ ⇒ 常驻三模型必须由守护以 `ttl` 缺省(=常驻)载入 ⇒ ⇒ 口径已对(local-ops 策略表) |
+| ⚠⚠⚥ 这个漂移**恰好**解释 12-08 的内存事故 | 中枢 `main.log` 时间线 | ctx=131072 的 gemma 载入, `Context: 7.11 GB`(KV cache)⇒ ⇒ 对比策略 65536 的 `3.63 GB` ⇒ ⇒ **KV cache 多占 3.5 GB** ⇒ ⇒ 而 12-08 09:18 的载入**距 09:28 的「Model loading was stopped due to insufficient system resources」只有 10 分钟** ⇒ ⇒ ⇒ **漂移形状与内存事故高度同向**(仍标 ⚠ 相关非因果, 但**机制上说得通**了) |
+| ⚠ 策略侧的口径没错 | 中枢 `lms ps --json` | 三实例实测 `contextLength` 32768 / 65536 / 32768, `parallel: 4`, `ttlMs: null` ⇒ ⇒ 与 local-ops 策略表一致 ⇒ ⇒ 漂移**不是**策略错, 是**JIT 载入绕过了策略** |
+
+⇒ ⇒ **结论**: 漂移的触发方 = **任何不带显式 context 的 JIT 载入**(LM Studio 默认取模型 max)⇒ ⇒ 真实漂移**已经发生过**(12-08 五次)⇒ ⇒ 纠正方按策略重载回 65536/32768 的机制**是对的**、也**已经被触发过** ⇒ ⇒ §0.25 §五 与 §0.26 §四里「gemma 默认形状 JIT 加载的触发方未证实」⇒ ⇒ **本节关闭**。
+
+### 四、⚠ 生产真漂移**不可制造**(新增实证) ⇒ ⇒ 只能等自然漂移
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 中枢本机 **omlc 真的在消费这三个常驻模型** | 中枢 `~/.config/omlxc/config.toml` | `[[backends]] id = "macmini-m4pro-24g-lm_studio"`(`base_url = http://127.0.0.1:1234`)= 中枢自己的 LM Studio ⇒ ⇒ 其 `[[models]]` 里 **有 `id = "glm-ocr"` 与 `id = "qwen/qwen3-vl-4b"`** ⇒ ⇒ 另有 `y7000p-rtx4070-8g-lm_studio` 的 `probe_model_id = "google/gemma-4-e4b"` ⇒ ⇒ ⇒ **omlc 的探活/调用路径直接吃到这三个模型的形状** |
+| ⚠ omlxc 进程在跑 | 中枢 `ps -axo` | `omlxcd --config ~/.config/omlxc/config.toml` PID 31912(Dec 8 11:00:14 起)⇒ ⇒ 不是纸面配置, 是**在役** |
+| ⚠ 网关侧反而**够不到**中枢 | fleet-ops `generated/PORTS.md` + 网关模板注释 | 中枢 `:1234` 在 fleet 侧的 TCP ACL 里**没有放行**(PacketFilter[6] 只有 8000/8001/8002/11434/4000)⇒ ⇒ 网关的 `mini-chat` / `ocr` / `vision-lite` 三条路由**本就是死链** ⇒ ⇒ 网关**不会**因中枢漂移落到错模型 |
+
+⇒ ⇒ **结论**: §0.19 的事故模式在本机的**真实载体是中枢自己的 omlxc**(它探活这三个模型), 不是网关 ⇒ ⇒ **在生产制造真漂移仍不可接受**(窗口内 omlxc 会探活到错形状)⇒ ⇒ ⇒ **成对证据只能来自自然漂移** ⇒ ⇒ 而采集器侧已具备闭环能力(本节 §一)⇒ ⇒ **本条遗留的收口方式 = 「链路已就绪、等自然事件」**, 不是「没做」。
+
+### 五、⚠⚠ 中枢 tailscaled 死因**还原**: 不是 OOM, 是**人工 sudo**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ §0.17 写的「轮转把旧输出一起丢了、证据不可得」**是错的** | 中枢 `ls -l /var/log/tailscaled.log*` | `tailscaled.log` 现存(84 B) + **`.0.bz2` 57 KB(Dec 8 18:30) / `.1.bz2` 56 KB(Dec 8 13:30) / `.2.bz2`(Dec 4) / `.3.bz2`(Dec 2)** ⇒ ⇒ **代次都在** ⇒ ⇒ newsyslog 策略(`/etc/newsyslog.d/tailscaled.conf` = `644 3 1024 * J`)只压不删 ⇒ ⇒ **证据可恢复** |
+| ⚠⚠⚥ 死亡窗口的**日志空洞** | 中枢 `bzcat /var/log/tailscaled.log.0.bz2` | `.1.bz2` 末行 = `2026/12/08 13:30:13 netcheck...` ⇒ ⇒ `.0.bz2` 首行 = `2026/12/08 15:48:13 Program starting: v1.104.5-t73a48057a` ⇒ ⇒ **中间 2 小时 18 分零行** ⇒ ⇒ 健康 tailscaled 每隔几分钟必有一条 netcheck ⇒ ⇒ ⇒ 那个实例**在那之前就没了** |
+| ⚠⚠⚥ **三次「生死」全部对上人工 sudo** | 中枢 `gunzip -c /var/log/system.log.0.gz \| grep -i sudo` | `Dec 8 15:26:12 sudo[2996]: USER_PROCESS: 2996 ttys002` ⇒ ⇒ **15:26:12**(当时 15:27 实测 `grep -c tailscaled` = 0 ⇒ **杀**)⇒ ⇒ `Dec 8 15:48:13 sudo[11014]` ⇒ ⇒ **与 `Program starting` 同一秒**(⇒ **起**)⇒ ⇒ `Dec 8 16:04:49 sudo[19767]` ⇒ ⇒ **与 `tailscaled got signal terminated; shutting down` 同一秒**(⇒ **杀+起**, 且现进程 pid 19813 的启动时刻就是 16:04:49)⇒ ⇒ ⇒ 三个 sudo 的宿主都是 `sshd-session: xiamingxing` 的**交互式 SSH 会话** |
+| ⚠ 所以不是内存压力 | 中枢 `main.log` / 内存快照(§0.19 §八) | 12-08 15:03-15:27 确有内存吃紧(free pages ≈260 MB / swap 896 MB / load 5.93)⇒ ⇒ 但日志里**没有** panic / fatal / OOM 记录 ⇒ ⇒ ⇒ **死因 = 人工干预**, 内存压力只是**时间上重合**(§0.19 §八 的「疑似内存压力」⇒ ⇒ **降级为无关**)。⚠ 未取到的那条是**sudo 具体执行了什么命令**(sudo 的命令行不进 system.log, 需要 root/审计) |
+| ⚠ 当时人在现场 | MBP `/var/log/system.log.0.gz` | MBP 在 15:09 / 15:25:54 / 16:08-16:09 / 16:40-16:49 有多条 `login[]` 会话 ⇒ ⇒ 人工处置窗口里**这台笔记本正被使用** ⇒ ⇒ 与「从 MBP SSH 上去救中枢」自洽 |
+| ⚠ 17890 控制面代理**此刻是好的** | 中枢 `connect 192.168.77.10:17890` × 3 | 三次**全通, 0 ms** ⇒ ⇒ 「10:20 代理 stall」**当前不复现** ⇒ ⇒ 它与 15:26-16:04 的人工处置**时间上相接**(10:20 集体失联 ⇒ ⇒ 人工逐台处置)⇒ ⇒ 但「代理为什么 stall」本身仍**未取到代码级根因**(§0.17 的结论不变) |
+
+⇒ ⇒ **结论**: 「中枢 tailscaled 死因(证据已不可得)」⇒ ⇒ **证据不但没丢, 还还原了** ⇒ ⇒ 死因 = **人工 sudo 干预**(2026-12-08 15:26 杀 / 15:48 起 / 16:04 再杀再起)⇒ ⇒ ⇒ **不是** OOM、不是 panic、不是 tailscaled 自身故障 ⇒ ⇒ ⇒ 顺带把「它为什么掉出 tailnet」也解释了(被人停掉的那一瞬间自然不在 tailnet)。
+
+### 六、本节带来的**遗留状态变化** + W7 决策材料(不动配置)
+
+| 遗留 | 原状态 | 本节后的状态 |
+|---|---|---|
+| 自然漂移的成对证据 | 等下一次自然漂移 | ⚠ **采集侧已闭环**(两种成对都能产)⇒ ⇒ 仍等自然事件 ⇒ ⇒ 下轮核验口径: `~/.local/share/fleet-ops/lm-drift-pair-evidence.log` **出现即为成对**(不存在 = 还没有)⇒ ⇒ `--status` 还会报跨源/单侧分项 |
+| `lms ps` 失败率的根因 | LM Link 侧, 未修 | ⚠ **根因订正**为「对端不可达 + 个人 tailnet 回落不稳」⇒ ⇒ 症状已被两侧重试吃掉(60 次连读实测: 失败 2 次、**最长连续失败 1 次** ⇒ ⇒ 现有重试足够)⇒ ⇒ ⚠ **不建本地 API 兜底**(实测证明连续失败不会发生 ⇒ ⇒ 避免一次高风险生产改动)⇒ ⇒ 对端可达性仍归「路径丢包机制未证实」那条 |
+| 中枢 tailscaled 死因 | 证据被轮转吞掉, 不可恢复 | ✅ **已还原**: 人工 sudo 干预(§五)⇒ ⇒ 不再是遗留 |
+| gemma 默认形状 JIT 加载的触发方 | 未证实 | ✅ **已证实**: 不带显式 context 的 JIT 载入走 `defaultContextLength = max` ⇒ ⇒ 取模型 max(131072)⇒ ⇒ §三 |
+| 路径丢包机制(腾讯云风控 vs 线路质量) | 未证实 | ⚠ **仍不可回顾性归因**(12-08 那次已过去)⇒ ⇒ 可做的是**前向**: ① 当前 17890 三测全通; ② 真正的判别式测试(同一时刻从**两个不同出口 IP** 对腾讯云做对照探测)本轮未做 ⇒ ⇒ 仍是遗留, 但**方向明确**(前向对照测量, 不是回顾猜测) |
+| 10:20 代理 stall | 代码级根因未取到 | ⚠ 不变 ⇒ ⇒ 但**新增关联**: 15:26-16:04 的人工处置紧随其后 ⇒ ⇒ 代理 stall 可能是**待修问题**(tailscaled 被人工重启期间控制面不可用)⇒ ⇒ 仍需代码级根因 |
+| W7-nvidia/glm 路由 | 待定 | ⚠ **决策材料已备**(不下结论): 网关侧 `nvidia` = NVIDIA NIM(40 RPM 免费层)、`glm` = 智谱 `glm-4.7-flash`(需 `max_tokens>50`、reasoning)⇒ ⇒ 两条都**没有** fallback ⇒ ⇒ 成本/速率/能力差异摆在那里, 取舍属业务决策 |
+| W7-F21 权重口径 | 待裁决重标定 | ⚠ **决策材料已备**(不下结论): 中枢在役三模型实测 ≈ **10.9 GB**(glm-ocr 1.43 + gemma 6.33 + qwen 3.10)⇒ ⇒ 与 72 GB 预算的差距**不在中枢**, 而在 unit-mac-04 的 10 个本地按需槽位 ⇒ ⇒ 重标定的对象是**04 那侧**, 不是中枢 ⇒ ⇒ 需在 04 上复测一次才谈得上裁决 |
+| W7-B5 derpMap | 901 仍指 bd-bj | ⚠ **现状已量**: `tools/derp_map_check.py` 判 **DRIFT** ⇒ ⇒ 901 的**实际值仍是** `120.48.23.127`(0.0998 MB/s), 而仓内 SSOT 期望 `derp.fshwjw.top`(0.452 MB/s)⇒ ⇒ ⇒ **控制台那一改一直没做** ⇒ ⇒ 零成本改动仍在, 收益 **4.5×** ⇒ ⇒ 属控制台动作(需用户执行) |
+| W7-B6 凭据/CGNAT | 待定 | ⚠ **现状已量**(部分): 中枢与 MBP 的出口 IP 仍是共用的 `39.144.78.132` ⇒ ⇒ 任一边的封禁/风控**互相牵连** ⇒ ⇒ 端口映射方案在没有独立出口 IP 的前提下**不成立** ⇒ ⇒ 仍需用户侧决策 |
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

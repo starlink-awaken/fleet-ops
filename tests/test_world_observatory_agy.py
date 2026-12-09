@@ -540,6 +540,41 @@ def test_fcrp_route_returns_error_envelope_for_malformed_receipt(tmp_path: Path)
         server.server_close()
 
 
+def test_fcrp_route_returns_error_envelope_for_nonfinite_json(tmp_path: Path):
+    """Non-finite JSON constants must not break strict HTTP JSON serialization."""
+    receipt = tmp_path / (
+        "genesis-collaboration/evidence/"
+        "track-i-federated-config-projection-readback-20261207T0007CST.json"
+    )
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(
+        '{"observed_at":"2026-12-09T00:00:00Z","assessment":'
+        '{"federated_config_readonly_projection_implementation":NaN},"fleet_ops":{}}',
+        encoding="utf-8",
+    )
+
+    handler = make_handler(tmp_path, enable_live_http=False)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/observatory/fcrp", headers={"Host": f"127.0.0.1:{port}"})
+        response = conn.getresponse()
+        body = response.read()
+        payload = json.loads(body)
+        assert response.status == 200
+        assert payload["state"] == "ERROR"
+        assert payload["freshness"] == "UNKNOWN"
+        assert "有效 UTF-8 JSON" in payload["data"]["reason"]
+        json.dumps(payload, allow_nan=False)
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_b2_01_isolated_managed_service_lifecycle_rehearsal(tmp_path: Path):
     """B2-01: verifies detached start, healthcheck, SIGKILL crash detection, recovery restart, and stop."""
     res = run_isolated_lifecycle_rehearsal(tmp_path)

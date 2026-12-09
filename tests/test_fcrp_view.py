@@ -91,6 +91,7 @@ def test_fcrp_view_missing_source_degrades() -> None:
     [
         (b"{invalid-json", "有效 UTF-8 JSON"),
         (b"[]", "根对象不是 JSON object"),
+        (b'{"assessment":{"federated_config_readonly_projection_implementation":NaN}}', "有效 UTF-8 JSON"),
         (b'{"assessment": []}', "assessment 不是 JSON object"),
         (b'{"fleet_ops": []}', "fleet_ops 不是 JSON object"),
     ],
@@ -111,6 +112,52 @@ def test_fcrp_view_malformed_receipt_returns_error_envelope(
     assert env["freshness"] == "UNKNOWN"
     assert expected_reason in env["data"]["reason"]
     assert env["sha256"]
+
+
+def test_fcrp_view_rejects_symlink_receipt(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text('{"assessment":{},"fleet_ops":{}}', encoding="utf-8")
+    receipt = tmp_path / READBACK_REL
+    receipt.parent.mkdir(parents=True)
+    receipt.symlink_to(target)
+
+    env = collect_fcrp_view(tmp_path)
+
+    assert env["state"] == "ERROR"
+    assert env["freshness"] == "UNKNOWN"
+    assert "symlink" in env["data"]["reason"].lower()
+
+
+def test_fcrp_view_rejects_oversized_receipt(tmp_path: Path) -> None:
+    receipt = tmp_path / READBACK_REL
+    receipt.parent.mkdir(parents=True)
+    receipt.write_bytes(b" " * (2_097_152 + 1))
+
+    env = collect_fcrp_view(tmp_path)
+
+    assert env["state"] == "ERROR"
+    assert env["freshness"] == "UNKNOWN"
+    assert "size" in env["data"]["reason"].lower()
+
+
+def test_fcrp_view_converts_read_oserror_to_error_envelope(monkeypatch, tmp_path: Path) -> None:
+    receipt = tmp_path / READBACK_REL
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text('{"assessment":{},"fleet_ops":{}}', encoding="utf-8")
+    original_read_bytes = Path.read_bytes
+
+    def fail_receipt_read(path: Path) -> bytes:
+        if path == receipt:
+            raise PermissionError("denied")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_receipt_read)
+
+    env = collect_fcrp_view(tmp_path)
+
+    assert env["state"] == "ERROR"
+    assert env["freshness"] == "UNKNOWN"
+    assert "permissionerror" in env["data"]["reason"].lower()
 
 
 def test_fcrp_view_maps_fresh_healthy_to_normal() -> None:

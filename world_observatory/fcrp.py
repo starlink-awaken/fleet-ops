@@ -11,21 +11,21 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
-from world_observatory.provenance import make_envelope
+from world_observatory.provenance import make_envelope, read_file_provenance
 
 # 已入库回执（只读源）；相对 genesis_root
 READBACK_REL = "genesis-collaboration/evidence/track-i-federated-config-projection-readback-20261207T0007CST.json"
 FCRP_IMPL_REL = "genesis-collaboration/agx-exec/fcrp-candidate/fcrp.py"
 FRESHNESS_TTL_S = 86400  # 24h；候选默认，正式值须 Owner 按源 SLO 指定
 FUTURE_TIMESTAMP_TOLERANCE_S = 5
+MAX_READBACK_BYTES = 2_097_152
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _reject_non_finite_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
 
 
 def _error_envelope(*, reason: str, sha256: str | None = None) -> dict[str, Any]:
@@ -46,20 +46,36 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
     readback_path = genesis_root / READBACK_REL
     impl_path = genesis_root / FCRP_IMPL_REL
 
-    if not readback_path.is_file():
+    raw, readback_meta = read_file_provenance(
+        readback_path,
+        display_source=f"genesis://{READBACK_REL}",
+        max_bytes=MAX_READBACK_BYTES,
+    )
+    if raw is None:
+        if readback_meta.get("state") == "MISSING":
+            return make_envelope(
+                state="MISSING",
+                source=f"genesis://{READBACK_REL}",
+                data={"reason": "FCRP 回执源不存在"},
+                freshness="UNKNOWN",
+                note="FCRP readback source absent",
+            )
         return make_envelope(
-            state="MISSING",
+            state="ERROR",
             source=f"genesis://{READBACK_REL}",
-            data={"reason": "FCRP 回执源不存在"},
+            data={"reason": f"FCRP 回执读取失败：{readback_meta.get('note', 'UNKNOWN')}"},
             freshness="UNKNOWN",
-            note="FCRP readback source absent",
+            sha256=readback_meta.get("sha256"),
+            evidence_refs=[f"genesis://{READBACK_REL}"],
+            note="FCRP readback source rejected by bounded read-only boundary",
         )
 
-    raw = readback_path.read_bytes()
     readback_sha = hashlib.sha256(raw).hexdigest()
     try:
-        readback = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        readback = json.loads(
+            raw.decode("utf-8"), parse_constant=_reject_non_finite_json_constant
+        )
+    except (UnicodeDecodeError, ValueError):
         return _error_envelope(reason="FCRP 回执不是有效 UTF-8 JSON", sha256=readback_sha)
     if not isinstance(readback, dict):
         return _error_envelope(reason="FCRP 回执根对象不是 JSON object", sha256=readback_sha)
@@ -113,7 +129,12 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
         "adoption_level": "L0（候选，未采纳）",
     }
 
-    impl_sha = _sha256(impl_path) if impl_path.is_file() else None
+    _, impl_meta = read_file_provenance(
+        impl_path,
+        display_source=f"genesis://{FCRP_IMPL_REL}",
+        max_bytes=MAX_READBACK_BYTES,
+    )
+    impl_sha = impl_meta.get("sha256")
     return make_envelope(
         state=state,
         source=f"genesis://{READBACK_REL}",

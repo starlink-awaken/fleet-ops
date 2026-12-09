@@ -67,11 +67,14 @@ def load_toml_models(path: Path) -> dict:
                 "identifier": entry.get("identifier"),
                 "context": entry.get("context"),
                 "parallel": entry.get("parallel"),
+                # ⚠ ttl 缺省 = 常驻(键不存在)⇒ 这里存 None, 与「键存在但非法」区分。
+                "ttl": entry.get("ttl"),
             }
     # ⚠ 旧结构 `[identifiers]`(只有 identifier)也能读 ⇒ 与真源比对时两种格式都认。
     for key, value in (data.get("identifiers") or {}).items():
         if isinstance(key, str) and isinstance(value, str):
-            out.setdefault(key.strip(), {"identifier": value.strip(), "context": None, "parallel": None})
+            out.setdefault(key.strip(), {"identifier": value.strip(), "context": None,
+                                         "parallel": None, "ttl": None})
     return out
 
 
@@ -162,6 +165,35 @@ class ConfMatchesPolicyTests(unittest.TestCase):
                 int(self.conf[f"MODEL_{index}_CONTEXT"]), expected,
                 f"MODEL_{index}_CONTEXT 与策略({model_key})不一致",
             )
+
+    def test_conf_parallels_match_the_policy(self):
+        """⚠ 2026-12-09: 并行度也归策略表管(conf 的 PARALLEL 列由生成脚本写)。"""
+        count = int(self.conf["MODEL_COUNT"])
+        for index in range(1, count + 1):
+            model_key = self.conf[f"MODEL_{index}_KEY"]
+            expected = self.models[model_key].get("parallel")
+            have = self.conf.get(f"MODEL_{index}_PARALLEL")
+            self.assertIsNotNone(have, f"MODEL_{index}_PARALLEL 这一行必须存在(空=未登记)")
+            if expected is None:
+                self.assertEqual(have, "", f"MODEL_{index}_PARALLEL 未登记时必须是空值")
+            else:
+                self.assertEqual(int(have), expected,
+                                 f"MODEL_{index}_PARALLEL 与策略({model_key})不一致")
+
+    def test_conf_ttls_are_empty_meaning_resident(self):
+        """⚠ 2026-12-09: conf 的 TTL 列 —— **空 = 常驻**(策略里 ttl 缺省)。
+
+        ⚠ 空值与「字段不存在」是两件事: 空 = 确定常驻(守护期望 ttlMs 为 null);
+          整个字段不存在 = 未登记(守护跳过 TTL 核对)⇒ 本仓这三个模型必须写空值。
+        """
+        count = int(self.conf["MODEL_COUNT"])
+        for index in range(1, count + 1):
+            key = f"MODEL_{index}_TTL"
+            self.assertIn(key, self.conf, f"{key} 这一行必须存在(空=常驻)")
+            self.assertEqual(self.conf[key], "", f"{key} 缺省即常驻 ⇒ 取值必须为空")
+            model_key = self.conf[f"MODEL_{index}_KEY"]
+            self.assertIsNone(self.models[model_key].get("ttl"),
+                              f"策略({model_key})里 ttl 缺省 = 常驻 ⇒ conf 必须写空值")
 
     def test_fleet_side_fields_are_not_policy_owned(self):
         # ⚠ 字段归属边界: KEY / MIN_FREE_MB / RESIDENT_* 属于 fleet-ops 侧,
@@ -256,6 +288,18 @@ class RealSourceTests(unittest.TestCase):
         source = load_toml_models(self.source)
         for key, entry in mirror.items():
             self.assertEqual(entry["context"], source[key]["context"], f"{key} 的 context 与真源不一致")
+
+    def test_mirror_parallels_and_ttls_match_the_real_local_ops_source(self):
+        """⚠ 2026-12-09: 并行度与 ttl 也归真源管 ⇒ 镜像必须逐字一致。"""
+        if not real_source_has_shape(self.source):
+            self.skipTest("本机 local-ops 真源还是旧格式(无 context) ⇒ 并行度/ttl 比对跳过")
+        mirror = load_toml_models(MIRROR)
+        source = load_toml_models(self.source)
+        for key, entry in mirror.items():
+            self.assertEqual(entry["parallel"], source[key]["parallel"],
+                             f"{key} 的 parallel 与真源 {self.source} 不一致")
+            self.assertEqual(entry["ttl"], source[key]["ttl"],
+                             f"{key} 的 ttl 与真源 {self.source} 不一致")
 
     def test_check_against_the_real_source_returns_zero(self):
         if not real_source_has_shape(self.source):

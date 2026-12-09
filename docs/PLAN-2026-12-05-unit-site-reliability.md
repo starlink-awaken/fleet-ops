@@ -2319,6 +2319,63 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.22 2026-12-09 09:1x-09:4x §0.21 订正 + 守护判定 bug + 形状核对上线
+
+> **为什么单独开一节**: 本轮把 §0.21 的三条悬案逐条查实(时基对齐 / 覆盖来源 / 当前状态),
+> 并在守护里修掉一个**真 bug**(对端 peer 实例被误判成本机在位)⇒ ⇒ §0.21 的部分结论要订正。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.21 的任何既有正文。
+
+### 一、⚠ 订正七: §0.21 记的「形状被降级」**当前不存在**, 但覆盖来源已收窄到**唯一一个模型**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 当前三个常驻实例形状与 SSOT **逐项一致** | 中枢 `lms ps --json` | `glm-ocr` ctx=32768 parallel=4 ttlMs=null; `google/gemma-4-e4b` ctx=65536 parallel=4 ttlMs=null; `qwen/qwen3-vl-4b` ctx=32768 parallel=4 ttlMs=null ⇒ ⇒ 与 SSOT(32768/65536/32768 · parallel 4 · 常驻)**逐字相同** ⇒ ⇒ §0.21 §五 的「gemma 实测 32768」**当前不成立** |
+| 12-09 **零**加载 / 零卸载 | 中枢 `grep -cE "load_model: loading model" ~/.lmstudio/server-logs/2026-12/2026-12-09.1.log` | `0`; 且 `grep -E "Endpoint=(loadModel\|unloadModel)\]" 2026-12-09.1.log` ⇒ **空** ⇒ ⇒ 12-09 全天没有任何模型被加载或卸载 |
+| 守护自 12-08 23:30Z 起**只报在位** | 中枢 `~/.local/share/fleet-ops/lmstudio-resident-guard.log` | 连续 `event=summary resident=3 loaded=0 skipped=0 failed=0` ⇒ ⇒ 守护没动过它们 |
+| 三个实例的 `lastUsedTime` 落在同一晚 | 中枢 `lms ps --json` | glm-ocr=1796736472566 ⇒ **2026-12-08 21:47:52 CST**; gemma=1796737679908 ⇒ **21:47:59**; qwen=1796738286893 ⇒ **21:58:06** ⇒ ⇒ 与 LM Studio 日志里最后三次加载(`[21:47:57]` / `[21:58:02]`)同窗 ⇒ ⇒ 三个**互相独立**的来源(epoch ms / LM Studio 本地时间 / 守护 UTC 日志)互相印证 |
+| ⚠⚠⚥ **覆盖来源收窄到唯一一个模型: gemma** | 中枢 `grep -nE "initializing, n_slots = 1, n_ctx_slot = 32768" ~/.lmstudio/server-logs/2026-12/2026-12-*.log` | 12-08 命中 **7 次**: `03:56:23` `10:56:54` `13:37:06` `17:27:23` `18:15:41` `18:49:12` `21:17:10` ⇒ ⇒ **每一次的前一行都是同一个模型** `load_model: loading model '…/gemma-4-E4B-it-Q4_K_M.gguf'` ⇒ ⇒ **不是"某个后台预加载", 是专门针对 gemma 的默认形状加载, 一天 7 次** |
+| ⚠ 这些加载**不走 `lms` CLI** | 同上, 每个命中点前后 ±14 行 | 过滤 `Endpoint=\|load_model: loading model\|initializing\|Unloading` ⇒ 只捞到 `llama_server: initializing` + `load_model: loading model` + `initializing` ⇒ ⇒ **没有** `[Client=lms-cli][Endpoint=loadModel]` ⇒ ⇒ 走的是 LM Studio 的 **JIT 路径**(API 请求点名模型 / GUI)⇒ ⇒ §0.21 §一 的「17:27:22 无 Client 标记」**属实** |
+| ⇒ ⇒ 「当前形状正确」是**结果**, 不是「漂移不再发生」 | 同上 | 最后一次默认形状加载 = **21:17:10**; 之后守护在 **21:47 / 21:58** 按 SSOT 形状重载 ⇒ ⇒ 漂移是被守护自己的加载**纠正回来**的(LM Studio `developer.unloadPreviousJITModelOnLoad: true` ⇒ 加载时会把上一个 JIT 实例卸掉)⇒ ⇒ ⇒ 触发源仍在机器上, 12-08 一天就打了 7 次 ⇒ ⇒ **复发风险是实的** |
+
+⇒ ⇒ **订正七的净结论**: §0.21 的**机制**(默认形状覆盖)成立, 但它的**范围**要收窄 —— 不是"omlxcd 这第四个来源"泛泛地覆盖, 而是**对 gemma-4-e4b 的默认形状 JIT 加载, 一天 7 次**; 而 §0.21 §五 的「当前形状错」**已经不成立**(12-08 21:58 之后没再被动过)。
+
+### 二、⚠⚠⚥ 时基对齐: 两条日志的时间戳**根本不在同一个时基**(第一次对齐)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 中枢时区 | 中枢 `date; date -u; readlink /etc/localtime` | `Wed Dec 9 09:21:04 CST 2026` / `Wed Dec 9 01:21:04 UTC 2026` / `/var/db/timezone/zoneinfo/Asia/Shanghai` ⇒ ⇒ **CST = UTC+8** |
+| 守护日志用 **UTC** | `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` 的 `log()` | `date -u +%Y-%m-%dT%H:%M:%SZ` ⇒ ⇒ 后缀那个 `Z` 是真的 |
+| LM Studio 日志用**本地时间** | `~/.lmstudio/server-logs/2026-12/` 的文件轮转 | `2026-12-08.1.log` 的 mtime = **Dec 8 23:59**(本地)⇒ ⇒ 按本地时切日 |
+| ⇒ ⇒ 对齐验证(零误差) | 守护 `2026-12-08T07:03:00Z event=load_start identifier=qwen/qwen3-vl-4b` | 换算成本地 = **15:03:00** ⇒ ⇒ LM Studio 日志 `[2026-12-08 15:03:00][Client=lms-cli][Endpoint=loadModel] Loading model: qwen3-vl-4b-instruct-mlx` ⇒ ⇒ **秒级零误差**; 同理守护 `09:31:14Z` ⇒ 本地 17:31:14 ⇒ 日志 `[17:31:14] Loading model: glm-ocr` ⇒ ⇒ 两条日志从此**可以逐秒互校** |
+
+⇒ ⇒ **意义**: §0.21 之前所有跨这两个日志的推断都缺这一步对齐 ⇒ ⇒ 本轮之后「谁在什么时候动了哪个实例」可以直接对表, 不再靠猜 ⇒ ⇒ ⚠ §0.21 §一 里「15:03 守护加载时形状正确」这一条**经对齐后依然成立**(15:03 本地 = 07:03 UTC)。
+
+### 三、⚠⚠⚥ 守护的真 bug: 对端 peer 的实例被误判成「本机在位」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 现象 | 中枢 `lms ps`(表格输出) | `qwythos-9b-claude-mythos-5-1m-mlx-oq8-mtp` 的 DEVICE 列 = **MacBookPro M5**(对端 y7000p)⇒ ⇒ 中枢的 `lms ps` 里**混着对端的实例** ⇒ ⇒ 而 `lms ps --json` 把同一个实例报成 `"deviceIdentifier": "120b7395cfa289d56d2cce7084c17b35"` |
+| ⚠ 旧判定会把它当成本机在位 | 旧 `resident_state()` | ① 用 `RS = "}"` 切 JSON ⇒ 但 `lms ps --json` 的对象**含嵌套对象**(`"quantization":{"name":"Q8_0","bits":8}`)⇒ ⇒ 嵌套对象的右花括号同样触发切分 ⇒ ⇒ `"identifier"` 与 `"deviceIdentifier"` **被切到不同的块** ⇒ 设备信息必丢; ② 旧代码找的是 `"device"`, 而真机 JSON 里的字段名是 **`deviceIdentifier`**(`"device"` 只是表格输出的列名)⇒ ⇒ **JSON 路径下永远匹配不到** ⇒ ⇒ 两个 bug 叠加 ⇒ 对端实例被判成 `local` |
+| ⇒ ⇒ 后果 | conf 的 `RESIDENT_REQUIRE_LOCAL=1` | 该口径是「只有本机 Device=Local 才算在位」⇒ ⇒ 旧实现让这条口径**形同虚设** ⇒ ⇒ 若某业务 id 只在对端有, 守护**不会**补本地副本 ⇒ ⇒ 网关请求会落到对端实例(形状不同, 且对端会因 `peer_keepalive_timeout` 慢性掉线) |
+| 已修 | 新 `instance_shape()` | 先去掉嵌套对象, 再按 `},{` 切顶层对象; `device` 与 `deviceIdentifier` 两个字段名都认; `deviceIdentifier: null` = 本机, 非 null = 对端 ⇒ ⇒ 回归用例 `tests/test_lmstudio_resident_guard.py::PeerDetectionRegression` |
+
+### 四、本轮落地
+
+1. **形状核对上线(只观测, 不纠正)** —— 守护新增 `shape_check()`: 在位实例的 `ctx` / `parallel` / `ttl` 三项与 SSOT 逐项比对 ⇒ ⇒ 一致记 `event=shape_ok`, 不一致记 `event=shape_drift`(带 expected/observed 逐项)⇒ ⇒ `event=summary` 增加 `drifted=` 计数 ⇒ ⇒ 巡检口径 `grep event=shape_drift ~/.local/share/fleet-ops/lmstudio-resident-guard.log`。
+   ⚠ **只上报不纠正**: 纠正(卸载重载)与本脚本的硬约束冲突 —— 代码里不许出现任何卸载动作(批量卸载会连带卸载 LM Link 对端 y7000p 的模型)⇒ ⇒ 纠正权留给**策略表的读取层**(local-ops 的 `lms-resident` / `aictl`, 它们按同一份策略表 reconcile)。
+2. **形状真源补两列** —— `scripts/sync_lms_policy.py` 的生成范围从 `IDENTIFIER`/`CONTEXT` 扩到 `IDENTIFIER`/`CONTEXT`/`PARALLEL`/`TTL` ⇒ ⇒ conf 里 `MODEL_<n>_PARALLEL` / `MODEL_<n>_TTL` **不再手写** ⇒ ⇒ 形状核对有 SSOT 可比 ⇒ ⇒ `TTL` 空值 = 常驻(与 local-ops 侧 `resident=True` 同一语义), 字段不存在 = 未登记(守护跳过该项)⇒ ⇒ 两个语义在 conf 里用「空值 vs 缺行」区分。
+3. **降级不再静默** —— `bin/_lms_load_guard.py`(local-ops)的四条降级路径(无 tomllib / 文件读不到 / 解析失败 / 解析成功但零登记)现在都会调 `_degrade()` ⇒ ⇒ **落日志**(`~/.local/state/aictl/lms-policy.log`)＋ **写 stderr**(三个调用方被 launchd 拉起 ⇒ stderr 进它们的日志)⇒ ⇒ 并新增 `policy_degraded_reason()` 供调用方报进自己的状态面 ⇒ ⇒ ⚠ 判据按裁决① 的 SSOT 方向: **不引第二套 TOML 子集解析器**(那会变成第二个真源)⇒ ⇒ 走「明确报错并落日志」这一支。
+
+### 五、遗留项
+
+⚠ **「谁有权覆盖常驻实例」的口径仍未裁决** —— 本轮把守护降级成**只观测**, 纠正权名义上归 local-ops 的策略读取层, 但**中枢上没有任何东西在跑那条纠正路径**(`~/.local/bin/lms-resident` 装着但**没有 LaunchAgent**, `runtime-guard` **没装**, `aictl` 也没调度)⇒ ⇒ 也就是说: 漂移现在**看得见**, 但**没有人去改它** ⇒ ⇒ **需要什么才能收敛**: 裁决二选一 —— (A) 让守护**有权纠正**(需要放开「代码里不许出现 unload」这条硬约束, 并评估对端 peer 被连带卸载的风险); (B) 让 local-ops 的 `lms-resident` 在中枢**真正被调度起来**(它内部已有 `needs_reconcile` 的卸载重载逻辑, 但它受 `aictl` 模式门控, 直接起会绕开「腾内存/让路」纪律)⇒ ⇒ 倾向 (B), 因为纠正逻辑已在策略读取层里, 不必在守护里复制第二份。
+⚠ **gemma 的默认形状 JIT 加载, 触发方仍未直接证实** —— 本轮已把范围收窄到**唯一一个模型 + 一条路径**(不走 `lms` CLI ⇒ LM Studio JIT)⇒ ⇒ 但「是谁点了这个模型」仍无原文(12-08 17:26-17:29 窗口内只有 `/v1/models` 轮询, 无 chat 请求)⇒ ⇒ **需要什么才能收敛**: 形状核对上线后, 下一次漂移会**自动留下 `event=shape_drift` 记录**(带 observed 值)⇒ ⇒ 把它与同一时刻的 LM Studio 日志对表, 即可看出是「API 请求点名」还是「GUI 交互」⇒ ⇒ 仍需查 LM Studio 的请求日志里那个时间窗有没有对应的 `POST /v1/chat/completions`。
+⚠ **JIT 加载与「常驻」语义仍然冲突** —— §0.21 已记 `developer.jitModelTTL.ttlSeconds = 1800` ⇒ ⇒ 本轮新增事实: 12-08 的 7 次默认形状加载**全部落在 JIT 路径** ⇒ ⇒ 说明「请求点名一个当时不在池的模型」这条路径**真实可达** ⇒ ⇒ 常驻只能靠守护周期巡检维持。
+⚠ **中枢的 `bin/aictl` / `bin/lms-resident` 仍带同伴 WIP** —— 本轮 L3 同步已按「不推进同伴工作」的红线处理(备份 → 快进 → `git merge-file` 三方合并), 中枢 HEAD = `faccea1` = `origin/main`, 工作区干净, **零丢失** ⇒ ⇒ 剩余: 中枢**不是推送方**, MBP 主工作区(local-ops)仍停在 `d63db52` + 4 项同伴 WIP, **未动** ⇒ ⇒ **需要什么才能收敛**: 与同伴约定一次合并后, MBP 执行 `git merge --ff-only origin/main`。
+⚠ **MBP 本机的 local-ops 解释器口径** —— MBP 主工作区的 `config/lms_identifiers.toml` 仍是旧扁平结构 ⇒ ⇒ 用系统 `python3`(3.9.6) 跑策略 ⇒ ⇒ 会被判成「未登记」⇒ ⇒ 这正是「静默降级」最典型的受害者 ⇒ ⇒ 本轮已让降级**自己喊出来**(见 §四·3), 但真源本身还没升级 ⇒ ⇒ 需要同伴合并时一并升级。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

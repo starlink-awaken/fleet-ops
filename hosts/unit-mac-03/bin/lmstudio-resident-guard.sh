@@ -72,6 +72,25 @@ conf_get() {
   printf '%s\n' "$val"
 }
 
+# ⚠ 2026-12-09: 形状核对需要区分「字段缺省」与「字段存在但取值为空」。
+#   conf 里 `MODEL_<n>_TTL=`(空) = **常驻**(不传 --ttl); 而 `MODEL_<n>_TTL` 这一行
+#   整个不存在 = **未登记**(策略表没写)⇒ 形状核对跳过 TTL 这一项。
+#   ⇒ conf_get 对空值返回 1 ⇒ 两者分不开 ⇒ 这里另给两个"存在性"读法。
+conf_has() {
+  local key="$1"
+  [ -f "$GUARD_CONF" ] || return 1
+  grep -q "^${key}=" "$GUARD_CONF" 2>/dev/null
+}
+
+# 打印该键的取值(可能是空串); 键不存在时返回 1。
+conf_get_raw() {
+  local key="$1" val=""
+  [ -f "$GUARD_CONF" ] || return 1
+  val="$(sed -n "s/^${key}=//p" "$GUARD_CONF" 2>/dev/null | tail -n 1)"
+  printf '%s\n' "$val"
+  grep -q "^${key}=" "$GUARD_CONF" 2>/dev/null
+}
+
 # ---------------- 互斥锁(mkdir 原子锁) ----------------
 
 acquire_lock() {
@@ -151,40 +170,110 @@ fetch_lms_ps() {
   [ -n "$LMS_PS_OUT" ]
 }
 
-# 返回码: 0 = 在位(本机), 1 = 缺失, 2 = 只在对端 peer 上
-resident_state() {
-  local want="$1" entry
-  entry="$(printf '%s\n' "$LMS_PS_OUT" | awk -v want="$want" '
-    BEGIN { RS = "}" }
+# ---------------- 实例面读取(按 identifier 取实例的形状与所在设备) ----------------
+#
+# ⚠⚠⚥ 2026-12-09 修掉的两个**叠加**的真 bug(旧实现两边都错 ⇒ 对端实例被误判成本机在位):
+#
+#   (1) **切分方式错**: 旧实现用 `RS = "}"` 切 JSON ⇒ 而 `lms ps --json` 的对象里
+#       **含嵌套对象**(`"quantization":{"name":"Q8_0","bits":8}`)⇒ 嵌套对象的右花括号
+#       同样触发切分 ⇒ `"identifier"` 与 `"deviceIdentifier"` **落到不同的块** ⇒
+#       永远配不上 ⇒ 设备信息全部丢失。
+#   (2) **字段名错**: `lms ps --json` 的设备字段是 **`deviceIdentifier`**(本机为 `null`,
+#       对端 peer 为 peer 的设备 id)⇒ 旧实现找的是 `"device"`(表格输出里才有的列名)
+#       ⇒ JSON 路径下**永远匹配不到**。
+#
+#   ⇒ ⇒ 合起来: 对端 y7000p 上同名的实例会被判成「本机在位」⇒ 常驻守护不补本地副本
+#   ⇒ ⇒ 网关请求会落到对端实例(形状不同, 且对端会因 peer_keepalive_timeout 慢性掉线)。
+#
+#   现在改成: 先去掉嵌套对象, 再按 `},{` 切顶层对象; 设备字段两个名字都认
+#   (`device` = 表格口径, `deviceIdentifier` = JSON 口径)。
+#
+# 输出格式: "ctx=<值|unknown> parallel=<值|unknown> ttl=<值|resident|unknown> device=<local|peer|unknown>"
+instance_shape() {
+  local want="$1"
+  printf '%s\n' "$LMS_PS_OUT" | awk -v want="$want" '
+    function denest(s) { gsub(/\{"[^"]*":[ ]*\{[^{}]*\}[ ]*\}/, "", s); return s }
+    function jstr(obj, key,   re, s) {
+      re = "\"" key "\"[ ]*:[ ]*\"[^\"]*\""
+      if (match(obj, re)) {
+        s = substr(obj, RSTART, RLENGTH)
+        sub(/^"[^"]*"[ ]*:[ ]*"/, "", s)
+        sub(/"$/, "", s)
+        return s
+      }
+      return ""
+    }
+    function jnum(obj, key,   re, s) {
+      re = "\"" key "\"[ ]*:[ ]*-?[0-9]+"
+      if (match(obj, re)) {
+        s = substr(obj, RSTART, RLENGTH)
+        sub(/^"[^"]*"[ ]*:[ ]*/, "", s)
+        return s
+      }
+      return "unknown"
+    }
+    function jnull(obj, key,   re) {
+      re = "\"" key "\"[ ]*:[ ]*null"
+      return match(obj, re) ? 1 : 0
+    }
+    function jhas(obj, key,   re) {
+      re = "\"" key "\"[ ]*:"
+      return match(obj, re) ? 1 : 0
+    }
+    function devof(obj,   d) {
+      # ⚠ 两个字段名都认: "device" 是表格口径(JSON 里没有), "deviceIdentifier" 是 JSON 口径。
+      if (jhas(obj, "device")) {
+        d = jstr(obj, "device")
+        if (d != "") return (tolower(d) ~ /local/) ? "local" : "peer"
+        return "unknown"
+      }
+      if (jhas(obj, "deviceIdentifier")) {
+        if (jnull(obj, "deviceIdentifier")) return "local"
+        d = jstr(obj, "deviceIdentifier")
+        return (d == "") ? "unknown" : "peer"
+      }
+      return "unknown"
+    }
+    function ttlof(obj) {
+      if (!jhas(obj, "ttlMs")) return "unknown"
+      if (jnull(obj, "ttlMs")) return "resident"
+      return jnum(obj, "ttlMs")
+    }
     {
-      id = ""; dev = ""
-      if (match($0, /"identifier"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-        s = substr($0, RSTART, RLENGTH)
-        sub(/^.*:[[:space:]]*"/, "", s); sub(/"$/, "", s); id = s
+      line = denest($0)
+      n = split(line, parts, /\},[ ]*\{/)
+      for (i = 1; i <= n; i++) {
+        obj = parts[i]
+        if (jstr(obj, "identifier") != want) continue
+        ctx = jnum(obj, "contextLength")
+        par = jnum(obj, "parallel")
+        ttl = ttlof(obj)
+        dev = devof(obj)
+        if (dev == "local") {
+          printf "ctx=%s parallel=%s ttl=%s device=%s\n", ctx, par, ttl, dev
+          exit 0
+        }
+        if (found == 0) { fctx = ctx; fpar = par; fttl = ttl; fdev = dev; found = 1 }
       }
-      if (match($0, /"device"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
-        s = substr($0, RSTART, RLENGTH)
-        sub(/^.*:[[:space:]]*"/, "", s); sub(/"$/, "", s); dev = s
-      }
-      if (id == want) {
-        found = 1
-        if (dev == "") nodev = 1
-        else if (tolower(dev) ~ /local/) lhit = 1
-        else rhit = 1
+      if (found) {
+        printf "ctx=%s parallel=%s ttl=%s device=%s\n", fctx, fpar, fttl, fdev
+        exit 0
       }
     }
-    END {
-      if (lhit)   { print "local";  exit 0 }
-      if (rhit)   { print "peer";   exit 0 }
-      if (nodev)  { print "local";  exit 0 }
-      if (found)  { print "unknown"; exit 0 }
-      exit 1
-    }
-  ' 2>/dev/null || true)"
-  case "$entry" in
-    local)   return 0 ;;
-    peer)    return 2 ;;
-    unknown) return 0 ;;
+  ' 2>/dev/null || true
+}
+
+# 返回码: 0 = 在位(本机), 1 = 缺失, 2 = 只在对端 peer 上
+# ⚠ 第二个参数可传 instance_shape 的结果(省一次解析); 不传则自己取。
+resident_state() {
+  local want="$1" shape="${2:-}" dev
+  if [ -z "$shape" ]; then
+    shape="$(instance_shape "$want")"
+  fi
+  dev="$(printf '%s\n' "$shape" | sed -n 's/.*device=\([^ ]*\).*/\1/p')"
+  case "$dev" in
+    local) return 0 ;;
+    peer)  return 2 ;;
   esac
   # 兜底: JSON 结构变了也要能按 token 精确匹配
   if printf '%s\n' "$LMS_PS_OUT" | awk -v want="$want" '
@@ -193,6 +282,74 @@ resident_state() {
     return 0
   fi
   return 1
+}
+
+# ---------------- 形状核对(只观测, 不纠正) ----------------
+#
+# ⚠ 2026-12-09 新增。背景(§0.21): 2026-12-08 中枢的 gemma 被加载器按**旧硬编码口径**
+#   (ctx 32768 / parallel 1 / ttl 1800)卸载重载 ⇒ 常驻实例的形状与 SSOT(65536/4/常驻)不符
+#   ⇒ 而守护**只按 identifier 判在位** ⇒ 形状被改坏了也看不出来 ⇒ 「常驻名存实亡」。
+#
+# ⚠⚠ 本段**只上报, 不纠正** —— 纠正(卸载重载)与本脚本的硬约束冲突:
+#   本脚本代码里不许出现任何卸载动作(批量卸载会连带卸载 LM Link 对端 y7000p 的模型,
+#   实测输出 "Unloading \"google/gemma-4-12b-qat\" on xia-y7000p")。
+#   ⇒ ⇒ 纠正权留给**策略表的读取层**(local-ops 的 lms-resident / aictl —— 它们按同一份
+#   `config/lms_identifiers.toml` 做 reconcile), 本脚本负责「在位 + 形状可见」。
+#   ⇒ ⇒ 巡检口径: grep event=shape_drift ~/.local/share/fleet-ops/lmstudio-resident-guard.log
+#
+# 返回码: 0 = 形状与 SSOT 一致(或读不到形状, 不判漂移); 1 = 形状漂移。
+shape_check() {
+  local id="$1" key="$2" index="$3" shape="$4" exp_ctx="$5"
+  local exp_par exp_ttl obs_ctx obs_par obs_ttl drift=""
+  local have_par=0 have_ttl=0 want_ms=""
+
+  if conf_has "MODEL_${index}_PARALLEL"; then
+    exp_par="$(conf_get_raw "MODEL_${index}_PARALLEL" 2>/dev/null || true)"
+    have_par=1
+  else
+    exp_par="unknown"
+  fi
+  if conf_has "MODEL_${index}_TTL"; then
+    exp_ttl="$(conf_get_raw "MODEL_${index}_TTL" 2>/dev/null || true)"
+    have_ttl=1
+  else
+    exp_ttl="unknown"
+  fi
+
+  obs_ctx="$(printf '%s\n' "$shape" | sed -n 's/.*ctx=\([^ ]*\).*/\1/p')"
+  obs_par="$(printf '%s\n' "$shape" | sed -n 's/.*parallel=\([^ ]*\).*/\1/p')"
+  obs_ttl="$(printf '%s\n' "$shape" | sed -n 's/.*ttl=\([^ ]*\).*/\1/p')"
+  [ -n "$obs_ctx" ] || obs_ctx="unknown"
+  [ -n "$obs_par" ] || obs_par="unknown"
+  [ -n "$obs_ttl" ] || obs_ttl="unknown"
+
+  if [ "$obs_ctx" != "unknown" ] && [ "$exp_ctx" != "unknown" ] && [ "$obs_ctx" != "$exp_ctx" ]; then
+    drift="ctx"
+  fi
+  if [ "$have_par" -eq 1 ] && [ "$exp_par" != "unknown" ] && [ "$obs_par" != "unknown" ] && [ "$obs_par" != "$exp_par" ]; then
+    drift="$drift parallel"
+  fi
+  if [ "$have_ttl" -eq 1 ] && [ "$obs_ttl" != "unknown" ]; then
+    if [ -z "$exp_ttl" ]; then
+      # ⚠ 空值 = 常驻(策略里 ttl 缺省 ⇒ 不传 --ttl)⇒ 期望 ttlMs 为 null。
+      [ "$obs_ttl" = "resident" ] || drift="$drift ttl"
+    else
+      case "$exp_ttl" in
+        ''|*[!0-9]*) : ;;
+        *) want_ms=$((exp_ttl * 1000)) ;;
+      esac
+      if [ -n "$want_ms" ] && [ "$obs_ttl" != "$want_ms" ]; then
+        drift="$drift ttl"
+      fi
+    fi
+  fi
+
+  if [ -n "$drift" ]; then
+    log WARN "event=shape_drift identifier=$id key=$key index=$index drift=$drift expected_ctx=$exp_ctx observed_ctx=$obs_ctx expected_parallel=$exp_par observed_parallel=$obs_par expected_ttl=${exp_ttl:-resident} observed_ttl=$obs_ttl"
+    return 1
+  fi
+  log INFO "event=shape_ok identifier=$id key=$key index=$index ctx=$obs_ctx parallel=$obs_par ttl=$obs_ttl"
+  return 0
 }
 
 # ---------------- 载入冷却(防止反复硬塞) ----------------
@@ -230,8 +387,8 @@ in_cooldown() {
 # ---------------- 主流程 ----------------
 
 main() {
-  local lms model_count i key id ctx need avail total rc out st
-  local resident=0 loaded=0 skipped=0 failed=0
+  local lms model_count i key id ctx need avail total rc out st shape
+  local resident=0 loaded=0 skipped=0 failed=0 drifted=0
   local require_local cooldown
 
   mkdir -p "$(dirname "$GUARD_LOG")" "$(dirname "$GUARD_LOCK")" "$(dirname "$GUARD_STATE")" 2>/dev/null || true
@@ -286,10 +443,14 @@ main() {
       break
     fi
 
-    resident_state "$id"
+    shape="$(instance_shape "$id")"
+    resident_state "$id" "$shape"
     st=$?
     if [ "$st" -eq 0 ]; then
       resident=$((resident + 1))
+      if ! shape_check "$id" "$key" "$i" "$shape" "$ctx"; then
+        drifted=$((drifted + 1))
+      fi
       log INFO "event=resident identifier=$id key=$key index=$i"
       continue
     fi
@@ -335,7 +496,7 @@ main() {
     fi
   done
 
-  log INFO "event=summary resident=$resident loaded=$loaded skipped=$skipped failed=$failed"
+  log INFO "event=summary resident=$resident loaded=$loaded skipped=$skipped failed=$failed drifted=$drifted"
   if [ "$failed" -gt 0 ]; then
     return 1
   fi

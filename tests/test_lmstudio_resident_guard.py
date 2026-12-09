@@ -211,17 +211,37 @@ exit 0
 """
 
 
+def local_entry(ident, *, context_length=None, parallel=4, ttl_ms=None, device=None):
+    """造一条**与真机 `lms ps --json` 同形**的实例记录。
+
+    ⚠ 必带嵌套对象("quantization")—— 旧实现用 `RS = "}"` 切 JSON,
+      嵌套对象的右花括号会把 identifier 与 deviceIdentifier 切到**不同的块**
+      ⇒ 设备信息丢失 ⇒ 对端实例被误判成本机在位。回归用例必须带着它。
+    ⚠ 设备字段用 **`deviceIdentifier`**(真机口径: 本机 = null, 对端 = peer 的设备 id)
+      —— 旧实现找的是 `"device"`(只有表格输出里才有)⇒ JSON 路径下永远匹配不到。
+    """
+    return {
+        "type": "llm",
+        "modelKey": EXPECTED_KEY[ident],
+        "identifier": ident,
+        "quantization": {"name": "Q4_K_M", "bits": 4},
+        "deviceIdentifier": device,
+        "contextLength": EXPECTED_CONTEXT[ident] if context_length is None else context_length,
+        "parallel": parallel,
+        "ttlMs": ttl_ms,
+        "status": "idle",
+    }
+
+
 class FakeLmsRun:
-    def __init__(self, tmp: Path, resident=(), conf_text=None):
+    def __init__(self, tmp: Path, resident=(), conf_text=None, entries=None):
         self.tmp = tmp
         self.stub = tmp / "lms"
         self.stub.write_text(STUB_LMS, encoding="utf-8")
         self.stub.chmod(0o755)
         self.ps_file = tmp / "ps.json"
-        entries = [
-            {"type": "llm", "identifier": ident, "modelKey": EXPECTED_KEY[ident], "device": "Local"}
-            for ident in resident
-        ]
+        if entries is None:
+            entries = [local_entry(ident) for ident in resident]
         self.ps_file.write_text(json.dumps(entries), encoding="utf-8")
         self.load_file = tmp / "loads.log"
         self.conf = tmp / "resident.conf"
@@ -508,6 +528,92 @@ class GuardBehaviour(unittest.TestCase):
                 if not line.strip():
                     continue
                 self.assertRegex(line, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z level=(INFO|WARN|ERROR) host=unit-mac-03 pid=\d+ event=")
+
+
+class PeerDetectionRegression(unittest.TestCase):
+    """⚠ 2026-12-09 回归: 对端 LM Link peer 的实例**不算本机在位**。
+
+    旧实现有两个叠加的 bug:
+      (1) `RS = "}"` 切 JSON ⇒ 嵌套对象把 identifier 与 deviceIdentifier 切到不同的块;
+      (2) 找的是 `"device"`, 而真机 JSON 里是 **`deviceIdentifier`**。
+    ⇒ 合起来: 对端实例被判成「本机在位」⇒ 守护不补本地副本
+    ⇒ ⇒ 网关请求会落到对端实例(形状不同, 且对端会慢性掉线)。
+    """
+
+    def test_peer_only_identifier_triggers_local_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            entries = [local_entry("glm-ocr", device="120b7395cfa289d56d2cce7084c17b35")]
+            run = FakeLmsRun(Path(td), entries=entries)
+            proc = run.run()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("event=peer_only", run.log_text(), "对端实例必须被报成 peer_only")
+            loads = run.loads()
+            self.assertEqual(len(loads), 3, f"peer 只算半个 ⇒ 本地副本必须补齐: {loads}")
+            self.assertIn("--identifier glm-ocr", loads[2])
+
+    def test_local_instance_is_detected_as_local(self):
+        with tempfile.TemporaryDirectory() as td:
+            entries = [local_entry(ident) for ident in EXPECTED_ORDER]
+            run = FakeLmsRun(Path(td), entries=entries)
+            proc = run.run()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(run.loads(), [], "本机在位就不得重复载入")
+            self.assertNotIn("event=peer_only", run.log_text())
+
+
+class ShapeCheckTests(unittest.TestCase):
+    """⚠ 2026-12-09: 形状核对(只观测, 不纠正)。
+
+    §0.21 的事故: 常驻实例的形状被加载器按旧硬编码口径改成 ctx 32768 / parallel 1 /
+    ttl 1800, 而守护**只按 identifier 判在位** ⇒ 形状被改坏了也看不出来。
+    ⇒ 现在核对 ctx / parallel / ttl 三项, 漂移必须可见。
+    """
+
+    def test_shape_ok_when_all_three_match_the_ssot(self):
+        with tempfile.TemporaryDirectory() as td:
+            entries = [local_entry(ident) for ident in EXPECTED_ORDER]
+            run = FakeLmsRun(Path(td), entries=entries)
+            proc = run.run()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            log = run.log_text()
+            self.assertNotIn("event=shape_drift", log)
+            self.assertEqual(log.count("event=shape_ok"), 3, f"三个都该报 shape_ok: {log}")
+
+    def test_shape_drift_on_context_parallel_and_ttl_is_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            entries = [
+                local_entry("qwen/qwen3-vl-4b"),
+                # ⚠ 这就是 §0.21 的现场形状: ctx 32768(SSOT 65536) / parallel 1(SSOT 4)
+                #   / ttl 1800000ms(SSOT 常驻=无 ttl)
+                local_entry("google/gemma-4-e4b", context_length=32768, parallel=1, ttl_ms=1800000),
+                local_entry("glm-ocr"),
+            ]
+            run = FakeLmsRun(Path(td), entries=entries)
+            proc = run.run()
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            log = run.log_text()
+            self.assertIn("event=shape_drift", log, "形状漂移必须可见")
+            self.assertIn("drift=ctx parallel ttl", log, "三项漂移必须一次报全")
+            self.assertIn("observed_ctx=32768", log)
+            self.assertIn("expected_ctx=65536", log)
+            self.assertIn("observed_parallel=1", log)
+            self.assertIn("observed_ttl=1800000", log)
+            self.assertIn("drifted=1", log, "summary 必须带漂移计数")
+
+    def test_shape_drift_does_not_trigger_an_unload(self):
+        # ⚠ 纠正需要卸载, 而本脚本的硬约束是「代码里不许出现任何卸载动作」
+        #   (批量卸载会连带卸载 LM Link 对端 y7000p 的模型)
+        #   ⇒ 形状核对**只上报**, 纠正权留给策略表的读取层。
+        with tempfile.TemporaryDirectory() as td:
+            entries = [
+                local_entry("qwen/qwen3-vl-4b"),
+                local_entry("google/gemma-4-e4b", context_length=32768),
+                local_entry("glm-ocr"),
+            ]
+            run = FakeLmsRun(Path(td), entries=entries)
+            run.run()
+            self.assertEqual(run.loads(), [], "形状漂移不得触发重载(只观测)")
+            self.assertNotIn("unload", run.log_text().lower(), "守护不得对实例做卸载动作")
 
 
 if __name__ == "__main__":

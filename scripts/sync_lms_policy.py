@@ -11,6 +11,8 @@
   · **由本脚本生成**(来自 local-ops 策略)：
       `MODEL_<序号>_IDENTIFIER` —— 对外业务 identifier(网关按这个 id 请求)
       `MODEL_<序号>_CONTEXT`    —— 上下文长度(lms load -c 的取值)
+      `MODEL_<序号>_PARALLEL`   —— 并行度(lms load --parallel 的取值)；**未登记 ⇒ 空值**
+      `MODEL_<序号>_TTL`        —— 空闲过期秒数(lms load --ttl 的取值)；**空值 = 常驻**
   · **属于 fleet-ops 侧，保留在 conf 里，本脚本不碰**：
       `MODEL_<序号>_KEY`                —— LM Studio 的 modelKey(lms load 的位置参数)
       `MODEL_<序号>_MIN_FREE_MB`         —— 载入前要求的最小可用内存(运维参数)
@@ -51,8 +53,8 @@ DEFAULT_CONF = REPO_ROOT / "hosts" / "unit-mac-03" / "conf" / "lmstudio-resident
 DEFAULT_POLICY = REPO_ROOT.parent / "local-ops" / "config" / "lms_identifiers.toml"
 POLICY_ENV = "LOCAL_OPS_LMS_POLICY"
 
-GENERATED_FIELDS = ("IDENTIFIER", "CONTEXT")
-_FIELD_RE = re.compile(r"^(MODEL_(\d+)_(IDENTIFIER|CONTEXT))=(.*)$")
+GENERATED_FIELDS = ("IDENTIFIER", "CONTEXT", "PARALLEL", "TTL")
+_FIELD_RE = re.compile(r"^(MODEL_(\d+)_(IDENTIFIER|CONTEXT|PARALLEL|TTL))=(.*)$")
 
 
 def fail(message: str, code: int = 2) -> "None":
@@ -61,10 +63,14 @@ def fail(message: str, code: int = 2) -> "None":
 
 
 def load_policy(path: Path) -> dict:
-    """读 local-ops 的策略表 ⇒ {modelKey: {"identifier": str, "context": int|None}}。
+    """读 local-ops 的策略表 ⇒ {modelKey: {"identifier": str, "context": int|None, …}}。
 
     ⚠ 只认 `[models.<key>]` 新结构与旧的 `[identifiers]` 扁平表；
       旧结构没有 context ⇒ 调用方会明确报错(不能编一个上下文长度出来)。
+
+    ⚠ 2026-12-09: 一并读 `parallel` 与 `ttl` ——
+      `ttl` 缺省 = **常驻**(策略表语义: 不传 --ttl ⇒ 永不过期);
+      `ttl` 键存在但取值非法 ⇒ 当「未登记」(调用方兜底)⇒ 与 local-ops 侧口径一致。
     """
     if tomllib is None:
         fail("需要 Python 3.11+ 的 tomllib(标准库)，当前解释器没有")
@@ -86,7 +92,13 @@ def load_policy(path: Path) -> dict:
             identifier = str(entry.get("identifier") or "").strip()
             if not key or not identifier:
                 continue
-            out[key] = {"identifier": identifier, "context": entry.get("context")}
+            out[key] = {
+                "identifier": identifier,
+                "context": entry.get("context"),
+                "parallel": entry.get("parallel"),
+                # ⚠ ttl 缺省 = 常驻 ⇒ 这里存 None, 由 plan() 渲染成空值。
+                "ttl": entry.get("ttl"),
+            }
     legacy = data.get("identifiers")
     if isinstance(legacy, dict):
         for key, value in legacy.items():
@@ -95,7 +107,7 @@ def load_policy(path: Path) -> dict:
             key, value = key.strip(), value.strip()
             if not key or not value:
                 continue
-            out.setdefault(key, {"identifier": value, "context": None})
+            out.setdefault(key, {"identifier": value, "context": None, "parallel": None, "ttl": None})
     return out
 
 
@@ -127,10 +139,18 @@ def model_entries(conf: dict) -> list:
 
 
 def plan(conf_text: str, policy: dict) -> dict:
-    """算出每个序号该有的 IDENTIFIER / CONTEXT ⇒ {序号: {"IDENTIFIER":…, "CONTEXT":…}}。
+    """算出每个序号该有的 IDENTIFIER / CONTEXT / PARALLEL / TTL。
 
     ⚠ **按 modelKey 对齐**：conf 的 `MODEL_<序号>_KEY` ⇒ 策略里的同名键。
       查不到 ⇒ 报错退出(不许悄悄沿用旧值 —— 那就是两份数据)。
+
+    ⚠ 2026-12-09 起生成四列:
+      · `IDENTIFIER` —— 对外业务 identifier
+      · `CONTEXT`    —— 上下文长度(必须登记且为正整数，否则报错)
+      · `PARALLEL`   —— 并行度；**未登记 ⇒ 空值**(守护跳过并行度核对)
+      · `TTL`        —— 空闲过期秒数；**缺省 = 常驻 ⇒ 空值**(守护期望 ttlMs 为 null)
+                        ⚠ 策略里 `ttl` 键存在但取值非法 ⇒ **报错退出**(不许与「常驻」混淆:
+                          一个是"确定常驻", 一个是"不知道" ⇒ 对守护的动作完全不同)。
     """
     conf = read_conf(conf_text)
     planned: dict = {}
@@ -144,12 +164,21 @@ def plan(conf_text: str, policy: dict) -> dict:
         if not isinstance(context, int) or isinstance(context, bool) or context <= 0:
             missing.append(f"MODEL_{index}_KEY={model_key}(策略里没有可用的 context)")
             continue
+        parallel = entry.get("parallel")
+        if parallel is not None and (isinstance(parallel, bool) or not isinstance(parallel, int) or parallel <= 0):
+            parallel = None
+        ttl = entry.get("ttl")
+        if ttl is not None and (isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0):
+            missing.append(f"MODEL_{index}_KEY={model_key}(策略里的 ttl 非法: {ttl!r})")
+            continue
         planned[index] = {
             "IDENTIFIER": entry["identifier"],
             "CONTEXT": str(context),
+            "PARALLEL": "" if parallel is None else str(parallel),
+            "TTL": "" if ttl is None else str(ttl),
         }
     if missing:
-        fail("策略里缺少这些模型 ⇒ 无法生成 conf 的 IDENTIFIER / CONTEXT: " + "; ".join(missing))
+        fail("策略里缺少这些模型 ⇒ 无法生成 conf 的 IDENTIFIER / CONTEXT / PARALLEL / TTL: " + "; ".join(missing))
     return planned
 
 
@@ -170,15 +199,23 @@ def render(conf_text: str, planned: dict) -> str:
 
 
 def diff_lines(conf_text: str, planned: dict) -> list:
-    """当前 conf 与生成值的差异 ⇒ [说明, …]（空列表 = 无漂移）。"""
+    """当前 conf 与生成值的差异 ⇒ [说明, …]（空列表 = 无漂移）。
+
+    ⚠ 2026-12-09: **区分「字段缺省」与「字段存在但取值为空」** ——
+      `MODEL_<n>_TTL=`(空) = 常驻; `MODEL_<n>_TTL` 这一行整个不存在 = 未登记
+      ⇒ 两者对守护的动作不同 ⇒ 缺省必须报成漂移(而不是与空值同论)。
+    """
     current = read_conf(conf_text)
     lines = []
     for index in sorted(planned):
         for field in GENERATED_FIELDS:
             want = planned[index][field]
-            have = current.get(f"MODEL_{index}_{field}", "")
-            if have != want:
-                lines.append(f"  MODEL_{index}_{field}: 现在 {have!r} ⇒ 应为 {want!r}")
+            key = f"MODEL_{index}_{field}"
+            have = current.get(key)
+            if have is None:
+                lines.append(f"  {key}: 缺失 ⇒ 应为 {want!r}")
+            elif have != want:
+                lines.append(f"  {key}: 现在 {have!r} ⇒ 应为 {want!r}")
     return lines
 
 

@@ -30,14 +30,26 @@ from typing import Callable
 import notify
 from fleetlib import local_host_id, state_dir as default_state_dir
 
+# 在册 DERP 中继(按 region 登记)。
+#
+# 2026-12-09 起 900 与 901 指的是**同一台物理中继**(tencent-sh 宿主 43.142.115.242,
+# HostName=derp.fshwjw.top, DERPPort 8443)——两个 region 身份、一个物理端点。
+# ⇒ ⇒ 两个条目的 host_id 相同(告警按 host 聚合, 见 update_alerts 的说明), 用 label 区分
+#      是哪个 region 的身份。
+# ⚠ 两条都**不钉证书**(无 cert_sha256): 节点的 CertName 用 CN 形式("derp.fshwjw.top"),
+#   且节点无 IPv4 ⇒ 命中 node_matches 的"没钉住"那一支(有钉住时要求 IPv4 == hostname,
+#   那是"裸 IP 当主机名"的钉法, 与按域名解析的节点形态不兼容)。
+#   ⇒ ⇒ TLS 仍按**证书名**验证(比裸 sha256 多一层名字绑定)。
+# ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位, 现为**倒备**:
+#   它不再出现在本表里(没有 region 指向它 ⇒ 不拨测、不产生端点告警);
+#   它的可用性由 probes.d/derp_tcp.sh 的 derp_bj_fail 哨兵单独盯。
 DERP_ENDPOINTS: tuple[dict[str, object], ...] = (
     {
-        "host_id": "bd-bj",
-        "label": "derp-bj2",
-        "hostname": "120.48.23.127",
+        "host_id": "tencent-sh",
+        "label": "derp-bj",
+        "hostname": "derp.fshwjw.top",
         "port": 8443,
         "region_id": 901,
-        "cert_sha256": "1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
     },
     {"host_id": "tencent-sh", "label": "derp-sh", "hostname": "derp.fshwjw.top", "port": 8443, "region_id": 900},
 )
@@ -326,6 +338,15 @@ def write_result(directory: Path, out: dict[str, object]) -> None:
 
 
 def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
+    """告警按**物理 host** 聚合: 同一台机上的多个 region 共用一条告警键。
+
+    为什么必须聚合: 2026-12-09 region 901 切到 derp.fshwjw.top 之后, 900 与 901 是
+    **同一台物理中继**, 两个 region 身份落在同一个 host_id 上 ⇒ ⇒ 告警键(host/check)
+    会撞车 ⇒ ⇒ 若还"逐端点 resolve", 同一个 host 上后一个 region 的 resolve 会把前一个
+    region 的失败清掉 ⇒ ⇒ **失败被静默吞掉**(本仓最忌讳的那种假绿灯)。
+    ⇒ ⇒ 口径: 该 host 的**任一** region 失败 ⇒ 告警; 该 host 的**全部** region 通过 ⇒ 才恢复。
+    证书告警同理(同一台机只有一张证书 ⇒ 取最小余量判定)。
+    """
     results = out["endpoints"]
     if out["map_status"] == "UNAVAILABLE":
         notify.send(map_host, "derp-map", "crit", "无法读取本机生效的 DERP 地图")
@@ -337,23 +358,32 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
     else:
         notify.resolve(map_host, "derp-map")
     fail_sev = "crit" if out["failed_count"] >= 2 else "warn"
+    by_host: dict[str, list[dict]] = {}
     for item in results:
-        hid = str(item["host_id"])
-        label = str(item["label"])
-        hostname = str(item["hostname"])
-        port = int(item["port"])
-        if not item["ok"]:
+        by_host.setdefault(str(item["host_id"]), []).append(item)
+    for hid, items in by_host.items():
+        failed = [item for item in items if not item["ok"]]
+        if failed:
+            detail = "; ".join(
+                f"{item['label']} ({item['hostname']}:{int(item['port'])}) 拨测失败: {item['error']}"
+                for item in failed
+            )
             notify.send(
                 hid, "derp-tls", fail_sev,
-                f"{label} ({hostname}:{port}) DERP 拨测失败: {item['error']} (通过 {out['ok_count']}/{out['total']})",
+                f"DERP 拨测失败: {detail} (通过 {out['ok_count']}/{out['total']})",
             )
+        else:
+            notify.resolve(hid, "derp-tls")
+        days_values = [
+            float(item["cert_days_left"]) for item in items if item.get("cert_days_left") is not None
+        ]
+        if not days_values:
             continue
-        notify.resolve(hid, "derp-tls")
-        days = item.get("cert_days_left")
-        if days is None:
-            continue
-        if float(days) < cert_warn_days:
-            notify.send(hid, "derp-cert", "warn", f"{label} ({hostname}) 证书将在 {float(days):.1f} 天后过期")
+        days = min(days_values)
+        if days < cert_warn_days:
+            labels = ", ".join(str(item["label"]) for item in items)
+            notify.send(hid, "derp-cert", "warn",
+                        f"{labels} ({items[0]['hostname']}) 证书将在 {days:.1f} 天后过期")
         else:
             notify.resolve(hid, "derp-cert")
 

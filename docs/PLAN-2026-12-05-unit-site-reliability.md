@@ -2743,6 +2743,132 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 
 ---
 
+## 0.28 2026-12-09 15:2x-15:5x W7-B5 已执行: 控制台 region 901 改指 derp.fshwjw.top + 仓内五处同批同步
+
+> **为什么单独开一节**: §0.27 §六 把 W7-B5 列成「当前跨节点数据面带宽的实际瓶颈」与「本轮剩下最划算的一个动作」(§0.27 §八 给出了它的代码级根因: 代理白名单只放行控制面 + 自建 DERP ⇒ 公共 DERP 一律 403 ⇒ 数据面被锁死在自建那一套里)⇒ ⇒ 本节把它**执行掉**, 并落三笔账: ① 节点形态为什么用 CN 形式而不是 sha256-raw 钉住; ② 用户给的命令形式 `--check` 不是该工具支持的 flag; ③ ⚠⚠ **切换的代价: 跨中继冗余没了**(900 与 901 收敛成同一台物理中继)。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.27 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、目标端四项核验(derp.fshwjw.top, 即 tencent-sh 宿主)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 目标端就是 tencent-sh 本机 | `ssh tencent-sh hostname` + 本机 `~/.ssh/config` | `VM-0-11-rockylinux`; HostName **43.142.115.242** = `derp.fshwjw.top` 的解析值 ⇒ ⇒ 同一台机 |
+| ✅ TCP 8443 OPEN | `nc -z -w 5 derp.fshwjw.top 8443` | `succeeded!` ⇒ 数据面端口通 |
+| ✅ **STUN UDP 3478 有应答** | 见下方 §七 的探针(须带 `SOFTWARE=tailnode` + FINGERPRINT) | MBP 与中枢两个观测点都拿到 `0x0101`(Binding Success)⇒ ⇒ 回应方 = `43.142.115.242:3478` |
+| ✅ **TLS 证书指纹与仓内期望逐字一致** | `python3` 取叶证书 `hashlib.sha256(der).hexdigest()` | `bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3` ⇒ ⇒ 与 `config/derp_map.toml` 里记的 raw sha256 **一字不差**; subject CN = `derp.fshwjw.top`; notAfter = **Feb 21 09:49:20 2027 GMT** |
+| ✅ derper 在本机听三样 | `ss -lunp` / `ss -ltnp`(tencent-sh 本机) | UDP **:3478** / TCP **:8443** / TCP :80, 全部 `users:(("derper",pid=3539500,...))` |
+| ✅ 形态早就在生产里 | 控制台 region 900 的节点 | 900 **本来就是** `derp.fshwjw.top` + 8443 + STUN 3478 ⇒ ⇒ 901 改成同形 = 复用已验证形态, 不是新发明 |
+
+⇒ ⇒ **结论**: 目标端四项核验(解析 / 8443 / STUN / 证书指纹)全部通过 ⇒ ⇒ 可以改控制台。
+
+### 二、控制台改动: 两次 apply 的字段级 diff + 备份
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠ 仓内旧 API key 已失效 | `GET /api/v2/tailnet/-/acl`(用 `~/.local/share/fleet-ops/.secrets/tailscale-acl-token` 里的 Dec 8 那枚) | `API token invalid` ⇒ ⇒ 用户新 key 落盘(61 字节 / 600 / 无尾换行) |
+| ⚠ 执行链是**固定**的 | `GET` → 备份 → 作用域内**最小文本改**(每处必须**恰好命中 1 次**, 否则拒改)→ `POST /acl/validate` → `POST /acl` → 回读确认 | `validate` 返回 `{}`(无告警)才 apply; `POST /acl` http=200; 每次 apply 前自动备份 |
+| ⚠ **第一次 apply**(sha256-raw 钉住) | 字段级 diff | `HostName` `120.48.23.127` → `derp.fshwjw.top`; `CertName` `sha256-raw:1b0676…d7593` → `sha256-raw:bd17d60d…58b3`; **删掉** `IPv4` |
+| ⚠⚠⚥ **第二次 apply**(改 CN 形式) | 字段级 diff | `CertName` `sha256-raw:bd17d60d…58b3` → **`"derp.fshwjw.top"`** ⇒ ⇒ 最终形态与 region 900 **完全同形**(理由见 §三) |
+| ✅ 最终线上节点(回读确认) | `GET /api/v2/tailnet/-/acl` | `{"Name":"bj","RegionID":901,"HostName":"derp.fshwjw.top","CertName":"derp.fshwjw.top","DERPPort":8443,"STUNPort":3478}` ⇒ ⇒ **无 IPv4** |
+| ⚠ 备份留档 | `~/.local/share/fleet-ops/.secrets/acl-backup/` | `acl-before-901-2026{1209T152326,T152344,T152350}.hujson` + `acl-before-901cn-2026{1209T152548,T152549}.hujson` ⇒ ⇒ 五份, 改前状态全部可回退 |
+| ⚠⚠ **绝不推中枢桌面那份 `tailscale-acl-new.json`** | 该文件内容 | 是 Dec 2 的旧副本(901 写的是 `derp-bj2.fshwjw.top`)⇒ ⇒ 与线上生效值不符 ⇒ ⇒ 推它会**回滚 12-02 之后的全部改动** |
+
+⇒ ⇒ **结论**: 控制台 region 901 已实际改成 `derp.fshwjw.top`(CN 形式 CertName, 无 IPv4)⇒ ⇒ 两次 apply 是**收敛过程**, 不是反复 ⇒ ⇒ 第一次的 sha256-raw 写法本身是**有效配置**, 但会踩 §三 的契约坑 ⇒ ⇒ 第二次是**主动纠正**, 不是补救失败。
+
+### 三、⚠⚠⚥ 节点形态为什么用 CN 形式: 仓内 `node_matches` 契约
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 契约有**两支**, 且"钉住"那一支要求**裸 IP** | fleet-ops `tools/derp_tls_check.py` `node_matches()`(117-138 行) | 有 `cert_sha256` ⇒ 要求 `node.IPv4 == hostname`(即"IP 当主机名"的钉法); 没有钉住 ⇒ 要求 `node.IPv4 == ""` **且** `CertName ∈ {"", hostname}` |
+| ⚠⚠ 而我们要的节点形态是**按域名解析**(无 IPv4) | 控制台节点 | `HostName=derp.fshwjw.top` / **无 IPv4** ⇒ ⇒ 与"钉住"那一支**互斥** |
+| ⚠⚠⚥ 实测后果(第一次 apply 后) | `python3 tools/derp_tls_check.py` | 报「地图 **DRIFT**, 可用 **1/1**」⇒ ⇒ region 901 被判 **unsupported**、**从 TLS 拨测集合里掉落** ⇒ ⇒ 只剩 900 在被拨测 ⇒ ⇒ **看着是"有一台在探", 其实是 901 没人看** |
+| ⇒ ⇒ 改用 CN 形式后 | `CertName = "derp.fshwjw.top"` | 命中"没钉住"那一支(无 IPv4 + CertName == hostname)⇒ ⇒ **不改任何匹配器、不动任何安全判定**, 且 TLS 仍按**证书名**验证(比裸 sha256 多一层名字绑定)⇒ ⇒ 与 region 900 同形 |
+
+⇒ ⇒ **结论**: 节点形态选 **CN 形式**是仓内契约倒推出来的, 不是随手写的 ⇒ ⇒ sha256-raw 钉法在这个场景下**不是"更安全", 是"让 901 掉出监控"** ⇒ ⇒ 这一点必须留档, 否则下次有人"顺手改成指纹钉住"就会静默把 901 的拨测关掉。
+
+### 四、⚠ 用户给的命令形式订正: `--check` 不是该工具支持的 flag
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ `derp_map_check.py` **没有** `--check` | `python3 tools/derp_map_check.py --check` | argparse: `error: unrecognized arguments: --check` ⇒ ⇒ **exit 2** |
+| ⚠ 该工具**默认行为就是检查** | 工具的 argparse 定义 | 只有 `--json` / `--config` / `--tailscale` ⇒ ⇒ 不带 flag 即检查 |
+| ⚠⚠ exit 2 的语义**不是**"控制台漂移" | 工具 docstring 的退出码约定 | `0 = 一致` / `1 = 有漂移(控制台与期望值不一致)` / `2 = 读不到期望值文件 / 期望值文件非法 / 读不到生效值(**全是仓内或环境问题**)`⇒ ⇒ 按工具契约, 2 必须**顺着仓内/环境排查**, 不能顺着控制台查 ⇒ ⇒ 本次这条 2 是"**命令写错**", 与漂移无关 |
+| ✅ 正确形态的实测结果 | `python3 tools/derp_map_check.py` | `OK    901 bjc derp.fshwjw.top` / `OK    900 shanghai derp.fshwjw.top` ⇒ ⇒ **exit 0** |
+
+⇒ ⇒ **结论**: 用户给的 `tools/derp_map_check.py --check` 形式**不存在**, 正确形态是**不带 flag**; 两者都不代表"检查没通过"—— 本节已分别给出 exit 2(命令错)与 exit 0(真一致)的实测。
+
+### 五、仓内五处同批同步(改控制台的纪律) + 三处显示名 + 两份文档投影
+
+| 位置 | 改了什么 |
+|---|---|
+| `config/derp_map.toml` | region 901 的 `cert_name` → `"derp.fshwjw.top"`(CN 形式); 文件头补一段"为什么不用 sha256-raw 钉住"的说明; `note` 追加"2026-12-09 15:2x 控制台已实际改完, bd-bj 退为倒备" |
+| `tools/derp_tls_check.py` | `DERP_ENDPOINTS` 两条都在册 `derp.fshwjw.top`(`host_id=tencent-sh`, label `derp-bj` / `derp-sh`, **无** `cert_sha256` ⇒ 走"没钉住"支); ⚠ **`update_alerts` 改成按 host 聚合**(见 §六) |
+| `probes.d/derp_tcp.sh` | 注释订正: `derp_bj_fail` 现在盯的是**倒备** bd-bj/derp-bj2, `derp_sh_fail` 才是**在役**中继(900 与 901 同机) |
+| `inventory/hosts.toml` | `tencent-sh` / `bd-bj` / `unit-mac-03` 三条 notes **追加式**订正(不改既有正文) |
+| `config/expiry.toml` | `derp-le-certs` 条目 note 追加: 901 现役证书由 **tencent-sh** 本机 acme.sh 续期(notAfter 2027-02-21), bd-bj 的 derp-bj2 证书退为倒备 |
+| `config/metrics.toml` + `config/thresholds.toml` | 两条 DERP 哨兵的描述与注释: 从"北京/上海中继"改成"**倒备/在役**中继"(语义已变, 描述必须跟着变) |
+| `hawkui/thresholds.py` + `hawkui/domains.py` | 面板显示名同步: `DERP 北京失败哨兵` → `DERP 倒备中继失败哨兵`, `DERP 上海失败哨兵` → `DERP 在役中继失败哨兵` |
+| `docs/NETWORK-ARCHITECTURE.md` | ⚠ 该文自己的维护约定写着"**加减 DERP 时同步更新本文**"⇒ ⇒ §1 拓扑图 / §3.1 接入矩阵 / §4 域名表 / §5 关键路径 / §6 故障矩阵 / §7 红①′ 已按新拓扑重写 |
+| `docs/RUNBOOK-derp-bj-migrate-to-bd-bj.md` | Step 3 加"已被 2026-12-09 反向切换取代"的醒目标注 + **回滚方向也反过来了**(退回 bd-bj 要写回 `IPv4` + `sha256-raw:1b0676…`) |
+
+⚠⚠⚥ **一处不是改注释、是真代码**: `update_alerts` 原来"逐端点 send/resolve"⇒ ⇒ 900 与 901 现在是**同一个 `host_id`** ⇒ ⇒ 告警键 `host/check` 撞车 ⇒ ⇒ **同机后一个 region 的 resolve 会把前一个 region 的失败清掉** ⇒ ⇒ 失败被静默吞掉(本仓最忌讳的假绿灯)⇒ ⇒ 改成**按 host 聚合**: 任一 region 失败 ⇒ 该 host 告警; 该 host **全部** region 通过 ⇒ 才恢复; 证书余量取同机最小值。
+
+### 六、⚠⚠⚥ 切换的代价: 跨中继冗余没了(新增单点, 必须留档)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **改之前是两台独立中继** | 控制台(改前) | 901 = bd-bj `120.48.23.127`(**0.0998 MB/s**, 0.8 Mbps 出口上限); 900 = `derp.fshwjw.top`(**0.452 MB/s**)⇒ ⇒ 两台互为备份, 901 挂了 TS **自动切 900** |
+| ⚠⚠⚥ **改之后是一台** | 控制台(改后, §二 回读) | 900 与 901 同机 ⇒ ⇒ 该机挂 ⇒ **两个区一起挂** ⇒ ⇒ "TS 自动切 900 单备"这条兜底**作废** |
+| ⚠⚠⚥ 而单位侧**回落不到公共 DERP** | exec-host-01 `ts_controlplane_proxy.py` 白名单 | 只放行控制面 4 域名 + 5 个自建 DERP; 公共 `derpNN.tailscale.com` 一律 **403**(§0.27 §八)⇒ ⇒ 单位节点的自建中继全挂 ⇒ ⇒ 数据面**断**(不是降级) |
+| ⚠ 兜底仍在, 且很便宜 | `nc -z -w 5 derp-bj2.fshwjw.top 8443` + STUN 探针 | **OPEN** + STUN ok ⇒ ⇒ bd-bj 的 derper **仍在跑** ⇒ ⇒ 把 901 改指回去是**分钟级控制台动作**(= §二 那条已验证的 apply 链)⇒ ⇒ 回滚配方写在 RUNBOOK Step 3 的订正里 |
+| ⚠⚠ 已留档 | `docs/NETWORK-ARCHITECTURE.md` §6 矩阵第 1/2 行 + §7 新增红①′ | "在役 DERP 收敛成 1 台" 写进**故障推演**与**单点清单**, 不只写在台账里 |
+
+⇒ ⇒ **结论**: 本次切换是**用冗余换带宽**(4.5×, 而 4.5× 是当前跨节点数据面的实际瓶颈)⇒ ⇒ 代价是**明确的**: 跨中继冗余没了, 且单位侧代理挡住了公共 DERP 这条后路 ⇒ ⇒ ⇒ 缓解手段是"bd-bj 保持 derper 存活 + 改指它是分钟级动作"⇒ ⇒ ⇒ ⚠ 若要给倒备换个域名(否则同域一起死), 属另一件事, 未做。
+
+### 七、生效验证: 两个检查器 + 中枢实测 + 一个踩坑
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 期望值 ↔ 生效值一致 | `python3 tools/derp_map_check.py` | `OK 901` / `OK 900` ⇒ ⇒ **exit 0** |
+| ✅ **901 回到 TLS 拨测集合** | `python3 tools/derp_tls_check.py`(隔离 `FLEET_OPS_STATE`) | 「DERP 探测完成, 地图 **OK**, 可用 **2/2**」⇒ ⇒ `[OK] derp-bj (derp.fshwjw.top:8443) 252.2ms 证书余 74.1 天` + `[OK] derp-sh (derp.fshwjw.top:8443) 322.0ms 证书余 74.1 天` ⇒ ⇒ **可用 2/2**(改之前是 1/1)⇒ ⇒ 说明 §三 的契约坑真的被绕开了 |
+| ✅ 中枢生效值已刷新 | 中枢 `tailscale --socket=… debug derp-map` | 901 = `{HostName: derp.fshwjw.top, CertName: derp.fshwjw.top, STUNPort: 3478, DERPPort: 8443}` |
+| ✅ 中枢就近 DERP 变了 | 中枢 `tailscale netcheck` | `Nearest DERP: **Beijing**` → `**Shanghai**`; UDP true; IPv4 `39.144.78.132:50690`; MappingVariesByDestIP true |
+| ⚠⚠ peer 仍写 `relay "bjc"` —— **别误读** | 中枢 `tailscale status` | `home-mac-01` 等仍是 `active; relay "bjc"` ⇒ ⇒ `"bjc"` 是 **region code**, **不是机器名** ⇒ ⇒ region 901 的**物理中继已经换了**, 只是 region 身份没变 |
+| ✅ 中枢三作业未受影响 | 中枢 `launchctl list` | `com.fleetops.lm-drift-pair` / `com.fleetops.lmstudio-resident-guard` / `com.local.lms-resident` ⇒ ⇒ **last exit code 均为 0** |
+| ✅ 倒备仍可用 | `nc -z -w 5` ×2 + STUN 探针(MBP 与中枢两个点) | `derp.fshwjw.top:8443` **OPEN** / `derp-bj2.fshwjw.top:8443` **OPEN**; 两个域名的 STUN 3478 都 **ok** ⇒ ⇒ 倒备这条路是活的 |
+| ⚠ `derp.fshwjw.top:443` 是 CLOSED | `nc -z -w 5 derp.fshwjw.top 443` | **CLOSED** ⇒ ⇒ DERP 数据面只走 **8443**(代理放行的也是 8443)⇒ ⇒ 不是故障, 但别按 443 想当然 |
+| ⚠⚠ **踩坑: 手工 STUN 探测会假超时** | 裸 Binding 请求 vs `SOFTWARE=tailnode` + FINGERPRINT | derper **只回应**带 `SOFTWARE=tailnode` 属性 + FINGERPRINT 的 Binding 请求 ⇒ ⇒ 裸请求从 MBP / 中枢 / **宿主 127.0.0.1** 三处**都超时** ⇒ ⇒ ⇒ 本机 `ss -lunp` 里 derper 明明在听 `:3478` ⇒ ⇒ ⇒ 差点被误判成"目标端 STUN 不通"⇒ ⇒ 用 `~/dotfiles/sharedconf/ClashConfig/scripts/ts_stun.py` 的报文形态重测才拿到 `0x0101` ⇒ ⇒ **假阴性, 不是故障** |
+
+⇒ ⇒ **结论**: 控制台改动 + 仓内同步**双端收口**(检查器 exit 0 / 地图 OK / 2/2)⇒ ⇒ 中枢就近 DERP 由 Beijing 变 Shanghai, 三作业 exit 0 ⇒ ⇒ 唯一需要额外记住的是 peer 状态里的 `relay "bjc"` 指的是 **region** 而不是机器。
+
+### 八、测试与用例
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ `test_derp_tls_check.py` 的夹具必须换 | 该文件的 `EFFECTIVE_MAP` | 901 节点改成 `HostName=derp.fshwjw.top` / 无 IPv4 / `CertName="derp.fshwjw.top"`; 900 无 CertName ⇒ ⇒ 两者都命中"没钉住"那一支 |
+| ⚠⚠⚥ 「每个端点都被拨测过」的断言**不能按 hostname 去重** | 该文件的 `EXPECTED_PIN_BY_HOST` | 900 与 901 现在**同主机** ⇒ ⇒ 字典会把两条并成一条 ⇒ ⇒ 静默漏测就查不出来了 ⇒ ⇒ 改成按**拨测调用序列** `(host, port, pin)` 断言(工具的 `DERP_ENDPOINTS` 仍是唯一真源) |
+| ✅ 新增回归用例(核心) | 同文件 `test_single_failure_sends_warn_and_does_not_resolve_its_sibling` | 同机两个 region **只坏一个** ⇒ ⇒ 必须告警 **且不得**被同机另一个 region 的成功 `resolve` 掉 ⇒ ⇒ 这条锁死 §五 那个聚合改动 |
+| ✅ 新增用例 | 同文件 `test_pinned_region_falls_out_of_probe_set` | 节点形态与在册形态不匹配(写回 IPv4)⇒ ⇒ 该 region 掉出拨测集合 + 地图报 DRIFT ⇒ ⇒ 锁死 §三 的契约 |
+| ⚠ `test_derp_map_check.py` 的期望值换了 | 该文件的 `CERT_TARGET` | 从 `sha256-raw:bd17d60d…` 改成 **CN 形式** `"derp.fshwjw.top"`(它是"期望值文件里的那个值"的代理)⇒ ⇒ 退出码用例现在对着**真实配置**跑 |
+| ✅ 全量 | `TZ=UTC python3 -B -m unittest discover -s tests` | **871 OK**(原 870 + 新 1), skipped 3 ⇒ ⇒ 零红灯 |
+
+### 九、本节带来的遗留状态变化
+
+| 遗留 | 原状态 | 本节后的状态 |
+|---|---|---|
+| W7-B5 derpMap | 901 仍指 bd-bj(控制台一处, 4.5×) | ✅ **已执行**: 控制台 901 = `derp.fshwjw.top`(CN 形式), 仓内五处同批同步, 两个检查器收口(§0.27 §六那行 "本轮剩下最划算的一个动作" ⇒ ⇒ **关闭**) |
+| derpMap 节点形态(钉法) | 未定 | ✅ **订正为 CN 形式**(§三)⇒ ⇒ 理由已写进 `config/derp_map.toml` 与工具注释 ⇒ ⇒ 不会再被"顺手改成指纹钉住" |
+| 跨中继冗余 | 有(两台独立中继, 901 挂 → 自动切 900) | ⚠ **没了**(900 与 901 同机)⇒ ⇒ 且单位侧代理挡住公共 DERP 这条后路 ⇒ ⇒ 兜底 = bd-bj 保持 derper 存活 + 改指它是分钟级动作(配方在 RUNBOOK)⇒ ⇒ 已写进 NETWORK-ARCHITECTURE §6/§7 |
+| 控制台 API key | 旧 key 已失效 | ⚠⚠ **新增暴露面**: 用户本轮给的 key 明文在对话记录里 ⇒ ⇒ 用户已明示"后面我清理就行"⇒ ⇒ **待用户在控制台 Keys 页 revoke** |
+| 自然漂移的成对证据 | 采集侧已闭环, 等自然事件 | 不变(本节不涉及)⇒ ⇒ 下轮核验口径不变: `~/.local/share/fleet-ops/lm-drift-pair-evidence.log` 出现即为成对 |
+| 腾讯云工单确认风控 + sv 侧 mtr | 待用户侧 | 不变 |
+| LM Link 对端可达性(MBP 不在单位网 ⇒ 直连端点陈旧) | 未解 | 不变 |
+| W7 其余三项(nvidia/glm 取舍 / F21 权重口径 / B6 独立出口) | 待用户裁决 | 不变 |
+
+⇒ ⇒ **结论**: W7-B5 这条"最划算的动作"已闭环(控制台 + 仓内 + 校验 + 落账)⇒ ⇒ 代价(跨中继冗余)已量化并留档 ⇒ ⇒ 下一轮剩下的都是**需要用户动作**的项: revoke API key / 腾讯云工单 / W7 三项裁决。
+
+---
+
 ## 1. 问题矩阵:四类缺陷 → 已证根因 → 仍缺的证据 → 归属
 
 | ID | 现象 | 已证根因 | 仍缺的证据 | 归属 | 任务 |

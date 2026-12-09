@@ -52,6 +52,15 @@ ssh control-01 '
 
 ## Step 3：三网外部验收与 Tailscale `derpMap` 切换
 
+> ⚠⚠ **本 Step 已被 2026-12-09 的反向切换取代** —— Step 2 当初把 `derpMap.Regions."901"` 指向
+> `derp-bj2.fshwjw.top`(bd-bj / 120.48.23.127); 2026-12-09 因该机出口只有 0.0998 MB/s
+> (撞 0.8 Mbps 上限), 已把 901 **改指 `derp.fshwjw.top`**(tencent-sh 宿主 43.142.115.242,
+> 与 region 900 同机), 控制台已实际改完, 仓内五处已同批同步。
+> ⇒ ⇒ **回滚方向也反过来了**: 现在要退回 bd-bj, 是把 901 的 `HostName` 改回
+> `derp-bj2.fshwjw.top` 并把 `CertName` 改回 `sha256-raw:1b0676…d7593` + 写上
+> `IPv4: 120.48.23.127`(bd-bj 的 derper 仍在跑, 8443 实测 OPEN)。
+> 详见台账 §0.28。
+
 1. 从家里 `control-01`、单位 MBP、`tencent-sh` 同时验证 `derp-bj2.fshwjw.top` 无 SNI RST 与 STUN 正常：
    ```bash
    # Python TLS + 证书校验

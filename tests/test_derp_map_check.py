@@ -22,7 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import derp_map_check
 
-# 2026-12-05 实测的本机生效值(tailscale debug derp-map)
+# 切换**前**的生效值(2026-12-05 实测; 2026-12-09 控制台改完之后, 它就是现成的漂移样本)
 EFFECTIVE = {
     "Regions": {
         "900": {
@@ -39,8 +39,11 @@ EFFECTIVE = {
     }
 }
 
-# 目标值(901 改指 tencent-sh 之后的证书指纹)
-CERT_TARGET = "sha256-raw:bd17d60d3b1243450f2b497f6a46fdd2f2c8f534aec76fdbb590b538450458b3"
+# 目标值(901 改指 tencent-sh 之后的证书写法): 2026-12-09 控制台实改后用 **CN 形式**,
+# 与 region 900 同形 —— 不用 sha256-raw 钉住(理由见 config/derp_map.toml 的说明:
+# 钉住那一支要求节点 IPv4 == hostname, 与"按域名解析、无 IPv4"的节点形态不兼容)。
+CERT_TARGET = "derp.fshwjw.top"
+# 旧 901(bd-bj)的裸 sha256 指纹: 现在只作为"与期望不符 ⇒ 必须报漂移"的对照值。
 CERT_CURRENT = "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593"
 
 

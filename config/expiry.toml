@@ -29,7 +29,7 @@ action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删�
 id = "derp-le-certs"
 type = "note"
 title = "LE 证书 derp(12-22)/derp-bj(12-23)/aly.cer(12-20) acme.sh 自动续"
-note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警。2026-12-03 撤收订正: derp-light 续期 cron 已清(light); derp-bj(bj-aly)已停, 901 现役 derp-bj2(bd-bj, acme 2026-12-02 新签)由 bd-bj 本机 --cron 续"
+note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警。2026-12-03 撤收订正: derp-light 续期 cron 已清(light); derp-bj(bj-aly)已停, 901 现役 derp-bj2(bd-bj, acme 2026-12-02 新签)由 bd-bj 本机 --cron 续。2026-12-09 订正(901 切走之后): 901 现役 = derp.fshwjw.top(tencent-sh 宿主)⇒ ⇒ 该证书由 tencent-sh 本机 acme.sh 续期(notAfter 2027-02-21, raw sha256 bd17d60d…58b3, 证书名 CN=derp.fshwjw.top); bd-bj 的 derp-bj2 证书退为倒备(续期仍在跑, 但已不承载 901), 故 901 的证书续期责任现在在 tencent-sh 那一侧"
 
 [[event]]
 id = "domain-fshwjw"

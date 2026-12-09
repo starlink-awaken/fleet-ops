@@ -747,8 +747,8 @@ def _sentinel_objects(hosts: dict, by_metric: dict) -> list[dict]:
     每个哨兵一个对象: 任一机器失败 ⇒ 该对象降级, 并列出是哪几台。
     """
     labels = {
-        "derp_bj_fail": "DERP 北京中继",
-        "derp_sh_fail": "DERP 上海中继",
+        "derp_bj_fail": "DERP 倒备中继(bd-bj)",
+        "derp_sh_fail": "DERP 在役中继(derp.fshwjw.top)",
         "dns_poison_fail": "DNS 污染哨兵",
         "intranet_fail": "单位内网可达",
     }

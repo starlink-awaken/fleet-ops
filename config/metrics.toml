@@ -178,12 +178,12 @@ history = false
 
 [metrics.derp_bj_fail]
 type = "int"
-render = ""           # DERP 北京中继 TCP 拨测故障(0=健康; 2026-12-03 起探 derp-bj2/bd-bj); 不进主行, 告警走 thresholds
+render = ""           # DERP **倒备**中继(bd-bj/derp-bj2)的 TCP 拨测故障(0=健康; 2026-12-09 起 901 已切到 derp.fshwjw.top, 本机退为倒备); 不进主行, 告警走 thresholds
 history = true
 
 [metrics.derp_sh_fail]
 type = "int"
-render = ""           # DERP 上海中继; TLS 层校验由 hub 侧 derp-probe.sh 分层负责
+render = ""           # DERP **在役**中继(derp.fshwjw.top; 2026-12-09 起同时承载 region 900 与 901); TLS 层校验由 hub 侧 derp-probe.sh 分层负责
 history = true
 
 [metrics.dns_poison_fail]

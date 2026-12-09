@@ -4,6 +4,10 @@
 - fake 探针对收到的 ``cert_sha256`` **真断言**(值必须等于工具 DERP_ENDPOINTS 声明的那一个),
   期望值一律从工具取, 本文件不另写一份;
 - 夹具地图必须与工具的端点声明同步(工具改了 DERP_ENDPOINTS ⇒ 这里直接报"夹具不同步")。
+
+⚠ 2026-12-09 起 900 与 901 指向**同一台物理中继**(derp.fshwjw.top)⇒ ⇒ 两条端点的
+  hostname 相同 ⇒ ⇒ "每个端点都被拨测过"不能再按 hostname 去重断言(那会把两条并成一条),
+  这里改成按**拨测调用序列**(host, port, pin)断言。
 """
 import json
 import sys
@@ -23,6 +27,10 @@ MAP_HOST = "test-derp-host"
 # 为什么不用真机地图: run() 默认 map_reader=read_effective_map 会去调本机 tailscale CLI ——
 # 装了 tailscale 的机器上 map_status=OK, 没装的机器(CI/容器)上 map_status=UNAVAILABLE,
 # 两种机器给出不同的端点集合与不同的 derp-map 告警 ⇒ 同一份测试在 Linux 与 macOS 结果不同。
+#
+# 2026-12-09 控制台实改后的形状: 900 与 901 都指 derp.fshwjw.top、无 IPv4;
+# 901 的 CertName 用 CN 形式("derp.fshwjw.top"), 900 没有 CertName ⇒ 两者都命中
+# node_matches 的"没钉住"那一支。
 EFFECTIVE_MAP = {
     "Regions": {
         "900": {
@@ -50,10 +58,10 @@ EFFECTIVE_MAP = {
                 {
                     "Name": "bj",
                     "RegionID": 901,
-                    "HostName": "120.48.23.127",
-                    "IPv4": "120.48.23.127",
+                    "HostName": "derp.fshwjw.top",
+                    "IPv4": "",
                     "IPv6": "",
-                    "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+                    "CertName": "derp.fshwjw.top",
                     "STUNPort": 3478,
                     "DERPPort": 8443,
                 }
@@ -68,30 +76,26 @@ def fake_map_reader():
     return EFFECTIVE_MAP
 
 
-# 期望的证书钉扎值: 主机名 → 钉扎值(无钉扎的端点为 None)。
+# 期望的拨测调用: (hostname, port, cert_sha256), 一条端点一条。
 # 期望值从工具的 DERP_ENDPOINTS 取, 不在本文件另写一份 ⇒ 工具改端点时测试跟着变。
-EXPECTED_PIN_BY_HOST = {
-    ep["hostname"]: ep.get("cert_sha256") for ep in derp_tls_check.DERP_ENDPOINTS
-}
+# ⚠ 用**列表**而不是按 hostname 建的字典: 900/901 现在同主机, 字典会把两条并成一条。
+EXPECTED_CALLS = [
+    (str(ep["hostname"]), int(ep["port"]), ep.get("cert_sha256"))
+    for ep in derp_tls_check.DERP_ENDPOINTS
+]
 
 
 class DerpTlsCheckTests(unittest.TestCase):
     """纯注入探针/地图与 mock notify, 不触碰真实网络与用户态目录。"""
 
-    def _record_pin(self, seen, host, cert_sha256):
-        """记录本次拨测收到的证书钉扎值, 并当场断言它等于工具声明的那一个。
+    def _record_call(self, seen, host, port, cert_sha256):
+        """记录本次拨测调用, 并当场断言它是工具声明的那一次。
 
         工具把端点的 cert_sha256 以关键字透传给探针; 这里断言"收到的钉扎值 = 工具声明的钉扎值",
         于是工具若把钉扎静默丢掉(kwargs 变空), 本测试必红 —— 不再是"接住了就扔"。
         """
-        seen[host] = cert_sha256
-        self.assertIn(host, EXPECTED_PIN_BY_HOST, "拨测了 DERP_ENDPOINTS 之外的端点")
-        self.assertEqual(
-            cert_sha256,
-            EXPECTED_PIN_BY_HOST[host],
-            f"端点 {host} 收到的 cert_sha256={cert_sha256!r}, "
-            f"期望 {EXPECTED_PIN_BY_HOST[host]!r}",
-        )
+        seen.append((host, port, cert_sha256))
+        self.assertIn((host, port, cert_sha256), EXPECTED_CALLS, "拨测了 DERP_ENDPOINTS 之外的端点")
 
     def test_fixture_matches_tool_endpoint_declaration(self):
         """夹具自检: 夹具里的端点集合必须等于工具的 DERP_ENDPOINTS。
@@ -105,10 +109,10 @@ class DerpTlsCheckTests(unittest.TestCase):
         self.assertEqual(endpoints, list(derp_tls_check.DERP_ENDPOINTS), "夹具与 DERP_ENDPOINTS 不同步")
 
     def test_all_healthy_resolves_alerts_and_writes_state(self):
-        seen: dict[str, str | None] = {}
+        seen: list[tuple[str, int, str | None]] = []
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
+            self._record_call(seen, host, port, cert_sha256)
             return {"ok": True, "latency_ms": 20.5, "cert_days_left": 60.0, "error": None}
 
         with tempfile.TemporaryDirectory() as td:
@@ -121,13 +125,12 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(out["ok_count"], 2)
             self.assertEqual(out["failed_count"], 0)
             # 被拨测的端点集合必须与工具声明一致(防"某个端点根本没被拨测"的静默漏测)
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
             m_send.assert_not_called()
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
             self.assertEqual(
                 resolved,
                 {
-                    ("bd-bj", "derp-tls"), ("bd-bj", "derp-cert"),
                     ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
                     (MAP_HOST, "derp-map"),
                 },
@@ -136,13 +139,21 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(saved["ok_count"], 2)
             self.assertEqual(len(saved["endpoints"]), 2)
 
-    def test_single_failure_sends_warn_and_resolves_healthy_peers(self):
-        seen: dict[str, str | None] = {}
+    def test_single_failure_sends_warn_and_does_not_resolve_its_sibling(self):
+        """同一台机上的两个 region 只失败一个 ⇒ 告警, 且**不得**被另一个的成功 resolve 掉。
+
+        这是 2026-12-09 的核心回归点: 900 与 901 合并到同一 host_id 之后, 告警键
+        (host/check) 会撞车 ⇒ ⇒ 若还"逐端点 resolve", 失败会被静默吞掉。
+        """
+        seen: list[tuple[str, int, str | None]] = []
+        calls = {"n": 0}
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
-            if host == "120.48.23.127":
-                return {"ok": False, "latency_ms": 21.0, "cert_days_left": None, "error": "ConnectionResetError: [Errno 54]"}
+            self._record_call(seen, host, port, cert_sha256)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"ok": False, "latency_ms": 21.0, "cert_days_left": None,
+                        "error": "ConnectionResetError: [Errno 54]"}
             return {"ok": True, "latency_ms": 30.0, "cert_days_left": 45.0, "error": None}
 
         with tempfile.TemporaryDirectory() as td:
@@ -153,28 +164,22 @@ class DerpTlsCheckTests(unittest.TestCase):
 
             self.assertEqual(out["ok_count"], 1)
             self.assertEqual(out["failed_count"], 1)
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
             m_send.assert_called_once()
             hid, check, sev, msg = m_send.call_args.args
-            self.assertEqual((hid, check, sev), ("bd-bj", "derp-tls", "warn"))
+            self.assertEqual((hid, check, sev), ("tencent-sh", "derp-tls", "warn"))
             self.assertIn("1/2", msg)
+            # 失败的那台机**不得**被同机另一个 region 的成功 resolve 掉
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
-            self.assertEqual(
-                resolved,
-                {
-                    ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
-                    (MAP_HOST, "derp-map"),
-                },
-            )
+            self.assertNotIn(("tencent-sh", "derp-tls"), resolved)
+            self.assertIn((MAP_HOST, "derp-map"), resolved)
 
     def test_two_failures_escalate_to_crit(self):
-        seen: dict[str, str | None] = {}
+        seen: list[tuple[str, int, str | None]] = []
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
-            if host in ("120.48.23.127", "derp.fshwjw.top"):
-                return {"ok": False, "latency_ms": 18.0, "cert_days_left": None, "error": "TimeoutError: timed out"}
-            return {"ok": True, "latency_ms": 25.0, "cert_days_left": 30.0, "error": None}
+            self._record_call(seen, host, port, cert_sha256)
+            return {"ok": False, "latency_ms": 18.0, "cert_days_left": None, "error": "TimeoutError: timed out"}
 
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
@@ -183,17 +188,18 @@ class DerpTlsCheckTests(unittest.TestCase):
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
             self.assertEqual(out["failed_count"], 2)
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
+            # 同一台机 ⇒ 只发一条聚合告警(crit), 不是两条同键告警
             sent = [(c.args[0], c.args[1], c.args[2]) for c in m_send.call_args_list]
-            self.assertEqual(sent, [("bd-bj", "derp-tls", "crit"), ("tencent-sh", "derp-tls", "crit")])
-            # 地图本身健康 ⇒ 只解 derp-map 一条; 两个失败端点的 derp-tls/derp-cert 不得被解。
+            self.assertEqual(sent, [("tencent-sh", "derp-tls", "crit")])
+            # 地图本身健康 ⇒ 只解 derp-map 一条; 失败端点的 derp-tls/derp-cert 不得被解。
             self.assertEqual(m_resolve.call_args_list, [mock.call(MAP_HOST, "derp-map")])
 
     def test_expiring_cert_warns_while_tls_stays_resolved(self):
-        seen: dict[str, str | None] = {}
+        seen: list[tuple[str, int, str | None]] = []
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
+            self._record_call(seen, host, port, cert_sha256)
             days = 7.5 if host == "derp.fshwjw.top" else 50.0
             return {"ok": True, "latency_ms": 28.0, "cert_days_left": days, "error": None}
 
@@ -203,7 +209,7 @@ class DerpTlsCheckTests(unittest.TestCase):
                 derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=Path(td), cert_warn_days=14.0,
                                    map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
             m_send.assert_called_once()
             hid, check, sev, msg = m_send.call_args.args
             self.assertEqual((hid, check, sev), ("tencent-sh", "derp-cert", "warn"))
@@ -237,10 +243,10 @@ class DerpTlsCheckTests(unittest.TestCase):
             ],
         }
         drift_map = {"Regions": regions}
-        seen: dict[str, str | None] = {}
+        seen: list[tuple[str, int, str | None]] = []
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
+            self._record_call(seen, host, port, cert_sha256)
             return {"ok": True, "latency_ms": 15.0, "cert_days_left": 40.0, "error": None}
 
         with tempfile.TemporaryDirectory() as td:
@@ -252,8 +258,8 @@ class DerpTlsCheckTests(unittest.TestCase):
                 )
 
             # 未在册的 region: 不被拨测
-            self.assertNotIn("derp.unregistered.example", seen)
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertNotIn(("derp.unregistered.example", 8443, None), seen)
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
             # 地图进入 DRIFT: 未在册区域被记成 unsupported, 在册区域一个不少
             self.assertEqual(out["map_status"], "DRIFT")
             self.assertEqual(out["unsupported_regions"], [903])
@@ -268,7 +274,6 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(
                 resolved,
                 {
-                    ("bd-bj", "derp-tls"), ("bd-bj", "derp-cert"),
                     ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
                 },
             )
@@ -297,10 +302,10 @@ class DerpTlsCheckTests(unittest.TestCase):
             ],
         }
         ignored_map = {"Regions": regions}
-        seen: dict[str, str | None] = {}
+        seen: list[tuple[str, int, str | None]] = []
 
         def fake_probe(host, port, timeout, *, cert_sha256=None):
-            self._record_pin(seen, host, cert_sha256)
+            self._record_call(seen, host, port, cert_sha256)
             return {"ok": True, "latency_ms": 16.0, "cert_days_left": 41.0, "error": None}
 
         with tempfile.TemporaryDirectory() as td:
@@ -312,8 +317,8 @@ class DerpTlsCheckTests(unittest.TestCase):
                 )
 
             # 不产生拨测, 也不产生任何告警
-            self.assertNotIn("derp.other.example", seen)
-            self.assertEqual(set(seen), set(EXPECTED_PIN_BY_HOST))
+            self.assertNotIn(("derp.other.example", 8443, None), seen)
+            self.assertEqual(sorted(seen), sorted(EXPECTED_CALLS))
             self.assertEqual(out["map_status"], "OK")
             self.assertEqual(out["unsupported_regions"], [])
             self.assertEqual(out["missing_regions"], [])
@@ -322,11 +327,43 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(
                 resolved,
                 {
-                    ("bd-bj", "derp-tls"), ("bd-bj", "derp-cert"),
                     ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
                     (MAP_HOST, "derp-map"),
                 },
             )
+
+    def test_pinned_region_falls_out_of_probe_set(self):
+        """节点形态与在册形态不匹配时(这里是"有 IPv4 却按域名解析"的形态)⇒ 该 region 不被拨测。
+
+        覆盖 node_matches 的"钉住/没钉住"两支: 在册端点没有 cert_sha256 ⇒ 要求节点无 IPv4
+        且 CertName ∈ {'', hostname} ⇒ ⇒ 若控制台又写回了 IPv4, 匹配失败 ⇒ 该 region 记入
+        unsupported(地图报 DRIFT), 且**不产生**任何端点拨测或端点告警。
+        """
+        regions = dict(EFFECTIVE_MAP["Regions"])
+        nodes = [dict(node) for node in EFFECTIVE_MAP["Regions"]["901"]["Nodes"]]
+        nodes[0]["IPv4"] = "43.142.115.242"
+        regions["901"] = dict(EFFECTIVE_MAP["Regions"]["901"], Nodes=nodes)
+        pinned_map = {"Regions": regions}
+        seen: list[tuple[str, int, str | None]] = []
+
+        def fake_probe(host, port, timeout, *, cert_sha256=None):
+            self._record_call(seen, host, port, cert_sha256)
+            return {"ok": True, "latency_ms": 15.0, "cert_days_left": 40.0, "error": None}
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+                 mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
+                out = derp_tls_check.run(
+                    notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
+                    map_reader=lambda: pinned_map, map_alert_host=MAP_HOST,
+                )
+
+            self.assertEqual(out["map_status"], "DRIFT")
+            self.assertEqual(out["unsupported_regions"], [901])
+            self.assertEqual(out["missing_regions"], [901])
+            # 901 掉出拨测集合 ⇒ 只剩 900 那一条
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(len(out["endpoints"]), 1)
 
 
 if __name__ == "__main__":

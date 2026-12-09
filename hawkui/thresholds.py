@@ -38,8 +38,8 @@ GROUP_LABELS = {
     "sshbrute_today": "今日 ssh 暴破次数（累计·信息性）",
     "vol_used_pct": "外置卷已用 %（前缀组：套用到所有 vol_* 卷用量）",
     # 采集器专用组: 面板看得见但不再复制一份可编辑的数值
-    "derp_bj_fail": "DERP 北京失败哨兵",
-    "derp_sh_fail": "DERP 上海失败哨兵",
+    "derp_bj_fail": "DERP 倒备中继失败哨兵",
+    "derp_sh_fail": "DERP 在役中继失败哨兵",
     "dns_poison_fail": "DNS 污染哨兵",
     "intranet_fail": "单位内网可达哨兵",
     "panic_count_24h": "近 24 小时内核 panic 次数",

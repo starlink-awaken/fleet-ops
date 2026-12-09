@@ -100,7 +100,9 @@ primary_gw = "192.168.77.1"
 # egress_via ≠ primary_gw 且非空 → "backup-active" warn(运行在备路, 出口冗余方案 2026-11-10)
 
 # DERP 中继 TLS 拨测故障计数(0=健康, 1=故障; probes.d/derp_tls.sh)。2026-11-05 unit 端口漂移事故后加。
-# 两台同挂才会断 relay 流量, 但单台故障也要立刻知道(避免再出现"坏了 4.5 小时无感知")。
+# 2026-12-09 订正: 901 切到 derp.fshwjw.top 之后, 900 与 901 落在**同一台在役中继**上 ⇒
+#   derp_sh_fail 才是"在役中继断了"(= 全队 relay 中断); derp_bj_fail 盯的是**倒备** bd-bj
+#   (倒备不可用不立刻断流量, 但意味着没有 failover)⇒ ⇒ 两条都要盯, 含义已分开。
 [derp_bj_fail]
 warn = 0.5
 crit = 0.5

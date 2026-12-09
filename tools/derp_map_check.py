@@ -17,11 +17,15 @@ region 是否存在 / HostName / IPv4 / CertName。
 现在期望值只有一份(config/derp_map.toml), 漂移由本工具当场抓出来。
 
 那四处(本工具只负责"期望值 ↔ 生效值", 不替它们改):
-  - tools/derp_tls_check.py 的 DERP_ENDPOINTS(bd-bj 现为裸 IP + 裸 sha256, 无 "sha256-raw:" 前缀)
+  - tools/derp_tls_check.py 的 DERP_ENDPOINTS(2026-12-09 起两条都在册 derp.fshwjw.top,
+    900 与 901 同机; 无 cert_sha256 ⇒ 走"没钉住"那一支)
   - probes.d/derp_tcp.sh(拨的是 DNS 名 derp-bj2.fshwjw.top 与 derp.fshwjw.top)
-  - inventory/hosts.toml 的 bd-bj notes
+  - inventory/hosts.toml 的 tencent-sh / bd-bj notes
   - config/expiry.toml 的 derp-le-certs 条目
 ⇒ 控制台改完derpMap, 这四处 + 本文件要同批同步, 再跑本工具收口。
+
+⚠ 本工具**不带 --check**: 默认行为就是检查(退出码 0 = 一致 / 1 = 有漂移 / 2 = 仓内或环境问题)。
+  带 --check 会被 argparse 当成非法参数拒掉(exit 2), 那属"命令写错", 不是"检查没通过"。
 """
 from __future__ import annotations
 

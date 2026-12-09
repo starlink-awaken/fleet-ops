@@ -1362,6 +1362,28 @@ liveness_path = "/healthz"
 readiness_path = "/readyz"
 node = "unit-node-02"
 
+[[endpoint]]
+id = "unit-mac-03-hawkui-fleet"
+host = "unit-mac-03"
+port = 3000
+service = "hawkui-fleet"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "HawkUI-Fleet 多机运维面板宿主。unit-mac-03 是 fleet-ops 采集中枢(state.json 真源写方), 本端点与采集同源, 面板读数不跨机复制。2026-12-09 实测绑定 127.0.0.1:3000, 对外经 Tailscale Serve 以 svc:hawkui-fleet 发布(tailnet only), 不开公网端口。⚠ 面板自带 /api/exec 写端点, Serve 发布面沿用该鉴权边界, 后续如需收口须另做决策。"
+
+[[endpoint]]
+id = "unit-mac-03-world-observatory"
+host = "unit-mac-03"
+port = 18633
+service = "world-observatory"
+transport = "http"
+api = "dash"
+bind = "127.0.0.1"
+status = "active"
+note = "世界观察台 V0.1(只读战略驾驶舱)宿主。unit-mac-03 上有 genesis-collaboration 工作区副本, 观察台直接读取本机 mailbox/evidence/status, 不经跨机拉取。2026-12-09 实测绑定 127.0.0.1:18633, GET-ONLY + Host 白名单(仅 127.0.0.1/localhost); 对外经 Tailscale Serve 以 svc:world-observatory 发布时由 Serve 按 MagicDNS 名回写 Host 以通过白名单。⚠ 观察台无写端点, 符合只读边界。"
+
 # ── 外置卷角色台账（2026-11-10 新增 · 批次 3 卷角色收敛）─────────────────
 # ⚠⚠⚥ **⚠ 为什么要有这一段** ——
 # ⚠ 舰队此前靠【卷名】互相指认，而名字已经不是身份：

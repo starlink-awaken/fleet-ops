@@ -24,6 +24,7 @@
 | [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、38 节点分类与 SLA 分级、OS/无头服务基线 |
 | [`PLAN-five-node-onboarding.md`](PLAN-five-node-onboarding.md) | **5 台待纳管设备方案**：`unit-nas-01`（Docker TS + 备份库）、X99（`unit-hv-05`）、2× Mac mini 2011（`unit-bot-09/10`）、国产化电脑（`unit-bot-11`） |
 | [`PLAN-2026-12-05-unit-site-reliability.md`](PLAN-2026-12-05-unit-site-reliability.md) | **单位站点可靠性系统性方案**（2026-12-05 事故后）：崩溃自愈 / 带外诊断 / 链路兜底 / 监控前置四条线，A 类仓内任务 + B 类现场与授权任务 + 验收矩阵 |
+| [`PLAN-2026-12-09-alert-signal-governance.md`](PLAN-2026-12-09-alert-signal-governance.md) | **告警信号治理方案**（2026-12-09，设计稿）：中枢 35 条 firing 里 21 条是 `reach`，实测 19/20 在同一 zone ⇒ 域级判据放宽 + 单机键互斥 + 站级哨兵三层；含根因观测缺口与验收矩阵 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 采集与监控架构（`collect.py`、`notify.py`、`heartbeat.py`、HawkUI、SwiftBar、外部看门狗） |
 | [`NETWORK-ARCHITECTURE.md`](NETWORK-ARCHITECTURE.md) | 全景网络架构（传输三通道、DERP 中继、DNS 链路、证书生命周期、单点与故障推演矩阵） |
 | [`SECURITY.md`](SECURITY.md) | 零密钥入仓边界、SSH 密钥平面与凭据保存规范 |

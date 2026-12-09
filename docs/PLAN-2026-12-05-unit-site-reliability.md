@@ -2556,9 +2556,10 @@ modelKey= glm-ocr | identifier= glm-ocr | ctx= 131072 | ttlMs= 1800000
 |---|---|---|
 | 采集器落仓 | fleet-ops `hosts/unit-mac-03/bin/lm-drift-pair.py` | 扫两个日志 ⇒ ⇒ 按 **identifier + 30 分钟时间窗**配对 ⇒ ⇒ 成对了就把**两份原文 + 时间差**落进 `~/.local/share/fleet-ops/lm-drift-pair-evidence.log`; **没配上也照样入档**(「纠正链路没闭环」本身就需要证据)⇒ ⇒ 幂等(同一条漂移不重复入档) |
 | ⚠ 时基**各自解析**后归一 | 同上 `_parse_guard_ts` / `_parse_local_ts` | 守护用 UTC、纠正方用本地 ⇒ ⇒ 各自按内容里的时间戳解析 ⇒ ⇒ **不拿文件 mtime 当准** ⇒ ⇒ 配对不受时基差影响(§0.22 已经踩过一次时基坑)⇒ ⇒ 真机实测: 观测面 `05:24:25Z` ⇄ 纠正面 `13:26:31` ⇒ ⇒ 归一后时间差 **126 秒**(正确跨了 8 小时) |
+| ⚠⚠ 时区偏移**必须显式**, 不能靠运行机 | 同上 `_local_tz()` + 作业 `LOCAL_TZ_OFFSET=28800` | ⚠ **CI 判红时才发现**: 采集器原本按**运行机的本地时区**解释纠正方日志的裸时间戳 ⇒ ⇒ 在 UTC 的 CI 上**整整差 8 小时** ⇒ ⇒ 配对必然失败 ⇒ ⇒ 现在偏移来源 = ① `LOCAL_TZ_OFFSET` 环境变量(作业里显式钉成 28800)⇒ ② 否则本机时区 ⇒ ⇒ **行为与运行机时区无关** ⇒ ⇒ 用例在 `TZ=UTC` / `TZ=Asia/Shanghai` / `TZ=America/New_York` 三种环境下都通过 |
 | ⚠ 采集器**只读** | fleet-ops `tests/test_lmstudio_resident_guard.py::SyncScript::test_drift_pair_collector_is_read_only` | 采集器代码里**不许出现** `lms load` / `lms unload` / `lms ps` / `subprocess` / `os.system` ⇒ ⇒ 只读日志 + 只写自己的证据与状态文件 ⇒ ⇒ **绝不在生产制造漂移** |
 | 采集作业已装并加载 | 中枢 `launchctl print gui/$(id -u)/com.fleetops.lm-drift-pair` | `program = /opt/homebrew/bin/python3`、`runs = 1`、`last exit code = 0` ⇒ ⇒ 每 300 s 一轮(比纠正方慢是**故意的** ⇒ ⇒ 一次漂移的两侧记录都会落盘之后才扫 ⇒ ⇒ 不会「只看到一半」) |
-| 真机端到端配对跑通 | 中枢用**假日志**跑 `--once --verbose` | 输出 `成对=True identifier=google/gemma-4-e4b key=gemma-4-e4b-it` + 三行原文 ⇒ ⇒ 证据文件里三段齐全 ⇒ ⇒ **时间差=126s** ⇒ ⇒ 采集器在真机解释器上确实能配 |
+| ⚠ 真机两种时区来源都配得上 | 中枢用**假日志**跑 `--once --verbose`(显式 `LOCAL_TZ_OFFSET=28800` / 不给走本机默认) | 两种都输出 `成对=True identifier=google/gemma-4-e4b key=gemma-4-e4b-it` + 三行原文 ⇒ ⇒ 采集器在真机解释器上确实能配 |
 | ⚠ 当前成对数是 **0** | 中枢 `lm-drift-pair.py --status` | `观测面漂移(守护): 0` / `纠正面漂移(lms-resident): 0` / `纠正动作: 0` / `成对: 0 / 0` ⇒ ⇒ **这是如实值**(还没有自然漂移)⇒ ⇒ 不是采集器失灵 |
 | 中枢 local-ops 已跟上 | 中枢 `git rev-parse --short HEAD` | `c60c71e` = `origin/main`, 工作区干净 ⇒ ⇒ 纠正方的新逻辑**已在中枢生效** |
 

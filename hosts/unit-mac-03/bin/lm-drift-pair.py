@@ -84,12 +84,34 @@ def _parse_guard_ts(text: str) -> datetime:
 
 
 def _parse_local_ts(text: str) -> datetime:
-    """local-ops 日志的本地时间戳 ⇒ aware datetime(本机本地时区)。
+    """local-ops 日志的本地时间戳 ⇒ aware datetime。
 
-    ⚠ 为什么要显式带 tzinfo: 守护是 UTC、纠正方是本地 ⇒ ⇒ **两边必须归一到同一时基**
-      才能比较时间差 ⇒ ⇒ 否则差值会凭空差 8 小时(§0.22 已经踩过一次时基坑)。
+    ⚠⚠⚥ **本地时区偏移必须显式确定, 不能靠运行机的时区**。
+      原因: 纠正方的日志写的是**它自己那台机的本地时间**(中枢 = CST = UTC+8),
+      而本采集器**可能在另一台机/另一个时区上跑**(CI 就是 UTC)⇒ ⇒ 若按运行机
+      时区解释, 配对会**整整差 8 小时** ⇒ ⇒ 表现为「永远配不成对」。
+      ⇒ ⇒ 偏移来源优先级:
+        ① 环境变量 `LOCAL_TZ_OFFSET`(秒, 正数表示本地比 UTC 快)—— 显式指定;
+        ② 否则用本机时区(采集器与日志同机时的正常路径)。
+      ⇒ ⇒ 真机上两者一致(中枢 = CST); CI 上用例显式传 ① ⇒ ⇒ 行为与机器无关。
     """
-    return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").astimezone()
+    naive = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    return naive.replace(tzinfo=_local_tz())
+
+
+def _local_tz() -> timezone:
+    """本地时区(带偏移)。见 `_parse_local_ts` 的说明。"""
+    raw = os.environ.get("LOCAL_TZ_OFFSET")
+    if raw:
+        try:
+            seconds = int(raw)
+        except ValueError:
+            seconds = 0
+        return timezone(timedelta(seconds=seconds))
+    # ⚠ 本机时区(采集器与日志同机时的正常路径)。
+    local = datetime.now().astimezone().tzinfo
+    offset = local.utcoffset(None) if local is not None else timedelta(0)
+    return timezone(offset or timedelta(0))
 
 
 def _read_lines(path: Path) -> list[str]:

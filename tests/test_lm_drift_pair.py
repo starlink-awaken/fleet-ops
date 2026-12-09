@@ -44,15 +44,38 @@ RESIDENT_ACTION_LINE = "2026-12-09 13:26:35 ✔ 纠正 gemma-4-e4b-it: 直接 lo
 class TimeBaseTests(unittest.TestCase):
     """⚠⚠⚥ 两个日志**时基不同**(守护 UTC / 纠正方本地)⇒ ⇒ 必须各自解析后归一。"""
 
+    def setUp(self):
+        # ⚠⚠ 偏移**显式指定** ⇒ ⇒ 用例行为与运行机时区无关
+        #   (CI 是 UTC, 中枢是 CST=UTC+8 ⇒ ⇒ 不显式指定就会差 8 小时)。
+        self.saved = os.environ.get("LOCAL_TZ_OFFSET")
+        os.environ["LOCAL_TZ_OFFSET"] = str(8 * 3600)
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("LOCAL_TZ_OFFSET", None)
+        else:
+            os.environ["LOCAL_TZ_OFFSET"] = self.saved
+
     def test_guard_timestamp_is_utc(self):
         ts = PAIR_MOD._parse_guard_ts("2026-12-09T05:24:25Z")
         self.assertEqual(ts.utcoffset().total_seconds(), 0)
 
-    def test_resident_timestamp_is_local(self):
+    def test_resident_timestamp_uses_the_configured_local_offset(self):
         ts = PAIR_MOD._parse_local_ts("2026-12-09 13:26:31")
-        self.assertIsNotNone(ts.tzinfo)
         self.assertEqual(ts.utcoffset().total_seconds(), 8 * 3600,
-                         "中枢本地时区应为 CST(UTC+8)")
+                         "偏移必须来自显式配置, 而不是运行机的时区")
+
+    def test_offset_does_not_depend_on_the_host_timezone(self):
+        # ⚠⚠⚥ 同一个输入, 在**任意运行机时区**下必须解析成**同一个绝对时刻**
+        #   ⇒ ⇒ 采集器在别的机器上跑也不会错配 8 小时。
+        #   ⚠ 方向: 本地时间 13:26:31 在 +8 偏移下 ⇒ 其 UTC 时刻 = 05:26:31
+        #     ⇒ ⇒ 比 +0 偏移(当成 UTC ⇒ 13:26:31Z)**早** 8 小时。
+        os.environ["LOCAL_TZ_OFFSET"] = str(8 * 3600)
+        a = PAIR_MOD._parse_local_ts("2026-12-09 13:26:31")
+        os.environ["LOCAL_TZ_OFFSET"] = "0"
+        b = PAIR_MOD._parse_local_ts("2026-12-09 13:26:31")
+        self.assertEqual(b.timestamp() - a.timestamp(), 8 * 3600)
+        os.environ["LOCAL_TZ_OFFSET"] = str(8 * 3600)
 
     def test_the_two_logs_can_be_compared_after_parsing(self):
         # 守护 05:24:25Z == 本地 13:24:25 ⇒ ⇒ 归一后两者可比。
@@ -75,8 +98,15 @@ class PairingTests(unittest.TestCase):
             "EVIDENCE_LOG": str(self.evidence),
             "EVIDENCE_STATE": str(self.state),
         }
-        self.saved = {k: os.environ.get(k) for k in self._env}
+        self.saved = {
+            k: os.environ.get(k)
+            for k in self._env
+        }
         os.environ.update(self._env)
+        # ⚠⚠ 显式指定纠正方日志的本地时区偏移(CST=UTC+8)⇒ ⇒ 用例行为与运行机无关
+        #   (CI 是 UTC ⇒ ⇒ 不显式指定就会差 8 小时 ⇒ ⇒ 配对必然失败)。
+        self.saved_tz = os.environ.get("LOCAL_TZ_OFFSET")
+        os.environ["LOCAL_TZ_OFFSET"] = str(8 * 3600)
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -84,6 +114,10 @@ class PairingTests(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+        if self.saved_tz is None:
+            os.environ.pop("LOCAL_TZ_OFFSET", None)
+        else:
+            os.environ["LOCAL_TZ_OFFSET"] = self.saved_tz
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write(self, guard_lines, resident_lines):
@@ -155,11 +189,25 @@ class FilePresenceTests(unittest.TestCase):
     def test_collector_exists_in_the_repo(self):
         self.assertTrue(PAIR.is_file(), f"{PAIR} 不在仓库里")
 
-    def test_collector_is_executable(self):
-        self.assertTrue(os.access(PAIR, os.X_OK), "采集器必须可执行")
-
     def test_collector_is_python3(self):
         self.assertTrue(PAIR.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3"))
+
+    def test_collector_is_invoked_through_the_interpreter(self):
+        # ⚠ 采集器由 launchd 作业以 `python3 <脚本>` 调用 ⇒ ⇒ **不依赖可执行位**
+        #   ⇒ ⇒ 仓里 mode 是 100644 也没关系(不必为此在仓里留一个 +x 位的 py)。
+        plist = (REPO / "hosts" / "unit-mac-03" / "launchd" / "com.fleetops.lm-drift-pair.plist")
+        text = plist.read_text(encoding="utf-8")
+        self.assertIn("python3", text)
+        self.assertIn("lm-drift-pair.py", text)
+        self.assertIn("--once", text)
+
+    def test_the_job_pins_the_local_timezone_offset(self):
+        # ⚠⚠ 纠正方日志写的是**它自己那台机的本地时间**(中枢 = CST = UTC+8)
+        #   ⇒ ⇒ 作业必须显式钉住偏移 ⇒ ⇒ 采集器不依赖运行机时区。
+        plist = (REPO / "hosts" / "unit-mac-03" / "launchd" / "com.fleetops.lm-drift-pair.plist")
+        text = plist.read_text(encoding="utf-8")
+        self.assertIn("LOCAL_TZ_OFFSET", text)
+        self.assertIn("28800", text, "中枢本地时区 = UTC+8 = 28800 秒")
 
 
 if __name__ == "__main__":

@@ -58,6 +58,10 @@
     <string>__USER__</string>
     <key>PATH</key>
     <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- ⚠⚠ 纠正方日志写的是**它自己那台机的本地时间**(中枢 = CST = UTC+8)
+         ⇒ ⇒ 显式钉住偏移 ⇒ ⇒ 采集器不依赖运行机时区(换机器/换时区也不会错配 8 小时)。 -->
+    <key>LOCAL_TZ_OFFSET</key>
+    <string>28800</string>
   </dict>
 
   <key>StandardOutPath</key>

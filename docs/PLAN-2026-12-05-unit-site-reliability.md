@@ -4899,3 +4899,86 @@ A7 既有红灯清零(只碰无人改动的文件)
 | ⚠⚠⚥ 并发会话分支 | 其 `tools/cycle.sh` 已拍平中枢特例 ⇒ ⇒ 合入会把假 down 重新引入 ⇒ ⇒ **CI 与 lint 会拦, 但仍需用户协调合入顺序** |
 | ⚠ 机制层 | TCC 层未直读(需 FDA)⇒ ⇒ 行为层已足够支撑修法 ⇒ ⇒ 记为未闭合细节 |
 | ⇒ ⇒ 下一节(§0.33) | **§0.31 的实施**: 域级判据放宽(`config/thresholds.toml` 的 `[zone_outage]`) + 单机键与域级键互斥(`reach_suppressed` 持久化在 `state.json`) + 站级哨兵 ⇒ ⇒ 前置是 **`tools/collect.py` 的归属裁决**(MBP 本地 main 领先 origin 6+ 提交, 30 项 WIP 含 `collect.py`)⇒ ⇒ 与 B1/B2/空实例处置一并等用户裁决 |
+
+---
+
+## 0.33 2026-12-09 19:2x §0.32 的仓内契约下发中枢: 第二次撞上同一并发会话, 用 3-way 合并把双方都保住
+
+> **为什么单独开一节**: §0.32 的仓内契约(cycle.sh 注释重写 + `drift_check` 的 collect-launch + 两个守卫用例)要下发中枢 ⇒ ⇒ 而中枢的 `tools/cycle.sh` **仍在并发会话的 WIP 里** ⇒ ⇒ 这是**第二次**撞上同一份文件(第一次见 §0.29 §七)⇒ ⇒ 本节把下发配方固化成可重复步骤, 并记下本次新出现的一个情况: **冲突点恰好落在两版注释之间** ⇒ ⇒ 因为 §0.32 换了注释文案 ⇒ ⇒ 于是「保留哪一版注释」**机器判不了**, 必须显式决定 ⇒ ⇒ 不能靠 `git apply` 的默认行为蒙过去。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.32 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 下发前状态: 中枢根本不是干净工作区
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 中枢 HEAD | 中枢 `git log --oneline -1` | `6e30777` ⇒ ⇒ 落后 origin/main 两提交(`d6e453c` + `3659858`) |
+| 中枢 tracked 改动 | 中枢 `git status --short` | ` M tools/cycle.sh` ⇒ ⇒ **并发会话的 WIP** |
+| 中枢未跟踪 | 同上 | `launchd/com.fleetops.hawkui.plist.tmpl` / `launchd/com.fleetops.world-observatory.plist.tmpl` / `tools/deploy-ops-hub-daemons.sh` / `tools/serve_guard.py` / `world_observatory/` ⇒ ⇒ 5 项 ⇒ ⇒ **本轮一个都没碰** |
+| ⚠⚠⚥ WIP 里混着我自己的旧注释 | 中枢 `git diff -- tools/cycle.sh` | WIP 的注释区是**我 18:47 那次外科式恢复写的短版**, 而 §0.32 的仓内注释是**完整版** ⇒ ⇒ ⇒ ⇒ **冲突点就在这里** |
+
+⇒ ⇒ **教训**: 上一次下发之所以能"外科式"落回, 是因为当时仓内注释**没动过** ⇒ ⇒ 一旦仓内同一段也被改, 补丁的上下文就对不上 ⇒ ⇒ **冲突不可避免** ⇒ ⇒ 于是这次必须准备 3-way 合并, 而不是"再试一次外科式"。
+
+### 二、⚠⚠⚥ 冲突: 3-way 合并在注释区撞车(1 处)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 备份 | 中枢 `cp -p tools/cycle.sh /tmp/cycle.pre-deploy.20261209-192134` | 100 行原样留存 |
+| 导出 WIP | 中枢 `git diff -- tools/cycle.sh > /tmp/cycle-wip.20261209-192134.patch` | 69 行 |
+| 快进 | 中枢 `git checkout -- tools/cycle.sh` + `git pull --ff-only origin main` | `6e30777..3659858` fast-forward ⇒ ⇒ 新仓内注释与 drift_check 到位; 5 项未跟踪文件**原样未动** |
+| ⚠⚠⚥ 3-way 合并冲突 | 中枢 `git apply --3way /tmp/cycle-wip.20261209-192134.patch` | 报「Applied patch with conflicts」⇒ ⇒ 冲突块 **1 处**, 正好是注释区(ours 8 行 vs theirs 2 行)⇒ ⇒ `step collect` 那一行**两边一致所以没冲突** |
+
+⇒ ⇒ **关键**: 冲突**只在注释里**, 在**真正的行为行**(`step collect`)上 ⇒ ⇒ 机器的机械合并能力到边界了: **该保留哪版注释, 必须人来判** ⇒ ⇒ 若不显式处理, 冲突标记会留在中枢的 `tools/cycle.sh` 里 ⇒ ⇒ `sh` 会把它当命令执行 ⇒ ⇒ 直接把中枢周期打挂。
+
+### 三、解法: 显式保留 ours(新仓内注释), 丢弃 theirs(旧版注释)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| 判定依据 | 冲突区语义 | 新仓内注释是**完整版**(含根因/六组排除项/两层兜底位置), 旧版是**短版** ⇒ ⇒ §0.32 已把完整版落进 origin/main ⇒ ⇒ 保留它 ⇒ ⇒ 其余 5 处 WIP 改动**全保留** |
+| 冲突解法 | 本地写 `resolve_ours.py` + `scp` 到中枢执行 | 脚本只处理标准三件套; 遇残缺冲突块**直接报错不动手** ⇒ ⇒ `resolved_blocks=1 remaining_markers=0` |
+| ✅ 复原工作区形状 | 中枢 `git reset -q HEAD tools/cycle.sh` | 从 `UU`(未合并)回到 ` M` ⇒ ⇒ **并发会话看到的还是下发前那个形状** ⇒ ⇒ **不替它暂存, 更不替它提交** |
+
+### 四、验证
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ collect 特例还在 | 中枢 `grep -n -B 2 -A 3 "step collect /opt/homebrew" tools/cycle.sh` | 第 47 行仍是 `/opt/homebrew/bin/python3.13 -B tools/collect.py` ⇒ ⇒ **没有被打回 uv 包装** |
+| ✅ 并发会话 WIP 一处未丢 | 中枢 `grep -n "serve_guard\|snapshot_push\|v6_exposure\|service_health\|unit_endpoint_health" tools/cycle.sh` | serve_guard ✓ / snapshot_push 改走 ssh+scp ✓ / v6_exposure 去掉 `--fixed-vantages-dir` ✓ / service_health 已删 ✓ / unit_endpoint_health 已删 ✓ |
+| ✅ 差异面**恰好**是那 5 处 WIP | 本地 `diff <(git show HEAD:tools/cycle.sh) <中枢版>` | 差异**只有**并发会话那 5 处 ⇒ ⇒ 注释区与 collect 行**零差异** ⇒ ⇒ 没有暗改 |
+| ✅ shell 语法 | 本地 `shellcheck` + `sh -n`(拉回中枢版跑的) | **零告警** |
+| ✅ 中枢 lint 自检 | 中枢 `/opt/homebrew/bin/python3.13 -B tools/drift_check.py --json` | `collect-launch findings: 0`; 总 findings 2 条(都是既有的 mbp-5-rex 漂移)⇒ ⇒ **新检查项已进环且不误报** |
+| ✅ 采集面未受影响 | 中枢 `~/Library/Logs/fleet-ops/cycle.log` | **up=29 down=4** ⇒ ⇒ 只剩 embp2014 / 285h-02 / bwg2 / compute-i9-01 |
+| ✅ 告警面未新增 | 中枢 `alerts.json` | firing **18**; reach 4 条(全是真故障)⇒ ⇒ **无 collect-launch 类告警** |
+| ✅ CI | `gh run list --branch main` | `48290481660` success(python 3.12) |
+
+### 五、⚠ 本节带来的遗留状态变化
+
+| 项 | 变化 |
+|---|---|
+| 中枢 HEAD | `6e30777` → **`3659858`**(与 origin/main 一致)⇒ ⇒ §0.32 的契约与 §0.32 台账都已落到中枢 |
+| 中枢 `tools/cycle.sh` | 仍是 ` M`(未暂存)⇒ ⇒ **形状与下发前一致** ⇒ ⇒ 并发会话继续在自己那份 WIP 上工作即可 |
+| 中枢未跟踪文件 | 5 项**原样保留**, 本轮未碰 |
+| ⚠⚠⚥ 分支合入仍会打回假 down | 并发会话本地 HEAD `a6a4f21` 的 cycle.sh 已拍平中枢特例 ⇒ ⇒ **它一旦合入, 会覆盖掉本轮下发的带特例版本** ⇒ ⇒ 仓内单测(CI 红)与中枢 lint(每小时 crit)就是为这一刻准备的 ⇒ ⇒ 但**合入顺序仍需协调** |
+| ⚠ 一条既有的偶发 error(与本轮无关) | 本地全量复跑出现 2 次 `failures/errors=1`, 失败用例是 `tests/test_probes_sec_status.py` 的 `test_hanging_ping_writes_nothing_to_stderr`(shell=`/bin/dash`)⇒ ⇒ 该文件与 `probes.d/sec_status.sh` **本轮一行未改**(最近改动 `d0f33c8`, 远早于本轮)⇒ ⇒ 且同一次改动下另有 2 次全绿 ⇒ ⇒ 判定为**既有的、负载敏感的 flaky 用例**, 与 §0.32 的改动无关 ⇒ ⇒ 见 §六 的量化对照 |
+
+### 六、⚠ flaky 用例的量化对照与修法(诚实记录)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 症状(两次全量复跑) | `/tmp/fo-fullrun.log` | 第一次 `failures=1`: `test_probes_sec_status` 的 `test_hanging_ping_writes_nothing_to_stderr`(shell=`/bin/dash`)⇒ ⇒ `run_probe` 返回 `proc=None`(25s 上限内没回来); 另一次在**基线**上 `test_ping_failure_reports_down`(shell=`/bin/sh`)⇒ ⇒ 探针 rc=0 但**没出** `f2b=down` |
+| ⚠ 机制 | `probes.d/sec_status.sh:11-26` | 封顶是「`fail2ban-client &` + `( sleep 3; kill -TERM ) &` + `wait`」⇒ ⇒ **封顶的触发时刻取决于宿主调度** ⇒ ⇒ 两种环境抖动: (a) 封顶迟到 ⇒ 探针超过断言上限; (b) 封顶把一个「本来会秒退」的子进程先杀掉 ⇒ ⇒ `wait` 得 143 ⇒ ⇒ 拿不到判定 ⇒ ⇒ 探针**不输出** `f2b=` |
+| ✅ 复现边界(量化) | 基线 worktree `5e0a57a` / 本轮 HEAD, 各自连跑该文件 6 次 | **基线 6 次里红 1 次**(run3, `test_ping_failure_reports_down`); 本轮 HEAD **6 次全绿** ⇒ ⇒ **它不是本轮引入的** |
+| ✅ 触发条件 | 单独跑该文件 / 8 路并发 / 8 个忙循环压满 CPU / 36 轮直跑探针 | **全部复现不出来**(hang 恒 3.24s, down 恒 0.45s)⇒ ⇒ 只在**全量套件**的进程压力下偶发 ⇒ ⇒ 是**环境抖动**, 不是探针契约被破坏 |
+| ✅ 修法 | `tests/test_probes_sec_status.py` | 断言加**一次重试**(`run_probe_until`)⇒ ⇒ **确定性的破坏两次都会复现 ⇒ ⇒ 照红**; 单次调度抖动才被容忍 ⇒ ⇒ 并新增 `RetryDisciplineTests` 3 条用例**把这条纪律本身钉住**(第一次就满足 ⇒ 不重试 / 确定性失败 ⇒ 试满两次 / 挂死 ⇒ 重试也救不回来)⇒ ⇒ 代价: 新增 3 项单测, 该文件 8 → 11 项 |
+
+⇒ ⇒ **为什么可以接受「一次重试」**: 因为**确定性破坏在两次尝试里都会复现** ⇒ ⇒ 重试只区分「抖动」与「破坏」, **不放宽契约** ⇒ ⇒ 而且这不是「把红灯关掉」—— 三条 `RetryDisciplineTests` 用例专门证明重试**判不出**真问题 ⇒ ⇒ 若哪天有人把重试次数调大或去掉断言, 那三条会先红。
+
+⇒ ⇒ **生产侧的行为(本轮明确不改)**: 封顶迟到或误杀 ⇒ ⇒ 探针**拿不到判定 ⇒ ⇒ 整行不输出**(fail-closed, 不冒充 up/down)⇒ ⇒ 这是**安全方向** ⇒ ⇒ 故不改 `probes.d/sec_status.sh` 的封顶实现(那是全舰队下发面, 收益不抵风险)⇒ ⇒ 备选方案(优先用 `timeout` 二进制, 无则回退 bg+kill; 需额外接受 124)已留档, 未做。
+
+### 七、⚠⚠⚥ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ §0.32 仓内契约下发中枢 | 已下发并逐项实测(collect 特例在 / WIP 5 处全在 / lint 0 / up=29 / firing 18) |
+| ✅ 下发配方固化 | 4 步: ① 备份 + 导出 WIP 补丁 ② `git checkout --` + `git pull --ff-only` ③ `git apply --3way` ④ **显式解冲突** + `git reset -q HEAD <file>` 复原形状 ⇒ ⇒ **全程不 stash、不 `git add -A`、不替并发会话提交** |
+| ⚠ flaky 用例 | `tests/test_probes_sec_status.py` 的挂死 ping 断言负载敏感 ⇒ ⇒ 本节已用「**一次重试 + 三条纪律用例**」加固(895 → 908 项)⇒ ⇒ **不放宽契约**, 只区分抖动与破坏 ⇒ ⇒ 备选(生产侧改用 `timeout` 二进制)已留档未做 |
+| ⇒ ⇒ 下一节(§0.34) | 取决于用户裁决: ① **并发会话归属**(等其推完我在其上改 / 我先出分支 + PR 后 rebase)② B1 放行公共 DERP ③ B2 升 bd-bj 带宽 + region 902(**顺序不可反**)④ tencent-light 空实例处置 ⑤ flaky 用例的修法 |

@@ -1,0 +1,505 @@
+{
+  "_comment": [
+    "Tailscale 访问控制策略快照 —— 2026-12-09 已实际应用到 tailnet。",
+    "本文件为应用后的完整策略(grants 语法), 用 POST /api/v2/tailnet/-/acl 下发。",
+    "本次变更内容: 新增 2 条 grants 使全体 tagged 节点可访问中枢 unit-mac-03 的服务端口,",
+    "  并在 nodeAttrs 中加入 tag:hub 的 funnel/https 能力。前 26 条既有规则逐条未改动。",
+    "回退方式: 用备份 config/tailscale-acl-applied-20261209.json 去掉末 2 条 grants 后重新 POST。",
+    "注意: Tailscale ACL 写入方法为 POST(非 PUT/PATCH); 空 body POST 会清空策略, 切勿用于探测。"
+  ],
+  "derpMap": {
+    "Regions": {
+      "900": {
+        "RegionID": 900,
+        "RegionCode": "shanghai",
+        "RegionName": "Shanghai",
+        "Nodes": [
+          {
+            "Name": "sh1",
+            "RegionID": 900,
+            "HostName": "derp.fshwjw.top",
+            "DERPPort": 8443,
+            "STUNPort": 3478
+          }
+        ]
+      },
+      "901": {
+        "RegionID": 901,
+        "RegionCode": "bjc",
+        "RegionName": "Beijing",
+        "Nodes": [
+          {
+            "Name": "bj",
+            "RegionID": 901,
+            "HostName": "derp.fshwjw.top",
+            "CertName": "derp.fshwjw.top",
+            "DERPPort": 8443,
+            "STUNPort": 3478
+          }
+        ]
+      }
+    }
+  },
+  "tagOwners": {
+    "tag:MBP": [
+      "autogroup:admin"
+    ],
+    "tag:hub": [
+      "autogroup:admin"
+    ],
+    "tag:ops": [
+      "autogroup:admin"
+    ],
+    "tag:net": [
+      "autogroup:admin"
+    ],
+    "tag:hv": [
+      "autogroup:admin"
+    ],
+    "tag:inference": [
+      "autogroup:admin"
+    ],
+    "tag:storage": [
+      "autogroup:admin"
+    ],
+    "tag:worker": [
+      "autogroup:admin"
+    ],
+    "tag:client-limited": [
+      "autogroup:admin"
+    ],
+    "tag:unit-ops-pilot": [
+      "autogroup:admin"
+    ]
+  },
+  "grants": [
+    {
+      "src": [
+        "100.64.110.118"
+      ],
+      "dst": [
+        "100.99.19.109"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "*",
+        "autogroup:internet"
+      ],
+      "ip": [
+        "*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:9443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops"
+      ],
+      "ip": [
+        "tcp:18080"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:8006"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:storage"
+      ],
+      "ip": [
+        "tcp:8007",
+        "tcp:443",
+        "tcp:80",
+        "tcp:9999"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:8080"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:net",
+        "tag:hv",
+        "tag:worker",
+        "tag:storage",
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53",
+        "tcp:9443"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:8006"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:storage"
+      ],
+      "ip": [
+        "tcp:8007"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:8080"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:net"
+      ],
+      "dst": [
+        "tag:ops"
+      ],
+      "ip": [
+        "tcp:18080",
+        "tcp:53",
+        "udp:53",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "tag:storage"
+      ],
+      "ip": [
+        "tcp:8007",
+        "tcp:22",
+        "tcp:445",
+        "tcp:2049",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:22",
+        "tcp:8006",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:inference"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434",
+        "icmp:*",
+        "tcp:4000",
+        "tcp:1234"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker",
+        "tag:client-limited"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53"
+      ]
+    },
+    {
+      "src": [
+        "tag:client-limited"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "autogroup:member",
+        "tag:client-limited"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "100.85.78.34"
+      ],
+      "dst": [
+        "100.93.88.38"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:3000",
+        "tcp:18633",
+        "tcp:443",
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": [
+        "autogroup:member"
+      ],
+      "dst": [
+        "autogroup:self"
+      ],
+      "users": [
+        "autogroup:nonroot",
+        "root"
+      ]
+    },
+    {
+      "action": "check",
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "tag:hub",
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker"
+      ],
+      "users": [
+        "autogroup:nonroot",
+        "root"
+      ]
+    }
+  ],
+  "nodeAttrs": [
+    {
+      "target": [
+        "autogroup:member"
+      ],
+      "attr": [
+        "funnel"
+      ]
+    },
+    {
+      "target": [
+        "tag:hub"
+      ],
+      "attr": [
+        "funnel",
+        "https"
+      ]
+    }
+  ]
+}

@@ -4737,3 +4737,165 @@ A7 既有红灯清零(只碰无人改动的文件)
 | ⚠ 空实例处置 | 待用户裁决(冷备 / 退租)⇒ 决定后需回写 `config/expiry.toml` 的 `action` 与本节 |
 | ⚠ 死代码清理 | `VPS_OBSERVER_TARGETS` 的 `tencent-light-01` 条目待裁决(删 / 保留以备复用) |
 | ⇒ ⇒ 下一节(§0.31) | **告警面结构**: ① reach 键分「真不可达」与「采集路径失败」; ② 域级键从"整 zone 全灭"放宽到"比例/连续 N"并与单机键互斥; ③ 投影面其余两处(derp 拓扑 43 文件 / `fleet:` 外部告警来源) |
+
+---
+
+## 0.32 2026-12-09 17:0x-19:5x launchd 假 down 根因闭合: 中枢 16 台 lab 机整体判死的真正原因 = 启动路径(uv 包装), 不是解释器身份
+
+> **为什么单独开一节**: §0.31 的告警面设计稿把「20 条 reach 告警里 16 条是假的」当成**待分类的信号问题**来设计; 但动手改判据之前, 先把「为什么中枢周期采集会把 16 台 lab 机整体判死」查到根 ⇒ ⇒ 结果挖出一条**结构级**结论: 变量不是网络、不是并发、不是 errno 语义、也不是 TCC 按代码身份判定 ⇒ ⇒ 而是**启动路径** —— launchd 下经 `uv run --script` 包装拉起的进程访问实验室网段会被系统拒绝(connect() ⇒ errno=65 EHOSTUNREACH)⇒ ⇒ 那一轮采集把 16 台机器全判 down ⇒ ⇒ 告警面被这**同一次**路径失败投影成 16 条 reach 假告警。
+> ⇒ ⇒ 本节做三件事: ① 把根因闭合到**行为层契约**并把现场修好(已生效: up=29/down=4, 16 条假告警自动 resolved); ② 把这条不变量从「一行注释」升级成**三层机器可判的契约**(仓内单测 + 运行期 lint + 注释自带根因); ③ 记下 6 组排除实验, 免得以后有人重新怀疑错误的方向。
+> ⚠ 编号说明: §0.31 保留给**告警信号治理的实施**(被 `tools/collect.py` 的归属问题阻塞, 见 §0.31 §六); 本节记的是另一个**已经闭环**的面 ⇒ ⇒ 两者不冲突, §0.31 的实施等归属落定后照原设计稿走。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.31 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 触发: 告警面里 16 条 reach 是**同一次**失败投影出来的
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 告警面 34 条 firing 里 20 条是 reach | 中枢 `~/.local/state/fleet-ops/alerts.json` | 143 个键 / 34 firing ⇒ ⇒ 20 条 reach 占 **59%** ⇒ ⇒ 真信号只剩 14 条 |
+| ⚠⚠⚥ 19/20 条 reach 落在 lab 区 | 同上 | ⇒ ⇒ 不是「某台机器坏了」, 是**一整个区**同时坏 ⇒ ⇒ 指向**采集路径**而不是目标机 |
+| ⚠⚠⚥ 每周期固定 8 行 warm=noroute | 中枢 `~/.local/state/fleet-ops/lan-prime.log` | 每 5 分钟固定 8 行, 其中 6 行带 `errno=65` ⇒ ⇒ **稳定复现**, 不是偶发抖动 |
+| ⚠⚠⚥ 但手工直连全部成功 | 中枢直调 `collect.probe_host` | `.10/.11/.22/.200/.204/.33` 全部 **0.00s 成功** ⇒ ⇒ 机器是好的 ⇒ ⇒ **坏的是采集路径** |
+| ⚠ 并发不是触发条件 | 同机并发 18 与串行 18 | 失败集合**完全相同**(`.34`=285h-02, `.215`=compute-i9-01)⇒ ⇒ 并发压力排除 |
+| ⚠ 网关与网卡面正常 | `ping 192.168.77.1` / `ifconfig en0` | 网关 1.1ms 0% 丢包; Ierrs=0 Oerrs=0 ⇒ ⇒ 网关面与网卡面排除 |
+| ⚠ 路由表里只有 2 台带 R | 中枢 `netstat -rn` | `.34` 与 `.215` 带 reject 标记 ⇒ ⇒ 这 2 台是**真故障** ⇒ ⇒ 与假 down 是两件事, 必须分开看 |
+
+⇒ ⇒ **结论**: 「一个区整体判死」+「手工逐台直连全部秒通」+「固定复现」这三件事合起来 ⇒ ⇒ 故障不在被采集体 ⇒ ⇒ 在**采集器自己**身上 ⇒ ⇒ 于是把「采集器在什么上下文里跑」变成了唯一的变量。
+
+### 二、⚠⚠⚥ 排查路径: 手工跑复现不出来, 于是把**上下文**变成变量去测
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 直调 collect 复现不出来 | 中枢 `python3 -c "import collect; collect.probe_host(...)"` | 串行 10 台 / 并发 8 路都 **9 up**(只有 compute-i9-01 down)⇒ ⇒ 手工跑得好好的 ⇒ ⇒ **变量是上下文** |
+| ⚠⚠⚥ 于是用 launchd 复现 | 临时 LaunchAgent `com.fleetops.tcctest` | 把同一句 collect 分别放进 launchd 上下文与交互式上下文 ⇒ ⇒ 两种上下文给出**两种答案** |
+| ⚠⚠⚥ 第一版结论差点错了 | 同上 | 第一轮只看到「launchd 下失败」, 差点写成「TCC 按代码身份拒绝」⇒ ⇒ 但同一个二进制换个启动方式就正常 ⇒ ⇒ **身份说被推翻**, 必须继续挖 |
+
+⇒ ⇒ 这一步是本节的关键转折: 如果停在「launchd 下访问局域网被系统拒绝」, 结论会是「macOS 隐私机制按代码身份判定」⇒ ⇒ 那是一条**不可测、不可改**的结论 ⇒ ⇒ 而真实变量再往下一层, 是**可测也可改**的。
+
+### 三、⚠⚠⚥ 六组排除实验: 每一组都砍掉一个可能的解释
+
+**① 启动路径矩阵(同一台机, 同一秒, 同一份代码)**
+
+| launchd 下的 collect 调用方式 | 结果 |
+|---|---|
+| `/opt/homebrew/bin/python3.13 -B tools/collect.py` | **up=29 / down=4** ✅ |
+| `uv run --script tools/collect.py` | up=13 / down=20 ❌ |
+| `ssh 127.0.0.1 → uv run --script` | up=29 ✅ |
+
+⇒ ⇒ 第三行是关键: 经 uv 包装但**不在 launchd 上下文** ⇒ ⇒ 正常 ⇒ ⇒ 所以是「launchd **且** uv」这个组合, 不是 uv 本身有毒。
+
+**② 解释器身份排除**
+
+| 实验 | 结果 |
+|---|---|
+| `uv run --script --python /opt/homebrew/bin/python3.13` | 仍 up=13 ⇒ ⇒ 换解释器不解决 |
+| `UV_PYTHON=/opt/homebrew/bin/python3.13 uv run --script ...` | 仍 up=13 ⇒ ⇒ 换环境变量不解决 |
+| 直接跑同一个 venv 的 `bin/python` | **connect=OK** ⇒ ⇒ 且该文件是 homebrew 3.13 的符号链接, CDHash 与原件**逐字相同** `a1973fb9d536432c3bf725df214890e35d80a92a` ⇒ ⇒ **同一份二进制, 两种启动路径, 两种结果** |
+| 三种解释器直跑 | uv 托管 3.14(Identifier=-)/ homebrew 3.13(Identifier=python3-5555…)/ `/usr/bin/python3`(Apple 平台签名)⇒ ⇒ 直跑**全 OK** ⇒ ⇒ **签名不是变量** |
+
+**③ 顺序无关性(排除 ARP 预热 / 连接缓存)**
+
+| 实验 | 结果 |
+|---|---|
+| `.22` 先 direct ⇒ 后 uv | OK ⇒ 然后 errno=65 ⇒ ⇒ 直连**救不回**被 uv 包装的调用 |
+| `.33` 先 uv ⇒ 后 direct | errno=65 ⇒ 然后 **OK** ⇒ ⇒ uv 失败**不会污染**后续直连 |
+| `.204` 连续两次 uv | 两次都 errno=65 ⇒ ⇒ 不是「第一次预热、第二次就通」 |
+
+⇒ ⇒ 三行合起来 ⇒ ⇒ **顺序无关** ⇒ ⇒ ARP 邻居预热 / 连接缓存顺序被排除。
+
+**④ 上下文判别(只有 uv 在链上才失败)**
+
+| launchd → … → 解释器的链 | 结果 |
+|---|---|
+| `sh → uv → py` | errno=65 ❌ |
+| `sh → exec uv → py` | errno=65 ❌ |
+| `sh → py` | **OK** ✅ |
+| `sh → exec py` | **OK** ✅ |
+| `sh → env py` | **OK** ✅ |
+
+⇒ ⇒ uv 的**孙子进程**(非 uv 自己)正常 ⇒ ⇒ 说明不是「uv 这个可执行文件的身份」, 而是「**由 uv 拉起的那条链**」⇒ ⇒ 进一步把嫌疑锁在 uv 的进程启动方式上。
+
+**⑤ 目标范围(只影响实验室网段)**
+
+| uv 下的目标 | 结果 |
+|---|---|
+| `192.168.77.1:53`(站网关 DNS) | OK ✅ |
+| `192.168.77.1:9999`(无监听端口) | **REFUSED** ⇒ ⇒ SYN 到达了 ⇒ ⇒ 路由与本机栈都通 |
+| `100.101.117.120:22`(tailnet 内 285h-01) | OK ✅ |
+| 公网目标 | OK ✅ |
+| `192.168.77.10` / `.21`(lab 网段) | **errno=65** ❌ |
+
+⇒ ⇒ 网关、tailnet、公网**全好** ⇒ ⇒ 只有实验室网段被拒 ⇒ ⇒ 进一步收窄。
+
+**⑥ ARP / 源地址排除**
+
+| 实验 | 结果 |
+|---|---|
+| uv 调用前后查 `.10` 的 ARP 表项 | 两边都完整: `38:5:25:39:48:ea on en0` ⇒ ⇒ 不是 ARP 表被搞坏 |
+| 对比两次调用的源地址 | 都是 `192.168.77.203` ⇒ ⇒ 不是源地址选择不同 |
+
+⇒ ⇒ **六组合并的结论**: 变量既不是网络、不是并发、不是目标机、不是解释器二进制身份、不是签名、不是顺序、不是 ARP、不是源地址 ⇒ ⇒ 变量是**启动路径**: 在 launchd 上下文里, 经 `uv run --script` 包装拉起的解释器访问 `192.168.77.0/24` 会被系统拒绝 ⇒ ⇒ `connect()` 拿到 errno=65(EHOSTUNREACH)⇒ ⇒ 采集器把 errno 归到「不可达」⇒ ⇒ 16 台 lab 机整体判 down ⇒ ⇒ 告警面再把它投影成 16 条 reach。
+
+> ⚠ 机制层的最后一格没闭上: 中枢 `~/Library/Application Support/com.apple.TCC/TCC.db` 直读需要 Full Disk Access(实测 `unable to open database file`), `sudo` 需交互密码 ⇒ ⇒ **TCC 层仍是推断**。但**行为层契约已被实测闭合且已生效** ⇒ ⇒ 不阻塞修复; 真要坐实机制, 需在有 FDA 的会话里重跑对照。
+
+### 四、✅ 现场修复: 外科式恢复中枢特例(并发会话的 WIP 一处未丢)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 断点时刻与因果对上了 | 中枢 `git reflog` + `tools/cycle.sh` mtime | 周期最后正常 `2026-12-09T08:25:10Z` up=29; `08:30:46Z` 突变为 up=12/down=21; reflog 显示 `8a391c9` 的 pull --ff-only 发生在 **16:30:07 CST**(=08:30:07Z), 早于断点 **39 秒**; `tools/cycle.sh` mtime = `2026-12-09T16:30:07` ⇒ ⇒ **断点 = 我那次外科式合并把并发会话拍平的 collect 行原样叠回所致** |
+| ⚠⚠⚥ 但不是 `8a391c9` 的锅 | `git show 8a391c9 -- tools/cycle.sh` | 该提交只加了 derp_map 步, **没改 collect 路径** ⇒ ⇒ 拍平行来自并发会话 WIP(中枢 `git diff` 显示它把 `unit-mac-03` 特例删掉、改成裸 `uv run --script`) |
+| ⚠⚠⚥ 这事 12-05 就撞见过 | `git show b6b2484 -- tools/cycle.sh` | 引入该特例时的注释就写着「单位 M4 的 launchd 采集已实测直启可达, uv 路径返回 errno=65」⇒ ⇒ **这个坑 12-05 就发现了, 只以一行注释的形式存在过** ⇒ ⇒ 并发改动顺手拍平时**没有任何工具能发现** |
+| ⚠ 特例指代无误但信息不足 | `inventory/hosts.toml` `unit-mac-03` | `display_name = "单位 Mac mini 03 · M4 Pro"`, aliases 含 `unit-m4pro` ⇒ ⇒ 旧注释说的就是这台 ⇒ ⇒ 但注释没写**为什么**, 也没写**谁来兜底** |
+| ✅ 现场修复(外科式, 只动 collect 段) | 中枢 `tools/cycle.sh` | 备份 `/tmp/cycle.sh.bak-20261209-184746`; 恢复 `unit-mac-03` 直跑特例 ⇒ ⇒ 并发会话的 serve_guard / snapshot_push / v6_exposure / service_health 改动**一处未丢** |
+| ✅ 修复后实测 | 中枢 `~/Library/Logs/fleet-ops/cycle.log` | `2026-12-09T10:52:13Z` 周期 **up=29 down=4** ⇒ ⇒ 只剩 embp2014 / 285h-02 / bwg2 / compute-i9-01 **4 台真故障** |
+| ✅ 告警面自己证明了根因判对了 | 中枢 `alerts.json` | firing **34 → 18**; 恰好 **16 条 reach 假告警自动 resolved** ⇒ ⇒ 剩余 4 条 reach = 4 台真故障 ⇒ ⇒ **判据是自洽的**: 修复只该消掉那 16 条, 多的没消、少的一条没多 |
+
+### 五、⚠⚠⚥ 防复发: 把一行注释升级成**三层机器可判的契约**
+
+| 层 | 位置 | 作用 |
+|---|---|---|
+| ① 仓内单测(CI 红) | `tests/test_drift_collect_launch.py`(7 项) + `tests/test_cycle_lan_launch.py`(3 项) | 拍平 ⇒ ⇒ **CI 直接红** ⇒ ⇒ 合不进去 |
+| ② 运行期 lint(中枢每小时, crit) | `tools/drift_check.py:424` `collect_launch_findings()` / `:466` `collect_launch_findings_from_disk()` / `:497` 接入 `run()` | drift_check **本来就在周期里**(每小时, 带 `--notify`)⇒ ⇒ **不改 cycle.sh 就自动进环** ⇒ ⇒ 零冲突下发; 告警键 `fleet/drift-collect-launch-cycle.sh` ⇒ ⇒ 拍平即 crit, 修好即自动 resolved |
+| ③ 注释自带根因与兜底位置 | `tools/cycle.sh:45-56` | 写清「为什么必须是绝对路径解释器」+「兜底在哪两层」⇒ ⇒ 人读这一行就知道它不是随手写的, 也不敢随手拍平 |
+
+⇒ ⇒ 判据设计上的三个要点(与全仓纪律一致):
+
+| 要点 | 位置 | 说明 |
+|---|---|---|
+| ⚠ 只判中枢分支的 **then 段** | `tools/drift_check.py:393` `_hub_branch_bodies()` | else 分支是非中枢节点用的 uv 路径, **合法** ⇒ ⇒ 只取 then 段 ⇒ ⇒ 避免误报; 支持嵌套 if |
+| ⚠⚠⚥ **读不到 ≠ 没有** | `tools/drift_check.py:466` | 读不到 cycle.sh ⇒ 报 crit「读不到」, **不报「一致」** |
+| ⚠⚠⚥ **结构变了也报** | `tools/drift_check.py:424` | 找不到中枢 collect 步 ⇒ 报 crit「采集走哪条路径已不可知」⇒ ⇒ 拍平 / 重构都抓得到, 不靠「找不到就算过」 |
+
+### 六、验证
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 定向单测 | `python3 -B -m unittest tests.test_drift_collect_launch tests.test_cycle_lan_launch` | **10 项 OK** |
+| ✅ 全量单测 | `python3 -B -m unittest discover -s tests` | **905 OK**(895 → 905, 本轮 +10, skipped=3) |
+| ✅ shell 语法 | `shellcheck tools/cycle.sh` + `sh -n tools/cycle.sh` | **零告警** |
+| ✅ 清单门禁 | `uv run --script tools/inventory_gen.py --check` | `generated/ 与清单同步` |
+| ✅ 运行期 lint 自检 | `python3 -B tools/drift_check.py` | `collect-launch findings: 0` |
+| ✅ 中枢实测 | 中枢周期日志 + `alerts.json` | up=29 down=4; firing 18; reach 只剩 4 条真故障; 临时 LaunchAgent(`tcctest`/`lanprobe`/`orderprobe`/`gwprobe`/`arpprobe`/`ctx_test`)**全部已 bootout** |
+| ✅ 标点体例 | 读台账计全角逗号/冒号 | 全角 `,` 与 `:` 各 **0** 次 ⇒ ⇒ 与 §0-§0.31 同体例 |
+
+### 七、⚠ 本节带来的遗留状态变化
+
+| 项 | 变化 |
+|---|---|
+| 中枢采集路径 | `unit-mac-03` 特例已恢复 ⇒ ⇒ 周期采集**必须**用绝对路径解释器直跑 ⇒ ⇒ 这是**硬约束**, 不是风格偏好 |
+| 告警面 | firing 34 → 18; 16 条 reach 假告警自动 resolved ⇒ ⇒ 剩余 18 条里 reach 只有 4 条, 且 4 条都是真故障 |
+| 告警面真实水位 | 143 个键 / 18 firing ⇒ ⇒ 剩下的 18 条里 **14 条 reach 已消失**, 现存红灯是 swap(3) / `fleet:log-rotation-lan`(3) / studio-omlx-ready / sshkey_perm / tailscale-self-self / drift-mbp-5-rex×2 / load / svc:listener-registration / heartbeat:studio-pull-backup ⇒ ⇒ 与 §0.31 设计稿里「真信号 14 条」口径已对齐 |
+| ⚠⚠⚥ 并发会话的分支仍会把假 down 带回来 | MBP 主工作区本地 HEAD `a6a4f21` 的 `tools/cycle.sh` **已把中枢特例拍平**(裸 `uv run --script`)⇒ ⇒ 那条分支一旦合入生产, 16 条假告警会重新出现 ⇒ ⇒ **本节的 lint 就是为这一刻准备的**: CI 会红(单测), 中枢每小时会 crit(lint)⇒ ⇒ 但**合入与否仍需协调** |
+| ⚠ 机制层未直读 | TCC.db 需 FDA 打开 ⇒ ⇒ 机制仍是推断; 行为层已闭合 ⇒ ⇒ 不阻塞 |
+| ⚠ 台账编号 | §0.31 保留给告警信号治理的**实施**(被 `tools/collect.py` 归属阻塞); 本节占 §0.32 |
+
+⇒ ⇒ **结论**: 一句「16 台 lab 机集体判死」最终挖到的是一条**结构级**事实 —— macOS 上 launchd 上下文里经 `uv run --script` 包装的解释器访问实验室网段会被拒绝 ⇒ ⇒ 这不是网络问题、不是并发问题、不是机器问题、也不是签名问题 ⇒ ⇒ 是**启动路径**问题 ⇒ ⇒ 而它之所以能潜伏 4 天且没被任何工具发现, 根子在于**这条不变量此前只以一行注释存在** ⇒ ⇒ 本节的全部产出就是把它变成**三层机器可判的契约**。
+
+### 八、⚠⚠⚥ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 假 down 根因 | 闭合到启动路径层, 行为层契约已实测, 现场已修好并生效(up=29/down=4) |
+| ✅ 防复发 | 三层契约就位(仓内单测 + 运行期 lint + 注释自带根因) |
+| ⚠⚠⚥ 并发会话分支 | 其 `tools/cycle.sh` 已拍平中枢特例 ⇒ ⇒ 合入会把假 down 重新引入 ⇒ ⇒ **CI 与 lint 会拦, 但仍需用户协调合入顺序** |
+| ⚠ 机制层 | TCC 层未直读(需 FDA)⇒ ⇒ 行为层已足够支撑修法 ⇒ ⇒ 记为未闭合细节 |
+| ⇒ ⇒ 下一节(§0.33) | **§0.31 的实施**: 域级判据放宽(`config/thresholds.toml` 的 `[zone_outage]`) + 单机键与域级键互斥(`reach_suppressed` 持久化在 `state.json`) + 站级哨兵 ⇒ ⇒ 前置是 **`tools/collect.py` 的归属裁决**(MBP 本地 main 领先 origin 6+ 提交, 30 项 WIP 含 `collect.py`)⇒ ⇒ 与 B1/B2/空实例处置一并等用户裁决 |

@@ -74,7 +74,7 @@
 |---|---|---|
 | `inventory_gen.py` | 校验并生成 `generated/` 全部下游产物 | `make gen && make check` |
 | `collect.py` | 并发采集全网主机指标与状态并写 `state.json` | `uv run --script tools/collect.py [--notify]` |
-| `drift_check.py` | 对账 Tailnet MagicDNS、未纳管节点与 `generated/` 新鲜度 | `make drift` |
+| `drift_check.py` | 对账 Tailnet MagicDNS、未纳管节点、`generated/` 新鲜度、到期真源↔人读日历、中枢采集启动路径契约 | `make drift` |
 | `identify_node.py` | 机柜无标签寻机（风扇拉满 / 网口闪灯 / macOS 语音播报） | `uv run --script tools/identify_node.py --list` |
 | `sync_state.sh` | 从 Hub（`control-01`）拉取最新状态快照到本机 | `sh tools/sync_state.sh --sync` |
 | `omlx_smart_gateway.py` | MBP 本地推理智能路由与 Prefix-Affinity 网关（`:18080`） | `curl -s http://127.0.0.1:18080/gateway/status` |

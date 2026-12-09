@@ -43,7 +43,7 @@
 | `tools/watchdog.sh` | VPS 上盯 hub 心跳 | 不依赖 hub 本身 |
 | `tools/v6_exposure.py` | 从外部探测家里 v6 入站 | 不把地址外发给第三方服务 |
 | `tools/schedule_check.py` | 调度声明(schedule.toml) vs 实机 plist 对账 | 不生成/不落 plist(生成归 inventory_gen 域) |
-| `tools/drift_check.py` | tailnet 对账 + 未纳管节点 + KiwiVM 重置哨兵 | 不自动改清单 |
+| `tools/drift_check.py` | tailnet 对账 + 未纳管节点 + KiwiVM 重置哨兵 + 到期真源↔日历投影 + 中枢采集启动路径契约 | 不自动改清单 |
 | `tools/open_ssh.py` | 菜单栏 ssh 直达(iTerm 开窗, 必须本机执行) | 不经 hub 转发 |
 | `hawkui/`(server.py) | web 面板: WS 广播/拓扑/exec 三层授权/自定义阈值 | 对 fleet 产物只读;自身状态只写本目录 |
 | `swiftbar/fleet.1m.py` | 展示 + 触发动作 + HawkUI 阈值告警透出 | 不采集、不直接连机器 |

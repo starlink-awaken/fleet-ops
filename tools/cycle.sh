@@ -37,6 +37,15 @@ step alert_recover uv run --script tools/notify.py recover || echo "$(stamp) ale
 echo "$(stamp) == collect"
 step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
 
+# 中枢自愈(2026-12-09): Serve 配置存于 tailscaled 运行时状态, 重启/升级后会丢失,
+# 导致中枢在 tailnet 内失联。本步每个周期校验并在缺失时幂等重建。
+# 仅中枢节点(unit-mac-03)承担, 其余节点脚本自动跳过(无 brew tailscaled)。
+if [ -x "$HOME/Project/fleet-ops/tools/serve_guard.py" ] || [ -f "$HOME/Project/fleet-ops/tools/serve_guard.py" ]; then
+  echo "$(stamp) == serve_guard"
+  step serve_guard /opt/homebrew/bin/python3 "$HOME/Project/fleet-ops/tools/serve_guard.py" || \
+    echo "$(stamp) serve_guard rc=$? (中枢 Serve 配置重建失败, 需人工介入)"
+fi
+
 echo "$(stamp) == heartbeat"
 step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
 
@@ -45,7 +54,12 @@ step derp_tls uv run --script tools/derp_tls_check.py --notify || echo "$(stamp)
 
 # 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj.
 # mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。
-step snapshot_push sh -c "ssh -o BatchMode=yes -o ConnectTimeout=8 bd-bj 'mkdir -p ~/.fleet-ops/snapshot' && scp -o BatchMode=yes -o ConnectTimeout=8 -q '$STATE/state.json' bd-bj:.fleet-ops/snapshot/state.json" || echo "$(stamp) snapshot_push rc=$? (bd-bj 不可达? 失败不阻主环)"
+step snapshot_push sh -c "ssh -o BatchMode=yes -o ConnectTimeout=8 bd-bj 'mkdir -p ~/.fleet-ops/snapshot' && scp -o BatchMode=yes -o ConnectTimeout=8 -q '$STATE/state.json' bd-bj:.fleet-ops/snapshot/state.json"
+_snap_rc=$?
+# stamp 的命令替换会清掉 $?，所以退出码先存下来。
+if [ "$_snap_rc" -ne 0 ]; then
+  echo "$(stamp) snapshot_push rc=${_snap_rc} (bd-bj 不可达? 失败不阻主环)"
+fi
 
 # 暴露检查较慢(逐端口、逐探测点),每小时一次即可
 marker="$STATE/.v6_exposure.last"

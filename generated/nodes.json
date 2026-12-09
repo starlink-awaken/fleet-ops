@@ -39,8 +39,7 @@
       "tier": "T0",
       "writer_of": [
         "magpie-library",
-        "magpie-providers",
-        "fleet-ops-state"
+        "magpie-providers"
       ],
       "zone": "home"
     },
@@ -83,7 +82,7 @@
       "role": "inference",
       "ssh_alias": "studio-ts",
       "status": "active",
-      "tailnet_ip": "100.74.244.58",
+      "tailnet_ip": "100.85.78.34",
       "tailnet_name": "unit-mac-01",
       "tier": "T1",
       "zone": "lab"
@@ -362,15 +361,32 @@
       "id": "bot-05",
       "lan_ip": "192.168.77.25",
       "node_types": [
-        "bot"
+        "bot",
+        "storage"
       ],
       "os": "linux",
       "reach": "tailnet",
-      "role": "worker",
+      "role": "backup",
       "ssh_alias": "bot-05",
       "status": "active",
       "tailnet_ip": "100.71.54.25",
       "tailnet_name": "unit-bot-05",
+      "tier": "T2",
+      "zone": "lab"
+    },
+    {
+      "access_name": "unit-node-03",
+      "aliases": [],
+      "display_name": "单位 X99 · Proxmox VE",
+      "id": "unit-node-03",
+      "lan_ip": "192.168.77.239",
+      "node_types": [
+        "compute"
+      ],
+      "os": "linux",
+      "reach": "lan",
+      "role": "hypervisor",
+      "status": "proposed",
       "tier": "T2",
       "zone": "lab"
     },
@@ -446,10 +462,12 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "tencent-sv",
       "status": "active",
+      "tailnet_ip": "100.74.71.119",
+      "tailnet_name": "cloud-vps-01",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -463,10 +481,12 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "hk-vm",
       "status": "active",
+      "tailnet_ip": "100.102.71.17",
+      "tailnet_name": "cloud-vps-02",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -479,10 +499,12 @@
         "network"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "tencent-sh",
       "status": "active",
+      "tailnet_ip": "100.84.129.26",
+      "tailnet_name": "cloud-vps-03",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -495,10 +517,12 @@
         "network"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "bj-aly",
       "status": "active",
+      "tailnet_ip": "100.105.22.93",
+      "tailnet_name": "cloud-vps-04",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -511,10 +535,12 @@
         "network"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "aly",
       "status": "optional",
+      "tailnet_ip": "100.103.168.72",
+      "tailnet_name": "cloud-vps-05",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -528,10 +554,12 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "bd-bj",
       "status": "active",
+      "tailnet_ip": "100.72.90.8",
+      "tailnet_name": "cloud-vps-06",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -561,10 +589,12 @@
         "network"
       ],
       "os": "linux",
-      "reach": "alias",
+      "reach": "tailnet",
       "role": "vps",
       "ssh_alias": "bwg3",
       "status": "active",
+      "tailnet_ip": "100.104.110.44",
+      "tailnet_name": "cloud-vps-08",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -621,12 +651,11 @@
       "id": "bot-06",
       "lan_ip": "192.168.77.26",
       "node_types": [
-        "bot",
-        "storage"
+        "bot"
       ],
       "os": "linux",
       "reach": "tailnet",
-      "role": "backup",
+      "role": "worker",
       "ssh_alias": "bot-06",
       "status": "active",
       "tailnet_ip": "100.75.196.93",
@@ -719,6 +748,9 @@
       "tailnet_ip": "100.93.88.38",
       "tailnet_name": "unit-mac-03",
       "tier": "T1",
+      "writer_of": [
+        "fleet-ops-state"
+      ],
       "zone": "lab"
     },
     {
@@ -735,7 +767,7 @@
       "role": "compute",
       "ssh_alias": "unit-mac-04",
       "status": "active",
-      "tailnet_ip": "100.73.85.45",
+      "tailnet_ip": "100.106.3.109",
       "tailnet_name": "unit-mac-04",
       "tier": "T1",
       "zone": "lab"

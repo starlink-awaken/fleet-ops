@@ -3,7 +3,7 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 
-共 **52** 条端点。
+共 **60** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -21,7 +21,13 @@
 | `infra-net-01-coredns` | `infra-net-01` | 53 | coredns | `100.127.82.84` | 跨网(tailnet) | none | active |
 | `infra-ops-01-coredns` | `infra-ops-01` | 53 | coredns | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `infer-01-decision-svc` | `infer-01` | 8890 | decision-svc | `127.0.0.1` | 仅本机 | dash | active |
-| `compute-i9-01-lb-worker` | `compute-i9-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `unit-mac-03-hawkui-fleet` | `unit-mac-03` | 3000 | hawkui-fleet | `127.0.0.1` | 仅本机 | dash | active |
+| `compute-i9-01-lb-worker` | `compute-i9-01` | 8080 | lb-worker | `100.99.19.109` | 跨网(tailnet) | none | active |
+| `bot-01-lb-worker` | `bot-01` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-02-lb-worker` | `bot-02` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-03-lb-worker` | `bot-03` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-04-lb-worker` | `bot-04` | 8080 | lb-worker | `*` | 全部接口 | none | active |
+| `bot-06-lb-worker` | `bot-06` | 8080 | lb-worker | `*` | 全部接口 | none | active |
 | `vm-code-01-lb-worker` | `vm-code-01` | 8080 | lb-worker | `192.168.77.11` | 同网段 | none | active |
 | `vm-browser-01-lb-worker` | `vm-browser-01` | 8080 | lb-worker | `192.168.77.12` | 同网段 | none | active |
 | `control-01-llm-gateway` | `control-01` | 9290 | llm-gateway | `100.64.110.118` | 跨网(tailnet) | openai-v1 | active |
@@ -33,30 +39,32 @@
 | `infer-01-lmlink-co` | `infer-01` | 39855 | lmlink-co | `*` | 全部接口 | none | active |
 | `control-01-magpie` | `control-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-magpie` | `infer-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
-| `studio-01-magpie` | `studio-01` | 3425 | magpie | `100.74.244.58` | 跨网(tailnet) | openai-v1 | active |
+| `studio-01-magpie` | `studio-01` | 3425 | magpie | `100.85.78.34` | 跨网(tailnet) | openai-v1 | active |
 | `control-01-magpie-plugin-host` | `control-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-magpie-bun` | `infer-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `studio-01-magpie-plugin-host` | `studio-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | active |
 | `nas-admin-api` | `nas` | 5000 | nas-admin-api | `192.168.31.180` | 同网段 | none | planned |
 | `nas-web` | `nas` | 80 | nas-web | `192.168.31.180` | 同网段 | none | planned |
-| `control-01-ollama` | `control-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
+| `control-01-ollama` | `control-01` | 11434 | ollama | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-ollama` | `infer-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-server` | `infer-01` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
-| `studio-01-omlx` | `studio-01` | 8000 | omlx | `100.74.244.58` | 跨网(tailnet) | omlx-app | active |
+| `studio-01-omlx` | `studio-01` | 8000 | omlx | `100.85.78.34` | 跨网(tailnet) | omlx-app | active |
 | `unit-studio-01-omlx` | `unit-studio-01` | 8000 | omlx | `*` | 全部接口 | omlx-app | active |
 | `control-01-omlx-embed` | `control-01` | 18700 | omlx-embed | `*` | 全部接口 | none | active |
-| `unit-mac-04-omlx-gateway` | `unit-mac-04` | 4000 | omlx-gateway | `100.73.85.45` | 跨网(tailnet) | openai-v1 | active |
+| `unit-mac-04-omlx-gateway` | `unit-mac-04` | 4000 | omlx-gateway | `100.106.3.109` | 跨网(tailnet) | openai-v1 | active |
 | `unit-mac-04-omlx-router` | `unit-mac-04` | 9000 | omlx-router | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-smart-gateway` | `infer-01` | 18080 | omlx-smart-gateway | `127.0.0.1` | 仅本机 | lm-studio-native | active |
 | `infer-01-omlx-tunnel-unit` | `infer-01` | 18081 | omlx-tunnel-unit | `127.0.0.1` | 仅本机 | none | active |
 | `infra-net-01-ops-https` | `infra-net-01` | 9443 | ops-https | `*` | 全部接口 | none | active |
 | `infra-ops-01-ops-origin` | `infra-ops-01` | 18080 | ops-origin | `100.111.221.105` | 跨网(tailnet) | none | active |
+| `bot-05-pbs` | `bot-05` | 8007 | pbs-api | `*` | 全部接口 | none | active |
 | `infer-01-preseed-http` | `infer-01` | 8088 | preseed-http | `192.168.77.2` | 同网段 | none | active |
 | `exec-host-01-pve-web-ui` | `exec-host-01` | 8006 | pve-web-ui | `192.168.77.10` | 同网段 | none | active |
 | `studio-01-splash` | `studio-01` | 8001 | splash | `*` | 全部接口 | openai-v1 | active |
 | `unit-studio-01-splash` | `unit-studio-01` | 8001 | splash | `100.124.50.75` | 跨网(tailnet) | openai-v1 | active |
 | `bot-01-ssh` | `bot-01` | 22 | ssh | `100.99.63.14` | 跨网(tailnet) | none | active |
+| `unit-mac-03-world-observatory` | `unit-mac-03` | 18633 | world-observatory | `127.0.0.1` | 仅本机 | dash | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-zg-server` | `infer-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 
@@ -67,7 +75,7 @@
 - **`control-01-magpie`** —— magpie 网关, 绑全部接口(家里与单位同用)。
 - **`control-01-magpie-webdav`** —— rclone serve webdav, 只绑 tailnet 地址 ⇒ 【不要用 127.0.0.1 测, 会得 000】。⚠⚠⚥ 2026-11-09 20:2x~21:1x 实测【订正】: 原记 status=active 是【过期登记】—— 【服务当前没在跑】: ⚠⚠⚥ 【但它不是『一直没跑』】—— ⚠ ~/.local/log/clash-publish-webdav.log 实录 2026-11-09 09:05:02~09:05:04 三个场景【已发布并回读校验一致】⇒ ⇒ 【11-09 09:05 它还在服役】⇒ ⇒ 是【跑过之后停了、且现在没人管它】⇒ ⇒ 【重建成本极低】: ⚠ ① mini 本机 PROPFIND http://100.64.110.118:8090 = http=000(⚠ 是【真绑定口】, 不是 127.0.0.1 ⇒ ⇒ 排除『地址写错』); ② 无 rclone 进程; ③ launchctl list 里【无 com.local.magpie-webdav 作业】; ④ ~/Library/LaunchAgents/ 里【无该 plist】(⚠ 注意: 该 plist 的【源】在 local-ops/launchd/mini/com.local.magpie-webdav.plist, ⚠ install.sh 只做【软链】⇒ ⇒ 软链没了 ＝ 没装); ⑤ ~/.local/log/magpie-webdav.log 【最后一行 2026-11-08 10:54:54】(⚠ 此前 11-08 01:0x 有每 30 秒一次的 'address already in use' ⇒ ⇒ 那正是本 plist 的 KeepAlive+ThrottleInterval=30 重试 ⇒ ⇒ 【11-08 它确实在跑, 之后停了】)。⚠ 依赖件【都还在】: rclone 已装(/opt/homebrew/bin/rclone)· htpasswd 在 ~/.config/magpie-webdav/htpasswd(600)· 数据目录 ~/.local/share/magpie-webdav 在 ⇒ ⇒ 【只是没装 plist / 没加载作业】⇒ ⇒ 【重建成本极低】(⚠ 装 plist + launchctl bootstrap gui/501)。⚠⚠⚥ 连带影响: work-agent 的 config/runtime-snapshot.json 仍把 com.local.magpie-webdav 列入 Mac-mini 的『已声明 LaunchAgent』名单 ⇒ ⇒ 【声明 ≠ 在跑】⇒ ⇒ 这正是工作台账治理要治的那类漂移(⚠ 快照只登记名字, 不登记在跑面)。⚠ 消费面: dotfiles/sharedconf/ClashConfig/scripts/clash-publish-webdav.sh 把 Clash 配置推到本端点(⚠ 推不上去 ⇒ ⇒ SSOT 分发链在 mini 这一环是断的)· menubar/nightly-patrol.sh 用 curl -u magpie:*** 读本端点(⚠ 读不到)。⚠ 另: magpie webdav 自报最后同步 = 2026-10-31 21:58 ⇒ ⇒ 与『11-08 在跑、之后停』不冲突(⚠ 那是【客户端侧】的同步记录, 不是服务端存活)。⚠ 处置待裁决(⚠ 归批次 4; ⚠ 重建 = 装 launchd 作业 ⇒ 属写动作 ⇒ 需放行)。⚠⚠⚥ 【2026-11-10 05:42 已重建 ⇒ ⇒ status 回填 active】(⚠ 用户裁决『重建』): ① 按 local-ops 的 install.sh 口径建软链 ~/Library/LaunchAgents/com.local.magpie-webdav.plist → local-ops/launchd/mini/com.local.magpie-webdav.plist; ② launchctl bootstrap gui/501 ⚠ 【bootstrap 后 runs=0 / not running ⇒ ⇒ 手动 kickstart -k 才起来】; ③ 日志实录 2026/11/10 05:42:29 WebDav Server started ⇒ ⇒ rclone PID 35628 · TCP 100.64.110.118:8090 (LISTEN)。⚠ 实测验收: 本机 PROPFIND(真实凭据) = http=207 Multi-Status · 3285B ⇒ ⇒ 返回 /clash/ /magpie/ /backups/ /nightly-patrol.json; 无鉴权 = 401; 错口令 = 401; 两台 studio(unit-studio-01 / studio-01)到 100.64.110.118:8090 = TCP OPEN + HTTP 401(⚠ 服务在应答)。⚠⚠⚥ 【但端到端还没通】: 两台 studio 都【没有】~/.config/clash.meta/webdav.creds(⚠ unit-studio-01 连 clash-pull-webdav.sh 都不在) ⇒ ⇒ 消费端还没接上 ⇒ ⇒ 属批次 4 层 B 分发链(T-B10 · 依赖 P-3 裁决)。⚠⚠⚥ 【两条必须记账的脆弱面】: ① plist 注释说『数据在内置盘』但实物是符号链接 ~/.local/share/magpie-webdav → **/Volumes/Data/magpie-webdav** ⇒ ⇒ /Volumes/Data = USB 协议 APFS SSD · 2.0TB · UUID 69B4517B-C234-404A-B774-2D693E87EB33(⚠ 与 unit-studio-01 的 /Volumes/Model 同类) ⇒ ⇒ 『USB 卷掉了就死』的面还在(⚠ 注释待改) · ⚠⚠⚥ **2026-11-10 14:47 原地改名**: ⚠ 用户拍板『原地改卷名, 内容不动』⇒ ⇒ /Volumes/Lex ⇒ /Volumes/Data(⚠ **UUID 不变** · ⚠ 数据指纹逐项相同: 759,099 文件 / 19,540,128 KB)⇒ ⇒ **软链已改指** ⇒ ⇒ **服务复验**: rclone 在听 100.64.110.118:8090 + PROPFIND=401 + 日志 14:48:06 启动 ⇒ ⇒ **本条改名的脆弱面(①)已处理**; ⚠ **但那条卷上还有 116G 推理权重(唯一副本, 无备份)** ⇒ ⇒ 腾空该卷的前置条件【不成立】 ⇒ ⇒ 见 work-agent docs/2026-11-10-FLEET-VOLUME-ROLE-INVENTORY.md; ② 它当初怎么停的仍未查明(⚠ 历史日志最后一次成功启动 = 11-08 10:54:54; ⚠ 11-08 00:52~01:02 那段每 30 秒一次的 address already in use = 本 plist 的 KeepAlive+ThrottleInterval=30 重试 ⇒ ⇒ 与 A-D20 同族; ⚠ 与 11-09 20:38 那次 plist 迁移是否同源仍未决)。
 - **`control-01-lm-studio`** —— LM Studio 本机服务面。
-- **`control-01-ollama`** —— Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。
+- **`control-01-ollama`** —— Ollama.app 实机监听 *:11434，2026-12-05 回环及 MBP 经 Tailnet 的 /api/version 均通过。LAN 和公网可达性未测。
 - **`control-01-zg-server`** —— zg server(0.3.0); 2026-11-08 --check-ready rc=0。
 - **`control-01-magpie-plugin-host`** —— magpie 插件宿主(bun)。
 - **`control-01-aetherforge`** —— 2026-11-08 实测 lsof: python3.1 同时在听 127.0.0.1:4000 与 100.64.110.118:4000 ⇒ 绑 tailnet 地址(跨机可达)。此处登记 tailnet 口。
@@ -102,9 +110,15 @@
 - **`unit-mac-04-omlx-gateway`** —— 2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。
 - **`unit-mac-04-omlx-router`** —— 2026-12-05 正式上线: oMLX 按需自启代理, launchd 作业 com.omlx.autostart。网关把 oMLX 路由指到 http://127.0.0.1:9000/<key>/v1; 代理收到请求时若对应模型后端没起就自动 omlx serve <key> 并等加载好(冷启动 60-90 s)。⚠ 23 个槽位的实际端口是 8081-8089 / 8181-8194(由 models.json 的 models.<key>.port 定义), 全部按需拉起不常驻(128 GB 装不下全常驻); 常驻集 = coding + reasoning(约 32 GB, 由 com.omlx.resident 保活)。⚠ 只绑回环 ⇒ 仅本机可达(不登记为对外服务端口)。
 - **`compute-i9-01-lm-studio`** —— ⚠ 2026-11-08 实测: tcp closed(该机 22 通但 1234 没在听) ⇒ 登记为 planned; 真要用它得先把 LM Studio 拉起来。
-- **`compute-i9-01-lb-worker`** —— 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。
+- **`compute-i9-01-lb-worker`** —— 2026-12-05 实测仅监听 Tailnet 地址的 TCP 8080。i9 本机通过该地址及家庭 M6 经 Tailnet 请求 /health 均返回 HTTP 200，回环连接被拒。
 - **`y7000p-lm-studio`** —— 2026-11-08 实测 /v1/models 200 ⇒ 推理可用(ollxc 的 y7000p 后端正是它)。
 - **`bot-01-ssh`** —— 2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。
+- **`bot-01-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-01 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-02-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-02 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-03-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-03 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-04-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-04 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-06-lb-worker`** —— 2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-06 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。
+- **`bot-05-pbs`** —— 2026-12-04 单位有线核验：TCP *:8007 监听，固定 bot-05 证书和地址验证 TLS 后，受保护的 PBS API 返回 HTTP 401。UM870 仍通过既有访问使用 backup1。
 - **`exec-host-01-pve-web-ui`** —— ⚠ 2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.10:8006 = OPEN; 从 mini(家庭网 192.168.31.x)不可达 ⇒ 【只在实验网内可达】, 家里不要直连。
 - **`vm-code-01-lb-worker`** —— 单位实验 LAN 内的代码工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-code-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
 - **`vm-browser-01-lb-worker`** —— 单位实验 LAN 内的浏览器工作器。应用访问限于已有业务准入。运维中枢 infra-ops-01 的固定 unit-lan 采集键 vm-browser-01 请求 GET /health，2026-11-27 实测 HTTP 200。此登记仅覆盖 LAN 应用入口。
@@ -114,3 +128,5 @@
 - **`infra-ops-01-coredns`** —— 235H 试点权威 DNS 副节点。通过本机 Tailnet 地址检查私有区域的 A 记录与 SOA 序列。
 - **`infra-ops-01-ops-origin`** —— 运维中枢摘要源站。网络中枢经 Tailnet 读取 /healthz 与 /summary，并在现有私有 HTTPS 上提供 /readyz 和 /ops/summary。源站按来源限制，消费端使用代理入口。
 - **`infra-net-01-ops-https`** —— 235H 私有运维入口。control-01 校验系统解析、登记证书、网关存活、中央采集就绪和摘要内容。
+- **`unit-mac-03-hawkui-fleet`** —— HawkUI-Fleet 多机运维面板宿主。unit-mac-03 是 fleet-ops 采集中枢(state.json 真源写方), 本端点与采集同源, 面板读数不跨机复制。2026-12-09 实测绑定 127.0.0.1:3000, 对外经 Tailscale Serve 以 svc:hawkui-fleet 发布(tailnet only), 不开公网端口。⚠ 面板自带 /api/exec 写端点, Serve 发布面沿用该鉴权边界, 后续如需收口须另做决策。
+- **`unit-mac-03-world-observatory`** —— 世界观察台 V0.1(只读战略驾驶舱)宿主。unit-mac-03 上有 genesis-collaboration 工作区副本, 观察台直接读取本机 mailbox/evidence/status, 不经跨机拉取。2026-12-09 实测绑定 127.0.0.1:18633, GET-ONLY + Host 白名单(仅 127.0.0.1/localhost); 对外经 Tailscale Serve 以 svc:world-observatory 发布时由 Serve 按 MagicDNS 名回写 Host 以通过白名单。⚠ 观察台无写端点, 符合只读边界。

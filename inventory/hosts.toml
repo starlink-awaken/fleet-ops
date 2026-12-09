@@ -36,7 +36,7 @@ lan_ip = "192.168.31.184"
 ssh_alias = "mini-ts"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
-writer_of = ["magpie-library", "magpie-providers", "fleet-ops-state"]
+writer_of = ["magpie-library", "magpie-providers"]
 notes = "事实上的运维中枢;控制面所在。2026-11-04 体检: Data卷75%不紧张, 内存free 37%健康, swap 96%系陈年堆积(重启即清, 非救火); 外部看门狗已上膛(tencent-sv, ntfy.sh)。数据无备份(P1短板)。2026-11-08 实测 en0 = 192.168.31.237(家庭 LAN)⇒ 补登 lan_ip(此前本机没有任何 LAN 地址登记 ⇒ 同网段入口无处登记)。2026-11-11 硬件换代为 Mac mini M6/16G(角色转工作站), DHCP 租约变更 ⇒ en0 实测 192.168.31.184(lan_ip 同步)。"
 
 [[host]]
@@ -69,7 +69,7 @@ os = "macos"
 status = "active"
 reach = "tailnet"
 tailnet_name = "unit-mac-01"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
-tailnet_ip = "100.74.244.58"
+tailnet_ip = "100.85.78.34"  # ⚠⚠⚥ 2026-12-06 订正(与 mini 主仓对齐): 旧值 100.74.244.58 是 CLI 节点迁移前 IP,已是死地址
 lan_ip = "192.168.77.202"
 lan_alias = ["studio-lan", "studio-home-lan"]
 wol_mac = "bc:89:c1:da:79:d5"
@@ -362,8 +362,8 @@ id = "bot-05"
 access_name = "unit-bot-05"
 display_name = "单位 Bot 05"
 aliases = []
-role = "worker"
-node_types = ["bot"]
+role = "backup"
+node_types = ["bot", "storage"]
 tier = "T2"
 zone = "lab"
 os = "linux"
@@ -377,7 +377,23 @@ wol_mac = "40:6c:8f:15:f1:c5"
 ssh_alias = "bot-05"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。 2026-11-08 audit 订正: 其上 PBS 为空壳(job/namespace/备份组全空, 仅 10-21 VMID199 演练残留), role 诚实降级 worker/T2, um870 的 vzdump 第二目标实为同盘假冗余——真正的备份体系等 V6.0 五层存储统一设计(W1+); PBS 容器保留不拆。 2026-12-01 V6.2 接入完成: 修正 systemd-networkd 网关 192.168.77.2→192.168.77.1、对齐 MBP id_ed25519 公钥、OS 主机名改为 unit-bot-05、部署 tailscale 1.104.7 并接入 exec-host-01 控制面代理 (192.168.77.10:17890)，晋升 reach=tailnet (100.71.54.25)。 2026-12-01 17:20 补齐硬件序列号 C07HFDADDJD0（Macmini5,2）、安装 prometheus-node-exporter（127.0.0.1:9100）并随 bot-01..08 统一落地 macmini-power-on-ac.service（PCI 00:1f.0 0xa4=0x08，来电自动开机）。"
+notes = "Macmini5,1 裸金属。Proxmox Backup Server 宿主,不是 worker。备份新鲜度需监控。断电后需到场开机。 2026-11-08 audit 订正: 其上 PBS 为空壳(job/namespace/备份组全空, 仅 10-21 VMID199 演练残留), role 诚实降级 worker/T2, um870 的 vzdump 第二目标实为同盘假冗余——真正的备份体系等 V6.0 五层存储统一设计(W1+); PBS 容器保留不拆。 2026-12-01 V6.2 接入完成: 修正 systemd-networkd 网关 192.168.77.2→192.168.77.1、对齐 MBP id_ed25519 公钥、OS 主机名改为 unit-bot-05、部署 tailscale 1.104.7 并接入 exec-host-01 控制面代理 (192.168.77.10:17890)，晋升 reach=tailnet (100.71.54.25)。 2026-12-01 17:20 补齐硬件序列号 C07HFDADDJD0（Macmini5,2）、安装 prometheus-node-exporter（127.0.0.1:9100）并随 bot-01..08 统一落地 macmini-power-on-ac.service（PCI 00:1f.0 0xa4=0x08，来电自动开机）。 2026-12-04 06:23 CST 原生复核：PBS 容器在 8007 监听，UM870 从单位 LAN 使用 backup1，101/102/110 最新快照校验通过。职责恢复为备份，保留 Bot 硬件分组和 T2。"
+
+[[host]]
+id = "unit-node-03"
+access_name = "unit-node-03"
+display_name = "单位 X99 · Proxmox VE"
+aliases = []
+role = "hypervisor"
+node_types = ["compute"]
+tier = "T2"
+zone = "lab"
+os = "linux"
+status = "proposed"
+role_deployed = false
+reach = "lan"
+lan_ip = "192.168.77.239"
+notes = "2026-12-04 经单位 Studio 固定主机密钥登录核对。主机名 unit-node-03.unit.internal，PVE 9.2.2，独立宿主且未见 VM 或 CT。vmbr0 静态地址 192.168.77.239/24，桥接 nic0，永久 MAC 22:24:4d:05:c0:22，1 Gbps 全双工。A、B 均以同一 MAC 连到 8006，路由器 DHCP 地址池仍待核对。MBP 经 B 使用 fleet-x99-observer 实测版本和三个 PVE 服务状态。系统盘是 512 GB KIOXIA NVMe，包含 local 与 local-lvm。另有 1 TB NVMe、两块 3 TB SATA 和一块 14 TB SATA，当前均未挂载或登记为 PVE 存储，签名检查未显示识别项。两块 3 TB 和一块 14 TB SATA 短自检通过。1 TB NVMe 两次原生短自检均报告第 2 段失败（盘标记 a6062af0349d），暂停用作虚拟机或备份存储。A 已启用独立 LAN HTTPS 定时观测，验证 PVE 证书身份和匿名端点应答。候验读数已从 A、B 的跨站运维摘要及 MBP HawkUI 实测读回。Tailscale 已从官方签名源安装，守护屏蔽，专用接口防火墙通过隔离实测并已加载。2026-12-05 经 studio-ts 完成基础无长草加固：硬件实测双路 Xeon E5-2686 v4 (36C/72T) / 125.8 GiB RAM，machine-id 30febf1ca3be4cca81c803dbdaf9dc11；禁用收费企业源并切换 Debian 13 trixie pve-no-subscription；安装 lm-sensors 与 prometheus-node-exporter (仅绑 127.0.0.1:9100，4799 条指标含 smartmon/nvme 定时采集)；设置 journald 上限 500M；注入 MBP id_ed25519_um870 公钥；创建只读 PVEAuditor 账号 audit@pve!monitor (privsep=1，凭据 chmod 600 落盘 work-agent/.secrets/pve-token-unit-node-03) 并经 studio-ts 验通 API HTTP 200；后续清单曾登记 1 TB NVMe 跨位置抽样读写和 SHA-256 回读通过，原始偏移和摘要回执待核。2026-12-05 10:15 按同一盘标记原生复查：SMART 总体通过、介质错误计数为零，两次短自检仍报第 2 段失败（结果 7）。故障归因与完整容量验证仍待实证，盘继续隔离。候验状态继续保留，M4 正式采集、Tailnet 授权连接、路由器静态保留和四块空盘的存储落地仍待完成。"
 
 [[host]]
 id = "exec-host-01"
@@ -455,7 +471,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-01"
+  tailnet_ip = "100.74.71.119"
 ssh_alias = "tencent-sv"
 notes = "IPv6 出站实测可用。外部看门狗(2026-10-24 选定,待推送地址后上膛)。已加固:仅公钥登录、firewalld(放行 ssh+8443)。Rocky 9.4;校验 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一个二进制)。"
 
@@ -470,7 +488,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-02"
+  tailnet_ip = "100.102.71.17"
 ssh_alias = "hk-vm"
 notes = "Debian 12;IPv6 出站实测可用。外部看门狗候选。"
 
@@ -485,7 +505,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-03"
+  tailnet_ip = "100.84.129.26"
 ssh_alias = "tencent-sh"
 notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一套旧二进制)。2026-12-02 已加固: 新增 /etc/ssh/sshd_config.d/00-work-agent-keyonly.conf(PermitRootLogin prohibit-password + PasswordAuthentication no + KbdInteractiveAuthentication no, 前像在 /var/backups/work-agent-sshd-20261202/), /usr/sbin/sshd -T 与 MBP/M6 双端新公钥会话及 root/lighthouse 反向拒连全部实测通过。 2026-12-03 复核加固: 密码认证仍 no; fail2ban sshd jail 常驻(本轮补 ignoreip, 此前为空); sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200; 30 天密码登录成功 0 次"
 
@@ -500,7 +522,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-04"
+  tailnet_ip = "100.105.22.93"
 ssh_alias = "bj-aly"
 notes = "无 v6 路由。2026-12-01 补写 acme.sh Le_ReloadCmd='systemctl restart derper' 并重启加载 2027-02-21 新证书；因外部 curl 仍触发阿里云 SNI RST，迁至 bd-bj 方案已就绪于 docs/RUNBOOK-derp-bj-migrate-to-bd-bj.md。"
 
@@ -516,7 +540,9 @@ zone = "cloud"
 os = "linux"
 status = "optional"
 notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。 2026-12-03 加固完成(用户授权): ① fail2ban —— 此前只有空元包(rpmdb 有 fail2ban 记录, 但 fail2ban-server/firewalld 子包从未安装 ⇒ 暴破零自动封禁), 已装齐并起 sshd jail (ignoreip 豁免 127.0.0.1/8 ::1 100.64.0.0/10 192.168.31.0/24 192.168.77.0/24 10.0.0.0/8, maxretry 5 / findtime 600 / bantime 86400, banaction firewallcmd-ipset); ② 密码认证本就为 no(实测 /usr/sbin/sshd -T), 30 天内密码登录成功 0 次 ⇒ 无入侵痕迹, 暴破计数是【被拒尝试】而非可入侵面; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200 (限流+半开握手快速丢弃, 抬高并发上限以免扫描洪峰丢弃自家采集连接); 注: 本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加; ④ 待办(需云控制台权限): 安全组收口 22 端口来源段"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-05"
+  tailnet_ip = "100.103.168.72"
 ssh_alias = "aly"
 
 [[host]]
@@ -530,7 +556,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-06"
+  tailnet_ip = "100.72.90.8"
 ssh_alias = "bd-bj"
 notes = "2026-11-09 上岗第三外部看门狗宿主(watchdog 三件套经 MBP 中转部署, cron */5): mini 心跳三推(tencent-sv/tencent-light-01/bd-bj)——tencent-sv 单点失联时告警链不再裸奔(2026-11-08 实证教训)。2026-12-03 段B已执行: light 退役、mini 心跳改双推(sv+bd-bj), 901 DERP 现役 derp-bj2 在本机(tcp_only 拨测, 详见 tools/derp_tls_check.py 注释)。 2026-12-03 ssh 加固核验(用户授权): ① 密码认证已 no, 30 天密码登录成功 0 次; ② fail2ban sshd jail 常驻(本轮实测已封 22 个 IP / 累计 366), 本轮补 ignoreip —— 此前为空, 意味着自方节点连续 5 次认证失败即被封 24h, 会让 fleet 采集全线变红; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200; ④ 语义订正: sshbrute_today 统计的是 btmp 里的【被拒尝试】, 数量大≠风险高, 真正的风险指标应是「密码登录成功次数」与「被封 IP 数」; ⑤ 待办(需云控制台权限): 安全组收口 22 端口来源段"
 
@@ -565,7 +593,9 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "active"
-reach = "alias"
+reach = "tailnet"
+  tailnet_name = "cloud-vps-08"
+  tailnet_ip = "100.104.110.44"
 ssh_alias = "bwg3"
 reset_day = 2   # KiwiVM 每月 02 日重置(fleet.yaml 记录对齐, 2026-11-08 audit)
 
@@ -613,15 +643,15 @@ ssh_alias = "compute-i9"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
-notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。 2026-12-04 14:2x 临时关机(用户指令「i9」): systemctl poweroff(MBP root SSH 实测执行); 关机前实测无 docker 容器、无 VM、负载 0.12; 关机后 LAN 192.168.77.215:22 无响应、无 ping, 已取证。"
+notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。 2026-12-04 14:2x 临时关机(用户指令「i9」): systemctl poweroff(MBP root SSH 实测执行); 关机前实测无 docker 容器、无 VM、负载 0.12; 关机后 LAN 192.168.77.215:22 无响应、无 ping, 已取证。2026-12-08 Tailnet 标签实测漂移: tailscale status --json 实读 unit-node-04 携 tag:worker(与 bot-01~08 同组), 而本台账 role=compute/node_types=[compute] 与 tag:worker 的语义不一致(该 tag 组现役成员=执行 bot 池); 台账无法改 Tailscale 侧 tag(需 tagOwner 授权, 见 2026-12-06 USER-ACTIONS P1), 先在此登记证据; 同批 tag 分组实测: unit-mac-01/02/03/04 与 win-y7000p-01 均为 tag:inference, unit-bot-05 为 tag:storage(非 worker), 需 tagOwner 侧复核。"
 
 [[host]]
 id = "bot-06"
 access_name = "unit-bot-06"
 display_name = "单位 Bot 06"
 aliases = []
-role = "backup"
-node_types = ["bot", "storage"]
+role = "worker"
+node_types = ["bot"]
 tier = "T2"
 os = "linux"
 status = "active"
@@ -635,7 +665,7 @@ ssh_alias = "bot-06"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
-notes = "2026-11-30 V6.2 接入完成: MBP id_ed25519 公钥已对齐、OS hostname 已改为 unit-bot-06、Debian 13 升级与 base 基线已落地、tailscale 1.104.7 已入网并晋升 reach=tailnet (100.75.196.93)。"
+notes = "2026-11-30 V6.2 接入完成: MBP id_ed25519 公钥已对齐、OS hostname 已改为 unit-bot-06、Debian 13 升级与 base 基线已落地、tailscale 1.104.7 已入网并晋升 reach=tailnet (100.75.196.93)。 2026-12-04 06:25 CST 原生复核：worker.service 已启用且运行，本机 8080 健康端点 HTTP 200，未见 8007、PBS 或生产备份目标登记。职责为试点工作节点，派工另行准入。"
 
 [[host]]
 id = "bot-07"
@@ -724,6 +754,7 @@ wol_mac = "d0:11:e5:0c:e6:40"
 ssh_alias = "unit-mac-03"
 ssh_user = "xiamingxing"
 ssh_key = "id_ed25519"
+writer_of = ["fleet-ops-state"]
 notes = "原 2026-11-11 换代前家庭中枢 Mac mini M4 Pro 24G (Mac16,11 / MCX44CH/A / 序列号 NJK02QWYXG / macOS 27.0 26A428 / en0 MAC d0:11:e5:0c:e6:40)，迁至单位实验网。2026-12-01 纳管收口：移走与家里 M6 (home-mac-01 / 100.64.110.118) 冲突的克隆 tailscaled.state（备份留存于 /var/lib/tailscale/tailscaled.state.bak-cloned-home-mac-01），以独立节点重新接入 Tailnet（Node ID nTPABrF6SA21CNTRL / unit-mac-03 / 100.93.88.38，--operator=xiamingxing），OS 三项主机名均对齐 unit-mac-03，已停用并移走 6 个重复的旧家庭中枢 fleet-ops/studio-pull-backup LaunchDaemon 至 /Library/LaunchDaemons.disabled/；MBP 与 control-01 跨站 SSH 均已对齐验通。 2026-12-01 17:08 已通过 enable-macos-tailscale-proxy.sh 接入 exec-host-01:17890 控制面代理，随 DERP 直连放行策略生效恢复 Online=True Health=[]。"
 
 [[host]]
@@ -738,7 +769,7 @@ os = "macos"
 status = "active"
 reach = "tailnet"
 tailnet_name = "unit-mac-04"
-tailnet_ip = "100.73.85.45"
+tailnet_ip = "100.106.3.109"  # ⚠⚠⚥ 2026-12-08 订正: 旧值 100.73.85.45 是死地址(2026-12-06 USER-ACTIONS P1 已发现实测漂移); 本机 tailscale status 实读 100.106.3.109 且 MagicDNS SSH 已验通
 lan_ip = "192.168.77.204"
 lan_alias = "unit-mac-04-lan"
 ssh_alias = "unit-mac-04"
@@ -809,9 +840,9 @@ port = 11434
 service = "ollama"
 transport = "http"
 api = "openai-v1"
-bind = "127.0.0.1"
+bind = "*"
 status = "active"
-note = "Ollama; 同时监听 100.64.110.118:11434(跨机可达), 2026-11-08 实测 /v1/models 200。"
+note = "Ollama.app 实机监听 *:11434，2026-12-05 回环及 MBP 经 Tailnet 的 /api/version 均通过。LAN 和公网可达性未测。"
 
 [[endpoint]]
 id = "control-01-zg-server"
@@ -1067,7 +1098,7 @@ port = 8000
 service = "omlx"
 transport = "http"
 api = "omlx-app"
-bind = "100.74.244.58"
+bind = "100.85.78.34"  # ⚠ 2026-12-06 订正: 01 迁移 CLI 版后已改绑新 IP(旧地址死)
 status = "active"
 note = "2026-11-08 实测 tcp open; /v1/models 401(要 key, 走 magpie 鉴权) ⇒ 服务在, 但要凭据。⚠⚠⚥ 2026-11-09 订正: 【该服务只绑 tailnet 地址】这句是【从路由层症状推出的结论】、不是绑定层的实测 —— ⚠ 2026-11-08/09 mini 侧实测 netstat 显示 *.8000 ⇒ 绑的是 0.0.0.0 全接口(lsof 实测 python3.1 PID 19702 TCP *:8000 LISTEN)⇒ ⇒ 【只绑 tailnet】不成立; ⚠ 当时从 MBP 侧看到的 No route to host 是路由/防火墙层现象, 不是绑定层 ⇒ ⇒ 智能网关里的 *-lan 变体探不通的真正原因在网络层, 不在绑定。⚠ 绑定参数: LaunchDaemon 与 cron 哨兵都用 --host 0.0.0.0。⚠ 另: 该机有【两个监管者抢同一个端口】(cron 哨兵 ＋ root 级 LaunchDaemon KeepAlive)⇒ 每 30 秒一次 EADDRINUSE(详见 hosts 表 studio-01 的 notes 与 work-agent docs/2026-11-08-STUDIO-OMLX-SUPERVISOR-DIAGNOSIS.md)。⚠⚠⚥ 2026-11-10 06:2x 订正(实测): 【上面那句「绑 0.0.0.0 全接口」已腐】—— ⚠ 2026-11-09 13:53 有人改写了 root 那个 daemon plist(mtime=Nov 9 13:53)⇒ ⇒ --host 从 0.0.0.0 收窄成 100.74.244.58 ⇒ ⇒ 现在的绑定面【真的只绑 tailnet 了】(lsof 实测 python3.1 PID 14116 TCP 100.74.244.58:8000 LISTEN)⇒ ⇒ mini 与 MBP 双向 curl 100.74.244.58:8000/v1/models = 401(要 key ⇒ 服务在应答)。⚠⚠⚥ 风暴【已自愈】: mlx.error.log 里 Errno 48 共 2066 条, 窗口 2026-11-08 20:24:05 → 2026-11-09 13:53:40 ⇒ ⇒ 结束点正是 daemon 改写 plist 后独占端口那一刻 ⇒ ⇒ daemon runs 从 277 变成 1(last exit = never exited)。⚠ 2026-11-10 P-5 裁决(用户拍板): 留 system LaunchDaemon, cron 哨兵【不再起 omlx】(零 sudo ⇒ 只摘掉哨兵对 8000 的管辖; 哨兵退成观测者, 仍管挂载外置阵列+保 Tailscale)⇒ ⇒ 观测面: ~/Library/Logs/WorkAgent/sentinel.log 每分钟一条。⚠ 遗留(需人工到场+sudo): daemon plist 里 HTTP(S)_PROXY=http://127.0.0.1:7890 而该机【无代理】(7890 不在听)⇒ omlx 出网走死代理; 且 KeepAlive{SuccessfulExit=false} ⇒ omlx 干净退出(exit 0)不再有人拉起(哨兵已不再兜底)。"
 
@@ -1089,7 +1120,7 @@ port = 3425
 service = "magpie"
 transport = "http"
 api = "openai-v1"
-bind = "100.74.244.58"
+bind = "100.85.78.34"  # ⚠ 2026-12-06 订正: 01 迁移 CLI 版后已改绑新 IP(旧地址死)
 status = "active"
 note = "2026-11-08 实测 tcp open、/v1/models 401(缺 key) ⇒ 端点健康, 只是要凭据。"
 
@@ -1174,7 +1205,7 @@ port = 4000
 service = "omlx-gateway"
 transport = "http"
 api = "openai-v1"
-bind = "100.73.85.45"
+bind = "100.106.3.109"  # ⚠⚠⚥ 2026-12-08 随 tailnet_ip 订正同步; ⚠ 实测网关只监听 127.0.0.1:4000, 对外经 tailscale serve 按 MagicDNS 名路由, 该 bind 值是台账可达性声明而非实测监听面
 status = "active"
 note = "2026-12-05 正式上线: LiteLLM 网关, launchd 作业 com.omlx.gateway, 20 条 model_name 路由(coder/coder-fast/coder-next/reasoner/reasoner-lite/vision/vision-large/mythos/mythos-fast/embed + unit-mac-03 与 y7000p 的跨节点路由 + nvidia/glm/longcat 三个云端 Provider)。⚠ 实测监听 127.0.0.1:4000, 对外由 tailscale serve 代理(⚠ 按 MagicDNS 名做 Host 路由 ⇒ 裸 IP 访问得 404)。⚠ 实测端到端: MBP → serve → :9000 按需代理 → mlx_lm 后端 8082 ⇒ 真实回答, 1.14 s。⚠ 配置真身在卷上 /Volumes/Model/omlx/gateway/litellm-config.yaml(含云端 Provider 真 key ⇒ 不进仓库); 仓库只留占位符模板 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml。⚠ 网关本身绑回环, 裸 4000 端口不是对外入口。"
 
@@ -1208,9 +1239,9 @@ port = 8080
 service = "lb-worker"
 transport = "http"
 api = "none"
-bind = "*"
+bind = "100.99.19.109"
 status = "active"
-note = "2026-11-08 实测: 从 MBP(单位实验网内)nc 192.168.77.109:8080 = OPEN ⇒ 负载均衡 worker 在跑(绑全部接口)。⚠ 同机 1234(lm-studio)仍 closed, 与台账里 compute-i9-01-lm-studio 那条 planned 一致。"
+note = "2026-12-05 实测仅监听 Tailnet 地址的 TCP 8080。i9 本机通过该地址及家庭 M6 经 Tailnet 请求 /health 均返回 HTTP 200，回环连接被拒。"
 
 [[endpoint]]
 id = "y7000p-lm-studio"
@@ -1233,6 +1264,72 @@ api = "none"
 bind = "100.99.63.14"
 status = "active"
 note = "2026-11-08 实测 tcp open ⇒ 实验网网关在位(LAN 口 192.168.77.21 亦通)。"
+
+[[endpoint]]
+id = "bot-01-lb-worker"
+host = "bot-01"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-01 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。"
+
+[[endpoint]]
+id = "bot-02-lb-worker"
+host = "bot-02"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-02 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。"
+
+[[endpoint]]
+id = "bot-03-lb-worker"
+host = "bot-03"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-03 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。"
+
+[[endpoint]]
+id = "bot-04-lb-worker"
+host = "bot-04"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-04 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。"
+
+[[endpoint]]
+id = "bot-06-lb-worker"
+host = "bot-06"
+port = 8080
+service = "lb-worker"
+transport = "http"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP 0.0.0.0:8080 监听，M4 的 GET /health 返回 lb-task/0.1、worker_id=bot-06 和 ok=true。此登记仅记录服务端点，派工沿既有独立准入。"
+
+[[endpoint]]
+id = "bot-05-pbs"
+host = "bot-05"
+port = 8007
+service = "pbs-api"
+transport = "https"
+api = "none"
+bind = "*"
+status = "active"
+note = "2026-12-04 单位有线核验：TCP *:8007 监听，固定 bot-05 证书和地址验证 TLS 后，受保护的 PBS API 返回 HTTP 401。UM870 仍通过既有访问使用 backup1。"
 
 # ── exec-host-01 / nas ─────────────────────────────────────────────────
 [[endpoint]]
@@ -1437,17 +1534,17 @@ deps = [
 
 [[volume]]
 id = "infer-01-models"
-host = "infer-01"
+host = "unit-mac-04"
 role = "models"
 uuid = "74AFF121-F175-4001-BC1B-41108B19DB9B"
 mount = "/Volumes/Model"
 protocol = "PCI-Express"
 size_bytes = 2048198492160
 state = "mounted"
-purpose = "MBP 的模型盘（Lexar NM1090 PRO 2 TB PCIe）—— ⚠ 与 mini 的同名卷【不是同一块】"
-note = "⚠⚠⚥ 2026-11-10 实测（MBP · disk7s1 · APFS · PCI-Express · 2.0 TB · SSD）：⚠ UUID 74AFF121-F175-4001-BC1B-41108B19DB9B。⚠ ⚠ 【同名不同物】：mini 那块是 1.0 TB USB SSD（UUID 9AD4869E…），这块是 2 TB PCIe ⇒ ⇒ 【别按名字判身份】。⚠ ⚠ LMStudio/ 可读（39 项）· 1.9 Ti 用了 89%。⚠ ⚠ §5.79 记过这块盘会 open() 挂死（⚠ 2026-11-07 实测）⇒ ⇒ 那批软链指向它。"
+purpose = "单位 128 GiB Studio 的外置模型盘。Lexar NM1090 PRO 2 TB PCIe。"
+note = "2026-12-04 从 MBP 安全弹出后接入 unit-mac-04。Studio 实测 APFS 挂载和卷 UUID，Qwen 外置模型 13 个文件摘要一致，独立 oMLX 真实推理通过。正式 oMLX 后台仍需 macOS 可移除宗卷授权。保留原卷登记 ID 和 UUID。"
 deps = [
-  {kind = "dir", rel = "LMStudio", why = "MBP 的模型库实体（⚠ 那 30 条 git 跟踪软链指向它里面）"},
+  {kind = "dir", rel = "LMStudio/lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit", why = "Studio 已验证文件内容及外置盘原生推理的目标模型"},
 ]
 
 [[volume]]

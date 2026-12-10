@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
-<link rel="stylesheet" href="style.css?v=20261210f">
+<link rel="stylesheet" href="style.css?v=20261210g">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
 <body>
@@ -484,8 +484,7 @@
             <span v-if="o.ip">{{ o.ip }}</span>
           </div>
           <div class="dom-metrics">
-            <template v-for="(m, key) in o.metrics" :key="key">
-              <span v-if="m.collected" class="dom-metric" :class="[m.status, {calm: domMetricCalm(m)}]" :title="domMetricName(m.metric) + ' · ' + domThresholdText(m.metric)">
+            <span v-for="m in domSortedMetrics(o)" :key="m.key" class="dom-metric" :class="[m.status, {calm: domMetricCalm(m)}]" :title="domMetricName(m.metric) + ' · ' + domThresholdText(m.metric)">
                 <em>{{ domMetricShort(m.metric) }}</em>
                 <span class="dom-metric-val">
                   <b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
@@ -493,8 +492,7 @@
                 </span>
                 <i class="dm-bar" v-if="domBarPct(m.metric, m)"><i class="dm-fill" :class="m.status" :style="{width: domBarPct(m.metric, m)}"></i></i>
                 <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
-              </span>
-            </template>
+            </span>
             <span v-if="!Object.values(o.metrics).some(m => m.collected)" class="dom-metric none">未采集到指标</span>
           </div>
           <div class="dom-vol" v-if="o.kind === 'volume'">
@@ -1033,6 +1031,6 @@
 
 <script src="vendor/vue.global.prod.js"></script>
 <script src="vendor/echarts.min.js"></script>
-<script src="app.js?v=20261210f"></script>
+<script src="app.js?v=20261210g"></script>
 </body>
 </html>

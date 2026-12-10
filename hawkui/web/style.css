@@ -1424,3 +1424,31 @@ body {
 /* 零值哨兵降淡: 0 次 panic / 权限正常是背景, 非零才值得看 */
 .dom-metric.calm { opacity: .48; }
 .dom-metric.calm .dm-bar { opacity: .25; }
+
+/* ══════════════ 16. 观察页布局重排（2026-12-10 第八轮）══════════════ */
+
+/* 正常组瓦片化: 27 台正常机收成一行行名签 —— 正常是背景, 指标只属于异常/关注 */
+.dom-group.ok .dom-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.dom-group.ok .dom-card {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 11px; border-left-width: 3px;
+}
+.dom-group.ok .dom-card .dom-card-meta,
+.dom-group.ok .dom-card .dom-metrics,
+.dom-group.ok .dom-card .dom-vol,
+.dom-group.ok .dom-card .dom-forecast,
+.dom-group.ok .dom-card .dom-card-foot { display: none; }
+.dom-group.ok .dom-status { margin-left: 2px; }
+.dom-group.ok .dom-name { font-size: var(--fs-12); font-weight: 500; }
+
+/* 告警指标块化: crit/warn 行自成块+数字放大 —— 卡内第一眼就是越线项 */
+.dom-metric.crit, .dom-metric.warn {
+  padding: 3px 7px; border-radius: var(--r-chip);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+.dom-metric.crit { background: color-mix(in srgb, var(--crit) 10%, transparent); }
+.dom-metric.crit b, .dom-metric.warn b {
+  font-size: var(--fs-14); font-weight: 700;
+}
+.dom-metric.crit em, .dom-metric.warn em { color: var(--ink-2); }
+.dom-group.ok .dom-card .dom-issues { display: none; }

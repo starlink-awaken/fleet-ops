@@ -1222,6 +1222,12 @@ createApp({
       sshkey_mode: "SSH权限位", sshdir_mode: "SSH目录位", sshhome_mode: "家目录位",
     };
     const domMetricShort = m => DOM_METRIC_SHORTS[m] || domMetricName(m);
+    /* 指标排序: 告警置顶(crit→warn→stale→none→ok) —— 扫视锚点落在异常上 */
+    const DOM_METRIC_RANK = { crit: 0, warn: 1, stale: 2, none: 3, ok: 4 };
+    const domSortedMetrics = o => Object.entries(o?.metrics || {})
+      .map(([key, m]) => ({ ...m, key, metric: m.metric || key }))
+      .filter(m => m.collected)
+      .sort((a, b) => (DOM_METRIC_RANK[a.status] ?? 9) - (DOM_METRIC_RANK[b.status] ?? 9));
     /* 零值哨兵降淡: 0 次 panic / 0 暴破 / 权限正常 —— 正常是背景 */
     const domMetricCalm = m => m && (m.value === 0 || m.value === "0" || m.label === "0" || m.label === "否" || m.label === "正常");
     // 卷用量的键名带挂载点(vol_<BASE>_used_pct)—— 显示成"卷 BASE"
@@ -1929,7 +1935,7 @@ createApp({
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
-      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSizeText,
+      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery, taskHub, resilienceOverview,

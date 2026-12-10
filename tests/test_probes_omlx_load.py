@@ -189,6 +189,10 @@ class MachineCeilingKeyTests(unittest.TestCase):
     """
 
     def test_key_is_emitted_when_settings_readable(self):
+        # ⚠ 片段只在 Darwin 分支产出 ⇒⇒ Linux CI 上整段不输出 ⇒⇒ 这里必须 skip
+        #   (2026-12-10 实踩: 漏了这个守卫 ⇒⇒ CI 红而本地绿 ⇒⇒ 又一个「只有一边看得见」的坑)
+        if SYSTEM != "Darwin":
+            self.skipTest("片段只在 Darwin 分支产出")
         with tempfile.TemporaryDirectory() as tmp:
             home = pathlib.Path(tmp) / "home"
             (home / ".omlx").mkdir(parents=True)
@@ -201,6 +205,8 @@ class MachineCeilingKeyTests(unittest.TestCase):
 
     def test_key_is_absent_when_settings_unreadable(self):
         """⚠ 读不到 ⇒ ⇒ 整条**不输出** ⇒⇒ 采集面据此判「不可判定」而不是「漂移」。"""
+        if SYSTEM != "Darwin":
+            self.skipTest("片段只在 Darwin 分支产出")
         with tempfile.TemporaryDirectory() as tmp:
             env = fake_env(tmp, FAKE_PY)
             env["HOME"] = str(pathlib.Path(tmp) / "no-such-home")

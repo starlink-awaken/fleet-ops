@@ -6964,3 +6964,125 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 一条**静默**断点被修掉 | 演练产物从 `/tmp` 挪到耐久状态目录 + 收口当场重跑演练 + 凭据缺即退非 0 |
 | ✅ 收口从「靠人记得跑」变成**自动** | 中枢 cron `36 13 11 12 *` ⇒⇒ 2026-12-11 13:36 自动收口 ⇒⇒ 第三层凭据自动落盘 ⇒⇒ 告警面自动生效 |
 | ⚠ 站网关判据的**结论仍要人看一眼** | 自动收口只负责「证据齐不齐 + 落凭据」⇒⇒ 裁定内容与第三层是否真按预期告警, 仍建议明天早上扫一眼凭据与告警面 |
+
+---
+
+## 0.63 2026-12-10 21:30-22:2x ⚠⚠⚥ **「17 台 down」里藏着三类不同的病**: 探针自己卡死(4 台活机器被误判宕机) + 中枢缺一把钥匙(2 台) + 站点没 WAN 的下游症状(9 台) ⇒⇒ 顺带坐实 04 掉线的**真因**(它自己没代理 env) ⇒⇒ 修掉探针黑洞 + 补钥匙 + 给出 04 的那一刀
+
+### 一、⚠⚠⚥ 先归因, 再动手: 17 台 down **不是 17 台故障**, 是**三类**
+
+| 归因 | 台数 | 机器(采集器原始 reason) | 证据 | 本轮处置 |
+|---|---|---|---|---|
+| ⚠⚠⚥ **第一类: 探针自己卡死** ⇒⇒ 活机器被误判宕机 | 4 | `unit-mac-03`(reason = **`local: 超时`** ⇒ 根本没走 SSH!) / `studio-ts` / `unit-studio` / `unit-mac-04` | 中枢 `~/.local/state/fleet-ops/probe-timeout.log` 每行末字段都是 `out=egress_via=direct` ⇒⇒ **脚本把活都干完了却不退出** | ✅ 已修(见 §二): 片段封顶 + 采集器语义 |
+| ⚠⚠ **第二类: 中枢缺 `~/.ssh/id_ed25519_um870`** | 2 | `unit-vm-01` / `unit-vm-02`(stderr = `no such identity: /Users/xiamingxing/.ssh/id_ed25519_um870`) | 中枢 `ssh -G unit-vm-01` 明确要这把钥匙, 中枢 `~/.ssh/` 里**没有**(MBP 有)⇒⇒ 是**配置缺口**, 不是机器宕机 | ✅ 已补(MBP → 中枢, 0600)⇒⇒ 两台 `printf ok` **当场通** |
+| ⚠⚠⚥ **第三类: 站点没 WAN ⇒⇒ 固定公网 IP 的观察通道必然超时** | 9 | 8 台云 VPS + `compute-i9-01`(reason = 「VPS 固定 SSH 连接超时」/「i9 固定 SSH 连接超时」) | `tools/collect.py` 的 `VPS_OBSERVER_TARGETS` 用**公网 IPv4 + 钉死指纹**直连(如 tencent-sv = `43.173.115.36:22`)⇒⇒ 站点无出网时**必然**超时 ⇒⇒ 是**下游症状**, WAN 一恢复即自愈 | ✅ **不等 WAN**: 观察通道加 **tailnet 回落**(身份仍由钉死指纹证明)⇒⇒ **7 台云 VPS 覆盖当场恢复**(见 §四·二);⚠ 剩 `bwg2`(无 tailnet 节点)+ `compute-i9-01`(站点机, tailscaled 同样掉线) |
+| ⚠ 真实失联(不是上面三类) | 1~2 | `embp2014`(home 区, 04 侧看到 `offline, last seen 1h ago`)/ `285h-02`(连接超时) | 属用户侧家宽/站点外问题 | ⏳ 观察 |
+
+⇒ ⇒ **一句话**: 这一轮之前, 面板上的「17 台 down」里**只有 1~2 台**是真实失联; 其余是**探针自伤** + **配置缺口** + **站点没 WAN 的投影** ⇒⇒ 差点把一次断网追成 17 个幻影事故。
+
+### 二、⚠⚠⚥ 第一类的真凶: macOS 的 `nc -z -w 2` **不封顶**(实测 75.09 秒)
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 实测: `nc` 的 `-w` 在 macOS 上对 connect **无效** | 中枢 `time nc -z -w 2 derp.fshwjw.top 8443` | **1 分 15.09 秒**(等满内核 TCP 超时)⇒⇒ 连它前面那次 DNS 解析都不在 `-w` 管辖内 |
+| ⇒ ⇒ 拖死共享预算 | `probes.d/derp_tcp.sh` 原来探 **2 个端点** × 75s | 远端脚本远超 `tools/collect.py` 的 **40s 共享预算** ⇒⇒ 采集器只看到「超时」 |
+| ⇒ ⇒ 误判的严重性 | 中枢**自己**在 `state.json` 里 = `down | local: 超时` | 本机探针(不走 SSH)也被判宕机 ⇒⇒ 这是「采集器自伤」的铁证, 不是网络问题 |
+| ⇒ ⇒ 站点 4 台同时中招 | `probe-timeout.log` 每行 `out=egress_via=direct` | `unit-mac-03` / `studio-ts` / `unit-studio` / `unit-mac-04` 全部**超时**, 而它们**都是活的**(04 的 SSH 通道当时就在跑探针) |
+| ⚠ 规约其实早就写了 | `probes.d/_template.sh` | 「**任何可能阻塞在 I/O 上的外部命令必须封顶**」并把「`nc -w 2`」列为满足项 ⇒⇒ **规约是对的, 实现没兑现**(macOS 差异) ⇒⇒ 本次补的是**实现**不是规约 |
+
+⇒ ⇒ **修法三件套**(都在仓内, 都有用例):
+
+| 修法 | 落点 | 口径 |
+|---|---|---|
+| ✅ 修法一: 片段**自己封顶** | `probes.d/derp_tcp.sh` 改用 `probes.d/_template.sh` 规定的 **bg+kill 范式** | 整个拨测(**含 DNS 解析**)封顶 **2s**/端点 ⇒⇒ 不再依赖 `nc -w` 是否真的生效 ⇒⇒ 共享预算 4s |
+| ✅ 修法二: **没有直连出口 ⇒ 这条测法不适用** ⇒⇒ 整段**不输出** `derp_*` | `tools/collect.py` 的 `PROBE` 段导出 `FLEET_EGRESS=0/1`; 片段见 `FLEET_EGRESS=0` 即跳过 | 单位站点走救援代理时 `egress=0` ⇒⇒ 直连 DERP 拨测**没有意义**(tailscaled 实际经代理到 DERP)⇒⇒ 不输出指标(不是 0 也不是 1)⇒⇒ 既不造「在役中继断了」的假告警, 也不把「代理模式」误报成故障 |
+| ✅ 修法三: 采集器**不再把超时等同于宕机** | `tools/collect.py` 的 `_partial_probe_result()` | 超时**且已吐 `os=`** ⇒⇒ 判 `up` + `probe_partial=true` + `probe_coverage{fields,complete:false}` ⇒⇒ **未取到的指标不输出**(不折成 0)⇒⇒ 同时报**覆盖率**;⚠ 连 `os=` 都没吐出来 ⇒⇒ **仍判 down**(fail-closed, 不折成「疑似在线」) |
+
+⇒ ⇒ **中枢真机验证(修前 → 修后)**:
+
+| 项 | 修前 | 修后 |
+|---|---|---|
+| 中枢本地探针整段耗时 | 卡在 DERP 段(75s+/端点)⇒⇒ 超 40s 预算 | **9.2 秒**跑完(`rc=0`) |
+| `derp_*` 指标 | 永远跑不到(被拖死) | **不输出**(本机 `egress=0` ⇒ 直连测法不适用)⇒⇒ 不产生假告警 |
+| 中枢自身状态 | `down | local: 超时` | 探针正常跑完 ⇒⇒ 随合并后的下一轮采集自动恢复 |
+
+⇒ ⇒ **用例**: `tests/test_probes_derp_tcp.py`(4 条: 假 `nc` 睡 10 秒 ⇒ 必须 <9s 内结束且记 `1`; 通 ⇒ 记 `0`; `FLEET_EGRESS=0` ⇒ **不输出** `derp_*`; `PROBE` 必须导出 `FLEET_EGRESS`) + `tests/test_collect_ssh_contract.py` 改 2 条(超时**有**输出 ⇒ `up`+部分覆盖; 超时**无**输出 ⇒ 仍 `down`)。
+
+### 三、⚠⚠ 第二类: 中枢缺一把钥匙 ⇒⇒ 两台 UM870 VM 立刻回来
+
+| 事实 | 值 |
+|---|---|
+| 中枢的 SSH 配置明确要这把钥匙 | `ssh -G unit-vm-01` ⇒ `hostname 192.168.77.11` / `user root` / `identityfile ~/.ssh/id_ed25519_um870` |
+| 中枢上**没有**这把钥匙 | `~/.ssh/` 里无 `id_ed25519_um870*` ⇒⇒ 采集器 stderr = `no such identity` ⇒⇒ **两台 VM 被判 down**(而 known_hosts 早就有 8 条对应条目 ⇒⇒ 只差私钥) |
+| MBP 上有 | `~/.ssh/id_ed25519_um870`(411B, 0600)+ `.pub` |
+| ✅ 处置 | MBP → 中枢 `install -m 600` ⇒⇒ 中枢 `ssh unit-vm-01/02 'printf ok'` ⇒⇒ **`ok` / `ok`** 两台当场通 ⇒⇒ **2 台假 down 消失** |
+
+### 四、⚠⚠⚥ 第三类: 9 台云 VPS 的「down」是**站点没 WAN 的投影**, 不是 9 个事故
+
+| 事实 | 值 |
+|---|---|
+| 观察通道的设计 | `tools/collect.py` 的 `VPS_OBSERVER_TARGETS` = 公网 IPv4 + **钉死指纹**(不是 TOFU)⇒⇒ 走的是**直连公网**这条路 |
+| 站点为什么够不着 | 站点整机无出网(§0.62)⇒⇒ SYN 发不出去 ⇒⇒ `SSH 连接超时` ⇒⇒ 采集器如实报「连不上」 |
+| ⇒ ⇒ 所以 | WAN 一恢复即自愈 ⇒⇒ **不得**把它们追成 9 个独立事故;⚠ 但它们的**观察指标**(f2b/暴破/DERP 计数)在站点视角下这段时间是**覆盖缺口**, 不是「健康」⇒⇒ 台账口径: 覆盖不到就写覆盖不到 |
+
+#### 四·二、✅ 这一类**不用等 WAN**: 观察通道加一条 **tailnet 回落**, 身份仍由**钉死指纹**证明
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 关键发现: tailnet 节点呈现的**主机键指纹 == 钉死指纹** | 中枢 `ssh-keyscan -T 5 -t ed25519 <tailnet IP>` × 8 | `100.74.71.119`=`mowzRiVq…`(**tencent-sv**) / `100.102.71.17`=`b6h2aSvg…`(**hk-vm**) / `100.84.129.26`=`kzKBUzyP…`(**tencent-sh**) / `100.105.22.93`=`APi5GAMh…`(**bj-aly**) / `100.103.168.72`=`QcmEpRwT…`(**aly**) / `100.72.90.8`=`REWAR6gT…`(**bd-bj**) / `100.104.110.44`=`KopJ/liL…`(**bwg3**) ⇒⇒ **七台全部对上** ⇒⇒ 身份不是"表写对了", 是**密码学证明** |
+| ⇒ ⇒ 观察通道在 tailnet 上真的能跑 | 中枢 用钉死 known_hosts 直连 `100.84.129.26` 跑 `fleet-vps-probe-v1` | **rc=0**;⚠ 其余 6 个 tailnet 节点全部 `REMOTE HOST IDENTIFICATION HAS CHANGED` ⇒⇒ **fail-closed**(错配会被当场拒绝, 不会张冠李戴) |
+| ✅ 修法: 连接层失败 ⇒ 回落 tailnet | `tools/collect.py` 的 `probe_vps_observer` + `VPS_OBSERVER_TAILNET_TARGETS` | 只在**连接层**失败(超时/无路由)时回落;**认证失败不回落**(对端在, 只是不认这把钥匙, 换路白搭)⇒⇒ 回落**沿用同一把钉死指纹** ⇒⇒ 身份口径不变 |
+| ✅ 回落必须**可见** | `observation_source.transport` | 走 tailnet 时记 `transport="tailnet"` ⇒⇒ "这份指标其实是从中继打过去的"不会没人知道 |
+| ⚠ 两条路都够不着的, 故意**不在表里** | `bwg2` / `compute-i9-01` | `bwg2` = 被墙 VPS, **没有 tailnet 节点**(且 observer 公钥未装)⇒⇒ 只能等它恢复;`compute-i9-01` = 站点机, 它的 tailscaled **同样掉出控制面**(与 04 同因)⇒⇒ tailnet 也不通 ⇒⇒ **它属于 §五那一类, 不是这一类** |
+| ⇒ ⇒ 效果 | 站点没 WAN 期间 | 7 台云 VPS 的**观察覆盖恢复**(f2b / 暴破计数 / DERP 计数不再缺)⇒⇒ 「down」从 **9 台** 降到 **2 台**(bwg2 + i9)⇒⇒ 且 i9 那台是**真问题**, 有明确归属 |
+
+⇒ ⇒ **用例**: `tests/test_collect_vps_tailnet_fallback.py`(6 条: 连接超时⇒回落并记 `tailnet` / 认证失败⇒**不**回落 / 两条路都断⇒仍 `down` 且文案点名两条路 / 无对应节点⇒不回落 / 表与固定目标一致 / 未知 id 无地址)。
+
+### 五、⚠⚠⚥ 附带坐实: **unit-mac-04 是自己掉出控制面的**(它自己没代理 env) ⇒⇒ 网关 20 条路由对 tailnet 全黑
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 04 自己看自己 = offline | 04 `tailscale status`(经守卫白名单通道) | 自己那行 = **`offline`**;⚠ 而中枢 `tailscale ping 100.106.3.109` = `pong via 192.168.77.204:41641 in 4ms` ⇒⇒ **只剩 LAN 直连路径**, 控制面/中继全灭 |
+| ⚠⚠⚥ 根因: plist 里**没有代理 env** | 04 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist`(789B, root) | `plutil -p` 只有 `ProgramArguments`/`KeepAlive`/`RunAtLoad`/日志路径 ⇒⇒ **没有 `EnvironmentVariables`** ⇒⇒ tailscaled 只能直连控制面 ⇒⇒ 站点没 WAN ⇒⇒ 掉线 |
+| ⚠⚠⚥ `netcheck` 自证 | 04 `tailscale netcheck` | `UDP: false` / `IPv4: (no addr found)` / `Nearest DERP: unknown` ⇒⇒ 连一个 DERP 都够不着 |
+| ⚠⚠⚥ **连带的真相**: 网关只听 loopback | 04 `ps` + `lsof -iTCP:4000` | litellm(pid 91133) 监听 **`127.0.0.1:4000`**(不是 `0.0.0.0`)⇒⇒ 客户端只能走 `tailscale serve` 的 FQDN ⇒⇒ **tailscaled 一离线 ⇒⇒ 20 条路由对所有 tailnet 客户端全黑** |
+| 实测客户端视角 | MBP `curl --noproxy '*'` | FQDN = **502** / tailnet IP = **000** / LAN IP = **000**(litellm 只听 loopback)⇒⇒ 三个入口全断 |
+| ⚠⚠⚥ 这一刀**只能由人动** | 04 `sudo -n -l` | `(ALL) ALL` **需要密码** ⇒⇒ 采集通道(非 root)拿不到 ⇒⇒ **助手无法代劳** |
+| ⚠ 订正旧表述 | §0.61「04 的 tailnet 半黑(同站点通、跨站断)」 | 更准确: **04 自己掉出控制面**, 只剩 LAN 直连路径 ⇒⇒ 「跨站断」只是症状, 不是「跨站被挡」 |
+
+⇒ ⇒ **评估并否决了「hub 侧 TCP relay 救 fast/mid」方案**(记录理由, 免得下一个人重做):
+
+| 判据 | 值 |
+|---|---|
+| ❌ 救不了真问题 | tailscaled 一离线, **连 04 的网关本身**都从 tailnet 不可达(实测 502/000)⇒⇒ relay 最多救 `fast`/`mid` 两条路由, 却救不了「客户端够不到网关」⇒⇒ **装饰性修复** |
+| ❌ 增加常驻件 | 代价是中枢多一个需守护的长驻 TCP 服务 ⇒⇒ 违反「不新增脆弱常驻件」 |
+| ✅ 唯一正解 | 在 04 上补代理 env(`enable-macos-tailscale-proxy.sh`)⇒⇒ 控制面 + DERP 一起回来 ⇒⇒ 20 条路由 + `fast`/`mid` **一次全活** |
+
+⇒ ⇒ **ACL 顺带澄清(免得再查)**: `fast`/`mid` 指向 `100.64.43.36:1234`(y7000p), 而 04 与 y7000p **同为 `tag:inference`** ⇒⇒ ACL 里 `tag:inference → tag:inference` **含 `tcp:1234`** ⇒⇒ **`fast`/`mid` 从来不是 ACL 问题**(模板里那条「ACL 不放行 :1234」的注释是 2026-12-06 的旧状态, 现已过期)⇒⇒ 它们的断点**只有路径**一条;⚠ 另: 中枢 → y7000p:1234 实测 **200 / 0.286s** ⇒⇒ 说明**中枢自己有**这条路径 ⇒⇒ 04 一旦回到控制面, 两条路由立刻通。
+
+### 六、⚠⚠⚥ 5G CPE: 本轮**没有新的设备侧动作**可做(口径不变)
+
+| 项 | 状态 |
+|---|---|
+| 设备侧四项已排除 | 远程 reboot(已执行) / 强制拨号 / 切 LTE 重扫 / 换卡(被 eSIM 口令挡住)⇒⇒ 无可执行动作 |
+| 归因 | 运营商侧 + 硬件侧 ⇒⇒ 交付物 = §0.62 §四的**一页纸**(IMEI/ICCID/时间线/已排除项/请运营商查什么) |
+| ⚠ 本轮新增 | 探针黑洞修掉后, 站点「出口」这一项在采集面上会**如实显示为 0**(而不是「超时 ⇒ 判宕机」)⇒⇒ 告警面从今往后指向**真因**而不是幻影 |
+
+### 七、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 「17 台 down」拆解完毕 | 三类归因(表 §一)⇒⇒ 真实失联只剩 1~2 台 |
+| ✅ 探针黑洞修掉(根因) | `nc -w` 在 macOS 上实测 75.09s ⇒⇒ 片段改 bg+kill 封顶 + `FLEET_EGRESS` 口径 + 采集器「部分覆盖」语义 ⇒⇒ 中枢本地探针 9.2s 跑完 |
+| ✅ 中枢补上 UM870 钥匙 | 两台 VM 当场 `ok` |
+| ⚠⚠⚥ **04 的真问题没有解**(不是探针, 不是 ACL, 是 tailscaled 没有代理 env) | 04 `sudo` 需要密码 ⇒⇒ 那一刀必须由人在 04 上动 ⇒⇒ **20 条路由对 tailnet 仍然全黑** |
+| ⚠⚠⚥ 站点 WAN 仍未恢复 | 运营商侧 ⇒⇒ **但观察覆盖不再因此缺**: 云 VPS 的观察通道已加 tailnet 回落(§四·二)⇒⇒ 7 台覆盖恢复;⚠ 剩下 `compute-i9-01` 仍是站点机掉线(与 04 同因) |
+| ⚠ 待人工判断 | 明早(2026-12-11)13:36 中枢 cron 自动收口 ⇒⇒ 扫一眼凭据与告警面 |
+
+### 八、⚠ 留给用户的三件事(按「必须本人动手」排序)
+
+| # | 事项 | 为什么只能你来 | 怎么一步做完 |
+|---|---|---|---|
+| 1 | ⚠⚠⚥ **5G CPE 恢复驻网** | 运营商侧(10086 查 esim2 联通卡 / 要 eSIM 口令 / 换卡换设备) | §0.62 §四的**一页纸**可直接念;现场可做三条也写在里面 |
+| 2 | ⚠⚠ **unit-mac-04 补代理 env** | 04 上 `sudo` 需要你的密码(助手拿不到) | 在 04 上跑:`sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 控制面 + DERP 回来 ⇒⇒ 20 条路由与 `fast`/`mid` 一起恢复;回滚 = 脚本自带备份还原(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist.bak-<ts>`) |
+| 3 | ⚠ 纯用户侧 | 密钥/工单/授权 | 智谱完整 key(是否恢复智谱原生路由由你定)/ 腾讯云工单(贴 §0.60 §十五的 sv 侧 mtr 证据)/ bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key / Rex 侧重新授权 `mbp-5-rex` |

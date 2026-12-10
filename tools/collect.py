@@ -84,6 +84,23 @@ VPS_OBSERVER_TARGETS = {
 }
 VPS_OBSERVER_USER = "fleet-vps-observer"
 VPS_OBSERVER_COMMAND = "fleet-vps-probe-v1"
+# 云 VPS 的 tailnet 对应节点(2026-12-10 中枢实测解出)。
+# ⚠ 身份**不是靠人写的对应关系**认的, 而是靠**同一把钉死指纹**: tailnet 节点呈现的
+#   ED25519 主机键指纹 == VPS_OBSERVER_TARGETS 里钉死的那个 ⇒ ⇒ 同一台机器(实测:
+#   tencent-sh = 100.84.129.26 / cloud-vps-03 指纹 kzKBUzy… 全等 ⇒ 观察通道在 tailnet 上直接跑通)。
+#   ⇒ ⇒ 指纹不匹配时 ssh 自己会拒(REMOTE HOST IDENTIFICATION HAS CHANGED)⇒ ⇒ fail-closed。
+# ⚠ 两条路都够不着的两个, 故意**不在表里**:
+#   bwg2 —— 被墙 VPS, 没有 tailnet 节点(且 observer 公钥尚未装)⇒ ⇒ 只能等它恢复。
+#   compute-i9-01 —— 在单位站点, 它的 tailscaled 同样掉出控制面(与 unit-mac-04 同因)⇒ ⇒ tailnet 也不通。
+VPS_OBSERVER_TAILNET_TARGETS = {
+    "tencent-sv": "100.74.71.119",   # cloud-vps-01
+    "hk-vm": "100.102.71.17",        # cloud-vps-02
+    "tencent-sh": "100.84.129.26",   # cloud-vps-03
+    "bj-aly": "100.105.22.93",       # cloud-vps-04
+    "aly": "100.103.168.72",         # cloud-vps-05
+    "bd-bj": "100.72.90.8",          # cloud-vps-06
+    "bwg3": "100.104.110.44",        # cloud-vps-08
+}
 VPS_DERP_FIELDS = {"derp_bj_fail", "derp_sh_fail", "derp_light_fail"}
 VPS_SECURITY_FIELDS = {"f2b", "sshbrute_today", "sshbrute_10m"}
 VPS_OBSERVATION_SOURCE = {
@@ -219,9 +236,12 @@ for a in "$@"; do
     v6)
       if curl -6 -s --noproxy '*' --max-time 4 -o /dev/null https://ipv6.icanhazip.com; then echo v6_egress=1; else echo v6_egress=0; fi ;;
     egress)  # 实验网出口:TCP 连国内公共 DNS 的 53 端口(不依赖 DNS 解析,也不依赖 ICMP)
+      # FLEET_EGRESS: 供后续片段判断"本机有没有直连出口"(probes.d/derp_tcp.sh 用它决定
+      #   直连 DERP 拨测是否适用)。⚠ 必须与 echo 同批赋值 —— 站点走救援代理时 egress=0,
+      #   而"直连 DERP 拨测"在那台机器上根本没有意义(不输出指标, 不是输出 1)。
       if [ "$os" = Darwin ]; then
-        if /usr/bin/nc -z -G 4 223.5.5.5 53 >/dev/null 2>&1; then echo egress=1; else echo egress=0; fi
-      elif timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; else echo egress=0; fi
+        if /usr/bin/nc -z -G 4 223.5.5.5 53 >/dev/null 2>&1; then echo egress=1; FLEET_EGRESS=1; else echo egress=0; FLEET_EGRESS=0; fi
+      elif timeout 4 bash -c 'echo > /dev/tcp/223.5.5.5/53' 2>/dev/null; then echo egress=1; FLEET_EGRESS=1; else echo egress=0; FLEET_EGRESS=0; fi
       # 当前出口路径(2026-11-10 出口冗余方案): 主路 77.1 / 备路 overlay 77.31 —— 路径变化可见
       _via=$(ip route get 223.5.5.5 2>/dev/null | sed -n 's/.* via \([0-9.]*\) .*/\1/p' | head -1); echo "egress_via=${_via:-direct}" ;;
   esac
@@ -952,6 +972,37 @@ def parse_nas_storage(text: str) -> dict:
             "archive_access": "writable" if writable == "1" else "read_only"}
 
 
+def _partial_probe_result(label: str, stdout: str | bytes | None, t0: float) -> dict | None:
+    """探针超时但**已经吐出指标** ⇒ 那台机器是活的, 只是没跑完 ⇒ 不能判 down。
+
+    事故依据(2026-12-10 中枢实测): 站点没 WAN 时 macOS 的 `nc -z -w` 不约束 connect
+    (单端点实测 **75.09s**)⇒ 远端脚本卡死 ⇒ 40s 共享预算耗尽 ⇒ 采集器只看到"超时"
+    ⇒ 把 unit-mac-03 / studio-ts / unit-studio / unit-mac-04 四台**活着的**机器判成 down。
+
+    什么时候仍判 down: 连 `os=` 都没吐出来 ⇒ 没有证据证明对端活着(可能 banner 交换就挂了)
+    ⇒ ⇒ 按契约 fail-closed, 不折成"疑似在线"。
+
+    为什么也不折成"全绿"(AGENTS.md 硬纪律「读不到 ≠ 没有」): 未取到的指标**不输出**
+    (parse_probe 对缺项留空, 不会拿 0 当实测值)⇒ ⇒ 同时必须把**覆盖率**一起报出来,
+    让读数的人知道这一轮只拿到了一部分, 而不是"全都有"。
+    """
+    if isinstance(stdout, bytes):
+        stdout = stdout.decode("utf-8", "replace")
+    stdout = stdout or ""
+    if "os=" not in stdout:
+        return None
+    fields = sum(1 for line in stdout.splitlines() if "=" in line)
+    return {
+        "state": "up",
+        "probe_ms": round((time.time() - t0) * 1000),
+        **parse_probe(stdout),
+        "probe_partial": True,
+        "probe_coverage": {"fields": fields, "complete": False},
+        "observation_result": "partial",
+        "reason": f"{label}: 探针超时(已收 {fields} 项指标, 未跑完)",
+    }
+
+
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
@@ -991,6 +1042,15 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
             # 注: 此处【不重试】—— 远端脚本挂死说明机器还活着只是慢, 再拨一次等于给
             #     已经在吃力的机器加倍负载(见 tests/test_collect_probe.py)。
             _probe_trace(label, "timeout", exc)
+            # ⚠ 2026-12-10: 远端**已经吐出指标**时, 那台机器是活的, 只是没跑完。
+            #   实测事故: 站点没 WAN ⇒ macOS 的 `nc -z -w` 不约束 connect(实测 75.09s)
+            #   ⇒ 远端脚本卡住 ⇒ 40s 预算耗尽 ⇒ 采集器把 4 台**活着的**机器判成 down
+            #   (连中枢自己都是 down/local:超时)。⇒ ⇒ 超时不再等于宕机。
+            #   ⚠ 但也**不许折成"全绿"**(AGENTS.md: 读不到 ≠ 没有)⇒ ⇒ 未取到的指标不输出
+            #   (parse_probe 对缺项留空, 不折成 0)⇒ ⇒ 同时必须把**覆盖率**一起报出来。
+            partial = _partial_probe_result(label, exc.stdout, t0)
+            if partial is not None:
+                return partial
             return {"state": "down", "observation_result": "timeout", "reason": f"{label}: 超时"}
         if r.returncode == 0 or "os=" in r.stdout:
             break
@@ -1532,6 +1592,33 @@ def parse_vps_observer(text: str) -> dict:
     return result
 
 
+def _vps_observer_tailnet_address(host_id: str) -> str | None:
+    """云 VPS 的 tailnet 地址(无对应节点 ⇒ None)。只认 IPv4 字面量。"""
+    address = VPS_OBSERVER_TAILNET_TARGETS.get(host_id)
+    if not isinstance(address, str):
+        return None
+    try:
+        ipaddress.IPv4Address(address)
+    except ValueError:
+        return None
+    return address
+
+
+def _run_vps_observer_tailnet(profile: dict, host_id: str):
+    """直连公网 IP 不可达时的回落通道: 走 tailnet, 但**同一把钉死指纹**照旧生效。
+
+    ⇒ ⇒ 身份不靠"这张表写对了"来保证, 而靠主机键指纹全等 ⇒ ⇒ 表写错 ⇒ ssh 直接拒 ⇒ fail-closed。
+    """
+    address = _vps_observer_tailnet_address(host_id)
+    if address is None:
+        return None
+    try:
+        return _run_fixed_observer(profile, alias=f"{host_id}-observer", address=address,
+                                   user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND, deadline=22)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
 def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
     started = time.monotonic()
     try:
@@ -1539,20 +1626,33 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
     except ValueError:
         return {"state": "noaccess", "observation_result": "profile_invalid",
                 "reason": "VPS 固定观察者目标未通过校验"}
+    transport = "ssh"
+    reply = None
     try:
         reply = _run_fixed_observer(
             profile, alias=f"{host_id}-observer", address=address,
             user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND, deadline=22, port=port,
         )
     except subprocess.TimeoutExpired:
-        return {"state": "down", "observation_result": "timeout", "reason": "VPS 固定探针超时"}
+        reply = None
     except OSError:
         return {"state": "noaccess", "reason": "VPS 固定 SSH 客户端无法启动"}
+    if reply is not None and reply.returncode == 255:
+        reason, _ = ssh_failure(reply.stderr, reply.returncode)
+        # ⚠ 直连公网 IP 在「单位站点没 WAN」的视点下**必然**连不上 ⇒ ⇒ 改走 tailnet 路径。
+        #   只在**连接层**失败时回落: 认证失败说明"对端在、只是不认这把钥匙" ⇒ ⇒ 换路也白搭。
+        if ssh_connect_timed_out(reason) or ssh_connect_no_route(reason):
+            fallback = _run_vps_observer_tailnet(profile, host_id)
+            if fallback is not None and fallback.returncode == 0:
+                reply, transport = fallback, "tailnet"
+    if reply is None:
+        return {"state": "down", "observation_result": "timeout", "reason": "VPS 固定探针超时"}
     if reply.returncode:
         if reply.returncode == 255:
             reason, _ = ssh_failure(reply.stderr, reply.returncode)
             if ssh_connect_timed_out(reason):
-                return {"state": "down", "observation_result": "timeout", "reason": "VPS 固定 SSH 连接超时"}
+                return {"state": "down", "observation_result": "timeout",
+                        "reason": "VPS 固定 SSH 连接超时(公网 IP 与 tailnet 两条路都不通)"}
             state = classify_failure(reason)
         else:
             state = "noaccess"
@@ -1563,7 +1663,8 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
     except (ValueError, OverflowError):
         return {"state": "noaccess", "observation_result": "bad_output",
                 "reason": "VPS 固定探针输出不符合约定"}
-    return {"state": "up", "probe_ms": round((time.monotonic() - started) * 1000), **metrics}
+    return {"state": "up", "probe_ms": round((time.monotonic() - started) * 1000),
+            "observer_transport": transport, **metrics}
 
 
 def probe_official_vps(h: dict) -> dict:
@@ -1581,6 +1682,10 @@ def probe_official_vps(h: dict) -> dict:
     else:
         result = probe_vps_observer(profile, host_id=host_id)
     result["observation_source"] = dict(VPS_OBSERVATION_SOURCE)
+    # ⚠ 回落通道必须**可见**: 同一份指标, 走公网 IP 还是走 tailnet, 含义不同
+    #   (tailnet = 这台 VPS 的观察是从单位站点侧经中继打过去的)⇒ ⇒ 记进 observation_source。
+    if result.get("observer_transport"):
+        result["observation_source"]["transport"] = result["observer_transport"]
     return result
 
 
@@ -2311,6 +2416,10 @@ def main() -> int:
         # 连续失败计数:偶发超时不该立刻报警
         failing = res["state"] in ("down", "noaccess")
         res["fails"] = prev_hosts.get(h["id"], {}).get("fails", 0) + 1 if failing else 0
+        # 探针只跑了一半(超时但已出指标)的连续轮次: **不进告警词表**(那是"部分覆盖", 不是故障),
+        #   但必须能被看见 —— 否则"每轮都只收一半指标"会静默很久, 要等别的症状才被发现。
+        res["partial_streak"] = (prev_hosts.get(h["id"], {}).get("partial_streak", 0) + 1
+                                 if res.get("probe_partial") else 0)
         if res["state"] == "up":
             # 网络速率差分: 计数器差 / 时间差;dt>=60 防 --only 调试产生天文速率,
             # uptime 回退 = 对端重启 = 计数器清零,跳过本轮

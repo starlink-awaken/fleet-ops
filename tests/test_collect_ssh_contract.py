@@ -86,6 +86,7 @@ class TimeoutTraceTest(unittest.TestCase):
     """超时现场必须落盘, 否则现场只剩"超时"两个字。"""
 
     def test_timeout_writes_partial_output_to_trace_log(self):
+        """超时现场必须落盘, 否则现场只剩"超时"两个字。"""
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             with connect_prep_stubbed(), \
@@ -94,16 +95,37 @@ class TimeoutTraceTest(unittest.TestCase):
                  patch.object(collect, "pick_ssh_name", return_value="aly"), \
                  patch.object(collect.subprocess, "run",
                               side_effect=subprocess.TimeoutExpired("ssh", 40,
-                                                                   output=b"os=linux\npartial",
+                                                                   output=b"os=linux\ncores=4\n",
                                                                    stderr=b"ssh: banner exchange failed\n")) as run:
                 res = collect.probe_host(host("aly"), "control-01", False)
-            self.assertEqual(res["state"], "down")
-            self.assertEqual(res["observation_result"], "timeout")
+            # ⚠ 2026-12-10 起: 超时**且已经吐出指标** ⇒ 对端是活的, 只是没跑完
+            #   ⇒ 判 up + 部分覆盖(不再是 down)。事故依据见 tools/collect.py
+            #   的 _partial_probe_result 注释(4 台活机器被误判 down)。
+            self.assertEqual(res["state"], "up")
+            self.assertTrue(res["probe_partial"])
+            self.assertEqual(res["observation_result"], "partial")
             log = (state / "probe-timeout.log").read_text()
             self.assertIn("name=aly", log)
             self.assertIn("banner exchange failed", log)
             # 远端脚本挂死不重试 —— 不给已吃力的机器加倍负载
             self.assertEqual(run.call_count, 1)
+
+    def test_timeout_without_any_output_stays_down(self):
+        """连 os= 都没吐出来 ⇒ 没有证据证明对端活着 ⇒ 仍判 down(fail-closed)。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with connect_prep_stubbed(), \
+                 patch.object(collect, "state_dir", return_value=state), \
+                 patch.object(collect, "_PROBE_TRACE", True), \
+                 patch.object(collect, "pick_ssh_name", return_value="aly"), \
+                 patch.object(collect.subprocess, "run",
+                              side_effect=subprocess.TimeoutExpired("ssh", 40,
+                                                                   output=b"",
+                                                                   stderr=b"ssh: connect to host 10.0.0.1 port 22: Operation timed out\n")):
+                res = collect.probe_host(host("aly"), "control-01", False)
+            self.assertEqual(res["state"], "down")
+            self.assertEqual(res["observation_result"], "timeout")
+            self.assertNotIn("probe_partial", res)
 
     def test_trace_is_off_when_not_running_as_main(self):
         self.assertFalse(collect._PROBE_TRACE)

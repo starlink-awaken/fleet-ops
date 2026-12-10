@@ -1382,3 +1382,26 @@ body {
 /* 设备表: 无响应整行降噪 —— "在线"的路由器/待确认设备才是信号 */
 .net-table tbody tr:has(.net-dev-state.down) td { opacity: .55; }
 .net-table tbody tr:has(.net-dev-state.down) .net-dev-state { color: var(--ink-3); }
+
+/* ══════════════ 14. 单机详情模态（2026-12-10 第六轮）══════════════ */
+
+/* KPI 瓦片: 大号等宽读数 + 百分比 mini 状态条 —— 与机器墙三柱同语言 */
+.kpi { display: flex; flex-direction: column; gap: 2px; }
+.kpi-v {
+  font-family: var(--font-num); font-variant-numeric: tabular-nums;
+  font-size: 19px; font-weight: 650; line-height: 1.2;
+  color: var(--ink);
+}
+.kpi-v.warn { color: var(--warn); }
+.kpi-v.crit { color: var(--crit); }
+.kpi-bar {
+  display: block; height: 4px; border-radius: 2px;
+  background: var(--surface-3); overflow: hidden; font-style: normal;
+  margin: 2px 0 1px;
+}
+.kpi-fill { display: block; height: 100%; border-radius: 2px; background: var(--ok); opacity: .7; }
+.kpi-fill.warn { background: var(--warn); opacity: .9; }
+.kpi-fill.crit { background: var(--crit); opacity: 1; }
+.kpi-note { font-size: var(--fs-11); color: var(--ink-3); min-height: 14px; }
+/* 阈值注释前琥珀色点 —— 与管理页阈值语义对齐 */
+.kpi-note:not(:empty)::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); margin-right: 4px; vertical-align: 1px; }

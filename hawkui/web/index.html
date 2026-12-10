@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
-<link rel="stylesheet" href="style.css?v=20261210d">
+<link rel="stylesheet" href="style.css?v=20261210e">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
 <body>
@@ -993,6 +993,7 @@
         <div class="kpi" v-for="k in detailKpis" :key="k.key">
           <div class="kpi-v" :class="k.tone">{{ k.value }}</div>
           <div class="kpi-l">{{ k.label }}</div>
+          <i class="kpi-bar" v-if="k.pct != null"><i class="kpi-fill" :class="k.tone || 'ok'" :style="{width: k.pct + '%'}"></i></i>
           <div class="kpi-note" :class="k.tone">{{ k.note }}</div>
         </div>
       </div>
@@ -1032,6 +1033,6 @@
 
 <script src="vendor/vue.global.prod.js"></script>
 <script src="vendor/echarts.min.js"></script>
-<script src="app.js?v=20261210d"></script>
+<script src="app.js?v=20261210e"></script>
 </body>
 </html>

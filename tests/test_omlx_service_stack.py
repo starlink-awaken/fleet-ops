@@ -134,7 +134,10 @@ class LoadPlanCliTests(unittest.TestCase):
     def setUpClass(cls):
         cls.lp = _load_module("omlx_loadplan_under_test", LOADPLAN)
 
-    def _run(self, key, budget=72.0, loaded=None, models=None, run_dir=None):
+    def _run(self, key, budget=None, loaded=None, models=None, run_dir=None):
+        # 默认预算**从模块派生** —— 别在测试里再写死一份(2026-12-10 订正, 台账 §0.58)
+        if budget is None:
+            budget = self.lp.DEFAULT_BUDGET_GB
         argv = ["--models", str(models or MODELS_JSON), "--key", key,
                 "--budget-gb", str(budget)]
         if loaded is not None:
@@ -163,8 +166,19 @@ class LoadPlanCliTests(unittest.TestCase):
         self.assertEqual(self._run("coding", models=pathlib.Path("/nope/models.json")), 2)
 
     def test_budget_comes_from_the_shared_default(self):
-        """CLI 的默认预算必须与纯函数模块的默认值同源, 不能各写一份。"""
-        self.assertEqual(self.lp.DEFAULT_BUDGET_GB, 72.0)
+        """CLI 的默认预算必须与纯函数模块的默认值同源, 不能各写一份。
+
+        ⚠ 2026-12-10 重标定(台账 §0.58 / W7-F21): 72 → 42
+          ⇒⇒ 由「机侧上限 80 GB - 8 GB 余量」除以实测占用比 1.70 换算而来
+          ⇒⇒ 两个工具(加载预算 / 机侧上限)从此**同一把尺子**(总占用口径)。
+        """
+        self.assertEqual(self.lp.DEFAULT_BUDGET_GB, 42.0)
+        self.assertEqual(
+            self.lp.DEFAULT_BUDGET_GB,
+            round((self.lp.MACHINE_CEILING_GB - self.lp.FOOTPRINT_MARGIN_GB)
+                  / self.lp.OCCUPANCY_RATIO),
+            "加载预算必须**由**机侧上限换算而来 ⇒⇒ 不许再写死一个数",
+        )
 
     def test_cli_accounts_for_loading_models(self):
         """CLI 的「已加载」集合必须包含**正在加载**的模型(pid 文件)⇒ 加载期也占预算。
@@ -200,6 +214,16 @@ class ResidentGuardTests(unittest.TestCase):
         """用的是仓内真源那份守卫, 不是脚本里另写一套算账逻辑。"""
         self.assertIn("omlx_loadplan.py", self.src)
         self.assertIn("--budget-gb", self.src)
+
+    def test_resident_does_not_hardcode_a_second_budget(self):
+        """⚠ 2026-12-10 订正(台账 §0.58): 原来这里**写死 72** ⇒⇒ 与模块默认值成了**两份**
+        ⇒⇒ 改了模块这边不跟着改 ⇒⇒ 口径分叉(与「CRON_BACKED_SCRIPTS 硬编码」同族的病)
+        ⇒⇒ 而且重标定后(72 → 42)它会**悄悄用回旧值**。
+        ⇒ ⇒ 预算必须**只**来自 omlx_loadplan.DEFAULT_BUDGET_GB。"""
+        self.assertNotIn("OMLX_LOAD_BUDGET_GB:-72", self.src,
+                         "常驻守护不许再写死一份预算 ⇒⇒ 只认模块的 DEFAULT_BUDGET_GB")
+        self.assertIn("omlx_loadplan.DEFAULT_BUDGET_GB", self.src,
+                      "预算必须从模块默认值派生")
 
     def test_resident_relies_on_health_exit_code(self):
         """保活/回收两个分支都靠 health 的**退出码** ⇒ 依赖 cmd_health 说实话。"""

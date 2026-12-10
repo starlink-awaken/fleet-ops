@@ -149,6 +149,18 @@ type = "float"
 render = ""
 history = false
 
+# omlx_machine_ceiling_gb: 机侧 oMLX 的内存上限(**总占用**口径, GB)
+#   ⚠ 2026-12-10 加: 仓内/README/脚本都写着 80, 而线上实值是 **0.0 + tier=balanced**
+#     ⇒⇒ 2026-12-06 09:14 设过 80, 09:16 被 app 重启重写回默认 ⇒⇒ 四天没人知道。
+#   ⇒ ⇒ 这一条就是那道「机器管辖」的哨兵: 读不到就不输出(不拿 0 冒充「没上限」),
+#     读到了但不是声明值 ⇒ ⇒ 采集面报漂移。
+# ⚠ 只有 oMLX 主机(unit-mac-04)产出这个键; 别的机器上「没有」是正常的, 不是 0。
+
+[metrics.omlx_machine_ceiling_gb]
+type = "float"
+render = ""
+history = false
+
 # ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
 
 [metrics.sshbrute_today]

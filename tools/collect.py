@@ -302,6 +302,40 @@ def _mode_group_or_other_writable(mode) -> bool:
     return digits[-2] in "2367" or digits[-1] in "2367"
 
 
+def _omlx_ceiling_verdict(metrics: dict, thr: dict) -> tuple[str, str] | None:
+    """机侧 oMLX 内存上限的漂移判定(2026-12-10, 台账 §0.58 / W7-F21)。
+
+    ⚠ 为什么要有这条(实测, 不是推断): 仓内 README / run-resident.sh / omlx-autostart
+      都写着「机侧 memory_guard_custom_ceiling_gb=80」⇒⇒ 但 2026-12-10 实测线上是
+      **0.0 + tier=balanced** ⇒⇒ 顺着备份链看: 09:14 设过 80, **09:16 被 app 重启
+      重写回默认** ⇒⇒ 此后一直是关着的 ⇒⇒ **四天没人知道** ⇒⇒ 加载预算守卫是当时
+      **唯一**的防线 ⇒⇒ 而它的口径(权重)还与机侧(总占用)对不上(实测比值 1.70)。
+    ⇒ ⇒ 这一条就是那道「机器管辖」的哨兵: 期望值在 thresholds.toml 的
+      `[omlx_machine_ceiling_gb].expect`, 探针读不到就不判(读不到 ≠ 没有)。
+    """
+    expect = (thr.get("omlx_machine_ceiling_gb") or {}).get("expect")
+    if expect is None:
+        return None
+    actual = metrics.get("omlx_machine_ceiling_gb")
+    try:
+        actual_f = float(actual)
+        expect_f = float(expect)
+    except (TypeError, ValueError):
+        return ("warn", f"机侧 oMLX 内存上限读出来不是数: {actual!r} ⇒ ⇒ 判不了它是不是漂移了")
+    if abs(actual_f - expect_f) <= 0.01:
+        return None
+    if actual_f <= 0:
+        return ("warn",
+                f"机侧 oMLX 内存上限是 **0**(= 没设自定义上限, 现在靠 tier + soft/hard threshold) "
+                f"⇒ ⇒ 期望 {expect_f:g} GB(总占用口径)⇒ ⇒ **兜底驱逐那层是关着的** ⇒ ⇒ "
+                f"只剩加载预算守卫一道防线 ⇒ ⇒ 请把它设回 {expect_f:g} 并重启 oMLX "
+                f"(⚠ app 重启会把它重写回默认, 改完必须读回确认)")
+    return ("warn",
+            f"机侧 oMLX 内存上限是 {actual_f:g} GB ⇒ ⇒ 期望 {expect_f:g} GB(总占用口径) ⇒ ⇒ "
+            f"兜底驱逐那层与加载预算守卫**对不上** ⇒ ⇒ 请核对 ~/.omlx/settings.json 的 "
+            f"memory_guard_custom_ceiling_gb")
+
+
 def _sshkey_perm_verdict(metrics: dict) -> tuple[str, str] | None:
     """SSH 授权层不合规的判定与文案(台账 §0.34 的订正)。
 
@@ -437,6 +471,12 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
     # (实测坏的是家目录, 不是 ~/.ssh), 且「通道将断」这个后果在实测里被证伪 ⇒ ⇒ 不再断言。
     if "sshkey_perm_bad" in metrics:
         out["sshkey_perm"] = _sshkey_perm_verdict(metrics)
+    # 机侧 oMLX 内存上限的漂移(2026-12-10, 台账 §0.58 / W7-F21):
+    # 仓内/README/脚本都写着 memory_guard_custom_ceiling_gb=80, 而 2026-12-06 09:14 设过、
+    # 09:16 被 app 重启重写回 0.0 + tier=balanced ⇒⇒ 四天没人知道 ⇒⇒ 机侧那道「兜底驱逐」是**关着的**。
+    # ⚠ 探针**读不到**这个键 ⇒ ⇒ 不报(读不到 ≠ 没有)⇒ ⇒ 这里只判「读到了但不对」。
+    if "omlx_machine_ceiling_gb" in metrics:
+        out["omlx_ceiling"] = _omlx_ceiling_verdict(metrics, thr)
     # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
     # 文案只陈述【我们观察到的事实】(只有应用进程、没有 tailscaled 守护进程)+ 处置建议,
     # 不断言装的是哪个商店包(探针分辨不了)—— 见评审 I-2。

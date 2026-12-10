@@ -212,6 +212,59 @@ class GateAllowsSync(Harness):
         self.assertIn("[ok] preflight 放行", self._log())
 
 
+class LatchSelfHeal(Harness):
+    """§0.48: 闩锁自愈 —— 一次部署改到清单后, 同步不该**永久**死掉。
+
+    ⚠ 原实现拿中枢当前 hash 与**上次同步记录的** hash 比 ⇒ ⇒ 两者一旦不同就永远跳过
+    ⇒ ⇒ 而中枢的清单是**跟着 git pull 一起变**的 ⇒ ⇒ 任何一次含清单变更的部署都会
+    **永久**闩死同步 ⇒ ⇒ 实测 2026-12-10 13:40 起连续 [skip], 而两侧 md5 其实相同。
+    """
+
+    def _write_center_copy(self, content: str):
+        (self.dst / "inventory").mkdir(parents=True, exist_ok=True)
+        (self.dst / "inventory" / "hosts.toml").write_text(content, encoding="utf-8")
+
+    def _write_last_hash(self, content: str):
+        import hashlib
+        p = self.state / "inventory-sync" / ".last_synced_hash"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(hashlib.md5(content.encode()).hexdigest(), encoding="utf-8")
+
+    def test_center_equal_to_source_unblocks(self):
+        """中枢 == 源端当前 ⇒ ⇒ 只是上次没记上 ⇒ ⇒ 闩锁自愈, 同步继续。"""
+        self.candidate.write_text(GOOD_INVENTORY, encoding="utf-8")
+        self._write_center_copy(GOOD_INVENTORY)
+        self._write_last_hash("更旧的版本\n")
+        out = self._run(STUB_PREFLIGHT_RC=0)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self._synced(), "闩锁没解开 ⇒ ⇒ 同步被永久挡住了")
+        self.assertIn("闩锁自愈", self._log())
+
+    def test_local_handedit_is_protected(self):
+        """中枢那份是**本地手改**(仓里没这个版本)⇒ ⇒ 仍然保护, 不同步。"""
+        self.candidate.write_text(GOOD_INVENTORY, encoding="utf-8")
+        self._write_center_copy('[[host]]\nid = "手改的"\n')
+        self._write_last_hash("更旧的版本\n")
+        out = self._run(STUB_PREFLIGHT_RC=0)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertFalse(self._synced(), "本地手改被覆盖了 ⇒ ⇒ 保护失效")
+        self.assertIn("[skip]", self._log())
+
+    def test_committed_stale_version_is_syncable(self):
+        """中枢那份是**仓里提交过的旧版本**(不是手改)⇒ ⇒ 可以安全同步。"""
+        self.candidate.write_text(GOOD_INVENTORY, encoding="utf-8")
+        self._write_center_copy('[[host]]\nid = "旧版本"\n')
+        self._write_last_hash("更旧的版本\n")
+        subprocess.run(["git", "init", "-q", str(self.dst)], check=True)
+        subprocess.run(["git", "-C", str(self.dst), "add", "inventory/hosts.toml"], check=True)
+        subprocess.run(["git", "-C", str(self.dst), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "old version"], check=True)
+        out = self._run(STUB_PREFLIGHT_RC=0)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(self._synced(), "仓里提交过的旧版本被当成手改 ⇒ ⇒ 保护过严")
+        self.assertIn("非本地手改", self._log())
+
+
 class GateIsWiredCorrectly(unittest.TestCase):
     """① 门禁在写入之前; ⑤ 判的是目标机那份采集器。"""
 

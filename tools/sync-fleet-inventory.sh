@@ -34,18 +34,44 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$SRC_HOST" 'true' 2>/dev/null; th
   exit 0
 fi
 
-# 防止覆盖他人工作：只有当中枢侧文件仍等于【上次同步时的 hash】才允许覆盖。
-# 中枢上的 inventory/generated 是同步产物(只读副本), 通常处于未提交状态,
-# 因此不能用 git status 判断; 改为比对内容 hash 更准确。
+# ── 取候选清单(源机上**待同步的那一份**)────────────────────────────────────────
+# ⚠ 这份文件一取两用: ① 门禁要判它配不配本机采集器 ② hash 守卫要拿它跟中枢比对
+#   ⇒ ⇒ 只 ssh 一次, 不多耗源机。
+CANDIDATE="$LOG_DIR/.candidate-hosts.toml"
+if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$SRC_HOST" "cat '$SRC_REPO/inventory/hosts.toml'" > "$CANDIDATE" 2>>"$LOG"; then
+  echo "$(stamp) [BLOCK] 取不到候选清单($SRC_HOST:$SRC_REPO/inventory/hosts.toml) ⇒ ⇒ 门禁不可判 ⇒ ⇒ 拒绝同步" >> "$LOG"
+  exit 1
+fi
+
+# 防止覆盖他人工作：中枢侧文件被**本地改过**时不同步(不覆盖他人工作)。
+# ⚠⚠⚥ 闩锁自愈(2026-12-10, 台账 §0.48): 原实现拿中枢当前 hash 与**上次同步记录的** hash
+#   比 ⇒ ⇒ 两者一旦不同就**永远**跳过 ⇒ ⇒ 而中枢的清单是**跟着 git pull 一起变**的
+#   ⇒ ⇒ 任何一次包含清单变更的部署都会**永久**闩死同步 ⇒ ⇒ 同步脚本从此静默失效。
+#   实测(§0.48): 2026-12-10 13:40 起连续 [skip], 而中枢与源端清单其实**逐字节相同**
+#   (md5 都是 5a89983e…)⇒ ⇒ 门禁因此根本够不着 ⇒ ⇒ §0.36 的旁路随时可能复活。
+# ⇒ ⇒ 改成三方比对:
+#   ① 中枢 == 源端当前 ⇒ ⇒ 已经一致(只是上次没记上)⇒ ⇒ 记下 hash, 闩锁解除, 继续。
+#   ② 中枢 == 上次同步记录 ⇒ ⇒ 没被人动过 ⇒ ⇒ 正常同步。
+#   ③ 都不等 ⇒ ⇒ 可能是本地手改 ⇒ ⇒ 用 git 判: 本地这份内容若是**仓里提交过的版本**
+#      ⇒ ⇒ 它只是「源端的旧版本」⇒ ⇒ 可安全覆盖; 否则 ⇒ ⇒ 是真·本地手改 ⇒ ⇒ 保护它。
 LAST_HASH_FILE="$LOG_DIR/.last_synced_hash"
 current_hash() {
   md5 -q "$1" 2>/dev/null || md5sum "$1" 2>/dev/null | awk '{print $1}'
 }
 _cur=$(current_hash "$DST_REPO/inventory/hosts.toml")
 _last=$(cat "$LAST_HASH_FILE" 2>/dev/null || echo "")
-if [ -n "$_cur" ] && [ -n "$_last" ] && [ "$_cur" != "$_last" ]; then
-  echo "$(stamp) [skip] 中枢 hosts.toml 已被本地修改(hash 变化), 不同步以免覆盖" >> "$LOG"
-  exit 0
+_src=$(current_hash "$CANDIDATE")
+if [ -n "$_cur" ] && [ -n "$_last" ] && [ "$_cur" != "$_last" ] && [ "$_cur" != "$_src" ]; then
+  _blob=$(git -C "$DST_REPO" hash-object "$DST_REPO/inventory/hosts.toml" 2>/dev/null)
+  if [ -z "$_blob" ] || ! git -C "$DST_REPO" cat-file -e "$_blob" 2>/dev/null; then
+    echo "$(stamp) [skip] 中枢 hosts.toml 已被本地修改(hash 变化且不是仓里提交过的版本), 不同步以免覆盖" >> "$LOG"
+    exit 0
+  fi
+  echo "$(stamp) [ok] 中枢 hosts.toml 是仓里提交过的旧版本(非本地手改), 可安全同步" >> "$LOG"
+fi
+if [ -n "$_cur" ] && [ "$_cur" = "$_src" ]; then
+  printf '%s' "$_cur" > "$LAST_HASH_FILE"
+  echo "$(stamp) [ok] 中枢清单已等于源端当前内容(闩锁自愈, 记 hash=$_cur)" >> "$LOG"
 fi
 
 # ── 门禁(台账 §0.42 §七 / §0.47): 「清单先行、代码未到」不许同步 ─────────────────
@@ -60,7 +86,6 @@ fi
 #   ⇒ ⇒ 「读不到 ≠ 没有」⇒ ⇒ 宁可清单暂时不更新, 也不把不合约的清单推上生产。
 PREFLIGHT="$DST_REPO/tools/inventory_sync_preflight.py"
 COLLECTOR="$DST_REPO/tools/collect.py"
-CANDIDATE="$LOG_DIR/.candidate-hosts.toml"
 
 if [ ! -f "$PREFLIGHT" ]; then
   echo "$(stamp) [BLOCK] preflight 工具不在本机($PREFLIGHT) ⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝同步" >> "$LOG"
@@ -81,12 +106,7 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
-# 候选清单(源机上的那一份)先取到本地 ⇒ ⇒ 门禁要判的必须是**待同步的那一份**。
-if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$SRC_HOST" "cat '$SRC_REPO/inventory/hosts.toml'" > "$CANDIDATE" 2>>"$LOG"; then
-  echo "$(stamp) [BLOCK] 取不到候选清单($SRC_HOST:$SRC_REPO/inventory/hosts.toml) ⇒ ⇒ 门禁不可判 ⇒ ⇒ 拒绝同步" >> "$LOG"
-  exit 1
-fi
-
+# 候选清单已在上面取到本地 ⇒ ⇒ 门禁判的就是**待同步的那一份**。
 "$PY" -B "$PREFLIGHT" --inventory "$CANDIDATE" --collector "$COLLECTOR" >>"$LOG" 2>&1
 _rc=$?
 if [ "$_rc" -ne 0 ]; then

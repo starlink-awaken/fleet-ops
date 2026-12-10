@@ -6776,3 +6776,19 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠⚥ 5G CPE 的重启**确实远程做不到** | MBP `curl http://192.168.1.1/php/indexdata.php` 与 `php/index.php` | 两个都 **http=200 但 body 长度 0** ⇒⇒ 需管理账号登录会话; 其 `js/index.js` 里确有 `reboot`/`Login`/`Logout` 逻辑 ⇒⇒ **没有凭据 ⇒⇒ 只能物理重启或你登录管理页点重启** |
 | ⚠ `mbp-5-rex` 不是「离线」, 是**不在这个 tailnet 里** | MBP `tailscale ping mbp-5-rex` | `lookup mbp-5-rex: no such host` ⇒⇒ MagicDNS **根本不解析**(不是 peer 存在但离线)⇒⇒ 清单条目与实况不符 ⇒⇒ **命名归一仍属用户裁决**(⚠ 且它属并发会话的命名工作流范围 ⇒⇒ 本轮不碰 `inventory/hosts.toml`) |
 | ⚠⚠ 网关 `fast`/`mid` 两条路由**还差第三件** | MBP `curl http://100.64.43.36:1234/v1/models`; y7000p `netstat -ano \| findstr 1234` 与 `tasklist \| findstr /i lmstudio` | :1234 **无监听**、**无 LM Studio 进程** ⇒⇒ **对端的服务本身没在跑**(网络层本轮已修好: `tailscale ping` 65–148 ms)⇒⇒ 要等「04 的 tailnet 恢复」+「y7000p 上起 LM Studio」两件都到位 |
+
+### 十四、✅ 顺带修掉: y7000p 的 LM Studio 服务**从 9 月起就没在跑**(计划任务三处缺陷)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 对端的**服务**根本没起 | y7000p `netstat -ano \| findstr 1234` 与 `tasklist \| findstr /i lmstudio` | **无监听**、**无进程** ⇒⇒ 与网络可达性是两回事(网络本轮已修好, 但服务这一层是死的) |
+| ⚠⚠⚥ 根因: 计划任务 `LMStudioDaemon` **主体是 Local Service** | y7000p `schtasks /query /tn LMStudioDaemon /v /fo LIST` + `/xml` | `<UserId>S-1-5-18</UserId>`(= NT AUTHORITY\LOCAL SERVICE)⇒⇒ 读不到 `C:\Users\xia\.lmstudio` ⇒⇒ `lms` 退 **1**(上次结果: 1)⇒⇒ 任务反复失败 |
+| ⚠⚠⚥ 根因二: **电池/空闲会杀掉它** | 同上 XML | `DisallowStartIfOnBatteries=true` + `StopIfGoingOnBatteries=true`(笔记本用电池时根本不起) + `IdleSettings StopOnIdleEnd=true`(空闲 10 分钟就把服务杀掉) ⇒⇒ 三个缺陷叠加 ⇒⇒ 服务长期不存在 |
+| ✅ 证明「以用户身份跑是好的」 | y7000p 直接跑 `lms.exe server start --bind 0.0.0.0 --port 1234 --cors` | `Success! Server is now running on port 1234` ⇒⇒ **不是命令坏了, 是主体选错了** |
+| ⚠ 为什么不能靠 SSH 常驻 | 同上(前台跑完即退) | SSH 会话一断, Windows 的 OpenSSH job object 就把它带走 ⇒⇒ 必须落在**计划任务**里 |
+| ✅ 修法 | 改写任务 XML(原文件已备份 `C:\Users\xia\lmstudiodaemon.xml.bak`) | 主体换成 **`xia` + `LogonType=S4U`**(不存密码、无需交互会话)+ 放开电池限制 + `StopOnIdleEnd=false` + `StartWhenAvailable=true` + 追加 LogonTrigger ⇒⇒ `schtasks /create /f` 成功 |
+| ✅ 修后实测 | `schtasks /run /tn LMStudioDaemon` | **上次结果 0**(原为 1)⇒⇒ `0.0.0.0:1234 LISTENING`(pid 24444, `LM Studio.exe`, 会话 0 = Services ⇒⇒ 脱离 SSH 仍存活) |
+| ✅ 端到端验证 | MBP `curl http://100.64.43.36:1234/v1/models` | **http=200 / 0.049 s**, **10 个模型**, 含网关 `fast`/`mid` 两条路由正好要的 **`qwen/qwen3.5-9b`** 与 **`google/gemma-4-12b-qat`** |
+| ⚠ **LM Studio 层的 peer 链接仍未恢复**(但**不阻塞**任何依赖) | 中枢 `lms ps` | 只显示 `Local` 三行, 无对端行 ⇒⇒ 枢纽的 `lmlink-connector` 仍指着**陈旧直连端点**(MBP 的 `192.168.77.2`, §0.26 归因)⇒⇒ 修法 = 重启中枢的 LM Studio 强制重新解析; ⚠ **但中枢的 LM Studio 正扛着 `ocr`/`vision-lite`/`mini-chat` 三条刚恢复的路由** ⇒⇒ **P0 期间不做自伤动作** ⇒⇒ 留待站点恢复后再处理 |
+
+⇒ ⇒ **网关 `fast`/`mid` 两条路由现在只差一件**: unit-mac-04 的 tailnet(那次 root 动作)⇒⇒ 网络层与服务层都已通。

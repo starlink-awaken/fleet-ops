@@ -5874,3 +5874,69 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 第三层第二步已落地 | 评估器 + 观测器三处修 + 17 项新用例 + 全量 1032 项绿 + 真实样本上 fail-closed 成立 |
 | ⚠⚠⚥ 未合入 | PR #14 **开着的**, 等 main 转绿(等并发会话修那行 10px)⇒ ⇒ **不往红 main 上合** |
 | ⇒ ⇒ 下一节(§0.47) | ① main 转绿后: rebase + 合 PR #14 + 下发中枢 + 验新样本 `icmp_ms` 是裸数字 ② **24h 窗口满**(2026-12-11 13:35 起算)后跑评估器定判据 ③ bwg2 恢复后装远端账号 ④ `tools/sync-fleet-inventory.sh` 进 main 后接 preflight 调用点 ⑤ B1 / B2 与 NAS `chmod 700` 的老裁决 |
+
+## 0.47 2026-12-10 14:10-14:40 ✅ §0.42 的门禁**调用点接上了** + ✅ **归因对比**: 我的改动**零新增失败**、顺手修掉 main 一盏红灯 + ⚠⚠⚥ main 仍剩 **39 项**红灯(并发会话的三个工作流)
+
+> 本节记录**门禁落点**、**归因方法**与**并发会话的红灯归属**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、✅ 阻塞解除: 同步脚本已进 `origin/main` ⇒ ⇒ 用户授权条件满足
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 阻塞解除 | `git ls-tree origin/main tools/sync-fleet-inventory.sh` | `100644 blob 055ac9d…` ⇒ ⇒ 脚本**已进主线** ⇒ ⇒ §0.42 §七 / §0.43 §八 记的「门禁**没有落点**」**解除** |
+| ✅ 授权条件满足 | 用户裁决 ② | 「清单同步门禁的调用点由我改对方的脚本接上（**等它进 `origin/main`**）」⇒ ⇒ 条件已满足 ⇒ ⇒ 授权成立 ⇒ ⇒ 这才动它的文件 |
+| ✅ 撞车风险已排除(实测, 不是"我觉得") | 并发会话工作区的同名文件 vs main 版 | `diff` **完全一致**、mtime 停在 **09:46** ⇒ ⇒ **他们没在改这个文件** ⇒ ⇒ 我改它是安全的 |
+
+### 二、✅ 门禁调用点已接: 插在**写目标机之前**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 插入位置 | `tools/sync-fleet-inventory.sh` | 插在**第一次 rsync 之前** ⇒ ⇒ 不合约的清单**永远不落盘**(行序由 `test_gate_precedes_first_rsync` 钉住) |
+| ✅ 判据对象 | 同上 | `--inventory $CANDIDATE`(源机上**待同步的那一份**) + `--collector $DST_REPO/tools/collect.py`(**目标机现有的那一份**)⇒ ⇒ 正是 §0.42 §七 要求的「插一行 + 判退出码」 |
+| ✅ 退出码语义 | 同上 | `0` 放行 ⇒ 继续同步; `1` 阻断 ⇒ **拒绝同步**; `2` 不可判 ⇒ **拒绝同步** ⇒ ⇒ 日志分别写「阻断」/「不可判」/「门禁不可用」 |
+| ✅ fail-closed 的三个洞 | 同上 | 门禁工具不在本机 / 取不到候选清单 / 找不到带 `tomllib` 的解释器 ⇒ ⇒ **一律拒绝** ⇒ ⇒ 「读不到 ≠ 没有」⇒ ⇒ 宁可清单暂时不更新, 也不把不合约的清单推上生产 |
+| ⚠⚠⚥ 解释器必须探 | 同上 | cron 的最小 PATH 里 `/usr/bin/python3` 是 macOS 自带的 **3.9** ⇒ ⇒ **没有 `tomllib`** ⇒ ⇒ 直接用会 `ModuleNotFoundError` ⇒ ⇒ 门禁会误判成「不可用」⇒ ⇒ 改为**逐个探**(`import tomllib` 成功才算), 并允许 `FLEET_PYTHON` 覆盖 |
+
+### 三、✅ 12 项新用例钉住**行为**(不是钉住字符串)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 行为级用例 | `tests/test_sync_inventory_gate.py` | 12 项 ⇒ ⇒ 用**替身** ssh / rsync / python3 跑**真脚本** ⇒ ⇒ 阻断 / 不可判 / 工具缺失 / 取不到清单 ⇒ ⇒ 断言 **rsync 没发生** + 日志有 `[BLOCK]`; 放行 ⇒ ⇒ 断言 rsync **发生了** |
+| ✅ 端到端用**真**工具 | 同上, `EndToEndWithRealPreflight` | 拿**真** `inventory_sync_preflight.py` + 假采集器 + §0.36 那个形状的清单(`reach=tailnet`)⇒ ⇒ **被拒**(日志点名 `vps-contract`)⇒ ⇒ 合约清单 ⇒ ⇒ 放行 ⇒ ⇒ **事故形状可复现、可拦截** |
+| ✅ 刻意区分两种「不成功」 | 同上, `test_unreachable_source_is_a_normal_skip_not_a_block` | 「源机整体不可达」= **常态**(exit 0 静默跳过)、「清单不合约」= **异常**(exit 1 + `[BLOCK]`)⇒ ⇒ 两者不许混成同一个退出码 ⇒ ⇒ 否则正常抖动会天天报警 |
+
+### 四、✅ 中枢真机干跑: 门禁**放行**当前生产状态 ⇒ ⇒ 不会冻结同步
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 真机干跑 | 中枢 `/tmp/gate-dryrun`(真实 MBP 清单 + **中枢真实** `tools/collect.py` + **中枢真实** preflight) | 门禁**放行**: 「preflight 放行: 无阻断项(提示 1 条)」⇒ ⇒ 那 1 条提示是 `observer-dead-entry: tencent-light-01`(冷备, §0.43 已记)⇒ ⇒ **当前生产状态兼容** ⇒ ⇒ 门禁**不会冻结**正常同步 |
+| ✅ 完整路径 | 同上 | 「[ok] preflight 放行」⇒ ⇒「[ok] 清单已同步 hash=5a89983e…」(1801 行清单)⇒ ⇒ 门禁 → rsync → 记 hash 全通 |
+| ✅ 干跑无害 | 中枢 `~/Project/fleet-ops/inventory/hosts.toml` 的 mtime | 仍是 **Dec 10 10:50** ⇒ ⇒ 写入目标指向临时目录 ⇒ ⇒ **生产 inventory 一字未动** |
+
+### 五、✅ 归因: 不是"我全绿", 是"我**零新增失败**"
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 方法 | 同跑两棵树、比对**失败名集合** | 我的分支 `feat/station-criterion-evaluator` vs 基线 `origin/main`(`58ea6ff`, 用 `git worktree add --detach /tmp/fo-baseline`)⇒ ⇒ **同一台机器、同一套用例** ⇒ ⇒ 才算归因 |
+| ✅ 我零新增失败 | `comm -23 fail-mine.txt fail-base.txt` | **空集** ⇒ ⇒ 我这边 39 项失败/错误**全部是基线就有的** ⇒ ⇒ 我的改动**零新增失败** |
+| ✅ 顺手修好一盏 | `comm -13 fail-mine.txt fail-base.txt` | 只有 1 项: `test_scripts_exist_and_executable` ⇒ ⇒ 正是**脚本 mode** 那盏 ⇒ ⇒ 我把它从红变绿 ⇒ ⇒ **我的分支 39 vs 基线 40** |
+| ✅ 39 项的归属 | 按模块拆 | `test_swiftbar` **35**(25 ERROR + 10 FAIL) + `test_hawkui_network` **2** + `test_hawkui_naming` **1** + `test_world_observatory_agy` 导入失败 **1** ⇒ ⇒ **全部是并发会话的 hawkui / swiftbar / 世界观察台工作流** |
+
+### 六、⚠⚠⚥ main 仍剩 39 项红灯 ⇒ ⇒ 三个工作流 ⇒ ⇒ 我**不碰**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 红灯①(导入失败) | `tests/test_world_observatory_agy.py:19` | `import pytest` ⇒ ⇒ 而仓内**没有任何依赖声明**(无 `requirements-dev.txt` / `pyproject.toml` / `uv.lock`)⇒ ⇒ CI 的 `uv run --python 3.12 python -m unittest` 装不了 pytest ⇒ ⇒ `ModuleNotFoundError: No module named 'pytest'` ⇒ ⇒ 按 CLAUDE.md「**缺依赖显式 skip 并写明理由**」⇒ ⇒ 修法是**两行**(try/except + `SkipTest`)⇒ ⇒ **他们的工作流文件 ⇒ ⇒ 我不碰** ⇒ ⇒ 留给他们 |
+| ⚠⚠⚥ 红灯② | `tests/test_inventory.EndpointLedger::test_measured_endpoints_are_registered` | `('compute-i9-01', 8080, '100.99.19.109', 'active') != ('compute-i9-01', 8080, '*', 'active')` ⇒ ⇒ 端点登记口径不符 ⇒ ⇒ 他们的工作流 ⇒ ⇒ 我不碰 |
+| ⚠⚠⚥ 红灯③(35 项) | `tests/test_swiftbar.py` | 「入站状态未知 / 入站样本已过期 / 上次入站暴露」等文案与实现对不上 ⇒ ⇒ 他们的 hawkui / swiftbar 工作流 ⇒ ⇒ 我不碰 |
+| ⚠ 纪律 | 本节 | 并发会话在**每 1–4 分钟**推一次 ⇒ ⇒ main 是**移动靶** ⇒ ⇒ 我不追着改他们的文件 ⇒ ⇒ 我的 PR **开着等 main 转绿**(规则: CI 通过后合并) |
+
+### 七、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ §0.42 的最后一个洞已封 | 门禁调用点接上 + 12 项行为级用例 + 中枢真机干跑放行 ⇒ ⇒ §0.36 那条「同步路径绕过 git 防线」的旁路**有闸了** |
+| ✅ 归因闭合 | 我的分支 **零新增失败**、基线 40 → 我这边 39(顺手修好 mode 那盏)⇒ ⇒ 红灯**全部有主** |
+| ⚠⚠⚥ PR #14 未合 | 等 main 转绿 ⇒ ⇒ 不往红 main 上合 |
+| ⇒ ⇒ 下一节(§0.48) | ① main 转绿后: rebase + 合 PR #14 + 下发中枢 + 验新样本 `icmp_ms` 是裸数字 ② **24h 窗口满**(2026-12-11 13:35 起算)后跑评估器定第三层判据 ③ bwg2 恢复后装远端账号 ④ B1 / B2 与 NAS `chmod 700` 的老裁决 |

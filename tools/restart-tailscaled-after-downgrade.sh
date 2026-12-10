@@ -86,8 +86,6 @@ done
 
 echo
 echo "=== 5) 校验 serve 是否真正加载 ==="
-# serve 的 handler 只在 tailscaled 启动时从 state 加载；运行时 POST 只写配置不注册 handler
-# （已用 unit-mac-03 新端口 9999 实测确认）。因此重启后配置才会生效。
 probe() {
   local host="$1" name="$2" port="$3"
   local code
@@ -108,3 +106,13 @@ probe "unit-mac-04" "$U4_NAME" 9000
 echo
 echo "期望：以上全部 200。若仍 404，请再运行本脚本一次（首轮重启时旧格式配置可能未被采纳）。"
 echo "后续：tools/apply_tailscale_services.py --check   # 按 MagicDNS 名全量实测"
+
+echo
+echo "=== 6) 诊断: serve 502 时 tailscaled 在连哪里 ==="
+TPID=$(pgrep -f "tailscaled --state" | head -1)
+echo "  tailscaled PID=$TPID"
+# 触发一次 502 请求，然后看 tailscaled 的出站连接
+curl --noproxy '*' -s --max-time 6 -o /dev/null -w '  触发请求 code=%{http_code}\n' \
+  "http://mobile-mac-01.starling-lungfish.ts.net:8000/v1/models" 2>/dev/null
+lsof -a -p "$TPID" -iTCP -nP 2>/dev/null | tail -6 | sed 's/^/    /'
+echo "  (若出现 127.0.0.1:7890 说明 serve 走了 Clash 代理；若出现 127.0.0.1:8000 说明直连)"

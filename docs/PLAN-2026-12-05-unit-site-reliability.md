@@ -5106,7 +5106,7 @@ A7 既有红灯清零(只碰无人改动的文件)
 
 | 项 | 变化 |
 |---|---|
-| ⚠ 告警面**会 +3 条**, 但**不占告警位** | 中枢 firing 基线 **27**(2026-12-10 10:10 实测)⇒ ⇒ 本轮后 **27 → 30**, 新增 3 条 `fleet/drift-swap-residue-*` **info** 级 ⇒ ⇒ `[severity.info]` 只有 log ⇒ ⇒ **不进 SwiftBar 告警位、不推手机** ⇒ ⇒ 仍可见于 `alerts.json` 与 `drift.json` / SwiftBar「清单漂移」段 ⇒ ⇒ 真代价只是 3 条日志行/小时 |
+| ⚠ 告警面**会 +3 条**, 但**不占告警位** | 中枢 firing 基线 **27**(2026-12-10 10:10 实测)⇒ ⇒ 本轮后 **27 → 35**, 其中 **3 条**是本检查项的 `fleet/drift-swap-residue-*`(**info** 级), **另 5 条**(`fleet/drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` warn + `fleet/drift-generated-generated` warn)是**周期里还没跑到的那次 drift_check --notify 顺手带出来的既有 drift 发现** ⇒ ⇒ `[severity.info]` 只有 log ⇒ ⇒ **不进 SwiftBar 告警位、不推手机** ⇒ ⇒ 仍可见于 `alerts.json` 与 `drift.json` / SwiftBar「清单漂移」段 ⇒ ⇒ 真代价只是每小时几条日志行 |
 | ⚠⚠⚥ **订正前文的 firing 基线** | 中枢 `alerts.json` 全量统计(2026-12-10 10:10) | 实测 **27 条 firing / 145 个键** ⇒ ⇒ §0.33 记的「firing 17」是**当时的快照**, 现已不成立 ⇒ ⇒ 差出来的 10 条主要是 ① 7 台 VPS observer 的 `reach` warn(「VPS 专用采集配置缺失或未通过校验」)② `cloud-zone/outage` crit(cloud 区 6 台 active 全员失联)③ 计数自然增长 ⇒ ⇒ **以本节的 27 为准** |
 | ⚠⚠⚥ 早先判断被**修正** | 「4 条里 3 条是残留」的说法**只对 3 条成立**;studio-01 那条是**真压力**(RAM 88% / swapfile 已涨到 7168MB / 内存只剩 13%)⇒ ⇒ **不能整体说 swap 告警是误报** |
 | ⚠⚠⚥ 新增一条**已定位未闭合** | 「swap 占用高但 RAM 宽裕」在 unit-mac-04 崩溃前兆里**同时成立** ⇒ ⇒ 「swap 百分比 = 内存压力」这个等式**在真阳性上就是假的** ⇒ ⇒ 任何据它做的**抑制**都会漏 ⇒ ⇒ 判据必须带上余量条件 |
@@ -5150,6 +5150,8 @@ A7 既有红灯清零(只碰无人改动的文件)
 | ⚠⚠⚥ 改动来自**清单同步**, 不是 git 部署 | 中枢 `~/.local/state/fleet-ops/inventory-sync/sync.log` | `2026-12-10T01:46:39Z [ok] 清单已同步 hash=8165b149…` ⇒ ⇒ 即 **09:46:39 CST**, 比第一轮失败的采集(09:50:27)早 4 分钟 ⇒ ⇒ `tools/sync-fleet-inventory.sh` 从 MBP 权威清单 `rsync` 覆盖了中枢副本 |
 | ⚠⚠⚥ **这条路径绕过 git** | 该脚本第 42-51 行 | 直接 `rsync -az "$SRC_HOST:$SRC_REPO/inventory/hosts.toml" …` ⇒ ⇒ **不需要提交、不需要 CI、不经过合入顺序协调** ⇒ ⇒ §0.33 台账里记的「合入顺序需协调」这条防线, **对同步路径无效** ⇒ ⇒ 这是本节最要紧的一条 |
 | ✅ 源改在 MBP 主工作区 | `git diff origin/main -- inventory/hosts.toml`(MBP) | 7 处 `-reach = "alias"` / `+reach = "tailnet"` ⇒ ⇒ 是**并发会话的 WIP** ⇒ ⇒ 本轮**不碰它的文件** |
+| ⚠⚠⚥ 迁移是**三步**, 中枢只完成 1 步 | 同一 diff | 它还给这 7 台**新增了 `tailnet_ip`**(7 行 `+ tailnet_ip = "100.x.x.x"`)⇒ ⇒ 迁移需要 ①清单(`reach`+`tailnet_ip`)②中枢 `known_hosts` 登记这些接入地址的主机键 ③采集器支持 tailnet 直连的代码路径 ⇒ ⇒ **中枢现在只有 ①, ② 由 drift_check 的 `known-hosts` 检查当场抓出**(4 台: tencent-sv 100.74.71.119 / bj-aly 100.105.22.93 / aly 100.103.168.72 / bwg3 100.104.110.44 ⇒ 「采集会 Host key verification failed」)⇒ ⇒ ③ 在并发会话那 835 行的新采集器里(**整条 VPS 专用路径都被删了**)⇒ ⇒ **1/3** |
+| ⚠⚠⚥ 观测面确实少了 7 台 | 中枢 `~/Library/Logs/fleet-ops/cycle.log` 的「采集完成」行 | 连续多轮 `up=29` 之后**突然变成 `up=22`**(down 仍是同样 4 台, skipped 仍是 3)⇒ ⇒ 29 − 22 = **7** ⇒ ⇒ 与 7 台 VPS 转 `noaccess` 精确对应 ⇒ ⇒ **不是我的下发造成的**(我的下发只碰 `drift_check.py`/`thresholds.toml`/`docs`, 不碰 `collect.py`)⇒ ⇒ 时间点也与 09:50:27 的首次失败吻合 |
 
 ### 三、⚠⚠⚥ 顺带查出: 并发会话的新采集器**删掉了 5 类检查项**
 

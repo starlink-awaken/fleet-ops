@@ -174,3 +174,50 @@ class DnsCacheContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FdLimitContract(unittest.TestCase):
+    """⚠⚠⚥ fd 上限契约(2026-12-10 实测, 台账 §0.61)。
+
+    ⚠ 为什么必须抬: launchd 给本代理的 fd 软上限只有 **256**
+      (实测 `launchctl limit maxfiles` = `256 unlimited`)⇒⇒ 本代理是**站点唯一出网**
+      那一环, 几十台 tailscaled 的 DERP 隧道同时开着 ⇒⇒ 每条隧道吃 2 个 fd
+      ⇒⇒ fd 撞到 256 ⇒⇒ 新 CONNECT 直接 EMFILE(`[Errno 24] Too many open files`)
+      ⇒⇒ 实测症状: 20:31:57 一次 nvidia 云端调用因此 500。
+    ⇒⇒ 抬升放在**代码**里(软上限 ≤ 硬上限, 不需要特权)⇒⇒ launchd / systemd 两台都受益,
+      不依赖机器本地的 plist / unit 配置。
+    """
+
+    def test_raise_fd_limit_raises_soft_limit(self):
+        """⚠ 抬升之后软上限必须**确实变大**(或在已经是上限时保持不变并说明)。"""
+        import resource
+        soft_before, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        note = proxy._raise_fd_limit()
+        soft_after, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.assertGreaterEqual(soft_after, soft_before,
+                                f"软上限被抬小了: {soft_before} ⇒⇒ {soft_after}")
+        self.assertLessEqual(soft_after, hard, "软上限不许超过硬上限")
+        self.assertIn("⇒⇒", note, f"必须把抬升结果说清楚: {note!r}")
+
+    def test_raise_fd_limit_really_raises_a_lowered_limit(self):
+        """⚠⚠⚥ 行为级验证: 把软上限**人为压低**, 再调用 ⇒⇒ 必须被抬回高位。
+
+        ⚠ 为什么必须这样测: 测试进程自己的软上限通常已经很高 ⇒⇒ 只断言「没变小」
+        是**假通过**(负对照实测: 把抬升逻辑整体短路成「不抬」, 用例照样绿)。
+        ⇒⇒ 这里先人为压到 64, 再看函数能不能把它拉回硬上限。
+        """
+        import resource
+        soft_before, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+            note = proxy._raise_fd_limit()
+            soft_after, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            self.assertGreater(soft_after, 64,
+                               f"压到 64 的软上限没有被抬起来 ⇒⇒ 抬升逻辑是假的: {note!r}")
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft_before, hard))
+
+    def test_raise_fd_limit_is_idempotent(self):
+        """⚠ 重复调用不许报错 ⇒⇒ 重启/自愈路径上安全。"""
+        proxy._raise_fd_limit()
+        proxy._raise_fd_limit()

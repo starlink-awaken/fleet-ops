@@ -1297,7 +1297,7 @@ body {
   font-family: var(--font-num); font-variant-numeric: tabular-nums;
   font-size: 15px; font-weight: 650; color: var(--ink); line-height: 1;
 }
-.donut-num i { font-style: normal; font-size: 10px; font-weight: 500; color: var(--ink-3); }
+.donut-num i { font-style: normal; font-size: 11px; font-weight: 500; color: var(--ink-3); }
 .sum-online-side { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 
 /* 分组头维度色点: zone 分组的视觉分带 */

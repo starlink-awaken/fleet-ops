@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
-<link rel="stylesheet" href="style.css?v=20261210c">
+<link rel="stylesheet" href="style.css?v=20261210d">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
 <body>
@@ -422,8 +422,10 @@
             <span>{{ z.online }} 在线 · {{ z.bad }} 异常 / {{ z.total }}</span>
           </div>
           <div class="insp-sec">中继分布</div>
-          <div class="insp-row" v-for="r in topoRelayStats" :key="r.relay">
-            <span>{{ r.label }}</span><span>{{ r.count }} 台</span>
+          <div class="insp-row relay-row" v-for="r in topoRelayStats" :key="r.relay">
+            <span>{{ r.label }}</span>
+            <i class="relay-bar"><i :style="{width: Math.round(r.count / Math.max(1, topoRelayStats[0].count) * 100) + '%'}"></i></i>
+            <span class="relay-n">{{ r.count }} 台</span>
           </div>
         </template>
       </aside>
@@ -1030,6 +1032,6 @@
 
 <script src="vendor/vue.global.prod.js"></script>
 <script src="vendor/echarts.min.js"></script>
-<script src="app.js?v=20261210c"></script>
+<script src="app.js?v=20261210d"></script>
 </body>
 </html>

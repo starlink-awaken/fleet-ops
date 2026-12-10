@@ -1361,3 +1361,24 @@ body {
 .th-field:nth-of-type(2) span::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--crit); }
 .th-field input[type="number"] { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
 .th-group-ro { font-variant-numeric: tabular-nums; opacity: .75; }
+
+/* ══════════════ 13. 拓扑页对齐（2026-12-10 第五轮）══════════════ */
+
+/* 节点指标条: 正常=维度色(可辨指标), 越线=状态色(跳出来) —— 比单一语义多一层信息 */
+.nbar { height: 6px; border-radius: 3px; }
+.nbfill { border-radius: 3px; }
+.nmetric.ok .nbfill { opacity: .75; }
+.nmetric.warn .nbfill { background: var(--warn) !important; opacity: .95; }
+.nmetric.crit .nbfill { background: var(--crit) !important; opacity: 1; }
+.nmetric.warn b, .nmetric.crit b { color: var(--warn); }
+.nmetric.crit b { color: var(--crit); }
+
+/* 中继分布: 比例条让 18/8/2/1/1/1 的量级一眼可辨 */
+.insp-row.relay-row { display: grid; grid-template-columns: 64px 1fr 38px; align-items: center; gap: var(--s2); }
+.relay-bar { display: block; height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; font-style: normal; }
+.relay-bar i { display: block; height: 100%; border-radius: 4px; background: var(--zone-cloud); opacity: .7; }
+.relay-n { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: var(--fs-12); color: var(--ink-2); text-align: right; }
+
+/* 设备表: 无响应整行降噪 —— "在线"的路由器/待确认设备才是信号 */
+.net-table tbody tr:has(.net-dev-state.down) td { opacity: .55; }
+.net-table tbody tr:has(.net-dev-state.down) .net-dev-state { color: var(--ink-3); }

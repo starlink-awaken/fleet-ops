@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -43,7 +44,28 @@ from world_observatory.preflight import run_preflight
 from world_observatory.provenance import classify_freshness, read_file_provenance, read_json_envelope
 from world_observatory.server import make_handler
 
-REAL_GENESIS_ROOT = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+# —— Genesis 根解析：环境变量可覆盖，默认本机真仓 ——
+# 旧实现把真仓绝对路径写死在本文件里 ⇒ CI runner(ubuntu-latest)上没有该路径。
+# 现改为可覆盖：
+#   FLEET_OPS_GENESIS_ROOT=<dir>  指向任意 Genesis 根（指向不存在的路径 ⇒ 强制
+#   走"真仓不可达"分支，仓内确定性路径照跑）;
+#   未设置 ⇒ 用本机真仓默认路径（真仓对照用例照旧在有真仓的机器上跑）。
+GENESIS_ROOT_ENV = "FLEET_OPS_GENESIS_ROOT"
+DEFAULT_GENESIS_ROOT = "/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0"
+REAL_GENESIS_ROOT = Path(os.environ.get(GENESIS_ROOT_ENV) or DEFAULT_GENESIS_ROOT)
+
+
+def _server_genesis_root(tmp_path: Path) -> Path:
+    """服务端用例的确定性输入。
+
+    默认恒用 pytest 的 tmp_path 沙箱（空 genesis 根）——同一份断言在任何机器上
+    跑同一份输入（本地与 CI 一致，不依赖"这台机器恰好有真仓"）;
+    只有**显式**设了 FLEET_OPS_GENESIS_ROOT 且该目录存在时，才切到真仓做对照
+    （非默认；用于本地人工对拍）。
+    """
+    if os.environ.get(GENESIS_ROOT_ENV) and REAL_GENESIS_ROOT.is_dir():
+        return REAL_GENESIS_ROOT
+    return tmp_path
 
 
 # --- 1. Provenance & Epistemic Semantics ---
@@ -158,7 +180,13 @@ def test_mailbox_validation_dedup_exclusive_append_and_hello_ack(tmp_path: Path)
     assert res["pending_acks"] == []
 
 
-@pytest.mark.skipif(not REAL_GENESIS_ROOT.exists(), reason="Real genesis root not present")
+@pytest.mark.skipif(
+    not REAL_GENESIS_ROOT.exists(),
+    reason=(
+        f"真仓对照未启用：{REAL_GENESIS_ROOT} 不存在"
+        f"（可用 {GENESIS_ROOT_ENV}=<Genesis 根> 显式指定；未设置时按真仓默认路径查找）"
+    ),
+)
 def test_real_genesis_mailbox_reconciliation_and_fresh_process_recovery():
     roots = [
         ("genesis-collaboration/mailbox", REAL_GENESIS_ROOT / "genesis-collaboration/mailbox"),
@@ -246,7 +274,7 @@ def test_decision_brief_and_thought_capture(tmp_path: Path):
 # --- 6. AGY-01 Loopback Server Security & End-to-End Routes ---
 
 def test_loopback_server_security_and_all_six_views(tmp_path: Path):
-    genesis_root = REAL_GENESIS_ROOT if REAL_GENESIS_ROOT.exists() else tmp_path
+    genesis_root = _server_genesis_root(tmp_path)
     handler = make_handler(genesis_root, enable_live_http=False)
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     port = server.server_port
@@ -315,7 +343,7 @@ def test_loopback_server_security_and_all_six_views(tmp_path: Path):
 
 def test_loopback_server_allows_explicit_tailnet_host(tmp_path: Path):
     """Tailscale Serve 以 MagicDNS 名回写 Host 时必须被放行, 且不放宽其他 Host。"""
-    genesis_root = REAL_GENESIS_ROOT if REAL_GENESIS_ROOT.exists() else tmp_path
+    genesis_root = _server_genesis_root(tmp_path)
     tailnet_host = "unit-mac-03.starling-lungfish.ts.net"
     handler = make_handler(
         genesis_root,

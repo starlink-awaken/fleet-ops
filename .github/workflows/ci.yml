@@ -24,8 +24,17 @@ jobs:
         # --with-requirements：从唯一声明处装依赖后再 discover。
         # 注：unittest 只收 TestCase 子类 ⇒ 仓内 pytest 风格的纯函数模块
         # (tests/test_world_observatory_agy.py、tests/test_federated_config_projection.py)
-        # 在此入口下收集到 0 个用例 —— 已知遗留，见 PR 描述。
+        # 在此入口下收集到 0 个用例 ⇒ 这两个模块由**下一步**的 pytest 入口负责。
+        # 本步骤保持原样（已证明绿），不切换入口。
         run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+      - name: 单元测试（pytest 入口 · 纯函数风格模块）
+        # 加法式补一步：unittest 入口收不到 pytest 风格的纯函数模块（上面步骤的注释
+        # 说明了原因）⇒ 这两个模块此前在 CI 里**从没跑过**（CI 绿 ≠ 跑过）。
+        # 只跑这两个模块，不动 unittest 入口 ⇒ 已证明绿的 unittest 主体零风险。
+        # 命令与 Makefile 的 test-pytest 目标逐字一致 —— 改一处必须改另一处。
+        # 这两个模块已改为 hermetic（真仓路径不可达时落到仓内 fixture），
+        # 故 CI runner(ubuntu-latest)上没有本机绝对路径也能真跑。
+        run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v
       - name: shellcheck
         # probes.d/*.sh 是远端探针片段(POSIX sh)—— 一并纳入检查。
         # 2026-12-05 最终评审 M-11: 这里原先只查 tools/watchdog.sh, 新探针在 CI 上

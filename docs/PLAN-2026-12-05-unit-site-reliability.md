@@ -6060,3 +6060,124 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 已合入并下发 | PR #17 → `origin/main` = `67844e4` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 演练工具与并集口径都在生产 |
 | ⇒ ⇒ 下一节(§0.49 的收口动作, 明天做) | **2026-12-11 13:35** 窗口满 ⇒⇒ 中枢跑两条命令: ① `python3 -B tools/station_gateway_rehearsal.py --state ~/.local/state/fleet-ops/station-gateway-rehearsal.json`(重证漏报侧) ② `python3 -B tools/station_gateway_criterion.py --state ~/.local/state/fleet-ops/station-gateway.jsonl --rehearsal ~/.local/state/fleet-ops/station-gateway-rehearsal.json`(出判据) ⇒⇒ 结论 `candidate` ⇒⇒ 第三层口径定案 ⇒⇒ 再挂 drift_check / 再升告警面 |
 | ⇒ ⇒ 其余待办不变 | ① bwg2 恢复后装远端账号 ② 并发会话推截断版(§0.44 的 CI 契约会拦)③ B1 / B2 与 NAS `chmod 700` 的老裁决 |
+
+---
+
+## 0.50 2026-12-10 15:10-15:45 ✅ 第三层的**告警面**就位: 站网关不可达只由**可复核的判据凭据**放行 ⇒ ⇒ 中枢实测「零噪声 + 明写未纳入」
+
+> 本节记录「第三层告警面」的**设计与落地**、**中枢实测**与**复核时抓到的一处输出重复**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、✅ 告警开关做成**凭据**, 而不是配置项
+
+⚠ 站网关这一层的告警是「**关着比开着安全**」(§0.32 同族教训: 判据选错 = 全站假 down)
+⇒ ⇒ 所以开关不能是一个 `enabled = true` ⇒ ⇒ 做成**自带证据的凭据** ⇒ ⇒ 告警侧**逐条复核**。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 凭据自带证据 | `tools/station_gateway_criterion.py` 的 `decision_artifact()` / `validate_decision()` | 凭据必须带齐: 观察窗口 **≥24h**、样本 **≥24**、演练结论 **proven** 且**覆盖所选口径** ⇒ ⇒ 缺一项 ⇒ ⇒ `validate_decision()` 判无效 |
+| ✅ 证据不足开不了告警 | 同上 + `tools/drift_check.py` 的 `station_gateway_findings()` | 凭据在但证据不足 ⇒ ⇒ **warn**(明确说「未纳入告警面」)⇒ ⇒ 不能悄悄失效 |
+| ✅ 判据逻辑**只写一份** | `tools/drift_check.py` 的 `from station_gateway_criterion import ...` | 告警侧**从评估器 import** 校验与判定 ⇒ ⇒ 不另写一套口径 ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT) |
+| ✅ import 失败 ⇒ 不可判 | `tools/drift_check.py` 的 `except ImportError` 分支 | 评估器读不到 ⇒ ⇒ 一律「不可判」⇒ ⇒ **绝不**报「可达」⇒ ⇒ fail-closed |
+| ✅ 单次抖动不喊 | `evaluate_criterion_state()` + `config/thresholds.toml` 的 `[station_gateway].confirm = 2` | **连续** 2 个样本(10 分钟)都不可达才算不可达 ⇒ ⇒ 与 fleet 的 `reach.confirm` 同一口径; 阈值**落在 toml**, 不硬编码 |
+
+### 二、✅ 告警面的四种状态(设计契约)
+
+| 凭据状态 | 告警面 | 理由 |
+|---|---|---|
+| **不存在** | **不报 finding**(零噪声), 报告写明「未纳入告警面」 | 判据尚未裁定 ⇒ ⇒ 有意未纳入 ⇒ ⇒ 不让人误以为「站网关正常」 |
+| 读不出 / 证据不足 | warn | 不能悄悄失效 |
+| 有效 + 连续 confirm 个样本都不可达 | **crit** | 整站失联的根因候选 ⇒ ⇒ 先查网关/交换机, 别先怀疑站里的机器 |
+| 有效 + 样本读不到 | warn | 读不到 ≠ 正常 ⇒ ⇒ **绝不**报「可达」 |
+
+### 三、✅ 中枢实测: 零噪声, 且**明写**「未纳入」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 已合入并下发 | PR #19 → `origin/main` = `25f1c5c` ⇒⇒ 中枢 `git pull --ff-only` ⇒⇒ 中枢 HEAD 同值, 工作区只余并发会话的 `?? tools/oc.py` ⇒⇒ 零污染 | |
+| ✅ 告警面**零 finding** | 中枢 `uv run --script tools/drift_check.py --json` ⇒⇒ 读 `~/.local/state/fleet-ops/drift.json` | `station-gateway` 类 finding **0 条**; `station_gateway` = `{"state":"undecided","in_alert_surface":false, ...}` ⇒ ⇒ 凭据不存在 ⇒ ⇒ 零噪声(设计意图兑现) |
+| ✅ 人读输出**明写**未纳入 | 同上(非 `--json`) | `[info] 站网关(第三层): …「站网关不可达」**未纳入**告警面 … ⇒ ⇒ 这**不等于**「站网关正常」` ⇒ ⇒ 「没有 finding」不被误读成「一切正常」 |
+| ✅ 凭据文件确实不存在 | 中枢 `ls ~/.local/state/fleet-ops/station-gateway-criterion.json` | `No such file or directory` ⇒ ⇒ 第三层处于「有意未纳入」态, 不是「坏了」 |
+| ✅ 演练仍然成立 | 中枢 `python3 -B tools/station_gateway_rehearsal.py --state …` | 结论 **proven**(退出码 0): 负对照 `203.0.113.1` ⇒ 三口径全 fail; 正对照 `192.168.77.1` ⇒ 三口径全 ok |
+| ✅ `--decide` 真的**拒绝** | 中枢 `python3 -B tools/station_gateway_criterion.py --state … --rehearsal … --decide /tmp/…` | `[拒绝] 结论是 undecidable ⇒ ⇒ 不写凭据 ⇒ ⇒ 第三层告警保持关闭`;「样本不足: 27 个样本 / 窗口 2.14h」; **真实退出码 = 1**; 目标文件**不存在** ⇒ ⇒ fail-closed 在生产上守住 |
+
+### 四、✅ 归因: 零新增失败
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ CI 构成 | PR #19 run `48497218346` | `Ran 1153 tests / FAILED (failures=12, errors=27, skipped=9)` ⇒⇒ **39 项** ⇒⇒ 与基线**逐项同构**(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ **零新增失败** |
+| ✅ 新增用例 | `tests/test_station_gateway_alarm.py`(30 项) | 站网关相关 **73 项全绿**; 含**磁盘读取路径**(`station_gateway_from_disk`)的五项 ⇒ ⇒ 免得「纯函数对了、接线错了」 |
+
+### 五、⚠⚠⚥ 复核时抓到的一处: 人读输出里「未纳入告警面」**说了两遍**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 模板与 `why` 重复 | `tools/drift_check.py` 的 `render_lines()` | 模板里写「未纳入告警面」, 而 `why` 里也写着「未纳入告警面」⇒⇒ 中枢实际输出里同一句出现 **2 次** ⇒⇒ 读着像出 bug |
+| ✅ 修法: 拆成独立字段 | 同上 | 「是否纳入告警面」从 `why` 里拆成 `alert_surface_note` ⇒ ⇒ 模板用一次、`why` 只讲**理由** ⇒ ⇒ 不重复也不丢(见 §0.51) |
+
+### 六、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 第三层告警面就位 | 「站网关不可达」现在**只**由可复核凭据放行 ⇒⇒ 没有真证据开不了告警 ⇒⇒ 判据逻辑与评估器同源(SSOT) |
+| ✅ 生产状态符合设计 | 中枢此刻 = 「有意未纳入」⇒⇒ **零噪声** + 报告明写 ⇒⇒ 明天凭据一出来就自动生效, 不需要再改代码 |
+| ⚠⚠⚥ 但落账时发现 RTT 有 22% 丢失 | 中枢 27 个样本里 **6 个** `icmp_ms` 是 `null` ⇒⇒ §0.46「RTT 数值化」在生产里只兑现了七成 ⇒⇒ 详见 **§0.51** |
+
+---
+
+## 0.51 2026-12-10 15:45-16:00 ⚠⚠⚥ 落账时发现: 观测器的 RTT 抽取在 macOS 打出 `nan` 时会**整行落空** ⇒ ⇒ 修掉 ⇒ ⇒ 「口径在用例里兑现」不等于「在生产里兑现」
+
+> 本节记录一个**只有生产数据才暴露**的缺陷、它的根因、修法与**真机复测**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 现象: 中枢 22% 的样本丢 RTT
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 生产样本里 `icmp_ms` 是 null | 中枢 `station-gateway.jsonl` | 27 个样本里 **6 个** `icmp_ms = null`(15:00 / 15:05 / 15:15 / 15:20 / 15:30 / 15:40)⇒⇒ 丢 **22%** ⇒⇒ §0.46 的「RTT 数值化」在生产里**只兑现了七成** |
+| ⚠⚠⚥ 但**状态**是 ok | 同上 | 这些样本的 `icmp` 仍是 `"ok"` ⇒⇒ **判据不受影响**(判据只看 ok/fail/unavailable, `unknown_rate` 不计 RTT)⇒⇒ 明天的裁定不会被它卡住 |
+| ⚠⚠⚥ 这是**生产才暴露**的 | §0.46 的用例 | 用例里只喂了 `0.000` 形态的 stddev ⇒⇒ `nan` 形态**没被覆盖** ⇒⇒ 「用例全绿」与「生产兑现」之间有缝 |
+
+### 二、⚠⚠⚥ 根因: macOS `ping -c 1` 的 stddev 槽位会打 `nan`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 原始输出有两种形态 | 中枢 `ping -c 1 -W 1000 -t 2 192.168.77.1` | ① `round-trip min/avg/max/stddev = 0.638/0.638/0.638/0.000 ms` ② `round-trip min/avg/max/stddev = 0.829/0.829/0.829/**nan** ms` ⇒⇒ 单样本 ⇒ 标准差无定义 ⇒⇒ macOS 打印 `nan` |
+| ⚠⚠⚥ 旧写法要求**四个**分量全数字 | `hosts/unit-mac-03/bin/station-gateway-observer.sh` 的 `_rtt_all=$(… sed -n 's|.*=[[:space:]]*\([0-9.]*/[0-9.]*/[0-9.]*/[0-9.]*\)[[:space:]].*|\1|p' …)` | `nan` 不匹配 `[0-9.]*` ⇒⇒ **整行抽不出** ⇒⇒ `icmp_ms` 记成 null |
+| ⚠⚠⚥ 现场复现 | 中枢连打 8 次 | **5/8 抽不出** ⇒⇒ 不是偶发, 是常态 |
+
+### 三、✅ 修法: 只解析**前三个**分量, 第四个整体忽略
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 修法 | 同上 | sed 改成只吃 min/avg/max 三格(`\([0-9.]*\)/\([0-9.]*\)/\([0-9.]*\)`), 第 4 段用 `(/[^[:space:]]*)*` 整体吞掉 ⇒⇒ `nan` 与 `0.000` 都能抽 ⇒⇒ 仍取 **avg**(第 2 格)⇒⇒ §0.46「取 avg 不取 min」的口径不变 |
+| ✅ 真机复测(中枢) | 中枢隔离状态文件跑 6 次(`STATION_STATE_FILE=/tmp/…`) | `[0.811, 0.742, 9.829, 0.743, 0.729, 0.73]` ⇒⇒ **null 个数 = 0** ⇒⇒ 修复前同机是 22% 丢失 |
+| ✅ 生效路径无需二次安装 | 中枢 crontab | `*/5 * * * * /bin/sh …/fleet-ops/hosts/unit-mac-03/bin/station-gateway-observer.sh` ⇒⇒ **直接从仓内路径执行** ⇒⇒ 合入 + `git pull` 即生效 |
+| ⭐ **生产样本流自证** | 中枢 `station-gateway.jsonl` 最后三条 | `15:40` → `icmp_ms: null`、`15:45` → `icmp_ms: null`(pull 之前)⇒⇒ `15:50:01` → **`icmp_ms: 0.937`**(pull 之后 cron 自己打的那条)⇒⇒ 修复在生产**由 cron 自证生效**, 不是我手工打的 |
+| ✅ 顺带修掉的输出重复 | `tools/drift_check.py` 的 `alert_surface_note` | 见 §0.50 第五节 ⇒⇒ 「未纳入告警面」只说一遍, 理由不丢 |
+
+### 四、✅ 归因: 本次改动**零新增失败**(而 CI 数字确实变了)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ CI 从 39 变成 **40** | PR #20 run `48498201772` | `Ran 1157 tests / FAILED (failures=12, errors=28, skipped=9)` ⇒⇒ 比 §0.50 的 39 **多 1 项 ERROR** ⇒⇒ 按纪律必须查清归属 |
+| ✅ 差的那 1 项**不是我的** | 同上 run 的 `ERROR: test_federated_config_projection` | `tests/test_federated_config_projection.py` ⇒⇒ `import pytest` ⇒⇒ `ModuleNotFoundError: No module named 'pytest'` ⇒⇒ 该文件由**并发会话**的 `f8042bf` 引入, **在 `25f1c5c` 时还不存在** |
+| ✅ 在**纯 origin/main** 上复现 | `git worktree add --detach /tmp/fo-mainchk origin/main` ⇒⇒ 只跑该测试文件 | `ModuleNotFoundError: No module named 'pytest'` ⇒⇒ **同一错误、与本次改动无关** ⇒⇒ 本次改动零新增失败 |
+| ⭐ **基线对齐(决定性)** | 在 `/tmp/fo-mainchk`(纯 `origin/main` = `6a29c07`, **不含**本次任何改动)上跑全量 | `Ran 1154 tests / FAILED (failures=12, errors=28)` ⇒⇒ **40 项** ⇒⇒ 与本次 PR 的 CI 数字**完全一致**(40)⇒⇒ **本次改动零新增失败**, 且那 1 项新红灯**归属并发会话** |
+| ✅ 其余 39 项逐项同构 | 两次 run 的失败清单 diff | 除新增的那一项外**逐行相同**(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ 零新增失败 |
+
+### 五、✅ 已合入并下发
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ PR #20 已合 | `gh pr merge 20 --squash` | `origin/main` = `cbabe37` ⇒⇒ 中枢 `git pull --ff-only` ⇒⇒ 中枢 HEAD 同值, 工作区仍只余并发会话的 `?? tools/oc.py` ⇒⇒ 零污染 |
+| ✅ 站网关相关用例 | `tests/test_station_gateway_*.py` | **76 项全绿**(§0.50 的 73 项 + 新增 3 项: `nan` 形态 / 三分量形态 / 「未纳入」只出现一次)⇒⇒ `sh -n` + `shellcheck` 通过 |
+
+### 六、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ §0.46 的口径现在**在生产里兑现** | RTT 抽取对 `nan` / `0.000` 两种形态都成立 ⇒⇒ 中枢 22% 丢失归零 ⇒⇒ p50/p95 才是名副其实的 |
+| ⚠⇒ ⇒ 已采样本**不回填** | 修复前的 6 个 null 样本保持 null ⇒⇒ 但它们**只影响 RTT 分位**、不影响判据 ⇒⇒ 24h 窗口照常满 |
+| ⇒ ⇒ 明日收口(2026-12-11 13:35 窗口满) | 中枢两条命令: ① `python3 -B tools/station_gateway_rehearsal.py --state ~/.local/state/fleet-ops/station-gateway-rehearsal.json` ② `python3 -B tools/station_gateway_criterion.py --state ~/.local/state/fleet-ops/station-gateway.jsonl --rehearsal ~/.local/state/fleet-ops/station-gateway-rehearsal.json --decide ~/.local/state/fleet-ops/station-gateway-criterion.json` ⇒⇒ 结论 `candidate` ⇒⇒ **凭据落盘** ⇒⇒ 告警面**自动**纳入(不改任何代码)⇒⇒ 之后每小时的 `drift_check` 就会按该凭据判「连续 2 个样本不可达 ⇒ ⇒ crit」 |
+| ⇒ ⇒ 其余待办不变 | ① bwg2 恢复后装远端账号 ② 并发会话的 40 项红灯(其中 `test_federated_config_projection.py` 缺 pytest 是**新增**的一盏, 根因是它 `import pytest` 而 CI 环境没有 ⇒ ⇒ 建议它改用 `unittest.skipUnless` 或让 CI 装上 pytest)③ B1 / B2 与 NAS `chmod 700` 的老裁决 |

@@ -70,6 +70,14 @@ VPS_OBSERVER_TARGETS = {
     'bd-bj': ('120.48.23.127', 22, 'REWAR6gT086gfLzU7z5KQFzKLYOU4zaY2xzG9OAH8/s'),
     'bj-aly': ('39.105.203.11', 22, 'APi5GAMh809xpW70RscACGPBOcNVJ/QHpz1495wxW64'),
     'bwg3': ('176.122.177.208', 22, 'KopJ/liL/5MEYO0a8NulJ19y1xr7Of0mpz+A1ufti5A'),
+    # bwg2(2026-12-10 加, 台账 §0.43): 它此前**不在**这张表里 ⇒ ⇒ 采集器按通用 alias
+    # 通道走 192.168.77.1 系的 IPv6/代理路径 ⇒ ⇒ 自 12-01 起连续失败 1335 次。
+    # 补进表 ⇒ ⇒ 改走**直连公网 IP + 钉死指纹**的固定观察者路径(地址取自清单的 lan_ip,
+    # 指纹取自 MBP 已验证 known_hosts 的 ED25519 键 ⇒ ⇒ 不是 TOFU)。
+    # ⚠ 截至 2026-12-10 实测: 该机从 MBP 与中枢**两条路径都不可达**(直连 IPv4 与 IPv6
+    #   均超时)⇒ ⇒ 补表解决的是「走哪条路」, 不是「机器通不通」⇒ ⇒ 远端
+    #   fleet-vps-observer 账号的公钥仍待机器恢复后再装。
+    'bwg2': ('74.211.101.240', 22, 'R7Or4xryMs3Kl86jqGSDiQBidUQERZZ9LdLvw6X3UrE'),
     'hk-vm': ('143.203.52.36', 22, 'b6h2aSvgBumB2bt9W52GgarHM5k8DNmdikXWzOD/ve8'),
     'tencent-sv': ('43.173.115.36', 22, 'mowzRiVq4lvtt+1j/a90mc6Kp906guSJDf+efLKssMI'),
     "tencent-sh": ("43.142.115.242", 22, "kzKBUzyP2vg9fJnomeOdmZPrLb1t39TuQgrhgjEH9TE"),

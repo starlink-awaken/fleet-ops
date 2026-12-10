@@ -77,11 +77,23 @@ class BlockingRules(unittest.TestCase):
         self.assertIn("observer-dead-entry", [a["kind"] for a in advisory])
 
     def test_cloud_vps_not_in_table_is_advisory(self):
-        """zone=cloud/role=vps 但不在观察者表 ⇒ ⇒ 提示级(实测 bwg2 的形状)⇒ ⇒ 不阻断。"""
-        host = good_host("bwg2")
+        """zone=cloud/role=vps 但不在观察者表 ⇒ ⇒ 提示级(实测 bwg2 的形状)⇒ ⇒ 不阻断。
+
+        ⚠ bwg2 已于 2026-12-10 补进观察者表(台账 §0.43)⇒ ⇒ 这里改用一台**不在表里**的
+        合成主机来覆盖这条判据 ⇒ ⇒ 否则这条用例会因为 bwg2 被补表而失去意义。
+        """
+        host = good_host("zzz-cloud-vps-not-in-table")
         blocking, advisory = pf.preflight([host], self.targets)
         self.assertEqual(blocking, [])
         self.assertIn("vps-not-in-table", [a["kind"] for a in advisory])
+
+    def test_bwg2_is_in_the_observer_table(self):
+        """bwg2 补表后: 它必须在表里, 且清单字段与契约相符 ⇒ ⇒ preflight 放行。"""
+        table = pf.observer_targets(COLLECTOR)
+        self.assertIn("bwg2", table)
+        hosts = pf.load_hosts(REPO / "inventory" / "hosts.toml")
+        blocking, _ = pf.preflight(hosts, table)
+        self.assertEqual([b for b in blocking if b["kind"] == "vps-contract"], [])
 
     def test_missing_id_blocks(self):
         blocking, _ = pf.preflight([{"zone": "cloud", "role": "vps"}], self.targets)

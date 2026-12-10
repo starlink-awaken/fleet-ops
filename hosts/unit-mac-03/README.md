@@ -65,6 +65,25 @@ LM Studio 三件套保活**全部静默死亡**, 而且「没产出」不产生�
 ⚠ 若并发会话日后用 `tools/migrate_to_launchdaemons.py` 把同一批 label 迁成 LaunchDaemon
 ⇒ ⇒ **cron 与 daemon 会双跑** ⇒ ⇒ 迁移时必须**从 crontab 里摘掉对应条目**。
 
+### 站网关可达性观测(§0.31 第三层的**第一步: 只记不报**)
+
+| cron 节奏 | 作业 | 说明 |
+|---|---|---|
+| `*/5 * * * *` | `bin/station-gateway-observer.sh` | 站网关 `192.168.77.1` 的可达性**观测** ⇒ ⇒ **只记不报**: 不调 notify、不写 `alerts.json`, 样本恒带 `"alert": false` |
+
+⚠ **它为什么先不告警**: 「站网关不可达」的判据口径(ICMP? TCP? 哪个端口?)未定 ⇒ ⇒
+判据选错 = 全站假 down ⇒ ⇒ 与 §0.32 刚闭合的 launchd 假 down 教训同族 ⇒ ⇒
+**先连续 24 小时只记录**, 统计两种口径的命中率与抖动, 之后再定判据(台账 §0.43)。
+
+⚠ **站网关地址只有一个**: `192.168.77.1`(真源 = `tools/lab-egress-guard.sh` 的 `MAIN_GW`
+与 `tools/onboard-unit-linux.sh` 的 `GATEWAY` 默认值)⇒ ⇒ ⚠ **`192.168.77.2` 不是网关**,
+它是 infer-01 的第二块网卡地址(en10)⇒ ⇒ 实测它**不回 ICMP 但回 TCP/22** ⇒ ⇒
+拿它当判据必然误报 ⇒ ⇒ 仓内单测 `tests/test_station_gateway_observer.py` 把
+「三处地址一致」钉成契约。
+
+⚠ **fail-closed**: 探针工具缺失 ⇒ ⇒ 样本记 `"unavailable"` ⇒ ⇒ **绝不记成 `"ok"`**
+(读不到 ≠ 正常)⇒ ⇒ 探针工具是显式依赖(`STATION_PING` / `STATION_NC` 可替换)。
+
 ## SSOT 方向: 模型策略的真源在 local-ops 仓
 
 **模型策略(业务 identifier + context + parallel + ttl)的唯一真源是 local-ops 仓的

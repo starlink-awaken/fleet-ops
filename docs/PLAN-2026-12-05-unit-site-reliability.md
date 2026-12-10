@@ -6713,6 +6713,7 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 |---|---|
 | ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器** ⇒⇒ 仍是**真正的修法**; 本节与 §0.59 都只是**止血** ⇒⇒ **WAN 恢复前不要撤救援通道** |
 | ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理** ⇒⇒ 修法 = 仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env ⇒⇒ **需要一次 root 动作**(中枢与 04 均无 sudo 票据)⇒⇒ 修好后它能连上**自建中继** ⇒⇒ 连带恢复 `fast`/`mid` 两条路由与两条 ollama 路由 |
+| ⚠⚠⚥ **用户那一个 root 动作里还藏着一个会把 §0.60 打回原形的坑**(已在本轮从仓里改掉) | `tools/enable-macos-tailscale-proxy.sh` 的 `NO_PROXY_VAL` | 脚本原本把**自建 DERP 端点**(`derp.fshwjw.top` / `derp-bj2.fshwjw.top` / `120.48.23.127` 等)写进了 NO_PROXY ⇒⇒ tailscaled 会**绕过**救援代理去**直连**它们 ⇒⇒ 站点没 WAN ⇒⇒ 直连必败 ⇒⇒ 退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通 ⇒⇒ 也就是说: 用户若照原样执行, 会把 §0.60 刚修好的「站点用回自己的中国中继」**打回原形** ⇒⇒ **已改**: NO_PROXY 只留 本地 / LAN / tailnet / MagicDNS, DERP 一律走代理; 并加用例钉住「DERP 端点不许进 NO_PROXY」(负对照实测变红) |
 | ⚠ **智谱原生路由** | 需要**完整**的 ZHIPU key(id.secret 各 32 位)⇒⇒ 用户贴到机-local 密钥文件 ⇒⇒ 按模板里的恢复指引改回 api_base/model ⇒⇒ 重渲染下发 |
 | ⚠ 中枢仓仍落后 | 中枢到 GitHub 要过白名单代理(不放行 GitHub ⇒⇒ **不扩暴露面, 不做**)⇒⇒ 用 git bundle 补齐(见 §0.60 §八) |
 

@@ -34,7 +34,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
         proxy_url = "http://192.168.77.10:17890"
         expected_no_proxy = (
             "localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,"
-            ".local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
+            ".local,.ts.net"
         )
 
         fixtures = {
@@ -86,6 +86,15 @@ class MacosHardeningScriptsTests(unittest.TestCase):
                     self.assertEqual(env[key], proxy_url)
                 self.assertEqual(env["NO_PROXY"], expected_no_proxy)
                 self.assertEqual(env["no_proxy"], expected_no_proxy)
+                # ⚠⚠⚥ 自建 DERP 端点**不许**出现在 NO_PROXY 里(2026-12-10 实测, 台账 §0.61):
+                #   站点 WAN 断 ⇒⇒ 直连必败 ⇒⇒ 写了就会绕过救援代理去直连
+                #   ⇒⇒ 站点退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通
+                #   ⇒⇒ 也就是把 §0.60 刚修好的「站点用回自己的中国中继」打回原形。
+                for derp_endpoint in ("derp.fshwjw.top", "derp-bj2.fshwjw.top",
+                                      "120.48.23.127", "derp-bj.fshwjw.top",
+                                      "derp-light.fshwjw.top"):
+                    self.assertNotIn(derp_endpoint, env["NO_PROXY"],
+                                     f"{derp_endpoint} 不许进 NO_PROXY ⇒⇒ 会绕过救援代理直连")
                 if "EnvironmentVariables" in payload:
                     self.assertEqual(env["EXISTING_KEY"], "keep-me")
 

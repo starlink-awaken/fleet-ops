@@ -102,6 +102,16 @@ def fake_env(tmp, py_body):
     return env
 
 
+def _loadplan_default_budget():
+    """守卫模块的默认加载预算(GB)—— 探针跑的就是它 ⇒ ⇒ 断言不许写死一份。"""
+    import importlib.util
+    path = REPO / "hosts" / "unit-mac-04" / "omlx" / "bin" / "omlx_loadplan.py"
+    spec = importlib.util.spec_from_file_location("omlx_loadplan_probe_under_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.DEFAULT_BUDGET_GB
+
+
 class ProbeContractTests(unittest.TestCase):
     """通用契约(两个平台都跑)。"""
 
@@ -159,12 +169,49 @@ class ProbeContractTests(unittest.TestCase):
             keys = parse_keys(proc.stdout)
             for key in PROBE_KEYS:
                 self.assertIn(key, keys, f"探针没产出 {key}: {proc.stdout!r} {proc.stderr!r}")
-            self.assertEqual(keys["omlx_budget_gb"], "72")
+            # ⚠ 预算不许写死 ⇒ ⇒ 从守卫模块的默认值取(它自己也是推导出来的)
+            expected_budget = "%.0f" % _loadplan_default_budget()
+            self.assertEqual(keys["omlx_budget_gb"], expected_budget)
             # fixture 的槽位端口全是 0 ⇒ 不可能有东西在听 ⇒ 占用必为 0
             self.assertEqual(keys["omlx_loaded_models"], "0")
             self.assertEqual(keys["omlx_loading_models"], "0")
             self.assertEqual(keys["omlx_loaded_gb"], "0")
-            self.assertEqual(keys["omlx_load_headroom_gb"], "72")
+            self.assertEqual(keys["omlx_load_headroom_gb"], expected_budget)
+
+
+class MachineCeilingKeyTests(unittest.TestCase):
+    """机侧内存上限那条线要能从探针**流到**采集面(2026-12-10, 台账 §0.58)。
+
+    ⚠ 为什么要有这条: 仓内 README / run-resident.sh 都写着「机侧
+      memory_guard_custom_ceiling_gb=80」⇒⇒ 但线上实值是 0.0 + tier=balanced
+      ⇒⇒ app 重启把它重写回默认 ⇒⇒ 四天没人知道 ⇒⇒ 这个键必须**真的产出**。
+    ⚠ 读不到时**整条不输出** ⇒⇒ 不拿 0 冒充「没上限」(读不到 ≠ 没有)。
+    """
+
+    def test_key_is_emitted_when_settings_readable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = pathlib.Path(tmp) / "home"
+            (home / ".omlx").mkdir(parents=True)
+            (home / ".omlx" / "settings.json").write_text(
+                '{"memory": {"memory_guard_custom_ceiling_gb": 80.0}}', encoding="utf-8")
+            env = fake_env(tmp, FAKE_PY)
+            env["HOME"] = str(home)
+            keys = parse_keys(run_probe(env).stdout)
+            self.assertEqual(keys.get("omlx_machine_ceiling_gb"), "80.0")
+
+    def test_key_is_absent_when_settings_unreadable(self):
+        """⚠ 读不到 ⇒ ⇒ 整条**不输出** ⇒⇒ 采集面据此判「不可判定」而不是「漂移」。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = fake_env(tmp, FAKE_PY)
+            env["HOME"] = str(pathlib.Path(tmp) / "no-such-home")
+            keys = parse_keys(run_probe(env).stdout)
+            self.assertNotIn("omlx_machine_ceiling_gb", keys,
+                             "读不到就不许输出 ⇒⇒ 不拿 0 冒充")
+
+    def test_the_key_is_registered_in_metrics(self):
+        """⚠ 没注册的键会被 parse_probe **静默丢弃** ⇒⇒ 必须登记。"""
+        raw = (METRICS).read_text(encoding="utf-8")
+        self.assertIn("[metrics.omlx_machine_ceiling_gb]", raw)
 
 
 class ProbeBoundedTests(unittest.TestCase):

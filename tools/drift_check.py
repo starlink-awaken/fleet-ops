@@ -23,6 +23,11 @@
                 ⇒ ⇒ 必须 crit(只在中枢上查)
   cron-entries   crontab 里引用的 com.fleetops.* 必须有归属, 且引用的仓内脚本必须存在
                 ⇒ ⇒ 引用了不存在的脚本 = 这条 cron 每次都失败 = 静默无效(只在中枢上查)
+  hub-crontab    中枢 crontab ↔ config/hub-crontab.toml 的**双向**对账(§0.54)
+                ⇒ ⇒ 声明了但实机没有 = 那条作业已经死了(crit)
+                ⇒ ⇒ 实机在跑但仓里没主人 = 没人管它(warn)⇒ ⇒ 这正是要治的病
+                ⇒ ⇒ 同一「命令身份」出现两次 = 它会跑两遍(warn)
+                (只在中枢上查)
   station-gateway 站网关(第三层)不可达 ⇒ ⇒ **判据裁定凭据存在且证据齐全**才纳入告警面
                 ⇒ ⇒ 凭据不存在 = 有意未裁定 ⇒ ⇒ 不报 finding(零噪声), 但报告写明「未纳入告警面」
                 ⇒ ⇒ 连续 confirm 个样本都不可达才 crit; 判不了 ⇒ ⇒ warn, 绝不报「可达」
@@ -68,6 +73,17 @@ except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ �
         return None
 else:
     _STATION_IMPORT_ERROR = None
+
+# ⚠ 中枢 crontab 的声明化清单(§0.54)⇒ ⇒ 判据逻辑住在 tools/hub_crontab.py 里
+#   ⇒ ⇒ 这里**只取用**它, 不另写一套对账口径(SSOT)。
+#   ⚠ 导入失败 ⇒ ⇒ fail-closed: 报「不可判」, 绝不报「一致」。
+try:
+    import hub_crontab as _hub_crontab
+except ImportError as _hub_exc:  # noqa: E402
+    _hub_crontab = None
+    _HUB_CRONTAB_IMPORT_ERROR = str(_hub_exc)
+else:
+    _HUB_CRONTAB_IMPORT_ERROR = None
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -845,6 +861,62 @@ def cron_entries_findings_from_disk() -> list[dict]:
     return cron_entries_findings(text, jobs, excluded, manifest_err)
 
 
+def hub_crontab_findings(crontab_text: str, entries: list[dict]) -> list[dict]:
+    """中枢 crontab ↔ config/hub-crontab.toml 的**双向**对账(§0.54)。
+
+    ⚠ 为什么是**双向**(实测): 中枢 crontab 曾有 13 条条目, 仓里只有 3 条有主人
+      ⇒ ⇒ 另外 4 条**完全没人管** ⇒ ⇒ 条目被删/被改/换盘重装时没有任何东西会喊
+      ⇒ ⇒ 与 §0.37「8 个观测作业静默死亡」同形。
+    ⇒ ⇒ 只报「声明了但实机没有」是不够的 ⇒ ⇒ 「实机在跑但仓里没主人」也必须报。
+
+    ⚠ 判据逻辑住在 tools/hub_crontab.py ⇒ ⇒ 这里**只取用**它(SSOT), 不另写一套。
+    """
+    findings: list[dict] = []
+    d = _hub_crontab.diff(entries, crontab_text)
+    for m in d["missing"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"missing:{m['name']}", "severity": "crit",
+            "msg": (f"清单声明的 cron 条目 {m['name']} 在实机不见了 ⇒ ⇒ 这条作业已经死了 "
+                    f"(§0.37 同族: 没产出 ⇒ 不产生告警)⇒ ⇒ 装回去: "
+                    f"python3 -B tools/hub_crontab.py --install")})
+    for m in d["mismatched"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"mismatched:{m['name']}", "severity": "warn",
+            "msg": (f"cron 条目 {m['name']} 的调度/重定向与清单不符 ⇒ ⇒ 实机 {m['live']} "
+                    f"⇒ ⇒ 声明 {m['expected']}")})
+    for m in d["duplicated"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"duplicated:{m['name']}", "severity": "warn",
+            "msg": (f"cron 条目 {m['name']} 在实机出现了 {m['count']} 次 ⇒ ⇒ 它会**跑两遍** "
+                    f"⇒ ⇒ 装回去可收敛回一条")})
+    for m in d["undeclared"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"undeclared:{m.get('body') or m['line']}",
+            "severity": "warn",
+            "msg": (f"实机 crontab 里有仓里没主人的条目 ⇒ ⇒ {m['line']} ⇒ ⇒ "
+                    f"请登记进 config/hub-crontab.toml")})
+    return findings
+
+
+def hub_crontab_findings_from_disk() -> list[dict]:
+    """从中枢的 crontab 与仓里的清单对账(只在中枢上有意义)。"""
+    if _hub_crontab is None:
+        return [{"kind": "hub-crontab", "key": "module", "severity": "warn",
+                 "msg": (f"hub_crontab 模块导入失败 ⇒ ⇒ 无法对账中枢 crontab 与清单: "
+                         f"{_HUB_CRONTAB_IMPORT_ERROR}")}]
+    try:
+        entries = _hub_crontab.load_entries()
+    except ValueError as exc:
+        return [{"kind": "hub-crontab", "key": "manifest", "severity": "warn",
+                 "msg": f"中枢 crontab 清单读不到 ⇒ ⇒ 无法对账: {exc}"}]
+    text, err = crontab_text()
+    if err and not text:
+        # 读不到 crontab ⇒ ⇒ 不可判定 ⇒ ⇒ 绝不报「一致」(读不到 ≠ 没有)
+        return [{"kind": "hub-crontab", "key": "crontab", "severity": "warn",
+                 "msg": f"crontab 读不到 ⇒ ⇒ 无法对账中枢 crontab 与清单: {err}"}]
+    return hub_crontab_findings(text, entries)
+
+
 def obs_jobs_findings_from_disk() -> list[dict]:
     """中枢上核对作业归属。只在中枢上有意义(作业装在那台机器上)。"""
     try:
@@ -1085,6 +1157,9 @@ def run(*, notify_on: bool = False) -> dict:
         # 中枢专属: crontab 里的条目也要有归属, 且引用的仓内脚本必须存在(§0.43)
         #   ⇒ ⇒ §0.37 那次事故就是 cron 迁移 ⇒ ⇒ 只查 launchd plist 抓不到同一类坑
         findings += cron_entries_findings_from_disk()
+        # 中枢专属: crontab ↔ 声明清单的**双向**对账(§0.54)
+        #   ⇒ ⇒ 声明了却没了 = 那条作业死了(crit); 实机在跑却没主人 = 没人管它(warn)
+        findings += hub_crontab_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():

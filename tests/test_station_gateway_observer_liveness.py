@@ -166,8 +166,14 @@ class ObserverHasAnOwner(unittest.TestCase):
         self.assertTrue(job.get("note"), "note 必须写为什么存在 ⇒ ⇒ 删任务前先读")
 
     def test_in_cron_backed_shortcut(self):
-        """必须进短名单 ⇒ ⇒ schedule_check 才会用「crontab 里有没有它」来判健康。"""
-        self.assertIn("station-gateway-observer.sh", schedule_check.CRON_BACKED_SCRIPTS)
+        """必须进短名单 ⇒ ⇒ schedule_check 才会用「crontab 里有没有它」来判健康。
+
+        ⚠ 短名单的真源从 §0.54 起是 **config/hub-crontab.toml** ⇒ ⇒ 不再是硬编码常量
+          ⇒ ⇒ 改脚本名时只有一处要改 ⇒ ⇒ 两份名单分叉的病根被去掉。
+        """
+        scripts, err = schedule_check.cron_backed_scripts()
+        self.assertIsNone(err, f"中枢 crontab 声明清单读不到: {err}")
+        self.assertIn("station-gateway-observer.sh", scripts)
 
     def test_crontab_line_covers_the_job(self):
         job = {"host": "me", "name": "station-gateway-observer", "domain": "user",

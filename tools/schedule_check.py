@@ -32,11 +32,46 @@ import notify  # noqa: E402
 AGENT_DIR = Path.home() / "Library/LaunchAgents"
 DAEMON_DIR = Path("/Library/LaunchDaemons")
 RECOVERABLE_FILE_FINDINGS = ("schedule-missing", "schedule-unreadable")
-# 用户域里这几份脚本可以只靠 crontab 活着。别的任务（含 sqlite-backup）不走这条短路。
+# ⚠ 用户域里这几份脚本可以只靠 crontab 活着。别的任务（含 sqlite-backup）不走这条短路。
+# ⚠ **真源 = config/hub-crontab.toml**(台账 §0.54)⇒ ⇒ 不再硬编码第二份名单。
+#   ⇒ ⇒ 两份名单必然分叉(改了脚本名, 硬编码那份就悄悄失效 ⇒ ⇒ 条目被删时不报)。
+#   ⇒ ⇒ 现在只有一份: 清单里每条 command 指向的脚本 = 「靠 cron 活着」的脚本。
 # ⚠ station-gateway-observer.sh 是第三层 24h 判据窗口的**唯一数据源**(台账 §0.52)
 #   ⇒ ⇒ 它必须在短名单里 ⇒ ⇒ 这样 crontab 条目被删时, 本对账器会报 schedule-missing
 #   ⇒ ⇒ 而不是「没产出 ⇒ ⇒ 不产生告警 ⇒ ⇒ 盲区自己不会喊」(§0.37 同族)。
-CRON_BACKED_SCRIPTS = ("cycle.sh", "daily_report.py", "station-gateway-observer.sh")
+CRON_BACKED_MANIFEST = REPO / "config" / "hub-crontab.toml"
+
+try:
+    from hub_crontab import script_names as _script_names
+except ImportError as _exc:  # ⚠ fail-closed: 抽不出脚本名 ⇒ ⇒ 名单为空且带错误
+    _script_names = None
+    _SCRIPT_NAMES_IMPORT_ERROR = str(_exc)
+else:
+    _SCRIPT_NAMES_IMPORT_ERROR = None
+
+
+def cron_backed_scripts(manifest: Path = CRON_BACKED_MANIFEST) -> tuple[tuple[str, ...], str | None]:
+    """从声明清单派生「靠 cron 活着」的脚本名单。返回 (名单, 错误描述)。
+
+    ⚠ 清单读不到 ⇒ ⇒ 名单为空 **且** 带错误描述 ⇒ ⇒ 调用方必须据此改口径:
+      报「不可判定」(schedule-unreadable)而不是「缺失」(schedule-missing)
+      ⇒ ⇒ 读不到 ≠ 没有(§0.31 口径)。
+    """
+    if _script_names is None:
+        return (), f"hub_crontab 模块导入失败: {_SCRIPT_NAMES_IMPORT_ERROR}"
+    try:
+        raw = load_toml(manifest)
+    except (OSError, ValueError) as exc:
+        return (), f"{exc.__class__.__name__}: {exc}"
+    names: set[str] = set()
+    for entry in raw.get("entry") or []:
+        command = entry.get("command")
+        if not isinstance(command, str):
+            continue
+        names.update(_script_names(command))
+    if not names:
+        return (), "清单里解不出任何脚本名"
+    return tuple(sorted(names)), None
 
 
 def parse_kind(kind: str) -> dict:
@@ -72,8 +107,12 @@ def read_user_crontab() -> str:
     return result.stdout or ""
 
 
-def crontab_covers(command: str, crontab_text: str) -> bool:
-    script = next((name for name in CRON_BACKED_SCRIPTS if name in command), None)
+def crontab_covers(command: str, crontab_text: str, backed: tuple[str, ...]) -> bool:
+    """这条作业是不是「已经由本机 crontab 在跑」。
+
+    ⚠ backed 来自 config/hub-crontab.toml(§0.54)⇒ ⇒ 只认清单里声明过的脚本。
+    """
+    script = next((name for name in backed if name in command), None)
     if script is None:
         return False
     for line in crontab_text.splitlines():
@@ -162,13 +201,16 @@ def tool_matches(command: str, plist: dict, *, system: bool) -> bool:
 
 def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
                   *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None,
-                  crontab_reader=None) -> tuple[list[dict], dict[str, tuple[str, bool]]]:
+                  crontab_reader=None, cron_backed=None,
+                  cron_backed_error=None) -> tuple[list[dict], dict[str, tuple[str, bool]]]:
     """返回调度发现和已实际核验的本机任务，供告警精准恢复。"""
     findings = []
     healthy = {}
     plist_loader = plist_loader or load_plist
     runtime_checker = runtime_checker or system_job_finding
     crontab_reader = crontab_reader or read_user_crontab
+    if cron_backed is None:
+        cron_backed, cron_backed_error = cron_backed_scripts()
     crontab_text: str | None = None
 
     def user_crontab() -> str:
@@ -187,9 +229,18 @@ def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, p
             continue
         # 用户域：crontab 已经在跑这两份脚本时，Disabled 或缺 plist 都算健康。
         # 短路放在读 plist 之前，避免把「cron 在跑、agent 故意停着」报成缺失。
-        if domain == "user" and crontab_covers(job["cmd"], user_crontab()):
-            healthy[name] = (domain, False)
-            continue
+        if domain == "user":
+            if cron_backed_error:
+                # ⚠ 声明清单读不到 ⇒ ⇒ 判不了「它是不是由 cron 兜着」⇒ ⇒
+                #   报「不可判定」, **不报「缺失」**(读不到 ≠ 没有, §0.31 口径)。
+                findings.append(_finding(
+                    "schedule-unreadable", name,
+                    f"{name} 是用户域作业, 但中枢 crontab 声明清单读不到 ⇒ ⇒ "
+                    f"判不了它是不是由 cron 兜着 ⇒ ⇒ 不能报缺失: {cron_backed_error}"))
+                continue
+            if crontab_covers(job["cmd"], user_crontab(), cron_backed):
+                healthy[name] = (domain, False)
+                continue
         label = expected_label(name)
         directory = daemon_dir if domain == "system" else agent_dir
         path = directory / f"{label}.plist"
@@ -231,11 +282,13 @@ def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, p
 
 def check_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
                *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None,
-               crontab_reader=None) -> list[dict]:
+               crontab_reader=None, cron_backed=None,
+               cron_backed_error=None) -> list[dict]:
     """保留只读对账接口，测试可注入 plist、launchctl 和 crontab 读法。"""
     findings, _ = evaluate_host(jobs, host_id, agent_dir, plist_loader,
                                 daemon_dir=daemon_dir, runtime_checker=runtime_checker,
-                                crontab_reader=crontab_reader)
+                                crontab_reader=crontab_reader, cron_backed=cron_backed,
+                                cron_backed_error=cron_backed_error)
     return findings
 
 

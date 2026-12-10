@@ -163,7 +163,7 @@ def collect_fcrp_view(genesis_root: Path) -> dict[str, Any]:
         sha256=readback_sha,
         evidence_refs=[f"genesis://{READBACK_REL}#assessment"],
         note=(
-            f"FCRP 只读候选；实现器 SHA-256={impl_sha or 'MISSING'}；"
+            f"FCRP 只读候选；候选层实现器 SHA-256={impl_sha or 'MISSING'}（非集成制品哈希）；"
             "候选经 kimi 独立复核 PASS（14/14），未采纳、未接生产"
         ),
     )

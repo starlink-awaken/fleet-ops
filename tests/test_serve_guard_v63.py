@@ -117,13 +117,17 @@ class SocketResolveTest(unittest.TestCase):
         self.assertIn("无可用 socket", reason)
 
     def test_picks_first_working_socket(self):
-        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES",
-                               ["/tmp/a.sock", "/tmp/b.sock"]), \
-             mock.patch.object(serve_guard.Path, "exists", return_value=True), \
+        """用**真实**临时文件做候选，避免 patch pathlib.Path.exists 污染全局。"""
+        import tempfile
+        a = tempfile.NamedTemporaryFile(suffix=".sock", delete=False)
+        b = tempfile.NamedTemporaryFile(suffix=".sock", delete=False)
+        a.close(); b.close()
+        self.addCleanup(lambda: [Path(f.name).unlink(missing_ok=True) for f in (a, b)])
+        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
              mock.patch.object(serve_guard, "_ts",
-                               side_effect=lambda s, *a: (0, "{}", "") if s == "/tmp/b.sock" else (1, "", "")):
+                               side_effect=lambda s, *args: (0, "{}", "") if s == b.name else (1, "", "")):
             sock, _ = serve_guard.resolve_socket()
-        self.assertEqual(sock, "/tmp/b.sock")
+        self.assertEqual(sock, b.name)
 
 
 if __name__ == "__main__":

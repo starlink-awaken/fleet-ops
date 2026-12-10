@@ -1,0 +1,22 @@
+{
+  "_fixture_note": "本文件是 Genesis 契约 track-b-tri-track-j01-j06-consumer-interface-matrix-20261206.json 的**只摘录**：只保留 FCRP 投影真正消费的 federated_config_readonly_projection_schema 片段。用途是让 tests/test_federated_config_projection.py 在没有真仓的机器（CI runner）上仍能跑满 11 字段契约断言，而不是因为绝对路径不存在而 FileNotFoundError。防腐保证：tests/test_federated_config_projection.py::test_fixture_contract_is_faithful_to_authority 在真仓契约可达时，会把本文件的 required_11_fields 与真实契约**逐字段**比对；上游改了契约而本文件没跟上 ⇒ 该守卫红 ⇒ 禁止静默腐化。",
+  "_source_contract": "genesis-collaboration/contracts/track-b-tri-track-j01-j06-consumer-interface-matrix-20261206.json",
+  "_upstream_schema": "track-b-tri-track-j01-j06-consumer-interface-matrix-v1",
+  "_copied_at_utc": "2026-12-11",
+  "federated_config_readonly_projection_schema": {
+    "note": "Read-only consumer projection ONLY; config body stays in authoritative repos; zero plaintext credentials ever ingested.",
+    "required_11_fields": [
+      "config_id",
+      "authority_ref",
+      "owner",
+      "target_ref",
+      "desired_revision",
+      "observed_revision",
+      "drift_state",
+      "last_verified_at",
+      "change_receipt",
+      "rollback_ref",
+      "recovery_status"
+    ]
+  }
+}

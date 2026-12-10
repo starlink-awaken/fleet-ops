@@ -1,0 +1,107 @@
+#!/bin/sh
+# station-gateway-observer.sh —— 站网关可达性观测(§0.31 第三层的**第一步: 只记不报**)
+#
+# 为什么要有它:
+#   §0.31 的三层告警治理, 第三层是「站网关本身不可达」—— 它比第一层(域内多台失联)
+#   更靠下一层: 站网关挂了 ⇒ ⇒ 整站失联 ⇒ ⇒ 第一层会先报 ⇒ ⇒ 第三层的价值不在于
+#   「多报一次」, 而在于**区分「站断了」与「站里这一批机器坏了」**。
+#
+# ⚠ 为什么**先只观测、不告警**:
+#   「站网关不可达」需要可靠判据, 而口径未定 —— ICMP 可能被禁, TCP 端口可能关,
+#   两者都可能误判 ⇒ ⇒ 而这是**无人值守中枢** ⇒ ⇒ 判据选错 = 全站假 down ⇒ ⇒
+#   与 §0.32 刚闭合的「launchd 假 down」教训同族 ⇒ ⇒ 不试错。
+#   ⇒ ⇒ 所以第一步: **连续 24 小时只记录**, 统计两种口径的命中率与抖动, 之后再定判据。
+#
+# 它做什么:
+#   每 5 分钟探一次站网关, 把**两种候选口径**的结果都记下来:
+#     · ICMP(ping)
+#     · TCP(443 / 80)
+#   记录里**没有任何告警动作** —— 这个脚本不调用 notify, 不写 alerts.json。
+#
+# ⚠ 站网关地址的**真源**: 192.168.77.1
+#   · tools/lab-egress-guard.sh 的 MAIN_GW
+#   · tools/onboard-unit-linux.sh 的 GATEWAY 默认值
+#   ⇒ ⇒ 不是「.1/.2 两个网关」—— 2026-12-10 实测: 192.168.77.2 是 **infer-01 的
+#     第二块网卡地址**(en10), 它**不回 ICMP 但回 TCP/22** ⇒ ⇒ 若把它当网关,
+#     「ICMP 不通」就是常态 ⇒ ⇒ 用它做判据必然误报。
+#
+# ⚠ fail-closed: 探针工具缺失或执行异常 ⇒ ⇒ 记 "unavailable"/"error",
+#   **绝不记成 "ok"**(读不到 ≠ 正常)。
+#
+# 用法:
+#   station-gateway-observer.sh            # 采一个样本并追加一行 JSON
+#   station-gateway-observer.sh --state    # 只打印最后一次样本(不采集)
+set -u
+
+STATE_DIR="${HOME}/.local/state/fleet-ops"
+STATE_FILE="${STATE_DIR}/station-gateway.jsonl"
+GATEWAY="${STATION_GATEWAY:-192.168.77.1}"
+MAX_LINES=2000
+# 探针工具是**显式依赖**: 可用环境变量替换 ⇒ ⇒ 一是 fail-closed 的行为可被单测覆盖
+# (把 STATION_PING 指向不存在的路径 ⇒ ⇒ 「工具缺失」这一态就能被测到, 而不是靠
+# 改 PATH 把 mkdir/date 也一起藏掉), 二是现场换探针工具不用改脚本。
+PING_BIN="${STATION_PING:-ping}"
+NC_BIN="${STATION_NC:-nc}"
+
+if [ "${1:-}" = "--state" ]; then
+    [ -f "$STATE_FILE" ] || { echo "no-state"; exit 2; }
+    tail -n 1 "$STATE_FILE"
+    exit 0
+fi
+
+mkdir -p "$STATE_DIR" 2>/dev/null || { echo "state-dir-unavailable" >&2; exit 1; }
+
+now_iso=$(date '+%Y-%m-%dT%H:%M:%S%z')
+
+# ── 口径一: ICMP ──────────────────────────────────────────────────────────
+icmp="unavailable"
+icmp_ms=""
+if command -v "$PING_BIN" >/dev/null 2>&1; then
+    _out=$("$PING_BIN" -c 1 -W 1000 -t 2 "$GATEWAY" 2>&1)
+    _rc=$?
+    if [ "$_rc" -eq 0 ]; then
+        icmp="ok"
+        # macOS: round-trip min/avg/max/stddev = 0.123/0.200/0.300/0.050 ms
+        _rtt=$(printf '%s\n' "$_out" | sed -n 's/.*avg[^0-9]*\([0-9.]*\).*/\1/p' | head -n 1)
+        [ -n "$_rtt" ] && icmp_ms="$_rtt"
+    else
+        icmp="fail"
+    fi
+fi
+
+# ── 口径二: TCP ───────────────────────────────────────────────────────────
+probe_tcp() {
+    # probe_tcp <port> ⇒ ⇒ "ok" / "fail" / "unavailable"
+    _port=$1
+    if ! command -v "$NC_BIN" >/dev/null 2>&1; then
+        printf 'unavailable'
+        return
+    fi
+    if "$NC_BIN" -G 2 -z "$GATEWAY" "$_port" >/dev/null 2>&1; then
+        printf 'ok'
+    else
+        printf 'fail'
+    fi
+}
+
+tcp443=$(probe_tcp 443)
+tcp80=$(probe_tcp 80)
+
+sample=$(printf '{"ts":"%s","gateway":"%s","icmp":"%s","icmp_ms":"%s","tcp443":"%s","tcp80":"%s","alert":false}' \
+    "$now_iso" "$GATEWAY" "$icmp" "$icmp_ms" "$tcp443" "$tcp80")
+
+printf '%s\n' "$sample" >> "$STATE_FILE" 2>/dev/null || {
+    echo "state-write-failed" >&2
+    exit 1
+}
+
+# 轮转: 只留最近 MAX_LINES 行 ⇒ ⇒ 文件不无限增长(5 分钟一个样本 ⇒ 2000 行 ≈ 7 天)
+_lines=$(wc -l < "$STATE_FILE" 2>/dev/null || echo 0)
+if [ "$_lines" -gt "$MAX_LINES" ]; then
+    _keep=$((MAX_LINES - 100))
+    tail -n "$_keep" "$STATE_FILE" > "${STATE_FILE}.trim" 2>/dev/null &&
+        mv "${STATE_FILE}.trim" "$STATE_FILE" 2>/dev/null
+fi
+
+printf '%s\n' "$sample"
+exit 0

@@ -21,6 +21,8 @@
                 ⇒ ⇒ 漏项当场喊出来(只在中枢上查)
   observer-refusal 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置/身份校验没过 ⇒ ⇒ 永不自愈
                 ⇒ ⇒ 必须 crit(只在中枢上查)
+  cron-entries   crontab 里引用的 com.fleetops.* 必须有归属, 且引用的仓内脚本必须存在
+                ⇒ ⇒ 引用了不存在的脚本 = 这条 cron 每次都失败 = 静默无效(只在中枢上查)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -731,6 +733,93 @@ def obs_jobs_findings(installed: list[str], jobs: dict, excluded: dict,
     return findings
 
 
+def cron_entries_findings(crontab_text: str, jobs: dict, excluded: dict,
+                           manifest_err: str | None = None) -> list[dict]:
+    """中枢 crontab 里的作业条目也要有归属, 而且引用的脚本必须真的存在。
+
+    ⚠ 为什么**必须**查 cron(台账 §0.43): §0.37 那次事故**就是一次 cron 迁移**
+      ⇒ ⇒ 而 obs-jobs 检查项原本只核对 **launchd 的 plist** ⇒ ⇒ cron 里漏掉或
+      引错的条目**它看不见** ⇒ ⇒ 同一个坑还能再踩一次。
+    ⇒ ⇒ 两个方向:
+      ① crontab 里出现的每个 `com.fleetops.*` label ⇒ ⇒ 必须能在作业表或豁免表里
+        找到 ⇒ ⇒ 否则就是「没人管它」(crit)。
+      ② crontab 里引用的**仓内脚本路径** ⇒ ⇒ 该文件必须真的存在 ⇒ ⇒ 不存在就是
+        「这条 cron 每次都失败 ⇒ ⇒ 静默无效」(crit)。
+
+    ⚠ 读不到 crontab ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    if manifest_err:
+        findings.append({"kind": "cron-entries", "key": "manifest", "severity": "crit",
+                         "msg": f"作业清单读不到: {manifest_err} ⇒ ⇒ 无法核对 cron 条目的归属"})
+        return findings
+    known = set(jobs) | set(excluded)
+    repo_root = REPO.resolve()
+    for line in crontab_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("@"):
+            continue
+        tokens = stripped.split()
+        for label in sorted(set(re.findall(r"com\.fleetops\.[A-Za-z0-9._-]+", stripped))):
+            if label in known:
+                continue
+            findings.append({"kind": "cron-entries", "key": label, "severity": "crit",
+                             "msg": (f"crontab 里引用了 {label}, 但它既不在作业表也不在豁免表 "
+                                     f"⇒ ⇒ 没人管它 ⇒ ⇒ 请归入 {OBS_JOBS_SCRIPT.name} 的"
+                                     f"作业表(有归属)或豁免表(带理由)")})
+        for token in tokens:
+            if not token.endswith((".sh", ".py")):
+                continue
+            candidate = Path(token.replace("~", str(Path.home()), 1)) if token.startswith("~") else Path(token)
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(repo_root):
+                continue
+            if resolved.exists():
+                continue
+            findings.append({"kind": "cron-entries", "key": str(resolved), "severity": "crit",
+                             "msg": (f"crontab 引用了仓内脚本 {resolved}, 但**该文件不存在** "
+                                     f"⇒ ⇒ 这条 cron 每次都失败 ⇒ ⇒ 静默无效(看着在跑, 其实没跑)")})
+    return findings
+
+
+def crontab_text() -> tuple[str, str | None]:
+    """读本机 crontab。返回 (内容, 错误描述)。"""
+    try:
+        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "", f"{exc.__class__.__name__}: {exc}"
+    if out.returncode != 0:
+        # crontab -l 在「没有 crontab」时返回非 0, stderr 形如 "no crontab for user"
+        return "", out.stderr.strip() or f"crontab -l rc={out.returncode}"
+    return out.stdout, None
+
+
+def obs_jobs_manifest_from_disk() -> tuple[dict[str, dict], dict[str, str], str | None]:
+    """读作业清单脚本, 解析出 JOBS / EXCLUDED 两张表。返回 (作业表, 豁免表, 错误描述)。"""
+    try:
+        text = OBS_JOBS_SCRIPT.read_text()
+    except OSError as exc:
+        return {}, {}, f"{exc.__class__.__name__}: {exc}"
+    jobs, excluded = parse_obs_jobs_manifest(text)
+    if not jobs and not excluded:
+        return {}, {}, "作业清单解析不出 JOBS/EXCLUDED 两张表"
+    return jobs, excluded, None
+
+
+def cron_entries_findings_from_disk() -> list[dict]:
+    """核对中枢 crontab 里的作业条目(归属 + 引用的仓内脚本是否存在)。"""
+    jobs, excluded, manifest_err = obs_jobs_manifest_from_disk()
+    text, err = crontab_text()
+    if err and not text:
+        # 读不到 crontab ⇒ ⇒ 不可判定 ⇒ ⇒ 合并成一条(不静默)
+        return [{"kind": "cron-entries", "key": "crontab", "severity": "warn",
+                 "msg": f"crontab 读不到 ⇒ ⇒ 无法核对 cron 条目的归属: {err}"}]
+    return cron_entries_findings(text, jobs, excluded, manifest_err)
+
+
 def obs_jobs_findings_from_disk() -> list[dict]:
     """中枢上核对作业归属。只在中枢上有意义(作业装在那台机器上)。"""
     try:
@@ -773,6 +862,9 @@ def run(*, notify_on: bool = False) -> dict:
         findings += collect_launch_findings_from_disk()
         # 中枢专属: 装着的每个 com.fleetops.* 观测作业都要有归属(§0.37 的漏项契约)
         findings += obs_jobs_findings_from_disk()
+        # 中枢专属: crontab 里的条目也要有归属, 且引用的仓内脚本必须存在(§0.43)
+        #   ⇒ ⇒ §0.37 那次事故就是 cron 迁移 ⇒ ⇒ 只查 launchd plist 抓不到同一类坑
+        findings += cron_entries_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():

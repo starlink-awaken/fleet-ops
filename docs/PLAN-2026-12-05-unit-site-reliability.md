@@ -6878,7 +6878,8 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠⚥ **5G CPE 恢复驻网**(站点 WAN 的**真修**) | ① 拨 10086 查 `esim2`(联通 ICCID `89860626570000067949`)的**停机/流量/基站侧**;② 或带 **eSIM 口令**在 CPE 的「ESIM 管理」里重新下载该卡的配置;③ 或换卡/换设备 ⇒⇒ 设备侧已无可执行动作(reboot/拨号/制式/换卡四项全排除)⇒⇒ 归因收敛到**运营商/硬件** |
 | ⚠ **eSIM 口令** | 切到 `esim1`(CMCC)需要它(本轮 API 返回 `error`)⇒⇒ 没有它, 换卡这条路走不通 |
 | ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 一次 root 动作: `tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 连带恢复 `fast`/`mid` 两条路由(它靠直连, 不需要代理)⇒⇒ ⚠ 本机与 04 **均无 sudo 票据** ⇒⇒ 只能用户执行 |
-| ⚠ 其余纯用户侧 | 智谱完整 key(要不要恢复智谱原生路由由用户定) / 腾讯云工单(贴 §0.60 §十五 的 mtr 绕路证据) / bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key / `mbp-5-rex` 命名归一 |
+| ⚠ 其余纯用户侧 | 智谱完整 key(要不要恢复智谱原生路由由用户定) / 腾讯云工单(贴 §0.60 §十五 的 mtr 绕路证据) / bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key |
+| ✅ **`mbp-5-rex` 命名归一已由本轮做完** | `inventory/hosts.toml` | 实测该节点**已不在这个 tailnet 里**(中枢 33 个 peer 无任何命中, `tailscale ping` = `no matching peer`, MagicDNS 不解析)⇒⇒ 按契约把 `status` 由 `active` 改成 **`unregistered`**(collect 按 skipped 处理 ⇒⇒ 不再把一个不存在的节点算进 down 面; `drift_check` 的 `missing` 判定只对 active+tailnet 生效 ⇒⇒ 假缺口消失)⇒⇒ ⚠ 剩**用户侧**一件事: 在 Rex 侧重新授权后再改回 `active` |
 
 ### 九、⚠ 回滚路径
 

@@ -98,7 +98,7 @@
       "os": "macos",
       "reach": "tailnet",
       "role": "workstation",
-      "status": "active",
+      "status": "unregistered",
       "tailnet_ip": "100.67.160.30",
       "tailnet_name": "mbp-5-rex",
       "tier": "T2",

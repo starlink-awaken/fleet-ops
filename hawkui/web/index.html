@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261210c">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
 <body>
@@ -17,27 +17,23 @@
       <span class="brand-name">HawkUI</span><span class="brand-sub">Fleet</span>
     </div>
 
-    <!-- 全局摘要：顶栏直接回答"现在有没有事" -->
+    <!-- 全局摘要：顶栏直接回答"现在有没有事" —— 大读数形态, 数字是主角 -->
     <div class="headline" v-if="hosts.length">
-      <span class="hchip" :class="attention.length ? 'crit' : 'ok'">
-        <span class="hchip-dot"></span>{{ countBy('up') }}/{{ hosts.length }} 在线
-      </span>
-      <span class="hchip" :class="attention.length ? 'warn' : 'idle'">
-        <span class="hchip-dot"></span>{{ attention.length }} 待处理
-      </span>
-      <span class="hchip" :class="transientCount ? 'warn' : 'idle'" v-if="transientCount">
-        <span class="hchip-dot"></span>{{ transientCount }} 瞬时抖动
-      </span>
+      <div class="hstat" :class="attention.length ? 'warn' : 'ok'">
+        <span class="hstat-num">{{ countBy('up') }}<em>/{{ hosts.length }}</em></span>
+        <span class="hstat-label">在线</span>
+      </div>
+      <div class="hstat" :class="attention.length ? 'crit' : 'idle'">
+        <span class="hstat-num">{{ attention.length }}</span>
+        <span class="hstat-label">待处理</span>
+      </div>
+      <div class="hstat hstat-sm" :class="transientCount ? 'warn' : 'idle'" v-if="transientCount">
+        <span class="hstat-num">{{ transientCount }}</span>
+        <span class="hstat-label">瞬时抖动</span>
+      </div>
       <span class="hchip idle">
         <span class="hchip-dot"></span>采集 {{ fmtAge(age) }}
       </span>
-    </div>
-
-    <!-- 机队心跳带: 每台机一格, 按站点顺序排成一条。
-         高度 10px 却回答了"整体是否健康"; 点任一格直接跳到那台机。 -->
-    <div class="fleet-pulse" v-if="pulseHosts.length" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台'">
-      <button v-for="p in pulseHosts" :key="p.id" class="pulse-seg" :class="p.tone"
-              :title="p.title" :aria-label="p.title" @click="openHost(p.host)"></button>
     </div>
 
     <nav class="tabs" role="tablist">
@@ -54,6 +50,20 @@
       <span>样本 {{ fmtAge(age) }}</span>
       <span v-if="stale" class="stale-badge">数据过期</span>
     </div>
+
+    <!-- 机队心跳横梁: 每台机一格, 按站点顺序排成一条, 独占顶栏第二行获得真实长度。
+         高度 12px 回答"整体是否健康"; 点任一格直接跳到那台机; 加载时逐格点亮。 -->
+    <div class="pulse-beam" v-if="pulseHosts.length">
+      <div class="fleet-pulse" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台'">
+        <button v-for="(p, pi) in pulseHosts" :key="p.id" class="pulse-seg" :class="p.tone"
+                :style="{'--i': pi}" :title="p.title" :aria-label="p.title" @click="openHost(p.host)"></button>
+      </div>
+      <div class="zone-legend" aria-label="站点分组图例">
+        <span v-for="z in zoneLegend" :key="z.id" class="zl-item">
+          <span class="zl-dot" :style="{'--zc': z.color}"></span>{{ z.label }} {{ z.count }}
+        </span>
+      </div>
+    </div>
   </header>
 
   <!-- ══════════ 总览 ══════════ -->
@@ -61,11 +71,15 @@
 
     <!-- 舰队摘要 -->
     <section class="summary" aria-label="舰队摘要">
-      <div class="sum-card ok">
-        <div class="sum-label">在线</div>
-        <div class="sum-value">{{ countBy('up') }}<span class="sum-sub" style="display:inline">/{{ hosts.length }}</span></div>
-        <div class="sum-bar"><span :style="{width: upRatio + '%'}"></span></div>
-        <div class="sum-sub">在线率 {{ upRatio }}%</div>
+      <div class="sum-card ok sum-online">
+        <div class="donut" :style="{'--p': upRatio}" role="img" :aria-label="'在线率 ' + upRatio + '%'">
+          <svg viewBox="0 0 44 44"><circle class="donut-bg" cx="22" cy="22" r="19"/><circle class="donut-fg" cx="22" cy="22" r="19"/></svg>
+          <span class="donut-num">{{ upRatio }}<i>%</i></span>
+        </div>
+        <div class="sum-online-side">
+          <div class="sum-label">在线</div>
+          <div class="sum-value">{{ countBy('up') }}<span class="sum-sub" style="display:inline">/{{ hosts.length }}</span></div>
+        </div>
       </div>
       <div class="sum-card" :class="faultCount ? 'crit' : ''">
         <div class="sum-label">持续故障</div>
@@ -92,11 +106,6 @@
         <div class="sum-label">T0 核心节点</div>
         <div class="sum-value">{{ countTier('T0') }}</div>
         <div class="sum-sub">T1 {{ countTier('T1') }} · T2 {{ countTier('T2') }}</div>
-      </div>
-      <div class="sum-card quiet">
-        <div class="sum-label">站点</div>
-        <div class="sum-value">{{ zones.length }}</div>
-        <div class="sum-sub">{{ zoneSummary }}</div>
       </div>
     </section>
 
@@ -169,7 +178,7 @@
         <span class="seg-label">分组</span>
         <button v-for="g in groupOptions" :key="g.id" :class="{on: group===g.id}" @click="group = g.id">{{ g.label }}</button>
       </div>
-      <input class="search" v-model="filter.q" placeholder="搜索机器名 / 稳定 ID / 角色…" aria-label="搜索机器">
+      <input class="search" v-model="filter.q" placeholder="搜索机器名 / 稳定 ID / 角色… （按 / 聚焦）" aria-label="搜索机器">
       <details class="more-filters">
         <summary>更多筛选 ▾</summary>
         <div class="more-panel">
@@ -202,7 +211,7 @@
     <section class="grid-wrap" aria-label="机器列表">
       <template v-for="grp in groupedHosts" :key="grp.key">
         <div class="group-head" v-if="group!=='none'">
-          <h3>{{ grp.label }}</h3>
+          <h3><span v-if="group==='zone'" class="gh-dot" :style="{'--gc': zoneColor(grp.key)}"></span>{{ grp.label }}</h3>
           <span class="group-meta">{{ grp.hosts.length }} 台<span v-if="grp.problems"> · <span class="bad">{{ grp.problems }} 异常</span></span></span>
         </div>
         <div class="grid">
@@ -218,36 +227,22 @@
               <span class="zone-chip" :style="{'--zc': zoneColor(h.zone)}">{{ zoneName(h.zone) }}</span>
               <span class="hc-role">{{ h.role || '—' }} · {{ h.os || '?' }}</span>
             </div>
-            <div class="hc-meters" v-if="hasMetrics(h)">
-              <div class="meter">
-                <span class="meter-label">CPU</span>
-                <span class="meter-track">
-                  <span class="meter-fill" :class="meterState('cpu_used_pct', h)" :style="{width: pct(h.cpu_used_pct)}"></span>
-                  <span class="meter-tick" v-if="thresholdFor('cpu_used_pct') && typeof h.cpu_used_pct === 'number'" :style="{left: pct(thresholdFor('cpu_used_pct').value)}" :title="'阈值 ' + thresholdFor('cpu_used_pct').value"></span>
+            <div class="hc-bars" v-if="hasMetrics(h)">
+              <div class="hbar" v-for="m in hostBars(h)" :key="m.key"
+                   :title="m.label + ' ' + m.num + '%' + (m.tickAt != null ? ' · 阈值 ' + m.tickAt : '')">
+                <span class="hbar-num" :class="m.state">{{ m.num }}%</span>
+                <span class="hbar-track">
+                  <span class="hbar-fill" :class="m.state" :style="{height: m.pct}"></span>
+                  <span class="hbar-tick" v-if="m.tick" :style="{bottom: m.tick}"></span>
                 </span>
-                <span class="meter-val" :class="meterState('cpu_used_pct', h)"><span class="meter-num">{{ fmt1(h.cpu_used_pct) }}%</span><span class="meter-margin" :class="marginClass('cpu_used_pct', h)">{{ marginText('cpu_used_pct', h) }}</span></span>
-              </div>
-              <div class="meter">
-                <span class="meter-label">内存</span>
-                <span class="meter-track">
-                  <span class="meter-fill" :class="meterState('mem_used_pct', h)" :style="{width: pct(h.mem_used_pct)}"></span>
-                  <span class="meter-tick" v-if="thresholdFor('mem_used_pct') && typeof h.mem_used_pct === 'number'" :style="{left: pct(thresholdFor('mem_used_pct').value)}" :title="'阈值 ' + thresholdFor('mem_used_pct').value"></span>
-                </span>
-                <span class="meter-val" :class="meterState('mem_used_pct', h)"><span class="meter-num">{{ fmt1(h.mem_used_pct) }}%</span><span class="meter-margin" :class="marginClass('mem_used_pct', h)">{{ marginText('mem_used_pct', h) }}</span></span>
-              </div>
-              <div class="meter">
-                <span class="meter-label">磁盘</span>
-                <span class="meter-track">
-                  <span class="meter-fill" :class="meterState('disk_used_pct', h)" :style="{width: pct(h.disk_used_pct)}"></span>
-                  <span class="meter-tick" v-if="thresholdFor('disk_used_pct') && typeof h.disk_used_pct === 'number'" :style="{left: pct(thresholdFor('disk_used_pct').value)}" :title="'阈值 ' + thresholdFor('disk_used_pct').value"></span>
-                </span>
-                <span class="meter-val" :class="meterState('disk_used_pct', h)">{{ fmt1(h.disk_used_pct) }}%</span>
-                <span class="meter-val" :class="meterState('disk_used_pct', h)"><span class="meter-num">{{ fmt1(h.disk_used_pct) }}%</span><span class="meter-margin" :class="marginClass('disk_used_pct', h)">{{ marginText('disk_used_pct', h) }}</span></span>
+                <span class="hbar-label">{{ m.label }}</span>
               </div>
             </div>
             <div class="hc-nodata" v-else>无实时样本 · 最后尝试 {{ fmtAge(h.attempt_age_s) }}</div>
             <div class="hc-foot">
               <span>负载 {{ fmt1(h.load_per_core) }}</span>
+              <span v-if="typeof h.temp_c === 'number'" class="hc-temp" :class="meterState('temp_c', h)">温度 {{ h.temp_c }}°</span>
+              <span v-if="typeof h.fan_rpm === 'number'" class="hc-fan">风扇 {{ h.fan_rpm }}</span>
               <span>↓{{ fmtK(h.net_rx_kbps) }} ↑{{ fmtK(h.net_tx_kbps) }}</span>
               <span class="hc-age" :class="{stale: h.observation_age_s > 300}">{{ observationSummary(h) }}</span>
             </div>
@@ -376,10 +371,14 @@
                   <span class="nmetric disk" :class="topoTone(n.disk_used_pct, 80, 90)">
                     <em>磁盘</em><i class="nbar"><i class="nbfill" :style="{width: (n.disk_used_pct != null ? Math.min(100, n.disk_used_pct) : 0) + '%'}"></i></i><b>{{ n.disk_used_pct != null ? n.disk_used_pct + '%' : '—' }}</b>
                   </span>
+                  <span class="nmetric temp" v-if="typeof n.temp_c === 'number'" :class="meterState('temp_c', n)">
+                    <em>温度</em><i class="nbar"><i class="nbfill" :style="{width: Math.min(100, n.temp_c) + '%'}"></i></i><b>{{ n.temp_c + '°' }}</b>
+                  </span>
                 </span>
                 <span class="topo-node-tags">
                   <span class="ntag relay" v-if="topoRelayOf(n.id) !== '—'">{{ topoRelayOf(n.id) }}</span>
                   <span class="ntag" v-if="n.on_tailnet">tailnet</span>
+                  <span class="ntag fan" v-if="typeof n.fan_rpm === 'number'">扇 {{ n.fan_rpm }}</span>
                 </span>
               </button>
             </div>
@@ -464,7 +463,7 @@
     </div>
 
     <!-- 对象按状态分组: 异常在最上面 —— "谁坏了"要第一个看到 -->
-    <div class="dom-group" v-for="g in domGroups" :key="g.key" v-show="g.objects.length">
+    <div class="dom-group" :class="g.key" v-for="g in domGroups" :key="g.key" v-show="g.objects.length">
       <div class="dom-group-head" :class="g.key">
         <h3>{{ g.label }}</h3>
         <span class="dom-group-count">{{ g.objects.length }}</span>
@@ -490,6 +489,7 @@
                   <b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
                   <span class="dom-margin" :class="domMarginClass(m.metric, m)">{{ domMarginText(m.metric, m) }}</span>
                 </span>
+                <i class="dm-bar" v-if="domBarPct(m.metric, m)"><i class="dm-fill" :class="m.status" :style="{width: domBarPct(m.metric, m)}"></i></i>
                 <span v-if="m.source === 'panel-direct'" class="dom-src" title="面板直读(采集器尚未提供该指标)">直读</span>
               </span>
             </template>
@@ -605,7 +605,7 @@
                 <em class="alert-row-note" v-if="a.note">{{ a.note }}</em>
               </span>
               <span class="alert-cell-check">{{ a.check }}</span>
-              <span class="alert-cell-count">×{{ a.count }}</span>
+              <span class="alert-cell-count" :class="{hot: a.count >= 100, mid: a.count >= 10}">×{{ a.count }}</span>
               <span class="alert-cell-btns">
                 <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音 1h</button>
                 <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'resolve')">已处理</button>
@@ -633,12 +633,56 @@
           <h3>Tailnet 设备发现</h3>
           <span class="obs-block-state">{{ deviceDiscovery.label }}<template v-if="deviceDiscovery.elapsed != null"> · 最近有效样本 {{ fmtAge(deviceDiscovery.elapsed) }}</template></span>
         </div>
-        <div class="obs-rows" v-if="deviceDiscovery.counts">
-          <div class="obs-row">
+        <div class="obs-rows" v-if="deviceDiscovery.counts || deviceDiscovery.receipts">
+          <div class="obs-row" v-if="deviceDiscovery.counts">
             <span class="obs-row-text">发现 {{ deviceDiscovery.counts.present }} 台 · 清单匹配 {{ deviceDiscovery.counts.inventory_clue }} 台</span>
           </div>
-          <div class="obs-row">
+          <div class="obs-row" v-if="deviceDiscovery.counts">
             <span class="obs-row-text">服务器候验 {{ deviceDiscovery.counts.server_candidate }} 台 · 移动终端 {{ deviceDiscovery.counts.mobile_endpoint }} 台 · 身份冲突 {{ deviceDiscovery.counts.identity_conflict }} 台</span>
+          </div>
+          <div class="obs-row" v-if="deviceDiscovery.receipts">
+            <span v-if="deviceDiscovery.receipts.total != null" class="obs-row-text">候验上报累计 {{ deviceDiscovery.receipts.total }} 份（含试验）<template v-if="deviceDiscovery.receipts.latestAge != null"> · 最近接收 {{ fmtAge(deviceDiscovery.receipts.latestAge) }}</template></span>
+            <span v-else class="obs-row-text">候验上报{{ deviceDiscovery.receipts.label }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="obs-block" v-for="reading in resilienceOverview" :key="reading.title" :aria-label="reading.title">
+        <div class="obs-block-head" :class="obsTone(reading.tone)">
+          <h3>{{ reading.title }}</h3>
+          <span class="obs-block-state">{{ reading.summary }}<template v-if="reading.observedAt"> · {{ fmtBackupTs(reading.observedAt) }}</template></span>
+        </div>
+        <div class="obs-rows" v-if="reading.rows.length">
+          <div class="obs-row" v-for="row in reading.rows" :key="row.name">
+            <strong>{{ row.name }}</strong>
+            <span class="pill" :class="row.ok ? 'ok' : 'warn'">{{ row.label }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="obs-block" v-if="taskHub" aria-label="调度与派工">
+        <div class="obs-block-head">
+          <h3>调度与派工</h3>
+        </div>
+        <div class="obs-rows">
+          <template v-if="taskHub.readiness">
+            <div class="obs-row" v-if="taskHub.readiness.label">
+              <span class="obs-row-text">调度{{ taskHub.readiness.label }}</span>
+            </div>
+            <template v-else>
+              <div class="obs-row"><span class="obs-row-text">{{ taskHub.readiness.heartbeat }}</span></div>
+              <div class="obs-row"><span class="obs-row-text">派工队列 · {{ taskHub.readiness.queue }}</span></div>
+              <div class="obs-row"><span class="obs-row-text">派工进程 · {{ taskHub.readiness.dispatcher }}</span></div>
+              <div class="obs-row" v-if="taskHub.readiness.scheduler">
+                <span class="obs-row-text">
+                  <span :class="taskHub.readiness.scheduler.overdue ? 'pill warn' : ''">{{ taskHub.readiness.scheduler.label }}</span>
+                  <template v-if="taskHub.readiness.scheduler.duration"> · 已运行 {{ taskHub.readiness.scheduler.duration }}</template>
+                </span>
+              </div>
+            </template>
+          </template>
+          <div class="obs-row" v-if="taskHub.refresh">
+            <span class="obs-row-text">Matrix 刷新 · {{ taskHub.refresh.label }}<template v-if="taskHub.refresh.details"> · {{ taskHub.refresh.details }}</template></span>
           </div>
         </div>
       </section>
@@ -713,6 +757,27 @@
         </div>
       </section>
 
+      <section class="obs-block" v-if="respireBackup">
+        <div class="obs-block-head" :class="obsTone(respireBackupTone)">
+          <h3>Respire 备份与恢复 <small>M4</small></h3>
+          <span class="obs-block-state">
+            {{ roleStateText(respireBackup.state) }}<template v-if="respireBackup.sampled_at"> · {{ fmtBackupTs(respireBackup.sampled_at) }}</template>
+          </span>
+        </div>
+        <div class="obs-rows" v-if="respireBackup.state === 'FRESH'">
+          <div class="obs-row">
+            <strong>备份归档</strong>
+            <span class="pill" :class="respireBackup.archive_status === 'VERIFIED' ? 'ok' : 'warn'">{{ RESPIRE_BACKUP_ARCHIVES[respireBackup.archive_status] }}</span>
+            <span class="obs-row-text" v-if="respireBackup.archived_at != null">{{ fmtBackupTs(respireBackup.archived_at) }}</span>
+          </div>
+          <div class="obs-row">
+            <strong>应用恢复验收</strong>
+            <span class="pill" :class="respireBackup.recovery_status === 'SAME_ARCHIVE' ? 'ok' : 'warn'">{{ RESPIRE_BACKUP_RECOVERY[respireBackup.recovery_status] }}</span>
+            <span class="obs-row-text" v-if="respireBackup.restored_at != null">{{ fmtBackupTs(respireBackup.restored_at) }}</span>
+          </div>
+        </div>
+      </section>
+
       <!-- 监听对账 -->
       <section class="obs-block" v-if="listenerInventory">
         <div class="obs-block-head" :class="obsTone(listenerInventory.state)">
@@ -755,6 +820,41 @@
         </template>
       </section>
 
+      <section class="obs-block" v-if="m4ShadowDiagnostics">
+        <div class="obs-block-head" :class="obsTone(m4ShadowDiagnostics.state === 'OBSERVED' ? 'FRESH' : m4ShadowDiagnostics.state)">
+          <h3>M4 影子诊断</h3>
+          <span class="obs-block-state">仅供诊断 · 无切换授权 · {{ m4ShadowDiagnostics.state === 'OBSERVED' ? '已观测' : SHADOW_STATES[m4ShadowDiagnostics.state] || '不可用' }}<template v-if="m4ShadowDiagnostics.observed_at"> · {{ fmtBackupTs(m4ShadowDiagnostics.observed_at) }}</template></span>
+        </div>
+        <template v-if="currentM4ShadowDiagnostics">
+          <div class="obs-row">
+            <span class="obs-row-text">已观测周期 {{ currentM4ShadowDiagnostics.cycles.observed }} · 完整配对 {{ currentM4ShadowDiagnostics.cycles.fully_paired }} · 漏采 {{ currentM4ShadowDiagnostics.cycles.missed }}</span>
+          </div>
+          <div class="obs-rows">
+            <div class="obs-row" v-for="row in m4ShadowNodes" :key="row.id">
+              <strong :title="row.id">{{ row.name }}</strong>
+              <span class="pill" :class="row.state === 'PAIRED' ? 'ok' : 'warn'">{{ SHADOW_PAIR_STATES[row.state] }}</span>
+            </div>
+          </div>
+        </template>
+      </section>
+
+      <section class="obs-block" v-if="derpRelayHealth">
+        <div class="obs-block-head" :class="obsTone(derpRelayState)">
+          <h3>DERP 中继 HTTPS 探测 <small>M4</small></h3>
+          <span class="obs-block-state">
+            <template v-if="derpRelayHealth.state === 'FRESH'">{{ DERP_RELAY_MAP_STATES[derpRelayHealth.map_status] }}</template>
+            <template v-else>{{ roleStateText(derpRelayHealth.state) }}</template>
+            <template v-if="derpRelayHealth.sampled_at"> · {{ fmtBackupTs(derpRelayHealth.sampled_at) }}</template>
+          </span>
+        </div>
+        <div class="obs-rows" v-if="derpRelayRegions.length">
+          <div class="obs-row" v-for="row in derpRelayRegions" :key="row.id">
+            <strong>{{ row.name }}</strong>
+            <span class="pill" :class="row.result === 'PASS' ? 'ok' : row.result === 'FAILED' ? 'warn' : 'idle'">{{ DERP_RELAY_RESULTS[row.result] }}</span>
+          </div>
+        </div>
+      </section>
+
       <!-- 单位应用健康 -->
       <section class="obs-block" v-if="unitServiceHealth">
         <div class="obs-block-head" :class="obsTone(unitServiceHealth.state)">
@@ -766,6 +866,64 @@
             <strong>{{ UNIT_SERVICE_NAMES[id] }}</strong>
             <span class="pill" :class="row.state === 'UP' ? 'ok' : 'warn'">{{ UNIT_SERVICE_STATES[row.state] }}</span>
             <span class="pill" v-if="row.http_code">HTTP {{ row.http_code }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="obs-block" v-if="unitEndpointHealth">
+        <div class="obs-block-head" :class="obsTone(unitEndpointHealth.state)">
+          <h3>单位 Worker 与 PBS <small>M4 · 单位 LAN</small></h3>
+          <span class="obs-block-state">
+            {{ roleStateText(unitEndpointHealth.state, unitEndpointHealth.age_seconds) }}
+            <template v-if="unitEndpointAlerts.state === 'FRESH'"> · 当前触发告警 {{ unitEndpointAlerts.firing.length }}</template>
+            <template v-else-if="unitEndpointAlerts.state === 'STALE'"> · 告警样本已过期</template>
+            <template v-else> · 告警状态不可用</template>
+          </span>
+        </div>
+        <div class="obs-rows" v-if="unitEndpointHealth.state === 'FRESH'">
+          <div class="obs-row" v-for="(row, id) in unitEndpointHealth.endpoints" :key="id">
+            <strong>{{ UNIT_ENDPOINT_NAMES[id] }}</strong>
+            <span class="pill" :class="row.state === 'UP' ? 'ok' : row.state === 'DOWN' ? 'warn' : 'idle'">{{ UNIT_ENDPOINT_STATES[row.state] }}</span>
+            <span class="obs-row-text" v-if="UNIT_ENDPOINT_REASONS[row.reason]">{{ UNIT_ENDPOINT_REASONS[row.reason] }}</span>
+            <span class="pill warn" v-if="unitEndpointAlerts.state === 'FRESH' ? unitEndpointAlerts.firing.includes(id) : false">告警触发</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="obs-block" v-if="x99Endpoint">
+        <div class="obs-block-head" :class="obsTone(x99Endpoint.state === 'FRESH' && x99Endpoint.reason !== 'VERIFIED' ? 'DEGRADED' : x99Endpoint.state)">
+          <h3>X99 管理端点 <small>候验 · 运维中枢 A · 单位有线网</small></h3>
+          <span class="obs-block-state">{{ roleStateText(x99Endpoint.state, x99Endpoint.age_seconds) }}</span>
+        </div>
+        <div class="obs-rows" v-if="x99Endpoint.state === 'FRESH'">
+          <div class="obs-row">
+            <strong>Proxmox VE HTTPS</strong>
+            <span class="pill" :class="x99Endpoint.reason === 'VERIFIED' ? 'ok' : 'warn'">{{ x99Reasons[x99Endpoint.reason] }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="obs-block" v-if="x99Storage">
+        <div class="obs-block-head" :class="obsTone(x99StorageTone)">
+          <h3>X99 存储盘况 <small>运维中枢 A · SMART</small></h3>
+          <span class="obs-block-state">{{ roleStateText(x99Storage.state, x99Storage.age_seconds) }}</span>
+        </div>
+        <div class="obs-rows" v-if="x99Storage.state === 'FRESH'">
+          <div class="obs-row" v-for="(row, slot) in x99Storage.drives" :key="slot">
+            <strong>{{ x99DriveNames[slot] }}</strong>
+            <span class="pill warn" v-if="row.collection !== 'SAMPLED'">采集不可用</span>
+            <template v-else>
+              <span class="pill" v-if="row.smart_passed != null" :class="row.smart_passed ? 'ok' : 'warn'">
+                SMART 总体 {{ row.smart_passed ? "通过" : "失败" }}
+              </span>
+              <span class="obs-row-text" v-if="row.temperature_c != null">{{ row.temperature_c }} °C</span>
+              <span class="pill" v-if="row.test" :class="row.test === 'failed_or_interrupted' ? 'warn' : ''">
+                {{ x99TestNames[row.test_kind] || "自检" }} {{ x99TestStates[row.test] }}<template v-if="row.remaining_percent != null"> · 剩余 {{ row.remaining_percent }}%</template>
+              </span>
+              <template v-for="(label, field) in x99DriveCounters" :key="field">
+                <span class="pill warn" v-if="row[field] > 0">{{ label }} {{ row[field] }}</span>
+              </template>
+            </template>
           </div>
         </div>
       </section>
@@ -872,6 +1030,6 @@
 
 <script src="vendor/vue.global.prod.js"></script>
 <script src="vendor/echarts.min.js"></script>
-<script src="app.js"></script>
+<script src="app.js?v=20261210c"></script>
 </body>
 </html>

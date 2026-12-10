@@ -19,6 +19,7 @@ const METRIC_NAMES = {
   cpu_used_pct: "CPU %", mem_used_pct: "内存 %", disk_used_pct: "磁盘 %",
   load_per_core: "负载/核", swap_used_pct: "Swap %", net_rx_kbps: "下载 kbps",
   net_tx_kbps: "上传 kbps", probe_ms: "探测延迟 ms",
+
   // 2026-12-05 单位站新增指标(文案口径与 hawkui/thresholds.py 的 GROUP_LABELS 一致,
   // 否则机器卡与告警行只能显示原始键名)
   panic_count_24h: "近 24 小时内核 panic 次数", sshkey_perm_bad: "SSH 授权层权限/属主哨兵",
@@ -28,19 +29,20 @@ const METRIC_NAMES = {
   oom_kills_total: "OOM 累计次数",
   sshkey_mode: "SSH 授权文件权限位", sshdir_mode: "SSH 目录权限位",
   sshhome_mode: "SSH 家目录权限位",
+  temp_c: "温度 °C", fan_rpm: "风扇 RPM",
 };
 const ZONE_NAMES = { home: "家庭", lab: "实验网", cloud: "公网 VPS", mobile: "移动", unmanaged: "未纳管" };
 const ZONE_COLORS = {
-  home: "#2dd4bf", lab: "#a78bfa", cloud: "#38bdf8", mobile: "#fb7185",
-  unmanaged: "#64748b", "?": "#7e8ea6",
+  home: "#12867a", lab: "#6f55c4", cloud: "#1f72bd", mobile: "#c44a64",
+  unmanaged: "#64748b", "?": "#75879c",
 };
 const STATUS_NAMES = {
   up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集",
   skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知",
 };
 const STATUS_COLORS = {
-  up: "#3ecf8e", down: "#f2555a", warn: "#f0b429", crit: "#f2555a",
-  unknown: "#64748b", timeout: "#f0b429", noaccess: "#f0b429", skipped: "#64748b",
+  up: "#12875a", down: "#d23a44", warn: "#ad6c0e", crit: "#d23a44",
+  unknown: "#64748b", timeout: "#ad6c0e", noaccess: "#ad6c0e", skipped: "#64748b",
 };
 /* 状态 → 色调（只用于状态语义） */
 const STATUS_TONE = {
@@ -56,6 +58,7 @@ const PROBLEM_STATUSES = new Set(["down", "crit", "warn", "timeout", "noaccess"]
 const BREACH_KEY = {
   cpu_used_pct: "cpu", mem_used_pct: "mem", disk_used_pct: "disk",
   load_per_core: "load", swap_used_pct: "swap",
+  temp_c: "temp",   // 采集器 breaches 的键名是 check 名(collect.py: temp)
 };
 /* 观测结果 / 传输通道的中文化（消除 raw success / latast 枚举） */
 const OBS_RESULT_TEXT = {
@@ -134,12 +137,13 @@ const SERVICE_CHECK_RESULTS = {
   PASS: "通过", RETIRED: "已退役", TIMEOUT: "超时", UNAVAILABLE: "不可用", QUERY_FAILED: "查询失败",
   PROBE_UNAVAILABLE: "探测不可用", DNS_ERROR: "DNS 错误", NOT_AUTHORITATIVE: "非权威响应",
   UNEXPECTED_ANSWER: "应答不符", TRUST_UNAVAILABLE: "信任证书不可用", CERTIFICATE_INVALID: "证书校验失败",
-  CERTIFICATE_EXPIRING: "即将到期", LISTENER_REVIEW: "登记偏差",
+  CERTIFICATE_EXPIRING: "即将到期", LISTENER_REVIEW: "登记偏差", UNREADY: "未就绪",
   REQUEST_FAILED: "请求失败", INVALID_RESPONSE: "响应无效", UNEXPECTED_SOURCE: "来源不符", STALE: "源数据过期",
 };
 const SERVICE_CHECK_NAMES = new Map([
   ["address", "地址解析"], ["tls_expiry", "证书有效期"], ["https", "HTTPS 检查"],
   ["liveness", "网关进程"], ["readiness", "上游就绪"], ["listener_registration", "监听登记"],
+  ["respire_readiness", "Respire 就绪"],
 ]);
 const serviceCheckName = name => SERVICE_CHECK_NAMES.get(name) ?? name.toUpperCase();
 const serviceCheckResult = result => Object.hasOwn(SERVICE_CHECK_RESULTS, result) ? SERVICE_CHECK_RESULTS[result] : "未通过";
@@ -152,6 +156,28 @@ const UNIT_SERVICE_NAMES = {
   "vm-browser-01": "VM102 · 浏览器 Worker",
 };
 const UNIT_SERVICE_STATES = { UP: "正常", HTTP_ERROR: "HTTP 异常", UNREACHABLE: "无法连接", UNKNOWN: "未知" };
+const UNIT_ENDPOINT_NAMES = {
+  "bot-01-lb-worker": "Bot 01 Worker",
+  "bot-02-lb-worker": "Bot 02 Worker",
+  "bot-03-lb-worker": "Bot 03 Worker",
+  "bot-04-lb-worker": "Bot 04 Worker",
+  "bot-05-pbs": "Bot 05 PBS",
+  "bot-06-lb-worker": "Bot 06 Worker",
+};
+const UNIT_ENDPOINT_STATES = { UP: "正常", DOWN: "端点异常", UNAVAILABLE: "不可用" };
+const UNIT_ENDPOINT_REASONS = {
+  NOT_UNIT_LAN: "单位 LAN 不可用",
+  TRANSPORT: "连接失败",
+  TLS: "证书验证失败",
+  HTTP_STATUS: "HTTP 状态异常",
+  INVALID_RESPONSE: "响应无效",
+  IDENTITY: "端点身份不匹配",
+};
+const DERP_RELAY_REGION_NAMES = { "900": "上海", "901": "北京" };
+const DERP_RELAY_RESULTS = { PASS: "通过", FAILED: "失败", NOT_CONFIRMED: "未确认" };
+const DERP_RELAY_MAP_STATES = { OK: "地图匹配", DRIFT: "地图有差异", UNAVAILABLE: "地图不可用" };
+const RESPIRE_BACKUP_ARCHIVES = { VERIFIED: "已校验", OVERDUE: "已超期", INVALID: "校验失败", UNAVAILABLE: "不可用" };
+const RESPIRE_BACKUP_RECOVERY = { SAME_ARCHIVE: "本份已恢复应用", OLDER_ARCHIVE: "仅旧归档已恢复应用", NOT_VERIFIED: "未核验" };
 const SHADOW_HOST_NAMES = {
   "infra-ops-01": "运维 A", "infra-net-01": "网络 B", "exec-host-01": "UM870",
   "vm-code-01": "VM101", "vm-browser-01": "VM102",
@@ -236,6 +262,185 @@ const topoTooltipFormatter = () => p => {
     `<br>流量: ↓${fmtK(n.peer_rx / 1024)} ↑${fmtK(n.peer_tx / 1024)} KB`;
 };
 
+const ENROLLMENT_RECEIPT_FRESH_MS = 11 * 60 * 1000;
+const ENROLLMENT_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)$/;
+const enrollmentTimestamp = value => typeof value === "string" && ENROLLMENT_UTC.test(value)
+  ? Date.parse(value) : NaN;
+
+function summarizeEnrollmentReceipts(sample, now) {
+  if (sample?.status === "unavailable") return { label: "暂不可用" };
+  if (sample?.status !== "ok") return { label: "样本无效" };
+
+  const checkedAt = enrollmentTimestamp(sample.checked_at);
+  const latestAt = sample.latest_received_at === null ? null : enrollmentTimestamp(sample.latest_received_at);
+  const total = sample.received_total;
+  if (!Number.isFinite(checkedAt) || checkedAt > now || !Number.isSafeInteger(total) || total < 0 ||
+      total > 2147483647 || (total === 0) !== (latestAt === null) ||
+      (latestAt !== null && (!Number.isFinite(latestAt) || latestAt > checkedAt))) {
+    return { label: "样本无效" };
+  }
+  const expiresAt = checkedAt + ENROLLMENT_RECEIPT_FRESH_MS;
+  if (now >= expiresAt) return { label: "样本已过期" };
+  return { total, expiresAt, latestAge: latestAt === null ? null : (now - latestAt) / 1000 };
+}
+
+
+const TASK_HUB_FRESH_SECONDS = 11 * 60;
+const TASK_HUB_QUEUE = { NOT_INITIALIZED: "尚未初始化", PRESENT: "已存在", UNVERIFIED: "待核实" };
+const TASK_HUB_DISPATCHER = {
+  NOT_OBSERVED: "未观测到", PROCESS_OBSERVED: "已观测到", MULTIPLE: "观测到多个进程", UNVERIFIED: "待核实",
+};
+const TASK_HUB_TICK_LABELS = {
+  STALE: "心跳样本已过期", NOT_RUNNING: "心跳任务未运行", UNVERIFIED: "心跳待核实",
+};
+
+const RESILIENCE_ARCHIVE_LABELS = {
+  VERIFIED: "密文摘要一致", DIGEST: "密文摘要不符", MISSING: "归档缺失",
+  IDENTITY: "NAS 身份校验失败", METADATA: "归档元数据异常",
+  READ: "归档读取失败", TRANSPORT: "NAS 无法连接",
+};
+const RESILIENCE_PARENT_LABELS = {
+  VERIFIED: "可达", TIMEOUT: "连接超时", ROUTE: "单位有线链路不可用",
+  CONNECT_DENIED: "代理拒绝连接", CONNECT_FAILED: "代理连接失败",
+  TLS_FAILED: "TLS 校验失败", HTTP_FAILED: "控制面响应异常",
+};
+
+function resilienceOverviewRow(kind, sample, now) {
+  const network = kind === "network";
+  const title = network ? "M4 控制面代理" : "NAS 归档完整性";
+  const unavailable = { title, tone: "UNAVAILABLE", summary: "暂无有效读数", rows: [] };
+  if (sample?.schema !== 1 || sample.observer !== "unit-mac-03") return unavailable;
+  if (!network && sample.archive !== "studio-model-minicpm5") return unavailable;
+  const stamp = sample.observed_at;
+  if (!Number.isFinite(stamp) || stamp <= 0 || stamp * 1000 > now) return unavailable;
+  const expiresAt = (stamp + (network ? 660 : 30 * 3600)) * 1000;
+  if (sample.state === "STALE" || now >= expiresAt) {
+    return { ...unavailable, tone: "STALE", summary: "样本已过期", observedAt: stamp };
+  }
+  const timing = { title, observedAt: stamp, expiresAt };
+  if (!network) {
+    if (typeof sample.state !== "string" || !Object.hasOwn(RESILIENCE_ARCHIVE_LABELS, sample.state)) return unavailable;
+    const ok = sample.state === "VERIFIED";
+    return { ...timing, tone: ok ? "FRESH" : "DEGRADED", summary: "MiniCPM5",
+      rows: [{ name: "NAS 加密归档", ok, label: RESILIENCE_ARCHIVE_LABELS[sample.state] }] };
+  }
+  if (sample.state !== "FRESH") return unavailable;
+  const parents = [["primary", "UM870 · 主代理"], ["standby", "A · 备用代理"]];
+  if (Object.keys(sample.parents ?? {}).length !== parents.length || !parents.every(([key]) => {
+    const result = sample.parents[key];
+    return Object.hasOwn(sample.parents, key) && typeof result === "string"
+      && Object.hasOwn(RESILIENCE_PARENT_LABELS, result);
+  })) {
+    return unavailable;
+  }
+  const rows = parents.map(([key, name]) => ({
+    name, ok: sample.parents[key] === "VERIFIED", label: RESILIENCE_PARENT_LABELS[sample.parents[key]],
+  }));
+  return { ...timing, rows, tone: rows.every(row => row.ok) ? "FRESH" : "DEGRADED", summary: "单位有线观测" };
+}
+
+function taskHubSampleWindow(sample, now) {
+  const stamp = sample?.observed_at;
+  if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp * 1000 > now) return { label: "样本无效" };
+  const expiresAt = (stamp + TASK_HUB_FRESH_SECONDS) * 1000;
+  return now >= expiresAt ? { label: "样本已过期" } : { expiresAt };
+}
+
+function taskHubResidentScheduler(sample) {
+  if (!sample || typeof sample !== "object" || Array.isArray(sample)) return;
+  const { state, elapsed_seconds: elapsed } = sample;
+  const labels = {
+    OVERDUE: "Resident 作业超时",
+    RUNNING: "Resident 作业运行中",
+    IDLE: "Resident 作业空闲",
+    UNVERIFIED: "Resident 作业待核实",
+  };
+  if (typeof state !== "string" || !Object.hasOwn(labels, state)) return;
+  const active = state === "OVERDUE" || state === "RUNNING";
+  if (active ? !Number.isSafeInteger(elapsed) || elapsed < 0 : elapsed !== null) return;
+  if (!active) return { label: labels[state], duration: null, overdue: false };
+
+  const hours = Math.floor(elapsed / 3600);
+  const minutes = Math.floor((elapsed % 3600) / 60);
+  const duration = hours > 0 ? `${hours} 小时 ${minutes} 分钟`
+    : minutes > 0 ? `${minutes} 分钟` : `${elapsed} 秒`;
+  return { label: labels[state], duration, overdue: state === "OVERDUE" };
+}
+
+function taskHubReadiness(sample, now) {
+  if (sample?.status === "transport_unavailable") return { label: "暂不可用" };
+  if (sample?.status === "unverified") return { label: "待核实" };
+  if (sample?.status !== "observed" || sample.source !== "control-01" ||
+      sample.schema !== "work-agent.task-hub-readiness/v1" ||
+      typeof sample.resident_queue !== "string" || !Object.hasOwn(TASK_HUB_QUEUE, sample.resident_queue) ||
+      typeof sample.resident_dispatcher !== "string" || !Object.hasOwn(TASK_HUB_DISPATCHER, sample.resident_dispatcher)) {
+    return { label: "样本无效" };
+  }
+  const observation = taskHubSampleWindow(sample, now);
+  if (observation.label) return observation;
+
+  const fields = {
+    expiresAt: observation.expiresAt,
+    queue: TASK_HUB_QUEUE[sample.resident_queue],
+    dispatcher: TASK_HUB_DISPATCHER[sample.resident_dispatcher],
+    scheduler: taskHubResidentScheduler(sample.resident_scheduler),
+  };
+  if (typeof sample.agent_ticks === "string" && Object.hasOwn(TASK_HUB_TICK_LABELS, sample.agent_ticks)) {
+    return { ...fields, heartbeat: TASK_HUB_TICK_LABELS[sample.agent_ticks] };
+  }
+
+  const tick = sample.last_tick;
+  const fresh = sample.agent_ticks === "FRESH";
+  if ((!fresh && sample.agent_ticks !== "DEGRADED") || !tick ||
+      ![tick.sample_at, tick.agents, tick.ok, tick.failed].every(Number.isSafeInteger) ||
+      tick.sample_at <= 0 || tick.sample_at > sample.observed_at ||
+      tick.agents <= 0 || tick.agents > 1000 || tick.ok < 0 || tick.failed < 0 ||
+      tick.ok + tick.failed !== tick.agents || fresh !== (tick.failed === 0)) {
+    return { label: "样本无效" };
+  }
+  const heartbeatExpiry = (tick.sample_at + TASK_HUB_FRESH_SECONDS) * 1000;
+  if (now >= heartbeatExpiry) return { ...fields, heartbeat: "心跳样本已过期" };
+  const failures = tick.failed ? ` · ${tick.failed} 个失败` : "";
+  return {
+    ...fields,
+    expiresAt: Math.min(fields.expiresAt, heartbeatExpiry),
+    heartbeat: `心跳 ${tick.ok}/${tick.agents} 正常${failures}`,
+  };
+}
+
+function taskHubRefresh(sample, now) {
+  if (sample?.owner !== "control-01") return { label: "样本无效" };
+  if (sample.status === "unverified" && sample.observed_at == null) return { label: "待核实" };
+  if (sample.status !== "blocked" && sample.status !== "unverified") return { label: "样本无效" };
+  const observation = taskHubSampleWindow(sample, now);
+  if (observation.label) return observation;
+
+  const matrixReasons = {
+    SOURCE_MISSING: "Matrix 文件缺失",
+    SOURCE_EMPTY: "Matrix 文件为空",
+    SOURCE_IDENTITY_REJECTED: "Matrix 文件身份校验失败",
+    SOURCE_UNVERIFIED: "Matrix 来源待核实",
+    BINDING_UNVERIFIED: "Matrix 配置绑定待核实",
+  };
+  const logReasons = {
+    FALSE_SUCCESS_RECENT: "日志误报成功",
+    FALSE_SUCCESS_STALE: "历史日志误报成功",
+    ZERO_UPDATE_UNEXPLAINED: "零项更新原因待核实",
+  };
+  const matrixState = sample.matrix?.state;
+  const logState = sample.log?.state;
+  const exit = sample.launchd?.last_exit_code;
+  const reasons = [
+    Object.hasOwn(matrixReasons, matrixState) ? matrixReasons[matrixState] : null,
+    sample.uv === "DEPENDENCY_UNAVAILABLE" ? "uv 依赖不可用" : null,
+    sample.launchd?.state_root === "NOT_EXPLICIT" ? "写入根目录未显式配置" : null,
+    sample.launchd?.state_root === "DIFFERENT_EXPLICIT" ? "写入根目录与声明不符" : null,
+    Object.hasOwn(logReasons, logState) ? logReasons[logState] : null,
+    Number.isSafeInteger(exit) && exit !== 0 ? `最近退出码 ${exit}` : null,
+  ].filter(Boolean);
+  return { ...observation, label: sample.status === "blocked" ? "受阻" : "待核实", details: reasons.join(" · ") };
+}
+
 createApp({
   setup() {
     /* ── 状态 ── */
@@ -247,17 +452,63 @@ createApp({
     const collectorName = ref("");
     const serviceHealth = ref(null);
     const hosts = ref([]);
+    const deviceDiscoveryClock = ref(0);
     const deviceDiscovery = computed(() => {
       const sample = hosts.value.find(host => host.id === "infra-ops-01")?.tailnet_device_discovery;
       if (!sample || sample.source !== "infra-ops-01" || sample.scope !== "tailnet_device_discovery") return null;
+      const now = Math.max(Date.now(), deviceDiscoveryClock.value);
       const expires = Date.parse(sample.fresh_until);
       const observed = Date.parse(sample.last_success_at);
-      const elapsed = Number.isFinite(observed) ? Math.max(0, (Date.now() - observed) / 1000) : null;
-      const status = sample.status === "ok" && (!Number.isFinite(expires) || expires <= Date.now()) ? "stale" : sample.status;
+      const elapsed = Number.isFinite(observed) ? Math.max(0, (now - observed) / 1000) : null;
+      const status = sample.status === "ok" && (!Number.isFinite(expires) || expires <= now) ? "stale" : sample.status;
       const labels = { ok: "样本有效", stale: "样本已过期", error: "读取失败", unavailable: "暂未取得样本", invalid: "样本无效" };
       const keys = ["present", "inventory_clue", "server_candidate", "mobile_endpoint", "identity_conflict"];
-      const counts = keys.every(key => Number.isInteger(sample.counts?.[key]) && sample.counts[key] >= 0) ? sample.counts : null;
-      return { status, label: labels[status] || "状态未知", counts, elapsed };
+      const counts = status === "ok" && keys.every(key => Number.isInteger(sample.counts?.[key]) && sample.counts[key] >= 0)
+        ? sample.counts : null;
+      const receipts = Object.hasOwn(sample, "enrollment_receipts")
+        ? summarizeEnrollmentReceipts(sample.enrollment_receipts, now)
+        : null;
+      const deadline = Math.min(status === "ok" ? expires : Infinity, receipts?.expiresAt ?? Infinity);
+      return { status, label: labels[status] || "状态未知", counts, elapsed, receipts,
+        expiresAt: Number.isFinite(deadline) ? deadline : null };
+    });
+    watch(() => deviceDiscovery.value?.expiresAt, (expiresAt, _, onCleanup) => {
+      if (expiresAt == null) return;
+      const timer = setTimeout(() => { deviceDiscoveryClock.value = expiresAt; }, Math.max(0, expiresAt - Date.now()));
+      onCleanup(() => clearTimeout(timer));
+    });
+
+    const resilienceClock = ref(0);
+    const resilienceOverview = computed(() => {
+      const m4 = hosts.value.find(host => host.id === "unit-mac-03");
+      const nas = hosts.value.find(host => host.id === "unit-nas-01");
+      const now = Math.max(Date.now(), resilienceClock.value);
+      const rows = [];
+      if (m4) rows.push(resilienceOverviewRow("network", m4.tailnet_controlplane_parents, now));
+      if (nas) rows.push(resilienceOverviewRow("archive", nas.model_archive_integrity, now));
+      return rows;
+    });
+    watch(() => Math.min(...resilienceOverview.value.map(row => row.expiresAt ?? Infinity)),
+      (expiresAt, _, onCleanup) => {
+        if (!Number.isFinite(expiresAt)) return;
+        const timer = setTimeout(() => { resilienceClock.value = expiresAt; }, Math.max(0, Math.ceil(expiresAt - Date.now())));
+        onCleanup(() => clearTimeout(timer));
+      });
+
+    const taskHubClock = ref(0);
+    const taskHub = computed(() => {
+      const host = hosts.value.find(host => host.id === "control-01");
+      if (host?.task_hub_readiness == null && host?.omo_health_refresh == null) return null;
+      const now = Math.max(Date.now(), taskHubClock.value);
+      const readiness = host.task_hub_readiness == null ? null : taskHubReadiness(host.task_hub_readiness, now);
+      const refresh = host.omo_health_refresh == null ? null : taskHubRefresh(host.omo_health_refresh, now);
+      const deadline = Math.min(readiness?.expiresAt ?? Infinity, refresh?.expiresAt ?? Infinity);
+      return { readiness, refresh, expiresAt: Number.isFinite(deadline) ? deadline : null };
+    });
+    watch(() => taskHub.value?.expiresAt, (expiresAt, _, onCleanup) => {
+      if (expiresAt == null) return;
+      const timer = setTimeout(() => { taskHubClock.value = expiresAt; }, Math.max(0, expiresAt - Date.now()));
+      onCleanup(() => clearTimeout(timer));
     });
     const nodeTypeLabels = ref({});
     const customAlerts = ref([]);
@@ -289,13 +540,88 @@ createApp({
 
     /* ── 服务健康派生（观测链路明细，抽屉用） ── */
     const unitServiceHealth = computed(() => serviceHealth.value?.unit_service_health);
+    const unitEndpointHealth = computed(() => {
+      const snapshot = serviceHealth.value;
+      if (!snapshot || snapshot.state === "DISABLED") return null;
+      return (snapshot.access_path !== "m6-ssh" && snapshot.unit_endpoint_health) || { state: "UNAVAILABLE" };
+    });
+    const x99Endpoint = computed(() => serviceHealth.value?.x99_pve_endpoint);
+    const x99Storage = computed(() => serviceHealth.value?.x99_storage);
+    const x99DriveNames = {
+      system: "512 GB 系统 NVMe",
+      "mirror-1": "3 TB 镜像候选盘 1",
+      "mirror-2": "3 TB 镜像候选盘 2",
+      archive: "14 TB 归档候选盘",
+      "nvme-quarantine": "1 TB 隔离 NVMe",
+    };
+    const x99DriveCounters = {
+      pending: "待定扇区", reallocated: "重映射扇区", uncorrectable: "不可修复扇区", media_errors: "介质错误",
+    };
+    const x99TestNames = { short: "短测", extended: "长测" };
+    const x99TestStates = {
+      passed: "通过", running: "进行中", failed_or_interrupted: "失败或中断", not_recorded: "无记录",
+    };
+    const x99StorageTone = computed(() => {
+      const reading = x99Storage.value;
+      if (reading?.state !== "FRESH") return reading?.state;
+      return Object.values(reading.drives).some(row =>
+        row.collection !== "SAMPLED" || row.smart_passed === false || row.test === "failed_or_interrupted"
+        || Object.keys(x99DriveCounters).some(field => row[field] > 0)) ? "DEGRADED" : "FRESH";
+    });
+    const x99Reasons = {
+      VERIFIED: "HTTPS 身份与匿名认证响应正常",
+      IDENTITY: "证书指纹不匹配",
+      TLS: "TLS 连接或证书校验失败",
+      TRANSPORT: "有线连接失败",
+      HTTP_PROTOCOL: "HTTP 响应无法解析",
+      HTTP_STATUS: "HTTP 状态异常",
+    };
+    const unitEndpointAlerts = computed(() => {
+      const snapshot = serviceHealth.value;
+      return (snapshot?.access_path !== "m6-ssh" && snapshot?.unit_endpoint_alerts) || { state: "UNAVAILABLE" };
+    });
     const configBackup = computed(() => serviceHealth.value?.config_backup);
+    const respireBackup = computed(() => {
+      const snapshot = serviceHealth.value;
+      if (!snapshot || snapshot.state === "DISABLED") return null;
+      return (snapshot.access_path !== "m6-ssh" && snapshot.respire_backup) || { state: "UNAVAILABLE" };
+    });
+    const respireBackupTone = computed(() => {
+      const reading = respireBackup.value;
+      if (reading?.state !== "FRESH") return reading?.state;
+      return reading.archive_status === "VERIFIED" && reading.recovery_status === "SAME_ARCHIVE" ? "FRESH" : "DEGRADED";
+    });
     const listenerInventory = computed(() => serviceHealth.value?.listener_inventory);
     const listenerNodes = computed(() => {
       if (listenerInventory.value?.state !== "FRESH") return [];
       return Object.entries(CONFIG_BACKUP_HOSTS)
         .filter(([id]) => listenerInventory.value.nodes?.[id])
         .map(([id, name]) => ({ id, name, ...listenerInventory.value.nodes[id] }));
+    });
+    const m4ShadowDiagnostics = computed(() => {
+      const snapshot = serviceHealth.value;
+      if (!snapshot || snapshot.state === "DISABLED") return null;
+      return (snapshot.access_path !== "m6-ssh" && snapshot.m4_shadow_diagnostics) || { state: "UNAVAILABLE" };
+    });
+    const currentM4ShadowDiagnostics = computed(() => ["OBSERVED", "DEGRADED"].includes(m4ShadowDiagnostics.value?.state)
+      ? m4ShadowDiagnostics.value : null);
+    const m4ShadowNodes = computed(() => Object.entries(currentM4ShadowDiagnostics.value?.nodes || {})
+      .map(([id, state]) => ({ id, name: SHADOW_HOST_NAMES[id], state })));
+    const derpRelayHealth = computed(() => {
+      const snapshot = serviceHealth.value;
+      if (!snapshot || snapshot.state === "DISABLED") return null;
+      return (snapshot.access_path !== "m6-ssh" && snapshot.derp_relay_health) || { state: "UNAVAILABLE" };
+    });
+    const derpRelayRegions = computed(() => {
+      if (derpRelayHealth.value?.state !== "FRESH") return [];
+      const regions = derpRelayHealth.value.regions;
+      return Object.entries(DERP_RELAY_REGION_NAMES).map(([id, name]) => ({ id, name, result: regions[id] }));
+    });
+    const derpRelayState = computed(() => {
+      const reading = derpRelayHealth.value;
+      if (reading?.state !== "FRESH") return reading?.state;
+      const reachable = derpRelayRegions.value.every(row => row.result === "PASS");
+      return reading.map_status === "OK" && reachable ? "FRESH" : "DEGRADED";
     });
     const shadowCoverage = computed(() => serviceHealth.value?.shadow_coverage);
     const currentShadowCoverage = computed(() => ["FRESH", "DEGRADED"].includes(shadowCoverage.value?.state)
@@ -321,6 +647,9 @@ createApp({
       ? Math.round((countBy("up") / hosts.value.length) * 100) : 0);
     const zoneSummary = computed(() => zones.value
       .map(z => `${zoneName(z)} ${hosts.value.filter(h => h.zone === z).length}`).join(" · "));
+    /* 心跳横梁右侧的结构化站点图例（带维度色点——维度色只表分组, 不表状态） */
+    const zoneLegend = computed(() => zones.value
+      .map(z => ({ id: z, label: zoneName(z), count: hosts.value.filter(h => h.zone === z).length, color: zoneColor(z) })));
 
     function hostNodeTypes(host) {
       return Array.isArray(host.node_types)
@@ -378,6 +707,24 @@ createApp({
     /* 余量读数: "离告警线还有多远" 比裸数值更接近运维要问的问题。
        只给百分比类指标(负载/核这类不同量纲的不套)。 */
     const PCT_METRICS = new Set(["cpu_used_pct", "mem_used_pct", "disk_used_pct", "swap_used_pct"]);
+    /* 机器墙三柱微图: 每指标一柱(高度=百分比, 色=状态, 顶=数字), 从文字表变可视化 */
+    const HOST_BAR_METRICS = [
+      ["cpu_used_pct", "CPU"],
+      ["mem_used_pct", "内存"],
+      ["disk_used_pct", "磁盘"],
+    ];
+    const hostBars = h => HOST_BAR_METRICS.map(([key, label]) => {
+      const v = h?.[key];
+      const t = thresholdFor(key);
+      return {
+        key, label,
+        num: fmt1(v),
+        pct: typeof v === "number" ? String(Math.max(2, Math.min(100, v))) + "%" : "0%",
+        state: meterState(key, h),
+        tick: t ? String(Math.max(0, Math.min(100, t.value))) + "%" : null,
+        tickAt: t ? t.value : null,
+      };
+    });
     const marginText = (metric, host) => {
       if (!PCT_METRICS.has(metric)) return "";
       const t = thresholdFor(metric);
@@ -705,20 +1052,21 @@ createApp({
       historyNote.value = txCount === 0
         ? "上传历史未采集（history.jsonl 无 net_tx 样本）"
         : `上传样本 ${txCount} 条`;
-      const axisText = { fontSize: 11, color: "#7e8ea6" };
+      const axisText = { fontSize: 11, color: "#46586e" };
       const mk = (el, series, colors, area, extra) => {
         if (!el) return null;
         const c = echarts.init(el);
         const yAxis = extra?.secondAxis
           ? [
-            { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#232e40" } } },
+            { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#e3e9f1" } } },
             { type: "value", position: "right", axisLabel: axisText, splitLine: { show: false } },
           ]
-          : { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#232e40" } } };
+          : { type: "value", axisLabel: axisText, splitLine: { lineStyle: { color: "#e3e9f1" } } };
         c.setOption({
           grid: { left: 44, right: extra?.right || 14, top: 16, bottom: 26 },
+          ...(extra?.zoom ? { dataZoom: [{ type: "inside", zoomOnMouseWheel: false, zoomOnDrag: true, moveOnMouseWheel: false }] } : {}),
           tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
-          xAxis: { type: "category", data: x, axisLabel: axisText, axisLine: { lineStyle: { color: "#31405a" } } },
+          xAxis: { type: "category", data: x, axisLabel: axisText, axisLine: { lineStyle: { color: "#c2cfdc" } } },
           yAxis,
           series: series.map((s, i) => ({
             type: "line", data: s.data, name: s.name, showSymbol: false, smooth: true,
@@ -735,18 +1083,18 @@ createApp({
         if (!t) return undefined;
         return {
           silent: true, symbol: "none",
-          lineStyle: { color: "#f0b429", type: "dashed", width: 1.2 },
-          label: { formatter: `阈值 ${t.value}`, fontSize: 11, color: "#f0b429", position: "insideEndTop" },
+          lineStyle: { color: "#ad6c0e", type: "dashed", width: 1.2 },
+          label: { formatter: `阈值 ${t.value}`, fontSize: 11, color: "#ad6c0e", position: "insideEndTop" },
           data: [{ yAxis: t.value }],
         };
       };
-      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct, markLine: markFor("cpu_used_pct") }], ["#38bdf8"], true);
-      charts.mem = mk(chartEls.mem, [{ name: "内存%", data: hist.mem_used_pct, markLine: markFor("mem_used_pct") }], ["#a78bfa"], true);
-      charts.load = mk(chartEls.load, [{ name: "负载/核", data: hist.load_per_core, markLine: markFor("load_per_core") }], ["#2dd4bf"], true);
+      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct, markLine: markFor("cpu_used_pct") }], ["#1c6bb8"], true, { zoom: true });
+      charts.mem = mk(chartEls.mem, [{ name: "内存%", data: hist.mem_used_pct, markLine: markFor("mem_used_pct") }], ["#6f55c4"], true, { zoom: true });
+      charts.load = mk(chartEls.load, [{ name: "负载/核", data: hist.load_per_core, markLine: markFor("load_per_core") }], ["#12867a"], true, { zoom: true });
       charts.net = mk(chartEls.net, [
         { name: "↓ 下载", data: hist.net_rx_kbps },
         { name: "↑ 上传", data: hist.net_tx_kbps, yAxisIndex: 1 },
-      ], ["#60a5fa", "#f472b6"], false, { secondAxis: true, right: 46 });
+      ], ["#1c6bb8", "#c44a64"], false, { secondAxis: true, right: 46, zoom: true });
     }
 
     /* ── 拓扑：确定性径向布局 ── */
@@ -916,6 +1264,11 @@ createApp({
       const left = t.value - m.value;
       if (left < 0) return "越 " + Math.abs(Math.round(left)) + "%";
       return "余 " + Math.round(left) + "%";
+    };
+    /* 观察卡 mini 条: 百分比类指标给条宽, 其他量纲不给(不硬套) */
+    const domBarPct = (metric, m) => {
+      if (!m || typeof m.value !== "number" || !PCT_METRICS.has(metric)) return null;
+      return String(Math.max(2, Math.min(100, m.value))) + "%";
     };
     const domThresholdText = metric => {
       const t = thresholdFor(metric);
@@ -1118,10 +1471,10 @@ createApp({
         return {
           coords: [[a.x, a.y], [b.x, b.y]],
           lineStyle: isHubEdge
-            ? { color: "#58a6ff", width: 2.2 }
+            ? { color: "#1c6bb8", width: 2.2 }
             : l.relay === "direct"
-              ? { color: "#2b3a52", width: 1.6 }
-              : { color: "#3a4a66", width: 1.2, type: "dashed" },
+              ? { color: "#8fa1b5", width: 1.6 }
+              : { color: "#aebccd", width: 1.2, type: "dashed" },
         };
       }).filter(Boolean);
       const nodeData = t.nodes.map(n => {
@@ -1132,7 +1485,7 @@ createApp({
           symbol: isHub ? "roundRect" : "circle",
           symbolSize: isHub ? [78, 34] : (tierSize[n.tier] || 15),
           itemStyle: {
-            color: n.zone === "unmanaged" ? "#2b3a52" : zoneColor(n.zone),
+            color: n.zone === "unmanaged" ? "#8fa1b5" : zoneColor(n.zone),
             borderColor: STATUS_COLORS[n.status] || "#64748b",
             borderWidth: 3,
             borderType: n.on_tailnet ? "solid" : "dashed",
@@ -1201,10 +1554,10 @@ createApp({
              * 38 台机的长中文名挤在一起必然互相压。hideOverlap 是最后一道保险。 */
             labelLayout: { hideOverlap: true },
             emphasis: {
-              label: { show: true, color: "#e8eef7", fontSize: 12, formatter: p => p.data.meta.name },
+              label: { show: true, color: "#37475d", fontSize: 12, formatter: p => p.data.meta.name },
             },
             label: {
-              show: true, distance: 6, fontSize: 12, color: "#b9c7da",
+              show: true, distance: 6, fontSize: 12, color: "#37475d",
               width: 120, overflow: "truncate", ellipsis: "…",
               formatter: p => p.data.meta.access_name || p.data.meta.id,
             },
@@ -1249,31 +1602,32 @@ createApp({
          下限用 dataMin 再兜一个 0, 上限按 10% 取整并封顶 100。 */
       fleetChart.setOption({
         grid: { left: 38, right: 44, top: 14, bottom: 40 },
+        dataZoom: [{ type: "inside", zoomOnMouseWheel: false, zoomOnDrag: true, moveOnMouseWheel: false }],
         legend: {
           data: ["CPU p50", "CPU p95", "内存 p50", "内存 p95", "采样台数"],
           bottom: 0, left: "center", itemGap: 14,
-          textStyle: { fontSize: 11, color: "#71819a" }, itemHeight: 8, itemWidth: 14,
+          textStyle: { fontSize: 11, color: "#46586e" }, itemHeight: 8, itemWidth: 14,
         },
         tooltip: { trigger: "axis", textStyle: { fontSize: 12 } },
-        xAxis: { type: "category", data: x, axisLabel: { fontSize: 11, color: "#71819a" }, axisLine: { lineStyle: { color: "#2b3c51" } } },
+        xAxis: { type: "category", data: x, axisLabel: { fontSize: 11, color: "#46586e" }, axisLine: { lineStyle: { color: "#c2cfdc" } } },
         yAxis: [
           {
             type: "value", name: "%", min: v => Math.max(0, Math.floor((v.min - 5) / 5) * 5),
             max: v => Math.min(100, Math.ceil(v.max / 5) * 5),
-            nameTextStyle: { fontSize: 11, color: "#71819a" },
-            axisLabel: { fontSize: 11, color: "#71819a" },
+            nameTextStyle: { fontSize: 11, color: "#46586e" },
+            axisLabel: { fontSize: 11, color: "#46586e" },
             splitLine: { lineStyle: { color: "rgba(148,178,214,.08)" } },
           },
           {
-            type: "value", name: "台", nameTextStyle: { fontSize: 11, color: "#71819a" },
-            axisLabel: { fontSize: 11, color: "#71819a" }, splitLine: { show: false }, position: "right",
+            type: "value", name: "台", nameTextStyle: { fontSize: 11, color: "#46586e" },
+            axisLabel: { fontSize: 11, color: "#46586e" }, splitLine: { show: false }, position: "right",
           },
         ],
         series: [
           mk("CPU p50", data.cpu_used_pct?.p50, "#4aa8e8"),
-          mk("CPU p95", data.cpu_used_pct?.p95, "#7ba7e8"),
-          mk("内存 p50", data.mem_used_pct?.p50, "#9b85e8"),
-          mk("内存 p95", data.mem_used_pct?.p95, "#b3a1ef"),
+          mk("CPU p95", data.cpu_used_pct?.p95, "#1f72bd"),
+          mk("内存 p50", data.mem_used_pct?.p50, "#8b72d8"),
+          mk("内存 p95", data.mem_used_pct?.p95, "#6f55c4"),
           { ...mk("采样台数", data.sampled, "#37c98a"), yAxisIndex: 1, areaStyle: { opacity: .04 } },
         ],
       }, true);
@@ -1344,6 +1698,8 @@ createApp({
     let serviceHealthRequest = null;
     let roleHealthSeen = false;
     let unitServiceHealthSeen = false;
+    let x99EndpointSeen = false;
+    let x99StorageSeen = false;
     let shadowCoverageSeen = false;
     let configBackupSeen = false;
     let listenerInventorySeen = false;
@@ -1352,6 +1708,8 @@ createApp({
       const unavailable = { state: "UNAVAILABLE" };
       if (roleHealthSeen) unavailable.role_health = { state: "UNAVAILABLE" };
       if (unitServiceHealthSeen) unavailable.unit_service_health = { state: "UNAVAILABLE" };
+      if (x99EndpointSeen) unavailable.x99_pve_endpoint = { state: "UNAVAILABLE" };
+      if (x99StorageSeen) unavailable.x99_storage = { state: "UNAVAILABLE" };
       if (shadowCoverageSeen) unavailable.shadow_coverage = { state: "UNAVAILABLE" };
       if (configBackupSeen) unavailable.config_backup = { state: "UNAVAILABLE" };
       if (listenerInventorySeen) unavailable.listener_inventory = { state: "UNAVAILABLE" };
@@ -1372,6 +1730,8 @@ createApp({
         if (request !== serviceHealthRequest) return;
         if (snapshot?.role_health) roleHealthSeen = true;
         if (snapshot?.unit_service_health) unitServiceHealthSeen = true;
+        if (snapshot?.x99_pve_endpoint) x99EndpointSeen = true;
+        if (snapshot?.x99_storage) x99StorageSeen = true;
         if (snapshot?.shadow_coverage) shadowCoverageSeen = true;
         if (snapshot?.config_backup) configBackupSeen = true;
         if (snapshot?.listener_inventory) listenerInventorySeen = true;
@@ -1380,8 +1740,15 @@ createApp({
           || (snapshot?.state === "UNAVAILABLE"
             && (snapshot.role_health || snapshot.service_incidents || snapshot.unit_service_health
               || snapshot.shadow_coverage || snapshot.config_backup || snapshot.listener_inventory
-              || snapshot.unit_endpoint_health || snapshot.unit_endpoint_alerts))
+              || snapshot.unit_endpoint_health || snapshot.unit_endpoint_alerts || snapshot.m4_shadow_diagnostics
+              || snapshot.derp_relay_health || snapshot.respire_backup || snapshot.x99_pve_endpoint || snapshot.x99_storage))
           ? snapshot : unavailableServiceHealth();
+        if (x99EndpointSeen && !serviceHealth.value.x99_pve_endpoint) {
+          serviceHealth.value = { ...serviceHealth.value, x99_pve_endpoint: { state: "UNAVAILABLE" } };
+        }
+        if (x99StorageSeen && !serviceHealth.value.x99_storage && serviceHealth.value.state !== "DISABLED") {
+          serviceHealth.value = { ...serviceHealth.value, x99_storage: { state: "UNAVAILABLE" } };
+        }
         if (unitServiceHealthSeen && !serviceHealth.value.unit_service_health) {
           serviceHealth.value = { ...serviceHealth.value, unit_service_health: { state: "UNAVAILABLE" } };
         }
@@ -1459,9 +1826,28 @@ createApp({
 
     /* ── 生命周期 ── */
     const onKeydown = e => {
-      if (e.key !== "Escape") return;
-      if (obsOpen.value) obsOpen.value = false;
-      else if (detail.value) closeHost();
+      const tag = (e.target?.tagName || "").toUpperCase();
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+      if (e.key === "Escape") {
+        if (obsOpen.value) obsOpen.value = false;
+        else if (detail.value) closeHost();
+        return;
+      }
+      if (typing) return;                       /* 输入中只放行 Esc, 其余快捷键不劫持打字 */
+      if (e.key === "/") {
+        const q = document.querySelector("input.search") || document.querySelector(".topo-search");
+        if (q) { e.preventDefault(); q.focus(); q.select?.(); }
+        return;
+      }
+      if (["1", "2", "3", "4"].includes(e.key)) {
+        const tabs = ["overview", "topology", "domains", "admin"];
+        tab.value = tabs[Number(e.key) - 1];
+        return;
+      }
+      if (detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();                     /* 模态内审查工作流: ←/→ 上一台/下一台 */
+        detailHostNav(e.key === "ArrowLeft" ? -1 : 1);
+      }
     };
     onMounted(async () => {
       const url = readUrlState();
@@ -1529,16 +1915,21 @@ createApp({
       topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible,
       topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
       topoSelectedLanInfo,
-      netLayer, netFacilityDevices, netDeviceLabel, netDeviceState, netFacilityCount,
       netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
       domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
-      deviceDiscovery,
+      deviceDiscovery, taskHub, resilienceOverview,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
+      respireBackup, respireBackupTone, RESPIRE_BACKUP_ARCHIVES, RESPIRE_BACKUP_RECOVERY,
       listenerInventory, listenerNodes, LISTENER_INVENTORY_STATES,
       unitServiceHealth, UNIT_SERVICE_NAMES, UNIT_SERVICE_STATES,
+      unitEndpointHealth, UNIT_ENDPOINT_NAMES, UNIT_ENDPOINT_STATES, UNIT_ENDPOINT_REASONS,
+      unitEndpointAlerts, x99Endpoint, x99Reasons,
+      x99Storage, x99StorageTone, x99DriveNames, x99DriveCounters, x99TestNames, x99TestStates,
+      m4ShadowDiagnostics, currentM4ShadowDiagnostics, m4ShadowNodes,
+      derpRelayHealth, derpRelayRegions, derpRelayState, DERP_RELAY_RESULTS, DERP_RELAY_MAP_STATES,
       shadowCoverage, currentShadowCoverage, shadowHosts, SHADOW_STATES,
       SHADOW_SAMPLE_STATES, SHADOW_PAIR_STATES, SHADOW_ROUTES,
       serviceIncidents, latestServiceIncident, incidentSourceText, incidentLedgerText, incidentEndpointText, incidentEventTime,
@@ -1549,7 +1940,7 @@ createApp({
       marginText, marginClass,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
       faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
-      countBy, countTier, upRatio, zoneSummary, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      countBy, countTier, upRatio, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
       pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,

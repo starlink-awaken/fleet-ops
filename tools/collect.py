@@ -1428,9 +1428,16 @@ def load_vps_observer(profile_path: Path, host: dict) -> dict:
     if host_id == "tencent-light-01":
         address, _, _ = _vps_observer_target(host_id)
         expected.update(reach="lan", lan_ip=address)
-    if host.get("status") not in ("active", "optional") or any(
-            host.get(key) != value for key, value in expected.items()):
-        raise ValueError("VPS 清单身份、角色或访问别名与观察配置不符")
+    if host.get("status") not in ("active", "optional"):
+        raise ValueError("VPS 清单身份、角色或访问别名与观察配置不符: "
+                         f"status(期望 active/optional, 实得 {host.get('status')!r})")
+    # ⚠ 2026-12-10(台账 §0.36/§0.41): 原来这里只抛一句「与观察配置不符」⇒ ⇒ 现场看到
+    #   这句话**无法判断**是哪个字段不合约、期望值是多少 ⇒ ⇒ 每次都要再查一遍清单。
+    #   ⇒ ⇒ 现在逐字段点名(期望 vs 实得)⇒ ⇒ 报错本身就是可执行的修复指令。
+    mismatched = [f"{key}(期望 {value!r}, 实得 {host.get(key)!r})"
+                  for key, value in expected.items() if host.get(key) != value]
+    if mismatched:
+        raise ValueError("VPS 清单身份、角色或访问别名与观察配置不符: " + "、".join(mismatched))
     _, _, fingerprint = _vps_observer_target(host_id)
     return _load_fixed_observer_profile(
         profile_path, user=VPS_OBSERVER_USER, alias=f"{host_id}-observer",
@@ -1515,9 +1522,14 @@ def probe_official_vps(h: dict) -> dict:
     host_id = h["id"]
     try:
         profile = load_vps_observer(state_dir() / f"vps-{host_id}-observer-profile.json", h)
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError) as exc:
+        # ⚠ 2026-12-10(台账 §0.41): 原来这里把异常**整个丢掉**, reason 只写一句
+        #   「VPS 专用采集配置缺失或未通过校验」⇒ ⇒ 现场看到这句话分不清是
+        #   **清单口径**不合约 还是 **固定观察者的密钥/指纹**不对 ⇒ ⇒ 必须把原因带出来。
+        detail = str(exc).strip()
         result = {"state": "noaccess", "observation_result": "profile_invalid",
-                  "reason": "VPS 专用采集配置缺失或未通过校验"}
+                  "reason": ("VPS 专用采集配置缺失或未通过校验: " + detail) if detail
+                            else "VPS 专用采集配置缺失或未通过校验"}
     else:
         result = probe_vps_observer(profile, host_id=host_id)
     result["observation_source"] = dict(VPS_OBSERVATION_SOURCE)
@@ -2055,6 +2067,36 @@ def isolate_fixed_derp_counters(observation: dict) -> None:
         observation["legacy_derp_tcp"] = {"scope": "fixed-addresses", "failure_counts": values}
 
 
+def _is_refusal(res: dict) -> bool:
+    """这台机器是**被采集器拒收**, 还是**网络/对端失联**?
+
+    ⇒ ⇒ 这是**两类原因**, 混在一起就会喊错方向:
+      · 拒收(refusal)= 固定观察者路径的本地配置/身份校验没过(清单口径 / 密钥 / 指纹)
+        ⇒ ⇒ **确定性**的本地问题 ⇒ ⇒ 网络再好也不会自愈。
+      · 失联(down/timeout)= 网络或对端的问题 ⇒ ⇒ 有可能自愈。
+    ⇒ ⇒ 2026-12-10 实测(台账 §0.36): 清单把 7 台 VPS 的 reach 改掉后, 采集器逐台
+      **拒收**它们(observation_result=profile_invalid)⇒ ⇒ 而域级键喊的是
+      「网段断电/出口故障」⇒ ⇒ **喊错了方向** ⇒ ⇒ 归因必须分开。
+    """
+    return isinstance(res, dict) and res.get("observation_result") == "profile_invalid"
+
+
+def zone_covers_host(row: dict | None, res: dict) -> bool:
+    """域级键的文案**是否覆盖**本条单机失联的原因 ⇒ ⇒ 决定这条能不能降级为 info。
+
+    ⇒ ⇒ 降级有一个前提: **域级键已经把这个原因说清楚了**。
+      · 域级事件全是拒收 ⇒ ⇒ 拒收型单机键被覆盖 ⇒ ⇒ 降级
+      · 域级事件全是网络失联 ⇒ ⇒ 网络型单机键被覆盖 ⇒ ⇒ 降级
+      · 混合(部分是拒收)⇒ ⇒ 域级键只是**点名**了拒收那部分, 细节仍只在单机键上
+        ⇒ ⇒ 拒收型**不降级** ⇒ ⇒ 否则真因(本地配置/契约不符)会被藏进 info
+    """
+    if not row:
+        return False
+    refusal = _is_refusal(res)
+    event_refusal_only = row.get("refusal_count", 0) == row.get("down")
+    return refusal == event_refusal_only
+
+
 def zone_outages(hosts: list[dict], results: list[dict], thr: dict | None = None) -> dict[str, dict]:
     """群体失联检测(2026-11-05 建立; 2026-12-10 放宽, 台账 §0.31 第一层)。
 
@@ -2081,15 +2123,15 @@ def zone_outages(hosts: list[dict], results: list[dict], thr: dict | None = None
         except (TypeError, ValueError):
             strict = True
     out: dict[str, dict] = {}
-    by_zone: dict[str, list[tuple[str, str]]] = {}
+    by_zone: dict[str, list[tuple[str, dict]]] = {}
     for h, r in zip(hosts, results):
         if h["status"] == "active":
-            by_zone.setdefault(h["zone"], []).append((h["id"], r["state"]))
+            by_zone.setdefault(h["zone"], []).append((h["id"], r))
     for zone, items in by_zone.items():
         total = len(items)
         if total < 3:
             continue
-        lost = [(hid, st) for hid, st in items if st in ("down", "noaccess")]
+        lost = [(hid, r) for hid, r in items if r["state"] in ("down", "noaccess")]
         down = len(lost)
         if down == 0:
             continue
@@ -2100,19 +2142,39 @@ def zone_outages(hosts: list[dict], results: list[dict], thr: dict | None = None
                 continue
         elif down < min_down or ratio < min_ratio:
             continue
+        # 归因: 失联里有多少台是**被采集器拒收**(本地配置/契约问题)而不是网络故障
+        refused = sorted(hid for hid, r in lost if _is_refusal(r))
         out[zone] = {"down": down, "total": total, "ratio": ratio,
-                     "hosts": sorted(hid for hid, _ in lost)}
+                     "hosts": sorted(hid for hid, _ in lost),
+                     "refused": refused, "refusal_count": len(refused)}
     return out
 
 
 def zone_outage_message(zone: str, row: dict) -> str:
-    """域级键的文案: 全灭 ⇒ ⇒ 「网段断电/出口故障」; 部分失联 ⇒ ⇒ 报台数与比例 + 清单。"""
-    if row.get("down") == row.get("total"):
-        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器全员失联"
-                f"(网段断电/出口故障?)")
+    """域级键的文案: **归因必须准确** —— 采集器拒收 ≠ 网络故障。
+
+    ⚠ 2026-12-10 实测(台账 §0.36/§0.41): 7 台 VPS 被采集器**拒收**(清单口径不符)时,
+      域级键喊的是「网段断电/出口故障」⇒ ⇒ 喊错方向 ⇒ ⇒ 值班的人会去查电和网络,
+      而真因是清单那一个字段 ⇒ ⇒ 现在按失联原因归因:
+      · 全部是**拒收** ⇒ ⇒ 「被采集器拒收(本地配置/契约问题), 不是网络故障」
+      · 部分拒收 ⇒ ⇒ 两种原因都点名
+      · 没有拒收 ⇒ ⇒ 才是「网段断电/出口故障?」
+    """
+    refused = row.get("refused") or []
+    n_ref = row.get("refusal_count", len(refused))
     hosts = row.get("hosts") or []
     names = ", ".join(hosts[:8])
     more = " …" if len(hosts) > 8 else ""
+    if n_ref and n_ref == row.get("down"):
+        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器**被采集器拒收**"
+                f"(本地配置/契约不符, 不是网络故障): {names}{more}")
+    if n_ref:
+        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器失联"
+                f"({row.get('ratio', 0):.0f}%), 其中 {n_ref} 台**被采集器拒收**"
+                f"(本地配置/契约问题), 其余 {row['down'] - n_ref} 台为网络/对端失联: {names}{more}")
+    if row.get("down") == row.get("total"):
+        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器全员失联"
+                f"(网段断电/出口故障?)")
     return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器失联"
             f"({row.get('ratio', 0):.0f}%): {names}{more}")
 
@@ -2231,7 +2293,8 @@ def main() -> int:
             else:
                 notify.resolve(f"{zone}-zone", "outage")
         for h, res in zip(probed, results):
-            zone_out = res["zone"] in outages
+            row = outages.get(res["zone"])
+            zone_out = row is not None
             if res["state"] in ("down", "noaccess"):
                 if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                     sev = reach_severity(h, res["state"], thr)
@@ -2245,9 +2308,20 @@ def main() -> int:
                         #   会重新投递)⇒ ⇒ 不会留永久空洞, 也不会漏掉恢复。
                         #   info 不进 SwiftBar 告警位、不推手机(config/routes.toml)
                         #   ⇒ ⇒ 告警面降噪, 观察不减(state.json 仍逐台记录)。
-                        sev = "info"
-                        msg += (f" ⇒ ⇒ {res['zone']} 区已升起域级键({res['zone']}-zone/outage)"
-                                f", 本条降级为 info")
+                        #
+                        # ⚠ 2026-12-10 复盘纠偏(台账 §0.41): 降级有一个前提 —— **域级键的
+                        #   文案确实覆盖了本条的原因**。域级键按「拒收 vs 网络」归因 ⇒ ⇒
+                        #   纯网络事件里被拒收的那几台(混合场景)不能跟着降级 ⇒ ⇒ 否则
+                        #   真因(本地配置/契约不符)会被藏进 info ⇒ ⇒ 归因不同就不降级。
+                        refusal = _is_refusal(res)
+                        if zone_covers_host(row, res):
+                            sev = "info"
+                            cause = "被采集器拒收" if refusal else "失联"
+                            msg += (f" ⇒ ⇒ {res['zone']} 区已升起域级键({res['zone']}-zone/outage), "
+                                    f"本条({cause})降级为 info")
+                        else:
+                            msg += (f" ⇒ ⇒ {res['zone']} 区已升起域级键({res['zone']}-zone/outage), "
+                                    f"但本条原因与域级键的归因不同 ⇒ ⇒ **不降级**, 保留原严重度")
                     notify.send(h["id"], "reach", sev, msg)
             elif res["state"] == "up":
                 notify.resolve(h["id"], "reach")

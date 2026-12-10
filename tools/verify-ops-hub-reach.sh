@@ -48,7 +48,7 @@ probe_local() {
   echo "-- TCP 端口可达性 --"
   local tcp_fail=0
   for p in "${HUB_PORTS[@]}"; do
-    if nc -z -G 5 "$resolved" "$p" 2>/dev/null; then
+    if nc -z -w 5 "$resolved" "$p" 2>/dev/null; then
       echo "  [ok] :$p OPEN"
     else
       echo "  [FAIL] :$p CLOSED (可能被 Tailscale ACL 拒绝)"
@@ -58,7 +58,7 @@ probe_local() {
 
   # SSH 端口作为对照: 若 22 通而服务端口不通, 基本可判定为 ACL 按端口拒绝,
   # 而非网络/DNS/服务本身故障。
-  if nc -z -G 5 "$resolved" 22 2>/dev/null; then
+  if nc -z -w 5 "$resolved" 22 2>/dev/null; then
     echo "  [info] :22 OPEN (对照) —— 若服务端口不通, 则为 ACL 按端口拒绝"
   else
     echo "  [info] :22 CLOSED (对照)"

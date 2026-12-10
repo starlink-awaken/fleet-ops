@@ -6803,3 +6803,98 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠ **`inventory/hosts.toml` 现在被 4 个并发工作树修改** | 扫 `fleet-ops-worktrees/*` + `orca/workspaces/*` + `/private/tmp/fleet-ops-*` 的 `git status inventory/hosts.toml` | 命中 4 个(2026-12-02-rollup / 2026-12-03-service-catalog-native / 235h-service-pilot / pve-admission-hub)⇒⇒ **现在动它必然冲突** ⇒⇒ `mbp-5-rex` 的处置**只能留给用户裁决**: 2026-12-10 实测它在 MagicDNS 上**根本不解析** ⇒⇒ 不是「离线」而是**不在这个 tailnet 里** |
 | ✅ **ollama 监护器的真源缺口已补上** | 中枢 `~/local-ops` | 按该仓**既有惯例**(README 索引里「2026-11-01 从 mbp 收编入库 —— 此前只存在于 `~/.local/bin`, 丢失即断 oMLX 自愈链」)⇒⇒ 收编为 **`bin/ollama-server-launch.sh`** + README 索引一行;提交 **`ec167cf`**(⚠ hub 无 WAN 推不了 GitHub ⇒⇒ **用 bundle 经 MBP 代推** ⇒⇒ 远端 main = `ec167cf`)⇒⇒ 「机-local 脚本没有真源」这个缺口从此闭合 |
 | ⚠ **为什么现在仍不重启中枢 LM Studio**(把 deferral 的理由写实) | 中枢 `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` 的 peer 分支 | 守护策略是「**对端 peer 提供了同名 id ⇒ 路由不会静默回落, 但本地副本缺失, 仍要补载**」⇒⇒ 即使 peer 链接恢复, 那三个模型**仍会在本地加载** ⇒⇒ **重启省不了内存**(中枢 free 页只剩 ~276 MB)⇒⇒ 收益仅是 `lms ps` 多几行 peer ⇒⇒ **不值得在 P0 期间动扛着三条刚恢复路由的 LM Studio** ⇒⇒ 留待站点恢复后再处理 |
+
+## 0.61 2026-12-10 20:00-21:0x ⚠⚠⚥ **「必须现场重启 5G 路由器」这个前提被推翻**: 远程 reboot 已执行 ⇒⇒ 坐实「调制解调器未驻网」⇒⇒ 归因运营商/硬件侧; 顺带把网关三条云端路由从救援代理救回来 + 修掉救援链路 **11.6%** 的 DNS 失败(降到 **1.36%**)
+
+### 一、⚠⚠⚥ 起点: 台账 §0.59/§0.60 的「远程不可行 ⇒⇒ 必须现场重启」是**方法层面**的误判
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 之前判「远程管理路径不可用」的**真实原因**: 用了 **GET** | `curl http://192.168.1.1/php/indexdata.php` | HTTP 200 但 body **0 字节** ⇒⇒ 被读成「远程管理不可用」⇒⇒ 于是推出「必须用户登录或物理重启」⇒⇒ **一个方法层面的误判被写成了物理层的结论** |
+| ✅ 本轮把方法换对: **POST** + `obtaindata=<key>` | `curl -X POST -d "obtaindata=devinfo" http://192.168.1.1/php/indexdata.php` | 直接出 JSON(**无需会话**)⇒⇒ 它其实是 **`yr_cmd_app` CLI 的透传口**(喂一个非法对象名会回 `Usage: yr_cmd_app <object> <method>`)⇒⇒ 设备身份一次读全: 型号 **CP100** / 固件 `CP100R4.V02` / IMEI `864953080067767` / 双 eSIM(`esim1 CMCC` + `esim2 CUCC`)⇒⇒ **远程通道是通的** |
+| ⚠ 之前那条 `get_remote_web_domain.php → 500 config file not readable` 也不构成阻塞 | 同上 | 它只是**远程域名转发**这一个子功能坏了 ⇒⇒ 与「重启设备」无关 ⇒⇒ 不该被当成「远程不可行」的证据 |
+
+### 二、⚠⚠⚥ 远程 reboot 已执行(只 reboot, **绝不碰** `obtaindata=reset`=恢复出厂)⇒⇒ 坐实「调制解调器未驻网」
+
+| 动作 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **远程重启** | `POST /php/indexdata.php` body `obtaindata=reboot` | 返回 `{"result":0,"context":{}}` ⇒⇒ 设备**确实重启了**(20:09:39 恢复 HTTP 200, boot 约 4.5 分钟)⇒⇒ **此前「只能现场重启」这条遗留被消解** |
+| ⚠⚠⚥ 重启**前**的基线 | `obtaindata=modeminfo` / `waninfo` / `sysinfo` | 调制解调器**全零**(`network_type=""` / `rsrp=0` / `rsrq=0` / `oper_name=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0`)⇒⇒ **没有驻网**;`waninfo` 无 `ipaddr`/`gateway`/`dns` ⇒⇒ **WAN 从未建立**;`sysinfo.uptime` = **542374 s(≈6.28 天)** ⇒⇒ 设备自 **2026-12-04 13:5x** 起就没重启过 ⇒⇒ 与中枢 ollama 崩溃循环(61888 次)**同一起点** ⇒⇒ 那次事件同时打到了两边 |
+| ⚠⚠⚥ 重启**后**仍然全零 | 同上(20:09:39 起连读) | **还是** `rsrp=0` / 无运营商 / `waninfo` 空 ⇒⇒ 证明**不是「设备卡死 / 假死」** ⇒⇒ 是调制解调器**驻不上网** ⇒⇒ 继续往下逐级排除 |
+| ⚠ 排除一: 强制拨号 | `POST /php/index.php` body `datacall=false`(UI 的「拨号」动作) | `dl_bandwidth` 由 `100` 变 `0` ⇒⇒ 动作**生效**了 ⇒⇒ 但仍无小区 ⇒⇒ 不是「忘了拨号」 |
+| ⚠ 排除二: 切 LTE(强制重扫) | `POST /php/index.php` body `standard=3` | 90 秒内连读 6 次 ⇒⇒ **仍无小区** ⇒⇒ **不是频段问题** ⇒⇒ 随后已恢复 `standard=0`(AUTO) |
+| ⚠ 排除三: 换卡(顺带把 SIM 切到 `esim1` CMCC) | `POST /php/index.php` body `sim_slot=1&esim_password=` | 返回 **`error`** ⇒⇒ 切卡**需要 eSIM 口令** ⇒⇒ 设备回落到 `esim2`(CUCC)⇒⇒ 这条路被口令挡住(不是配置错) |
+| ⇒ ⇒ **结论** | 上面四条 | 设备侧**能做的都做完了** ⇒⇒ 只剩两类: **运营商侧**(订阅/停机/流量/基站侧)与**硬件侧**(模组/天线/供电)⇒⇒ 「重启一下」这个动作**已经被排除为解法** ⇒⇒ 台账里那条「⚠⚠⚥ 现场重启 5G 路由器」**必须改写**: 它不是待办, 而是**已被证伪的假设** |
+
+### 三、⚠⚠⚥ 顺带核正: 站点是**整机**没出网, 且 WAN 的唯一出口就是这台 CPE
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 不是 GFW 局部屏蔽, 是**整片无出网** | 站点与 exec-host-01 同时 `curl` baidu / qq / github / api.nvidia.com | 全部 `http=000`(超时)⇒⇒ 连**国内**站点都不可达 ⇒⇒ 与「只挡 GitHub」是两回事 |
+| ⚠ 站点网关自己的上游不通 | 站点 `traceroute -n -m 4 -w 2 223.5.5.5` | 第一跳 `192.168.77.1` **在** ⇒⇒ 之后全 `*` ⇒⇒ 网关的上游是断的(不是本地栈问题) |
+| ✅ **CPE 就是站点 WAN 的唯一出口**(链路的末端测到了) | 中枢 `en1` = `192.168.1.145`(直连 CPE 的 LAN);重启前 MBP 能到 `192.168.1.1`、重启后到不了;而从**中枢**能 ping 到 `192.168.1.1` 且 80 端口 OPEN | ⇒⇒ 站点网关与 CPE 之间**有路由**(MBP 那一跳要经它)⇒⇒ 而 CPE 的蜂窝上行是空的 ⇒⇒ **站点的出网面只此一条, 且它已经断了** |
+| ⚠ 站点网关的状态面读不到(不影响结论) | `curl http://192.168.77.1/` | 返回的是**登录页**(jsencrypt + md5)⇒⇒ 需要账号 ⇒⇒ 但**不必读**: 链路末端(调制解调器)已经测清楚了 ⇒⇒ 不再为了「看网关状态」派活 |
+
+### 四、⚠⚠⚥ 由此改写台账 §0.59/§0.60 的一条口径: 救援通道现在是**承重**的, 不是备用
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 救援链路**仍然全通** | 04 `curl -x http://192.168.77.10:17890 https://derp.fshwjw.top:8443/derp/regions` / `https://derp21c.tailscale.com/derp/regions` | **200 / 200**(真 DERP 页)⇒⇒ 链路 = 站点 → exec-host-01 代理 → HTTP 上行 → MBP 代理 → MBP 直连(`43.173.115.36`)⇒⇒ **站点唯一的出网** |
+| ✅ 站点 tailscaled **正在承重使用**它 | exec-host-01 代理日志 20:22 批量 `ALLOW … target=derp15c/derp6c/derp5f… via=http://192.168.77.2:17890` | 站点多台 tailscaled 的 DERP 连接**全靠这条路** ⇒⇒ 「WAN 恢复前不要撤救援通道」是对的, 但理由要写实: **它不是备份, 它是唯一通路** |
+
+### 五、✅ 顺带救回网关三条**云端**路由: 代理白名单加**第四层**「云端 Provider」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 三条云端路由随 WAN 一起暗了 | 站点侧 `http://100.93.88.38:1234/v1` 等口径 | `nvidia` / `glm` / `longcat` 全部 `http=000`(网络超时, 不是 410/401)⇒⇒ 路由**配置是对的**, 只是没有出网的面 |
+| ✅ 修法: 代理加**第四层**精确白名单 | `tools/ts_controlplane_proxy.py`: `DEFAULT_ALLOW_CLOUD_API_HOSTS = {integrate.api.nvidia.com, api.longcat.chat}` + `DEFAULT_ALLOW_CLOUD_API_PORTS = {443}` | 只放行**当前三条路由真正用到**的两个主机, 端口只 443 ⇒⇒ 走**上行**(救援)那条路 ⇒⇒ 暴露面 = 2 主机 × 1 端口 |
+| ⚠ 暴露面口径(负控实测) | 代理放行后 `curl -x` 三个目标 | `integrate.api.nvidia.com` = **200**、`api.longcat.chat` = **401**(可达, 要凭据)⇒⇒ **`github.com` = 000**(仍拒)⇒⇒ 代码托管面**没有**借这次改动进来 ⇒⇒ 智谱原生路由已退役 ⇒⇒ `open.bigmodel.cn` **不进**这一层(用例钉死) |
+
+### 六、✅ 网关 runner: **直连优先, 探测失败才回落**救援代理(不是无条件走代理)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 为什么不能无条件走代理 | `hosts/unit-mac-04/omlx/launchd/run-gateway.sh` | ① 站点直连恢复后**自动**改回直连 ⇒⇒ 不需要人工再动一次;② 无条件走代理 ⇒⇒ **救援通道一撤, 云端路由跟着断** ⇒⇒ 两个理由都指向「每次启动重新判定」 |
+| ⚠⚠⚥ NO_PROXY 必须覆盖**本地上游** | 同上, `GATEWAY_NO_PROXY` | 本地上游 = `mini-chat`/`ocr`/`vision-lite` 的 `192.168.77.203`、两条 ollama 的 `100.93.88.38`、`fast`/`mid` 的 `100.64.43.36` ⇒⇒ 它们**必须直连** ⇒⇒ 代理只放行云端 Provider ⇒⇒ 进了代理就是 403 ⇒⇒ **本地路由反而被弄坏** ⇒⇒ 所以 NO_PROXY 写**精确主机/地址**(客户端库对 CIDR 写法支持不一致, 写 CIDR = 「以为绕过了、其实没绕过」) |
+| ✅ 契约由用例钉住 | `tests/test_cloud_api_allowlist.py` 第 ⑧ 条 | 模板里每个 `http://` 上游都必须出现在 NO_PROXY 里 ⇒⇒ **模板一改, 用例就红** |
+| ✅ 下发与生效 | `sync_omlx_volume.sh --push --render-gateway …` ⇒⇒ `~/.local/share/omlx/run-gateway.sh` 已含新逻辑 ⇒⇒ 杀 litellm(pid 84338) ⇒⇒ launchd 自动重拉(pid 91133) | 零人工 kickstart ⇒⇒ 网关 `/v1/models` 20 条路由齐全 |
+
+### 七、✅ 顺带修掉救援链路的一个**真缺陷**: 直连降级 **11.6%** 的 DNS 瞬时失败 ⇒⇒ 降到 **1.36%**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 量化(修复前) | MBP 代理日志 18:28:48~20:21:44 分段统计 | 直连降级成功 **132984** 次, 同时因 `gaierror`("nodename nor servname provided, or not known")丢掉整条连接 **17468** 次 ⇒⇒ **11.61%** |
+| ⚠ 根因(不是域名错, 是**压力**) | 失败目标清单 | 失败**集中**在 **32 个**公共 DERP 主机名(每个约 750 次)⇒⇒ 逐个实测 `dig @223.5.5.5` 与 `getaddrinfo` **全部正常** ⇒⇒ macOS 解析器在**高并发**下返回 EAI_NONAME ⇒⇒ 根因 = 站点几十台 tailscaled 同时重连 DERP ⇒⇒ **并发解析把解析器压满** |
+| ⚠ 症状对照 | 04 经救援链路连测 LongCat 4 次 | 首次 `000`、其后三次 `401` ⇒⇒ 就是这条 ⇒⇒ 不是 LongCat 不可达 |
+| ⚠ **只重试一次不够**(实测) | 20:21:45 上线 `direct_attempts=2` 后分段统计 | 成功 25111 / gaierror 3136 ⇒⇒ **11.10%**(几乎没降)⇒⇒ 因为饱和窗口比重试间隔(1.2 s)长 ⇒⇒ 第二次解析照样撞同一个窗口 ⇒⇒ **必须减少解析次数本身** |
+| ✅ 修法一: 直连降级**重试一次** | `tools/ts_controlplane_proxy.py`: `open_upstream(..., direct_attempts=2)` | 只动直连这一段, HTTP/SOCKS 上行各自的顺序与容灾**不变** ⇒⇒ 用例钉住(改回 `direct_attempts=1` ⇒⇒ 用例变红) |
+| ✅ 修法二(真正的修复): **DNS 结果缓存** | 同文件 `_resolve_host_ipv4()` + `_DNS_CACHE`(TTL 300 s / 上限 512 条 / 只取 IPv4) | 解析量从「**每次拨号一次**」降到「每个名字每 5 分钟一次」⇒⇒ 解析器不再饱和 ⇒⇒ 缓存里的 IP 连不上时**立刻丢掉**(不会把坏地址钉住 5 分钟) |
+| ✅ **效果(实测)** | 20:36:51 上线后同口径分段统计 | 成功 5579 / gaierror 77 ⇒⇒ **1.36%** ⇒⇒ 相对修复前 **11.61%** 降了约 **8.5 倍** ⇒⇒ 站点的 DERP 连接不再「时断时续」 |
+
+### 八、⚠ 仍然未解决(需要人)
+
+| 事实 | 需要谁做什么 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 恢复驻网**(站点 WAN 的**真修**) | ① 拨 10086 查 `esim2`(联通 ICCID `89860626570000067949`)的**停机/流量/基站侧**;② 或带 **eSIM 口令**在 CPE 的「ESIM 管理」里重新下载该卡的配置;③ 或换卡/换设备 ⇒⇒ 设备侧已无可执行动作(reboot/拨号/制式/换卡四项全排除)⇒⇒ 归因收敛到**运营商/硬件** |
+| ⚠ **eSIM 口令** | 切到 `esim1`(CMCC)需要它(本轮 API 返回 `error`)⇒⇒ 没有它, 换卡这条路走不通 |
+| ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 一次 root 动作: `tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 连带恢复 `fast`/`mid` 两条路由(它靠直连, 不需要代理)⇒⇒ ⚠ 本机与 04 **均无 sudo 票据** ⇒⇒ 只能用户执行 |
+| ⚠ 其余纯用户侧 | 智谱完整 key(要不要恢复智谱原生路由由用户定) / 腾讯云工单(贴 §0.60 §十五 的 mtr 绕路证据) / bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key / `mbp-5-rex` 命名归一 |
+
+### 九、⚠ 回滚路径
+
+| 对象 | 回滚命令 |
+|---|---|
+| exec-host-01 代理 | `cp /usr/local/bin/ts_controlplane_proxy.py.bak-20261210-<ts> /usr/local/bin/ts_controlplane_proxy.py && systemctl restart ts-controlplane-proxy` |
+| MBP 代理 | `cp ~/.local/bin/ts_controlplane_proxy.py.bak-20261210-<ts> ~/.local/bin/ts_controlplane_proxy.py && launchctl kickstart -k gui/$(id -u)/com.fleetops.ts-controlplane-proxy` |
+| 网关 runner | `sync_omlx_volume.sh --push` 会用仓内版本覆盖; 临时回退 = 把卷上/家目录那份换回旧 runner 后 kill litellm(launchd 自动重拉) |
+| 代理白名单(只撤云端层) | `DEFAULT_ALLOW_CLOUD_API_HOSTS` 置空 ⇒⇒ 端点集仍是「精确主机名 + 443」 ⇒⇒ 暴露面回到本节之前 |
+
+### 十、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ **「必须现场重启 5G 路由器」这条遗留被证伪并改写** | 远程 reboot 已实际执行(设备 20:09:39 回来)⇒⇒ 不是「远程不可行」, 是**方法层面**的误判(GET vs POST) |
+| ⚠⚠⚥ 站点 WAN 的根因**从「设备卡死」收敛到「调制解调器驻不上网」** | 重启后仍全零 + 拨号/LTE/换卡三项逐一排除 ⇒⇒ 剩下的只有运营商侧与硬件侧 ⇒⇒ 需要 10086 或换件 |
+| ✅ **网关三条云端路由全部救回** | `nvidia`(minimax-m3.1-flash)= **200**、`longcat`(LongCat-2.0)= **200**、`glm`(z-ai/glm-5.3-flash)= **200** ⇒⇒ 走救援代理的上行面; ⚠ `glm` 经救援链路耗时 **171 s**(同一模型从 MBP 直连是 33 s ⇒⇒ 慢在**链路叠加**, 不是模型不可用)⇒⇒ 调用方要有耐心(litellm 侧未改超时) |
+| ✅ 救援链路的 **11.61% DNS 失败**塌到 **1.36%** | 改前(18:28~20:21)成功 132984 / gaierror 17468 ⇒⇒ 只加重试时 11.10%(**证明重试不够**)⇒⇒ 上 DNS 结果缓存后成功 5579 / gaierror 77 ⇒⇒ **降约 8.5 倍** |
+| ⚠ 台账口径改写 | §0.59/§0.60 里「救援通道是备份」⇒⇒ 改成「**救援通道是站点唯一出网, 正在承重**」 |

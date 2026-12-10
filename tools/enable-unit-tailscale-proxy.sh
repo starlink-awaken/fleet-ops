@@ -4,7 +4,16 @@ set -euo pipefail
 # 幂等为 Linux 单位节点的 tailscaled 注入控制面专用 HTTP CONNECT 代理 drop-in：
 # - 默认指向 exec-host-01 (192.168.77.10:17890)
 # - 若本机即代理宿主，可传参 http://127.0.0.1:17890 并加 --local-proxy 声明 systemd 依赖
-# - NO_PROXY 放行全部内网、100.64/10 CGNAT、*.ts.net 及三座自建 DERP 域
+# - NO_PROXY 放行全部内网、100.64/10 CGNAT、*.ts.net
+#
+# ⚠⚠⚥ NO_PROXY 里**不许**出现自建 DERP 端点(2026-12-10 实测, 台账 §0.61/§0.65):
+#   站点 WAN 断 ⇒⇒ 直连必败 ⇒⇒ 写进 NO_PROXY 就是让 tailscaled **绕过**救援代理去直连
+#   ⇒⇒ 站点退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通
+#   ⇒⇒ 也就是把 §0.60 刚修好的「站点用回自己的中国中继」打回原形。
+#   ⚠ 现场证据(2026-12-10 中枢侧): 在线节点 bot-02 的 drop-in 里**当时就带着**
+#     derp.fshwjw.top / derp-bj2 / derp-bj / derp-light / 120.48.23.127
+#     ⇒⇒ Linux 站点机这条坑**一直没修** ⇒⇒ 本脚本是第一次把 Linux 侧也改正。
+#   ⇒ ⇒ NO_PROXY 只覆盖**本地/局域网/tailnet 地址**与 MagicDNS 域, DERP 一律走代理。
 
 PROXY_URL="${1:-http://192.168.77.10:17890}"
 LOCAL_PROXY="${2:-}"
@@ -30,7 +39,7 @@ EOF
 [Service]
 Environment="HTTP_PROXY=${PROXY_URL}"
 Environment="HTTPS_PROXY=${PROXY_URL}"
-Environment="NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
+Environment="NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
 EOF
 } > "${DROPIN_FILE}.tmp"
 chmod 644 "${DROPIN_FILE}.tmp"

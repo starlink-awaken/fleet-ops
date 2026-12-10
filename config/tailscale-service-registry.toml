@@ -57,6 +57,7 @@ host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 3000
 expose = "serve"
+expected = "stopped"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T1"

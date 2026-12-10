@@ -29,6 +29,8 @@ REQUIRED_CHECKS = {
     "obs-jobs": "obs_jobs_findings",
     "observer-refusal": "observer_refusal_findings",
     "cron-entries": "cron_entries_findings",
+    # 第三层: 站网关不可达(§0.50)⇒ ⇒ 判据裁定凭据放行的告警面
+    "station-gateway": "station_gateway_findings",
 }
 
 # run() 里实际调用的名字(有些检查项在 run() 里走的是内部助手)
@@ -37,6 +39,7 @@ WIRED_NAMES = {
     "obs-jobs": {"obs_jobs_findings", "obs_jobs_findings_from_disk"},
     "observer-refusal": {"observer_refusal_findings", "observer_refusal_findings_from_disk"},
     "cron-entries": {"cron_entries_findings", "cron_entries_findings_from_disk"},
+    "station-gateway": {"station_gateway_findings", "station_gateway_from_disk"},
 }
 
 

@@ -48,6 +48,14 @@ kind = "minutes:0,30"   # 每小时 00/30 双触发(比 interval 稳, 漂移恢�
 cmd = "release 沙盒 runner(略) --run"
 note = "SQLite 快照+上报(依赖哈希锁, 升级 fleetlib/notify/heartbeat 需重登记锁表)"
 
+[[job]]
+host = "unit-mac-03"
+name = "station-gateway-observer"
+domain = "user"
+kind = "interval:300"
+cmd = "sh hosts/unit-mac-03/bin/station-gateway-observer.sh"
+note = "站网关可达性观测(§0.31 第三层的第一步: 只记不报)。⚠ 它是 24h 判据窗口的**唯一数据源** ⇒ ⇒ 它一停, 窗口永远填不满 ⇒ ⇒ 判据永远定不出来 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 所以它的 cron 条目必须登记在这里(2026-12-10 补登记, §0.52): 之前它只活在 crontab 里, 仓里没有主人 ⇒ ⇒ 条目被删时没人喊(§0.37 同族)。"
+
 # 下列为 hub 上 fleet 域之外的调度存档(不校验, 备忘):
 #   drift_check / v6_exposure / events_pull —— 挂在 cycle.sh 每小时分支里, 非独立 launchd
 #   VPS 看门狗(tencent-sv/tencent-light-01) —— 在 VPS 侧 crontab, fleet 心跳反查它

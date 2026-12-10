@@ -19,6 +19,24 @@ from typing import Any
 from world_observatory.preflight import run_preflight
 from world_observatory.provenance import iso_utc, make_envelope, read_json_envelope
 
+# Track-A 独立评审 HIGH 发现整改：kos_base_url 此前被读层任意接受，可指向任意主机（SSRF 面）。
+# 只读层只应访问本机 KOS ⇒ 收紧为回环白名单，非法值 fail-closed 返回 ERROR 而非发请求。
+ALLOWED_KOS_HOSTS = frozenset(("127.0.0.1", "localhost", "::1"))
+
+
+def validate_kos_base_url(base: str) -> str | None:
+    """校验 KOS 基址；合法返回 None，非法返回原因字符串。"""
+    raw = (base or "").strip()
+    if not raw:
+        return "empty kos_base_url"
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme not in ("http", "https"):
+        return f"unsupported scheme '{parsed.scheme}'"
+    host = (parsed.hostname or "").lower()
+    if host not in ALLOWED_KOS_HOSTS:
+        return f"host '{host}' not in loopback allowlist"
+    return None
+
 
 def _http_get_json(url: str, timeout: float = 2.5) -> tuple[int, Any, str | None]:
     req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
@@ -49,6 +67,18 @@ def search_kos_readonly(
     timeout: float = 3.0,
 ) -> dict[str, Any]:
     """Sanitized read-only search proxy against local KOS."""
+    # fail-closed：基址非法时不发任何请求，直接返回 ERROR envelope。
+    base_error = validate_kos_base_url(kos_base_url)
+    if base_error is not None:
+        return make_envelope(
+            state="ERROR",
+            source=str(kos_base_url),
+            data=None,
+            observed_at=iso_utc(),
+            freshness="UNKNOWN",
+            note=f"Rejected kos_base_url: {base_error}",
+        )
+
     cleaned = (query or "").strip()
     if not cleaned:
         return make_envelope(

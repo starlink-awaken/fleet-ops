@@ -187,16 +187,21 @@ def capture_thought_note(
     *,
     title: str,
     body: str,
+    allowed_root: Path,
     tags: list[str] | None = None,
     evidence_refs: list[str] | None = None,
     kind: str = "thought",
-    allowed_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Append a structured thought/research-idea entry to a sandboxed local JSONL file."""
+    """Append a structured thought/research-idea entry to a sandboxed local JSONL file.
+
+    `allowed_root` 为**必填**：Track-A 独立评审 HIGH 发现要求写入必须带显式沙箱根，
+    否则仅靠禁止段名（FORBIDDEN_WRITE_SEGMENTS）无法阻止写到任意可写目录。
+    """
     clean_title = (title or "").strip()
     clean_body = (body or "").strip()
     if not clean_title or not clean_body:
         raise ValueError("Both title and body are required")
+    # 显式根：为 None 时 assert_safe_write_destination 会直接拒绝。
     safe_store = assert_safe_write_destination(store_path, allowed_root=allowed_root)
     safe_store.parent.mkdir(parents=True, exist_ok=True)
     ts = iso_utc()
@@ -253,6 +258,8 @@ def main() -> int:
 
     p_cap = sub.add_parser("capture", help="Capture a structured thought/idea locally")
     p_cap.add_argument("--store", type=Path, required=True)
+    p_cap.add_argument("--allowed-root", type=Path, required=True,
+                       help="显式沙箱根；写入目标必须位于其下（评审 HIGH 发现要求）")
     p_cap.add_argument("--title", required=True)
     p_cap.add_argument("--body", required=True)
     p_cap.add_argument("--tags", default="")
@@ -271,6 +278,7 @@ def main() -> int:
             args.store,
             title=args.title,
             body=args.body,
+            allowed_root=args.allowed_root,
             tags=[t for t in args.tags.split(",") if t.strip()],
             evidence_refs=[r for r in args.evidence.split(",") if r.strip()],
         )

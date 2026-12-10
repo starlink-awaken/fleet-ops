@@ -223,6 +223,7 @@ def test_decision_brief_and_thought_capture(tmp_path: Path):
         store,
         title="Test research hypothesis",
         body="Measure net efficiency of Track-A + Track-B-AGY parallel worktrees.",
+        allowed_root=tmp_path,
         tags=["D-05", "AGY-04"],
         evidence_refs=["genesis-collaboration/status/collaboration-acceptance.md"],
     )
@@ -514,3 +515,52 @@ def test_mailbox_scan_skips_cloud_placeholder_files(monkeypatch, tmp_path: Path)
     assert all("placeholder.json" not in m["path"] for m in result["messages"]) if isinstance(
         result.get("messages"), list
     ) else True
+
+
+# --- 9. Track-A 独立评审 HIGH 发现整改回归 ---
+
+def test_kos_base_url_rejects_non_loopback_hosts():
+    """HIGH-1 整改：kos_base_url 只允许回环，非法值 fail-closed 不发请求。"""
+    from world_observatory.knowledge_layer import search_kos_readonly, validate_kos_base_url
+
+    assert validate_kos_base_url("http://127.0.0.1:8766") is None
+    assert validate_kos_base_url("http://localhost:8766") is None
+
+    for bad in (
+        "http://example.com:8766",
+        "http://169.254.169.254",          # 云元数据端点
+        "http://10.0.0.5:8766",
+        "ftp://127.0.0.1:8766",            # 非 http(s)
+        "",
+    ):
+        assert validate_kos_base_url(bad) is not None, f"应拒绝 {bad!r}"
+        res = search_kos_readonly("q", kos_base_url=bad)
+        assert res["state"] == "ERROR", f"非法基址 {bad!r} 必须 fail-closed"
+        assert res["data"] is None
+
+
+def test_capture_thought_note_requires_explicit_root(tmp_path: Path):
+    """HIGH-2 整改：写入必须带显式沙箱根，不传即拒绝。"""
+    from world_observatory.decision_brief import capture_thought_note
+
+    # 不传 allowed_root → TypeError（关键字参数必填）
+    with pytest.raises(TypeError):
+        capture_thought_note(tmp_path / "x.jsonl", title="t", body="b")  # type: ignore[call-arg]
+
+    # 传了但目标越界 → PermissionError
+    with pytest.raises(PermissionError):
+        capture_thought_note(
+            tmp_path / "outside" / "x.jsonl",
+            title="t",
+            body="b",
+            allowed_root=tmp_path / "sandbox",
+        )
+
+    # 合法路径 → 成功写入
+    entry = capture_thought_note(
+        tmp_path / "sandbox" / "ok.jsonl",
+        title="t",
+        body="b",
+        allowed_root=tmp_path / "sandbox",
+    )
+    assert entry["status"] == "CAPTURED_LOCAL_DRAFT"

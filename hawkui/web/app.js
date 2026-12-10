@@ -1006,16 +1006,16 @@ createApp({
     const detailKpis = computed(() => {
       const d = detail.value;
       if (!d) return [];
-      const kpi = (key, label, value, tone, note) => ({ key, label, value, tone: tone || "", note: note || "" });
+      const kpi = (key, label, value, tone, note, pct) => ({ key, label, value, tone: tone || "", note: note || "", pct: (pct == null || Number.isNaN(+pct)) ? null : Math.max(2, Math.min(100, +pct)) });
       const netRx = d.net_rx_kbps == null ? "—" : fmtK(d.net_rx_kbps);
       const netTx = d.net_tx_kbps == null ? "—" : fmtK(d.net_tx_kbps);
       const probeTone = typeof d.probe_ms === "number" && d.probe_ms > 5000 ? "warn" : "";
       const probeNote = typeof d.probe_ms === "number" && d.probe_ms > 5000 ? "慢（>5s）" : "";
       return [
-        kpi("cpu", "CPU", fmt1(d.cpu_used_pct) + "%", meterState("cpu_used_pct", d), thresholdNote("cpu_used_pct", d)),
-        kpi("mem", "内存", fmt1(d.mem_used_pct) + "%", meterState("mem_used_pct", d), thresholdNote("mem_used_pct", d)),
-        kpi("disk", "磁盘", fmt1(d.disk_used_pct) + "%", meterState("disk_used_pct", d), thresholdNote("disk_used_pct", d)),
-        kpi("swap", "Swap", fmt1(d.swap_used_pct) + "%", meterState("swap_used_pct", d), thresholdNote("swap_used_pct", d)),
+        kpi("cpu", "CPU", fmt1(d.cpu_used_pct) + "%", meterState("cpu_used_pct", d), thresholdNote("cpu_used_pct", d), d.cpu_used_pct),
+        kpi("mem", "内存", fmt1(d.mem_used_pct) + "%", meterState("mem_used_pct", d), thresholdNote("mem_used_pct", d), d.mem_used_pct),
+        kpi("disk", "磁盘", fmt1(d.disk_used_pct) + "%", meterState("disk_used_pct", d), thresholdNote("disk_used_pct", d), d.disk_used_pct),
+        kpi("swap", "Swap", fmt1(d.swap_used_pct) + "%", meterState("swap_used_pct", d), thresholdNote("swap_used_pct", d), d.swap_used_pct),
         kpi("load", "负载 / 核", fmt1(d.load_per_core), meterState("load_per_core", d), thresholdNote("load_per_core", d)),
         kpi("cores", "核心", d.cores ?? "—"),
         kpi("uptime", "运行时长", fmtDur(d.uptime_s)),

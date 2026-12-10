@@ -7138,9 +7138,9 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | 症状 | 调制解调器**扫不到任何小区**:`rsrp=0` / `rsrq=0` / `oper_name=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0`;`waninfo` 无 IP/网关/DNS ⇒⇒ **5G 未驻网** ⇒⇒ 整机无出网 |
 | ⚠⚠⚥ 关键变更 | 之前报的是「当前在用 esim2(CUCC)」⇒⇒ **现已切到 esim1(CMCC)**(设备侧已换卡)⇒⇒ **换卡无效**, 两张卡都不驻网 ⇒⇒ **请两张卡一起查** |
 | 时间线 | 设备最后一次启动 ≈ **2026-12-04 13:5x**;2026-12-10 20:09:39 已远程**重启**过一次 ⇒ 仍不驻网 |
-| 已排除 | ① 远程**重启设备** ⇒ 无效;② 强制**拨号** ⇒ 无效;③ 切 **LTE** 重扫 ⇒ 无效(⇒ 非频段问题);④ **换卡**(已在设备侧生效, 现为 CMCC)⇒ 无效(⇒ 非"单卡停机") |
+| 已排除 | ① 远程**重启设备** ⇒ 无效;② 强制**拨号** ⇒ 无效;③ 切 **LTE** 重扫 ⇒ 无效(⇒ 非频段问题);④ **换卡**(已在设备侧生效, 现为 CMCC)⇒ 无效(⇒ 非"单卡停机");⑤ ⚠ **APN 已核 = `cmnet`**(CMCC 的正确值, 2026-12-10 22:2x 实测 `obtaindata=apn`)⇒ **不是 APN 配错**, 不用再查 APN |
 | 请运营商侧查 | ① **两张 ICCID 的停机/欠费/流量/限速状态**(同业务号, 一起查);② 两个 IMSI 在本地的**基站侧注册记录**(是否被拒/已销户);③ 该位置(业务地址)**5G 覆盖是否正常**, 近期有无覆盖变更或定向封锁;④ 若需换 eSIM profile, 请提供 `esim1`/`esim2` 的 **eSIM 口令** |
-| 现场可做(与运营商侧并行, 最快的判别式) | ① 用**另一台 5G 终端 + 同一张卡**测一次(区分"卡的问题"与"设备/覆盖的问题");② 换机测试(排除 CPE 模组/天线);③ 拨号盘 `*#*#463#*#*` 类自检页看 IMEI/基带版本是否正常上报 |
+| 现场可做(与运营商侧并行, 最快的判别式) | ① 用**另一台 5G 终端 + 同一张卡**测一次(区分"卡的问题"与"设备/覆盖的问题");② ⚠⚠⚥ **检查 5G 天线 / 馈线是否接好**(天线没接 ⇒ 模组读得到 SIM 但**永远扫不到小区**, 症状与"没覆盖"完全一样 ⇒⇒ 这是现场最省事、最常被忽略的一项);③ 换机测试(排除 CPE 模组/天线);④ 拨号盘 `*#*#463#*#*` 类自检页看 IMEI/基带版本是否正常上报 |
 
 ### 三、⚠ 设备的**只读诊断面已用尽**(记录在案, 免得下一个人再找一遍)
 
@@ -7252,3 +7252,89 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 又救回 1 台 | `unit-ops-01` 回到 tailnet ⇒⇒ 离线 13 ⇒ **7** |
 | ⚠⚠⚥ 暴露面**没有变大反而变小** | 少了一个 LAN 上监听 17890 的进程 ⇒⇒ §0.60 的暴露面纪律方向一致 |
 | ⚠ 剩下的 7 台离线 | 2 台 macOS(要用户 sudo)/ 2 台 VM(tailscaled 无身份 + VM→代理不通)/ 285h-02(关机)/ i9(12-06 起)/ 你的家 MBP(离线)⇒⇒ 逐台有归属, **没有一台是"不知道怎么回事"** |
+
+---
+
+## 0.67 2026-12-10 22:22-22:45 ⚠⚠⚥ 「停掉一个被看门狗盯着的服务」**不等于退役** ⇒⇒ §0.66 的僵尸代理**复活过** ⇒⇒ 第二次退役做到**不可复活**, 并把这条教训写进仓内真源
+
+### 一、⚠⚠⚥ 事件: 22:22 实测发现 `.31` 的端口**又开了**
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 端口复活 | 从 MBP `ssh ops@192.168.77.31` ⇒ `ss -ltnp` | `192.168.77.31:17890` 与 `127.0.0.1:17890` **又在听**(进程 pid 1593884)⇒⇒ §0.66 §二 的「端口已关」只维持了**很短一段时间** |
+| ⚠⚠⚥ unit 也是 active | `systemctl show ts-controlplane-proxy -p ActiveEnterTimestamp` | `ActiveEnterTimestamp=Thu 2026-12-10 22:22:21 CST` ⇒⇒ 它是**刚刚被拉起来的**, 不是没停过 |
+| ⚠⚠⚥ 而 §0.66 明明做过 `stop + disable` | `is-enabled` = `disabled`(不随开机起) | ⇒⇒ **但 `disable` 只挡开机自启, 挡不住「有人显式 restart」** ⇒⇒ 说明有人/有东西在**显式**拉它 |
+| ⇒ ⇒ 结论 | —— | ⇒⇒ §0.66 的处置**不完整**: 漏了**复活源** ⇒⇒ 僵尸只是被打断, 不是被退役 |
+
+### 二、⚠⚠⚥ 真因: 复活者 = 本机的**看门狗 timer**; 而隧道 unit 的 `active` 是**假的**
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 复活者 | `systemctl list-timers` ⇒ `ts-proxy-watchdog.timer`(`OnUnitActiveSec=2min`)⇒ `/usr/local/bin/ts_proxy_watchdog.sh` | 脚本第一段: 「`ts-controlplane-proxy.service` 不 active 就 `systemctl restart`」⇒⇒ **我们每停一次, 它就拉回来一次** ⇒⇒ 停一个被看门狗盯着的服务 = **什么都没做** |
+| ⚠⚠⚥ 而且 `.31` 上是**更早的变体** | 现场脚本头无 v2/v3 标记, 无退避/冷却, 无 WG 停滞检测;仓内真源 `tools/ts_proxy_watchdog.sh` 已是 **v3**(`sha 3817848002c3…`,与 `.10` 上部署的**同一份**) | ⇒⇒ `.31` 上这份是**陈旧副本** ⇒⇒ 陈旧副本 + 无差别「保活」= 复活机器 |
+| ⚠⚠⚥ 上游为什么「不存在」——**机制坐实** | `journalctl -u ts-proxy-tunnel-wg-hk.service` ⇒ `ssh: connect to host 10.200.77.1 port 22: Connection timed out`;`systemctl show -p Restart` = `always` | 隧道 unit 显示 `active (running)` 是**假的**: SSH 一直连不上(站点无 WAN ⇒ WG 对端 `10.200.77.1` 不可达)⇒⇒ `17891`/`17893` **从来没监听过** ⇒⇒ 代理声明的上游**从来没存在过** |
+| ⚠⚠⚥ 实测仍为黑洞 | `.31` 上 `curl --socks5-hostname 127.0.0.1:17893` 与 `:17891` ⇒ **000**;经 `127.0.0.1:17890` 访问 `controlplane.tailscale.com/key` 与 `derp4f.tailscale.com/derpmap` ⇒ **000** | ⇒⇒ **纯黑洞**结论成立(不是上次测错) ⇒⇒ 这次连**机制**都坐实了: 上游从未存在, 而不是「当时恰好没起」 |
+
+### 三、✅ 第二次退役(真机执行, **顺序是关键**: 先断复活源, 再停代理)
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| ✅ ① 先断复活源 | `systemctl disable --now ts-proxy-watchdog.timer` + `stop ts-proxy-watchdog.service` | ⇒⇒ `inactive` + `disabled` |
+| ✅ ② 停两条死循环隧道 | `systemctl disable --now ts-proxy-tunnel-sv.service ts-proxy-tunnel-wg-hk.service` | ⇒⇒ 两条本就在每 2 分钟 SSH 超时重试 ⇒⇒ 停掉后日志不再刷 |
+| ✅ ③ 停 WG 底层 | `systemctl stop wg-quick@wg-tsproxy.service` | ⇒⇒ 该 WG 只服务 `wg-hk` 隧道(`AllowedIPs=10.200.77.1/32`,**零全局路由影响**);停后无消费者 |
+| ✅ ④ 停 + **mask** 代理 | `stop ts-controlplane-proxy.service`;`mv …service → …service.retired-20261210`;`systemctl mask ts-controlplane-proxy.service` | ⇒⇒ `is-enabled` = **`masked`**;`systemctl start` 直接报 `Unit … is masked` ⇒⇒ **手动也起不来**(mask 比 disable 强: disable 只挡开机自启) |
+| ✅ ⑤ 归档 drop-in | `mv …service.d → …service.d.retired-20261210` | 该 drop-in 用 `ExecStart=` **覆写**了黑洞形态(`--bind 192.168.77.31 --upstream 127.0.0.1:17891 --upstream 127.0.0.1:17893 --no-direct-fallback`)⇒⇒ 归档后, 将来即便 unmask 也不会被静默改回黑洞 |
+| ✅ ⑥ 放**退役标记** | `/etc/ts-controlplane-proxy.retired`(含退役原因与恢复方式) | ⇒⇒ 机器可读的退役声明 ⇒⇒ 仓内真源的看门狗见到它就什么都不做(见 §四) |
+
+⇒ ⇒ **验收(22:33 实测)**
+
+| 验收项 | 实测 |
+|---|---|
+| `1789x` 端口 | `ss -ltn` ⇒ **0 个监听**(对照现役 `.10` 有 2 个) |
+| `ts-controlplane-proxy` | `is-enabled` = **masked**,`is-active` = `inactive` |
+| `ts-proxy-watchdog.timer` | `disabled` + `inactive` |
+| 从中枢打 `.31:17890` | **000 / 连接被拒** ⇒⇒ 现在是**明确的拒绝**, 不再是「开着但黑洞」(不会再让人误以为还能用) |
+| 对照现役 `.10:17890` | `controlplane.tailscale.com/key` = **200**;`integrate.api.nvidia.com/v1/models` = **200** |
+| `.31` 自己的 tailnet | `BackendState = Running`,`TailscaleIPs = 100.111.221.105` ⇒⇒ **退役没有伤到它自己**(它的 tailscaled 走 `.10`) |
+| ✅ 全网扫描 | 从中枢扫 16 台站点机 ⇒⇒ **只有 `exec-host-01(.10)` 在跑代理**(`active` + 2 个监听), 其余全部 `inactive` + `0 监听` ⇒⇒ `.31` 是**唯一**的黑洞, 已清 |
+
+### 四、✅ 仓内真源: 看门狗加「退役标记」契约 ⇒⇒ 把这类事故**变成不可复发**
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `tools/ts_proxy_watchdog.sh` | 新增 `RETIRED_MARKER="${TS_PROXY_RETIRED_MARKER:-/etc/ts-controlplane-proxy.retired}"`;**在任何自愈动作之前**判定 ⇒⇒ 标记存在 ⇒ 记 `RETIRED …` 并 `exit 0`(代理/隧道/WG 一律不动)。⚠ 两处「重启代理」的位置都加了「退役机走不到这里」的警示注释 |
+| ✅ `tests/test_ts_proxy_watchdog.py` | 新增 4 条: ① 标记存在 ⇒ **零 `RESTART` 零 `HEAL`**;② 标记存在 ⇒ 代理 inactive **不许**被拉起(事故最小复现);③ **没有**标记 ⇒ 看门狗照旧自愈(防「一律不动」的假修复);④ 默认路径与覆盖变量写在脚本里 |
+| ✅ 本机测试 | `python3 -B -m unittest tests.test_ts_proxy_watchdog` ⇒ **39 tests OK** |
+| ✅ 下发两台 | `.31` 与 `.10` 都换成仓内版本(`sha 257aa4f4a646…`,**原子替换**: 先 `install` 到临时名再 `mv`)⇒⇒ `.10` 无标记 ⇒ 行为不变(代理 200/200,看门狗 `Result=success`);`.31` 有标记 ⇒ 现场跑输出 `RETIRED 本机代理已退役(标记 /etc/ts-controlplane-proxy.retired)⇒ 看门狗不拉起任何代理/隧道/WG` |
+
+⇒ ⇒ **为什么是「标记」而不是「靠 systemd 状态」**: `disabled` 挡不住显式 `start`(实测复活就是这么发生的);
+`masked` 能挡住但**没有可读语义**(下一个人看不出这台机的代理是**刻意**退役还是坏了);
+⇒⇒ 退役必须是**声明式**的: 一个机器可读的文件 + 看门狗自己认账。
+
+### 五、✅ 本轮顺带补测的三件事(把「已经探尽」写成实测事实)
+
+| 事实 | 读数 | ⇒ ⇒ 结论 |
+|---|---|---|
+| ⚠⚠⚥ 5G CPE: **APN 是对的** | `obtaindata=apn` ⇒ `{"apn_name":"cmnet","ip_addr":"","gateway":"","dns_addr":""}` | ⇒⇒ **APN 不是原因**(CMCC 的 `cmnet` 正确)⇒⇒ 且 `ip_addr`/`gateway`/`dns_addr` 全空 ⇒⇒ 仍是**未附着** ⇒⇒ 归因维持 §0.64 的三选一(两张卡 / 设备无线侧 / 该位置无覆盖) |
+| ⚠⚠⚥ CPE 只读面**确实探尽** | `netmode`/`netconfig`/`modemconfig`/`netman`/`wanman`/`ethinfo`/`ethlink`/`devconfig`/`cellconfig`/`netcfg`/`siminfo`/`cardinfo`/`pinstatus`/`pincode`/`all`/`status`/`stat` ⇒ **全部空响应** | ⇒⇒ 设备侧能读的都读了 ⇒⇒ 剩下的**必须**运营商(覆盖/开通)或现场(换卡/换机/查天线)⇒⇒ 一页纸第二版补一条: **检查 5G 天线/馈线是否接好**(天线没接 = SIM 读得到、调制解调器永不驻网, 症状完全一致) |
+| ⚠⚠⚥ 两台 macOS 的 root 边界**坐实** | 04 与 01 的 `ps` 都是 `root /opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41641`;`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`(789B, root:root)**无 `EnvironmentVariables`** | ⇒⇒ tailscaled 是 **root + system LaunchDaemon** ⇒⇒ 给它加代理 env **必须 root** ⇒⇒ `sudo -n -l` = `(ALL) ALL`(**需密码**;只有 `powermetrics` 免密)⇒⇒ **助手拿不到密码**(04 的 SSH 还走 collector-guard, 无 TTY ⇒ sudo 提示都收不到)⇒⇒ 这一条**只能你本人做** |
+| ✅ 但**代理这条路是通的**(新证据) | 04 与 01 现场实测: default route = `192.168.77.1`(en0),DNS = `192.168.77.1`;直连 `baidu` = **000**、`controlplane.tailscale.com/key` = **000**;**经 `.10` 代理 = 200** | ⇒⇒ 站点**唯一**缺的就是 tailscaled 进程的环境变量 ⇒⇒ `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh` **一行**即可恢复 tailnet(脚本已就位, sha 一致)⇒⇒ 不需要换机、不需要动网络 |
+| ⚠ **新遗留**(顺带发现) | `.10` 的 `ts-proxy-tunnel-sv` / `ts-proxy-tunnel-hk` 两条 SOCKS 隧道当前探测 **000**(`consecutive_failures=4/3`,被 120s 启动窗口守卫跳过),但代理仍 200 | ⇒⇒ `.10` 的代理主路径已是 `--http-upstream 192.168.77.2:17890`(**MBP**),两条隧道是**备份** ⇒⇒ **备份出网路径当前是断的** ⇒⇒ 不影响现役面, 但**记下来**, 不假装它是好的 |
+
+### 六、⇒ ⇒ 剩余遗留收敛: **全部是必须你本人动手的三类**(助手已把所有可自动化的部分做完)
+
+| ⚠ | 事项 | 为什么我做不了 | 你怎么做(可直接抄) | 做完的验收 |
+|---|---|---|---|---|
+| ⚠⚠⚥ | **5G CPE 恢复驻网** | 需要运营商查覆盖/开通, 或现场换件 | 照 §0.64 一页纸**第二版**找 10086(**两张 ICCID 一起查**: CMCC `898604600126D0003461` + CUCC `89860626570000067949`)+ 补一条**查天线/馈线**;现场最好用另一台 5G 终端插同一张卡测一次(区分卡问题 vs 设备/覆盖) | `modeminfo` 出现 `mcc`/`mnc` 且 `rsrp≠0` + `waninfo` 有 IP/网关/DNS |
+| ⚠⚠ | **两台 macOS 补代理 env** | 需要 sudo 密码(助手拿不到;04 的 SSH 无 TTY) | `unit-mac-04`(192.168.77.204)与 `unit-mac-01`(192.168.77.202)各跑一次:`sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(从 MacBook **屏幕共享**进去最稳) | `tailscale status` = Online + 04 的 **20 条** `tailscale serve` 路由恢复 |
+| ⚠ | **纯用户侧清单** | 需要你的账号/授权键/工单 | ① `unit-vm-01/02` 的 `tailscale up` 授权键(它们 `tailscaled` **无 `tailscaled.state`**, 且 VM→代理路径另查);② 智谱完整 key(现是截断值, 不可复原;是否恢复智谱原生路由由你定);③ 腾讯云工单(贴 §0.60 §十五 的 sv 侧 mtr 证据);④ `bwg2` 恢复后装 `fleet-vps-observer` 公钥(材料已就位);⑤ 控制台 revoke 本轮 API key;⑥ Rex 侧重授权 `mbp-5-rex` | 各自对应项变绿即可 |
+
+### 七、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 僵尸代理这次是**真退役**, 不是「打断」 | `masked` + 看门狗 timer 停用 + 隧道/WG 停用 + drop-in 归档 + 退役标记 ⇒⇒ **五条独立防线**, 任一条单独都不够 |
+| ✅ 全网只剩**一个**代理, 且有真上游 | 扫描 16 台站点机 ⇒ 只有 `.10` 在跑 ⇒ 且它的 ExecStart 带 `--http-upstream 192.168.77.2:17890` ⇒⇒ 主路径不依赖任何 SOCKS 隧道 |
+| ✅ 教训进了**仓内真源**并有测试钉住 | 看门狗认「退役标记」+ 4 条新用例 ⇒⇒ 同一类事故(看门狗复活刻意停掉的服务)**不再可能复发** |
+| ✅ 「设备面已探尽」现在是**实测事实**, 不是印象 | CPE 17 个只读键逐个实测(只有 `apn` 有值, 且值正确)⇒⇒ 剩下的**只能**运营商或现场 |
+| ⚠ 备份出网路径是断的(新发现) | `.10` 的 sv/hk 两条 SOCKS 隧道 000 ⇒⇒ 记为遗留, 不假装它是好的 |

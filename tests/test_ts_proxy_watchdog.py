@@ -692,5 +692,65 @@ class WatchdogWireGuardStallTests(_FakeWatchdogEnv):
         self.assertNotIn("取不到会话观测", out)
 
 
+class WatchdogRetirementMarkerTests(_FakeWatchdogEnv):
+    """退役标记契约: 代理被**刻意**停掉后, 看门狗不许把它再拉回来。
+
+    背景 (2026-12-10 真机事故, unit-ops-01 / 192.168.77.31):
+        那台机上的代理实例**没有任何上游**(声明的上游 SOCKS 端口从未真正监听过,
+        隧道 unit 显示 active 但 SSH 一直连接超时)⇒ 端口开着但一律 000 = 纯黑洞。
+        把它 stop+disable 之后, 本机 ts-proxy-watchdog.timer(每 2 分钟)又把它
+        拉了起来 ⇒ 站点有一半机器指着它 ⇒ 集体掉线。
+        ⇒ 根因不是「停错了」, 而是**看门狗不懂「退役」**。
+        ⇒ 契约: 退役必须留下机器可读的标记, 看门狗见到标记就什么都不做。
+    """
+
+    def _all_failing(self, **extra: str) -> dict:
+        """隧道全失败 + 代理端到端全失败(最容易被自愈动作命中的场面)。"""
+        env = {
+            "FAKE_SOCKS_CODES": "17891=000,17892=000,17893=000",
+            "FAKE_PROXY_CODE": "000",
+        }
+        env.update(extra)
+        return env
+
+    def test_retired_marker_makes_watchdog_a_complete_no_op(self):
+        """标记存在 ⇒ 代理/隧道/WG 一律不动, 且脚本正常退出(退出码 0)。"""
+        marker = self.root / "ts-controlplane-proxy.retired"
+        marker.write_text("proxy retired 2026-12-10\n", encoding="utf-8")
+        out = self._run(**self._all_failing(TS_PROXY_RETIRED_MARKER=str(marker)))
+        self.assertIn("RETIRED", out)
+        self.assertNotIn("RESTART", self._calls(), "退役机上看门狗不许重启任何东西")
+        self.assertNotIn("HEAL", out, "退役机上看门狗不许执行任何自愈动作")
+
+    def test_retired_marker_blocks_proxy_resurrection(self):
+        """代理被刻意停掉(inactive)⇒ 没有标记时会被拉起; 有标记时**不许**拉起。
+
+        这条是事故的最小复现: v1 看门狗的「inactive 就 restart」一刀。
+        """
+        marker = self.root / "ts-controlplane-proxy.retired"
+        marker.write_text("retired\n", encoding="utf-8")
+        env = self._all_failing(TS_PROXY_RETIRED_MARKER=str(marker))
+        env["FAKE_INACTIVE_UNITS"] = "ts-controlplane-proxy.service"
+        out = self._run(**env)
+        self.assertNotIn("ts-controlplane-proxy.service inactive; restarting", out)
+        self.assertEqual(self._restart_count("ts-controlplane-proxy.service"), 0)
+
+    def test_without_marker_watchdog_still_heals(self):
+        """没有标记 ⇒ 看门狗照旧自愈(别把这条做成「一律不动」的假修复)。"""
+        marker = self.root / "absent.marker"
+        env = self._all_failing(TS_PROXY_RETIRED_MARKER=str(marker))
+        env["FAKE_INACTIVE_UNITS"] = "ts-controlplane-proxy.service"
+        out = self._run(**env)
+        self.assertNotIn("RETIRED", out)
+        self.assertIn("ts-controlplane-proxy.service inactive; restarting", out)
+        self.assertEqual(self._restart_count("ts-controlplane-proxy.service"), 1)
+
+    def test_retirement_marker_default_path_is_documented(self):
+        """默认标记路径必须在脚本里写死且可被环境变量覆盖(测试与多实例场景)。"""
+        text = _read_watchdog()
+        self.assertIn("TS_PROXY_RETIRED_MARKER", text)
+        self.assertIn("/etc/ts-controlplane-proxy.retired", text)
+
+
 if __name__ == "__main__":
     unittest.main()

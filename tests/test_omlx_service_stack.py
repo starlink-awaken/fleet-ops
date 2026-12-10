@@ -134,7 +134,10 @@ class LoadPlanCliTests(unittest.TestCase):
     def setUpClass(cls):
         cls.lp = _load_module("omlx_loadplan_under_test", LOADPLAN)
 
-    def _run(self, key, budget=72.0, loaded=None, models=None, run_dir=None):
+    def _run(self, key, budget=None, loaded=None, models=None, run_dir=None):
+        # 默认预算**从模块派生** —— 别在测试里再写死一份(2026-12-10 订正, 台账 §0.58)
+        if budget is None:
+            budget = self.lp.DEFAULT_BUDGET_GB
         argv = ["--models", str(models or MODELS_JSON), "--key", key,
                 "--budget-gb", str(budget)]
         if loaded is not None:

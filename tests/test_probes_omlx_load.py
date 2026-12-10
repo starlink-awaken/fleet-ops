@@ -283,11 +283,21 @@ class RegistrationTests(unittest.TestCase):
         self.assertGreaterEqual(group["crit"], group["warn"] + 1)
 
     def test_loaded_gb_threshold_is_below_the_guard_budget(self):
-        """权重占用的告警线必须低于守卫预算(72 GB)—— 否则守卫先拒、面板后响。"""
+        """权重占用的告警线必须低于守卫预算 —— 否则守卫先拒、面板后响。
+
+        ⚠ 2026-12-10 订正(台账 §0.58): 原来这里**写死 72** ⇒⇒ 预算一改
+        (72 → 42)这条断言就只剩"碰巧还成立", 不再约束任何东西。
+        现在从守卫模块**派生** —— 预算和告警线只能有同一把尺子。
+        """
         import tomllib
+        sys.path.insert(0, str(REPO / "hosts" / "unit-mac-04" / "omlx" / "bin"))
+        try:
+            import omlx_loadplan as guard
+        finally:
+            sys.path.pop(0)
         data = tomllib.loads(THRESHOLDS.read_text(encoding="utf-8"))
         group = data["omlx_loaded_gb"]
-        self.assertLess(group["crit"], 72)
+        self.assertLess(group["crit"], guard.DEFAULT_BUDGET_GB)
         self.assertLess(group["warn"], group["crit"])
 
 

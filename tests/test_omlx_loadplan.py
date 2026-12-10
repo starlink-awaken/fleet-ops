@@ -49,7 +49,7 @@ class LoadPlanTests(unittest.TestCase):
     }
 
     def test_allows_when_it_fits(self):
-        ok, reason, detail = lp.plan_load(self.MODELS, [], "coding", 72)
+        ok, reason, detail = lp.plan_load(self.MODELS, [], "coding", lp.DEFAULT_BUDGET_GB)
         self.assertTrue(ok, reason)
         self.assertEqual(detail["want_gb"], 24)
         self.assertEqual(detail["loaded_gb"], 0.0)
@@ -57,7 +57,7 @@ class LoadPlanTests(unittest.TestCase):
 
     def test_counts_already_loaded_models(self):
         """已经在内存里的权重必须计入 —— 常驻集(coding+reasoning)也算。"""
-        ok, reason, detail = lp.plan_load(self.MODELS, ["coding"], "vision-large", 72)
+        ok, reason, detail = lp.plan_load(self.MODELS, ["coding"], "vision-large", lp.DEFAULT_BUDGET_GB)
         self.assertTrue(ok, reason)
         self.assertEqual(detail["loaded_gb"], 24.0)
         self.assertEqual(detail["after_gb"], 34.0)
@@ -77,13 +77,13 @@ class LoadPlanTests(unittest.TestCase):
         self.assertEqual(detail["after_gb"], 59.0)
 
     def test_refuses_unknown_key(self):
-        ok, reason, _ = lp.plan_load(self.MODELS, [], "no-such-model", 72)
+        ok, reason, _ = lp.plan_load(self.MODELS, [], "no-such-model", lp.DEFAULT_BUDGET_GB)
         self.assertFalse(ok)
         self.assertIn("未知 key", reason)
 
     def test_refuses_model_without_size(self):
         """体积没登记 ⇒ 拒绝盲加载(fail closed), 不能当成 0 GB 放行。"""
-        ok, reason, _ = lp.plan_load(self.MODELS, [], "mystery", 72)
+        ok, reason, _ = lp.plan_load(self.MODELS, [], "mystery", lp.DEFAULT_BUDGET_GB)
         self.assertFalse(ok)
         self.assertIn("size_gb", reason)
 
@@ -178,17 +178,22 @@ class LoadStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
             models = {"coding": {"port": self._closed_port(), "size_gb": 24}}
-            lines = lp.report_lines(models, td, "127.0.0.1", 72)
+            lines = lp.report_lines(models, td, "127.0.0.1", lp.DEFAULT_BUDGET_GB)
             got = dict(line.split("=", 1) for line in lines)
             self.assertEqual(got["omlx_loading_models"], "1")
             self.assertEqual(got["omlx_loaded_models"], "0")
             self.assertEqual(got["omlx_loaded_gb"], "24")
-            self.assertEqual(got["omlx_budget_gb"], "72")
-            self.assertEqual(got["omlx_load_headroom_gb"], "48")
+            # ⚠ 2026-12-10 订正(台账 §0.58): 原来这里**写死 72** ⇒⇒ 预算重标定后
+            #   读的人会把 72 当成"生产预算" ⇒⇒ 现在一律从模块默认值派生。
+            #   用 %.0f 比对 —— 报告行就是这个格式(int/float 都不该影响)。
+            self.assertEqual(got["omlx_budget_gb"], "%.0f" % lp.DEFAULT_BUDGET_GB)
+            self.assertEqual(got["omlx_load_headroom_gb"],
+                             "%.0f" % (lp.DEFAULT_BUDGET_GB - 24))
 
     def test_report_lines_are_key_equals_value(self):
         """采集面按 key=value 收 ⇒ 行格式不能变。"""
-        lines = lp.report_lines({"coding": {"port": 1, "size_gb": 24}}, None, "127.0.0.1", 72)
+        lines = lp.report_lines({"coding": {"port": 1, "size_gb": 24}}, None, "127.0.0.1",
+                                lp.DEFAULT_BUDGET_GB)
         for line in lines:
             self.assertRegex(line, r"^[a-z0-9_]+=-?[0-9.]+$", f"非法行: {line}")
 

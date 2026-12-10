@@ -175,28 +175,34 @@ model_list:
       #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
       disable_background_health_check: true
 
-  # ========== unit-mac-03 / LM Studio :1234 (tailnet 100.93.88.38) ==========
+  # ========== unit-mac-03 / LM Studio :1234 (单位 LAN 192.168.77.203) ==========
   # 模型 id 均按 unit-mac-03 实测 /v1/models 校对(2026-12-05)
-  # ⚠ 这三条的后端 :1234 被 tailnet ACL 挡(unit-mac-04 实测不通) ⇒ 健康检查必须 10 s 短路
-  #   (默认 60 s)—— 理由见文件头「健康检查超时策略」段。
+  # ⚠⚠ 2026-12-10 改指**单位 LAN**: 这三条原本指 tailnet 100.93.88.38:1234, 而
+  #   ① tailnet ACL 的舰队组规则里**没有 1234**(台账 §0.5x 的「:1234 ACL 缺口」)
+  #   ② unit-mac-04 自己的 tailscaled 在 2026-12-10 断网事故后没有 tailnet 数据面
+  #   ⇒⇒ 两条叠在一起 ⇒⇒ 这三条路由**整片是黑的**(实测 :1234 走 tailnet 0/10)。
+  #   ⇒⇒ 而 unit-mac-04 与 unit-mac-03 **同处单位站**(192.168.77.0/24)⇒⇒ 走 LAN 本来就是
+  #      该走的路: 中枢的 LM Studio 实测监听 *:1234(所有地址)⇒⇒ 04 实测 http=200 / 10 ms。
+  #   ⇒⇒ 暴露面不扩大: 192.168.77.0/24 里的机器本来就能直连它(tailnet 反而**更**严)。
+  #   ⚠ 保留 10 s 健康检查短路: LAN 通了不代表远端模型一定已加载 ⇒⇒ 超时仍要短。
   - model_name: mini-chat
     litellm_params:
       model: openai/google/gemma-4-e4b
-      api_base: http://100.93.88.38:1234/v1
+      api_base: http://192.168.77.203:1234/v1
       api_key: lm-studio
     model_info:
       health_check_timeout: 10
   - model_name: ocr
     litellm_params:
       model: openai/glm-ocr
-      api_base: http://100.93.88.38:1234/v1
+      api_base: http://192.168.77.203:1234/v1
       api_key: lm-studio
     model_info:
       health_check_timeout: 10
   - model_name: vision-lite
     litellm_params:
       model: openai/qwen/qwen3-vl-4b
-      api_base: http://100.93.88.38:1234/v1
+      api_base: http://192.168.77.203:1234/v1
       api_key: lm-studio
     model_info:
       health_check_timeout: 10
@@ -241,21 +247,33 @@ model_list:
 
   # ========== 云端Providers (密钥由机-local 文件渲染注入, 绝不进仓库) ==========
   # ⚠ 云端 Provider 也要有健康检查上限(默认 60 s 会把整轮 /health 拖长), 详见文件头「健康检查超时策略」段
+  # ⚠⚠⚥ 2026-12-10 两条云端路由的**自身失效**已裁决(台账 §0.60):
+  #   nvidia = openai/deepseek-ai/deepseek-v4-flash-0731 ⇒ 上游 **410 Gone**(模型 EOL 2026-09-21)
+  #   glm    = openai/glm-4.7-flash @ open.bigmodel.cn ⇒ 上游 **401 身份验证失败**
+  #   ⇒⇒ 两条都是**硬错**(不是超时)⇒⇒ 白白占着健康检查的失败位(还把整轮 /health 拖慢)。
+  #   ⇒⇒ 裁决: ① nvidia 改指**活的** NVIDIA 模型; ② glm 改指 NVIDIA 上的 GLM
+  #      (z-ai/glm-5.3-flash)⇒⇒ 保住「glm 这个 model_name」与 GLM 能力, 且**不需要新凭据**。
   - model_name: nvidia
     litellm_params:
-      model: openai/deepseek-ai/deepseek-v4-flash-0731
+      model: openai/minimaxai/minimax-m3.1-flash
       api_base: https://integrate.api.nvidia.com/v1
       api_key: ${NVIDIA_API_KEY}
-      # NVIDIA NIM 100+ free models (40 RPM)
+      # NVIDIA NIM 免费层(40 RPM)。⚠ 原 deepseek-v4-flash-0731 已 EOL(410)⇒⇒ 换活模型
+      #   (2026-12-10 用同一把 key 实测 http=200 且内容非空)
     model_info:
       health_check_timeout: 10
 
   - model_name: glm
     litellm_params:
-      model: openai/glm-4.7-flash
-      api_base: https://open.bigmodel.cn/api/paas/v4
-      api_key: ${ZHIPU_API_KEY}
-      # GLM-4.7-Flash (needs max_tokens>50, reasoning)
+      model: openai/z-ai/glm-5.3-flash
+      api_base: https://integrate.api.nvidia.com/v1
+      api_key: ${NVIDIA_API_KEY}
+      # ⚠ GLM 能力改由 NVIDIA 提供(z-ai/glm-5.3-flash, 2026-12-10 实测 http=200 且内容非空)。
+      #   为什么不用智谱原生那一支: 它的 key 在**源头**就是截断的(id 32 hex + secret 只有 16 位,
+      #   实测 401 身份验证失败)⇒⇒ 机-local 密钥文件与卷上渲染值**同一份指纹** ⇒⇒ 机器侧
+      #   没有完整 key 可复原 ⇒⇒ 机器侧无法自救 ⇒⇒ 只能先改指 NVIDIA 这一支把能力保住。
+      #   ⚠ 要恢复智谱原生路由: 往机-local 密钥文件贴**完整** key(id.secret)⇒ 把 api_base
+      #     改回 https://open.bigmodel.cn/api/paas/v4、model 改回 openai/glm-4.7-flash ⇒ 重渲染下发。
     model_info:
       health_check_timeout: 10
 

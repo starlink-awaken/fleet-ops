@@ -6638,3 +6638,106 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠⚥ 真修 | **需要现场重启 5G 路由器**(只有人能做)⇒⇒ 本节的借道是**止血**, 不是修复 |
 | ⚠⚠⚥ 待 root | unit-mac-04 注入代理 env(仓内脚本现成)⇒⇒ 需要一次 root 动作 |
 | ✅ 顺带 | 修掉两个真缺陷: ① launchd 退出码契约(真机自愈已验证)② sync check 漏比对 runner |
+
+## 0.60 2026-12-10 19:00-19:45 ✅⚠⚠⚥ 断网事故的**第二层根因**坐实并修掉: 代理漏放「舰队自建 DERP」 ⇒⇒ 站点只剩控制面、**没有中国中继** ⇒⇒ 连带修好 LM Link 对端 + 网关两条死路由 + 网关守护的退出码契约
+
+### 一、⚠⚠⚥ 起点: 「借道通了, 但**数据面**仍不通」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 中枢 → LM Link 对端 **全端口不通** | 中枢 `for p in 22 1234 11434 4000; do nc -z -G 4 100.64.43.36 $p; done` | 四个端口全 **CLOSED**; `ping 100.64.43.36` = 2 发 0 收(100% 丢包) ⇒⇒ 对端**不可达** |
+| ⇒ ⇒ **但 DERP 数据面本身是通的** | 中枢 `tailscale ping 100.74.71.119`(cloud-vps-01) | `pong … via DERP(sfo) in 182ms` ⇒⇒ 中继功能正常 ⇒⇒ 问题不在「有没有中继」 |
+| ⇒ ⇒ 关键矛盾: 中枢在 **sfo**, 对端在 **bjc** | 中枢 `tailscale status` | `home-pc-01 … relay "bjc"` ⇒⇒ **两端不在同一台中继 ⇒⇒ 数据面中继不通** |
+| ⚠⚠⚥ 控制台的自建 region 指向哪里 | 中枢 `tailscale debug derp-map` | region **900 = shanghai**、region **901 = bjc** ⇒⇒ 两者节点都是 `derp.fshwjw.top`、**无 IPv4** ⇒⇒ tailscaled 按**主机名**拨号、端口 **8443**;region 2 = sfo = 公共 DERP(`derp2e/2d/2f.tailscale.com`) |
+| ⚠⚠⚥ 代理为什么放行不了它 | 仓内 `tools/ts_controlplane_proxy.py` §`DEFAULT_DIRECT_HOSTS` / `DEFAULT_ALLOW_HOST_PATTERNS` | 公共 DERP 有**锚定正则族**(§0.55)⇒ 上行可达;**`derp.fshwjw.top` 只在「直连」名单里** ⇒⇒ 站点没 WAN ⇒ 直连必失败 ⇒⇒ 站点只能退到公共 sfo ⇒⇒ 与对端(bjc)不同中继 |
+| ⚠ 中枢 netcheck 佐证 | 中枢 `tailscale netcheck` | `UDP: false` / `Nearest DERP: unknown (no response to latency probes)` ⇒⇒ 站点**没有自己的中继**可用 |
+
+⇒ ⇒ **第二层根因坐实(不是推断)**: §0.59 的借道只把**控制面**救了回来, 但**我们自己的那台中国中继**被"只直连、不上行"的放行分层挡在门外 ⇒⇒ 站点与对端永远不在同一台中继 ⇒⇒ 数据面中继整体不通 ⇒⇒ **LM Link 对端不可达**只是它的一个症状。
+
+### 二、✅ 修法: 白名单加**第三层**「舰队自建 DERP」
+
+| 项 | 事实 | 位置 |
+|---|---|---|
+| ✅ 新增第三层 | `DEFAULT_ALLOW_FLEET_DERP_HOSTS = {derp.fshwjw.top, 43.142.115.242, derp-bj2.fshwjw.top, 120.48.23.127}` + `DEFAULT_ALLOW_FLEET_DERP_PORTS = {443, 8443}` | `tools/ts_controlplane_proxy.py` |
+| ⚠ 暴露面口径 | 这一层的端点集**必须是直连名单的子集**(测试钉住)⇒⇒ **不扩大**暴露面; 端口只 443/8443 ⇒⇒ 其余端口一律拒 | 同上 + `tests/test_public_derp_allowlist.py` |
+| ⚠ 层次可独立关 | 直连那条路径显式传 `allow_patterns=()` 与 `fleet_derp_hosts=()` ⇒⇒ 「哪一族走哪条路」仍然显式 | `handle_client()` |
+| ✅ 下发 | exec-host-01 `/usr/local/bin/ts_controlplane_proxy.py` sha `25a9b3d4…` (备份 `.bak-20261210-191727`) + `systemctl restart`; MBP `~/.local/bin/` 同 sha (备份 `.bak-20261210-191721`) + LaunchAgent 重启(pid 46627) | 两端逐字一致 |
+
+### 三、✅ 实测: 站点用回自己的中国中继 ⇒⇒ **LM Link 对端可达**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 站点能到自建中继 | 中枢 `curl -x http://192.168.77.10:17890 https://derp.fshwjw.top:8443/derp/regions` | **http=200**, 响应体是**真的 DERP 服务页**(`<h1>DERP</h1>`) |
+| ✅ 代理放行记录 | exec-host-01 `journalctl -u ts-controlplane-proxy` | `[ALLOW] peer=192.168.77.203:50191 target=derp.fshwjw.top:8443 via=http://192.168.77.2:17890` |
+| ⭐ **对端可达** | 中枢 `tailscale ping -c 3 100.64.43.36` | `pong from home-pc-01 … via DERP(shanghai) in 91ms / 148ms / 64ms` ⇒⇒ **超时消失** |
+| ⭐ 中继标签归位 | 中枢 `tailscale status` | `home-pc-01 … relay "bjc"` ⇒⇒ **`relay "shanghai"`** ⇒⇒ 两端终于在同一台中继上 |
+
+⇒ ⇒ **遗留项「LM Link 对端可达性」已消解**(不需要控制台动作、不需要新凭据)。
+
+### 四、✅ 裁决并修掉: 网关两条**硬错**路由(nvidia 410 / glm 401)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ `nvidia` 路由自身失效 | 上游返回原文 | `410 Gone`: `The model 'deepseek-ai/deepseek-v4-flash-0731' has reached its end of life on 2026-09-21T08:00:00Z` ⇒⇒ **模型 EOL**(不是 key 问题) |
+| ⚠⚠⚥ `glm` 路由自身失效 | 上游返回原文 | `401`: `身份验证失败。` ⇒⇒ **凭据问题** |
+| ⚠⚠⚥ 归因到**源头**: key 是**截断**的 | 机-local 密钥文件的 ZHIPU_API_KEY 结构 | `id`(32 hex) + `secret`(**仅 16 位**、非 hex)⇒⇒ secret 被截断 ⇒⇒ 智谱必然 401 |
+| ⚠⚠⚥ 机器侧**不可复原** | 机-local 密钥文件 vs 卷上渲染值的指纹 | 两者 **sha8 完全相同**(`8fce9a20`)⇒⇒ 没有第二份完整 key; 卷上 5 份历史备份的指纹也**全部相同** ⇒⇒ 机器侧无法自救 |
+| ✅ 裁决 | 台账 §0.60 决策 | ① `nvidia` 改指**活的** NVIDIA 模型; ② `glm` 改指 **NVIDIA 上的 GLM**(`z-ai/glm-5.3-flash`)⇒⇒ **保住「glm 这个 model_name」与 GLM 能力, 且不需要新凭据**; ③ 智谱原生路由**留恢复指引**(贴完整 key ⇒ 改回 api_base/model ⇒ 重渲染) |
+| ✅ 候选实测(同一把 key) | MBP 直打上游 | `z-ai/glm-5.3-flash` **200**(内容「1+1等于2。」)、`minimaxai/minimax-m3.1-flash` **200**、`stepfun-ai/step-5-preview` **200**、`LongCat-2.0` **200** ⇒⇒ 另有 `deepseek-v4-flash`(**410**)与 `DeepSeek-V3.1`(超时)不可用 |
+| ✅ 下发 | `sync_omlx_volume.sh --push --render-gateway --secrets ~/.config/fleet-ops/omlx-secrets.env` | 渲染后**只**改了这两条路由 + 三条中枢路由 + 注释(干跑 diff 逐行核对过, 无其它漂移)⇒⇒ 卷上配置已更新 |
+| ⚠ **站点侧仍是 http=000** | 04 `curl -X POST 127.0.0.1:4000/v1/chat/completions {"model":"nvidia"}` | **http=000**(超时)⇒⇒ 失败形态是**网络**(站点没 WAN)而**不是 410/401** ⇒⇒ 路由定义已正确, 等 WAN 恢复即生效 ⇒⇒ **不扩暴露面**: 没有把云端 API 放进救援代理的白名单 |
+
+### 五、✅ 顺带修掉: 网关三条中枢路由改指**单位 LAN**(免 root 即恢复)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 为什么它们整片是黑的 | 仓内模板注释 + 实测 | ① tailnet ACL 的舰队组规则里**没有 1234**(台账老遗留)② unit-mac-04 自己的 tailscaled 在断网事故后**没有数据面** ⇒⇒ 两条叠在一起 ⇒⇒ 走 tailnet 的 :1234 实测 **0/10** |
+| ✅ 同一站点走 LAN 才是该走的路 | 04 `curl -m 8 http://192.168.77.203:1234/v1/models` | **http=200 / 0.010 s**;中枢的 LM Studio 实测监听 **\*:1234**(所有地址)⇒⇒ 暴露面**不扩大**(192.168.77.0/24 本来就能直连它, tailnet 反而更严) |
+| ✅ 端到端(下发后) | 04 → 网关 `{"model":"mini-chat"}` / `{"model":"ocr"}` | 两条都 **http=200**, `system_fingerprint` = **`google/gemma-4-e4b`** / **`glm-ocr`** ⇒⇒ 跨节点面**回来了**, 且**不需要 root** |
+| ⚠ 两条 ollama 路由**不改** | 04 `nc -z -G 4 192.168.77.203 11434` | **CLOSED**(中枢的 ollama 只绑它自己的 Tailscale 地址)⇒⇒ 改指 LAN 只会把「被 ACL 挡」换成「连接被拒」⇒⇒ 等 04 的 tailnet 恢复才是正解 |
+| ⚠ 两条 y7000p 路由**不改** | 同上 | 对端在**个人网**, 没有 LAN 路径 ⇒⇒ 同上 |
+
+### 六、✅ 顺带修掉: 网关守护的**退出码契约**(§0.58 同族, 之前漏了网关这一只)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 同一个坑在网关上也存在 | 仓内 `hosts/unit-mac-04/omlx/launchd/run-gateway.sh` | 孤儿分支(父进程=1)退 **0**; 缺网关配置也退 **0** ⇒⇒ 而 `com.omlx.gateway.plist` 的 KeepAlive 是 `KeepAlive{SuccessfulExit=false}` ⇒⇒ 退 0 = launchd 认定「正常结束」⇒⇒ **不再拉** ⇒⇒ 网关**永久变暗**; 且 WatchPaths 只盯 `conf/models.json`、**不盯网关配置** ⇒⇒ 没有第二次触发 |
+| ✅ 改成 | `run-gateway.sh` | 孤儿分支 ⇒⇒ 退 **1**; 缺网关配置 ⇒⇒ 退 **1**; **唯一保留退 0 的是「卷没挂载」**(刻意等 WatchPaths) |
+| ✅ 行为测试(真跑脚本) | `tests/test_omlx_service_stack.py::GatewayExitCodeContractTests` | 5 项: 孤儿分支非 0 / 缺配置非 0 / 卷没挂载仍退 0 / **正控**(正常路径真的把网关拉起来) / plist 契约 |
+| ✅ 负对照已证 | 把孤儿分支改回 `exit 0` | 用例**变红**(`AssertionError: 0 == 0`)⇒⇒ 这组断言不是假绿; 改回后全绿 |
+| ⭐ 真机自愈 | 04 `kill <litellm pid>` | 新实例 **t+12 s 上线**(pid 84338)⇒⇒ launchd 自动重拉 ⇒⇒ **零人工 kickstart**(改退出码前的行为在这里会变暗) |
+
+### 七、⚠ 仍然未解决(需要人)
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器** ⇒⇒ 仍是**真正的修法**; 本节与 §0.59 都只是**止血** ⇒⇒ **WAN 恢复前不要撤救援通道** |
+| ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理** ⇒⇒ 修法 = 仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env ⇒⇒ **需要一次 root 动作**(中枢与 04 均无 sudo 票据)⇒⇒ 修好后它能连上**自建中继** ⇒⇒ 连带恢复 `fast`/`mid` 两条路由与两条 ollama 路由 |
+| ⚠ **智谱原生路由** | 需要**完整**的 ZHIPU key(id.secret 各 32 位)⇒⇒ 用户贴到机-local 密钥文件 ⇒⇒ 按模板里的恢复指引改回 api_base/model ⇒⇒ 重渲染下发 |
+| ⚠ 中枢仓仍落后 | 中枢到 GitHub 要过白名单代理(不放行 GitHub ⇒⇒ **不扩暴露面, 不做**)⇒⇒ 用 git bundle 补齐(见 §0.60 §八) |
+
+### 八、⚠ 回滚路径
+
+| 对象 | 命令 |
+|---|---|
+| exec-host-01 代理 | `cp /usr/local/bin/ts_controlplane_proxy.py.bak-20261210-191727 /usr/local/bin/ts_controlplane_proxy.py && systemctl restart ts-controlplane-proxy` |
+| MBP 代理 | `cp ~/.local/bin/ts_controlplane_proxy.py.bak-20261210-191721 ~/.local/bin/ts_controlplane_proxy.py && launchctl kickstart -k gui/$(id -u)/com.fleetops.ts-controlplane-proxy` |
+| 网关配置 | 卷上 `litellm-config.yaml.bak-<时间戳>`(同步脚本每次下发前自动备份, 保留最近 3 份) ⇒⇒ `sync_omlx_volume.sh --render-gateway --secrets …` 可从仓内模板重新渲染 |
+| 网关守护 | `~/.local/share/omlx/run-gateway.sh` 由 `sync_omlx_volume.sh --push` 覆盖 ⇒⇒ 仓内版本即真源 |
+
+### 九、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ 第二层根因 | 代理的放行分层漏了「舰队自建 DERP」⇒⇒ 站点没有中国中继 ⇒⇒ 与对端不同中继 ⇒⇒ 数据面中继整体不通 |
+| ✅ 修法 | 白名单加第三层(端点 ⊆ 直连名单, 端口 443/8443)⇒⇒ 下发两端 ⇒⇒ 站点用回 `derp.fshwjw.top` |
+| ✅ 连带修好 | **LM Link 对端可达**(91/148/64 ms)· 网关两条硬错路由(410/401 ⇒⇒ 换活模型/改指 NVIDIA)· 网关三条中枢路由(改指单位 LAN)· 网关守护退出码契约 |
+| ⚠ 仍需人 | **5G CPE 现场重启**(物理)· unit-mac-04 注入代理 env(root)· 智谱完整 key |
+
+### 十、✅ 中枢复采: 站点的 tailnet 面**多回来两台**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 采集面改善 | 中枢 `tools/collect.py` | `up=14 down=19` ⇒⇒ **`up=16 down=17`** ⇒⇒ 恢复的是 `control-01` 与 `infer-01` |
+| ⚠ 仍 down 的分两类 | 同上 `state.json` 的逐台理由 | ① **走公网 IP 的**(tencent-sh / hk-vm / bj-aly / aly / bd-bj / bwg2 / bwg3 / studio-01 …)= `VPS 固定 SSH 连接超时` ⇒⇒ 站点没 WAN ⇒⇒ **必然**超时 ⇒⇒ 随 WAN 恢复自愈; ② **走 tailnet 的** `unit-mac-04` = `超时` ⇒⇒ 它的 tailscaled 没有数据面 ⇒⇒ 等那次 root 动作 |
+| ⚠ 不是回归 | 与断网前基线对比 | 断网前是 `up=29 down=4` ⇒⇒ 当前 17 台 down 全部可归因于「站点无 WAN / 04 无 tailnet」⇒⇒ **本节改动零新增失败** |

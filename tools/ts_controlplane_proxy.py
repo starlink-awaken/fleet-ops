@@ -54,6 +54,8 @@ DEFAULT_ALLOW_PATTERN_PORTS: frozenset[int] = frozenset({443})
 DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
     # 在役 DERP(2026-12-09 起同时承载 region 900 与 901)
     "derp.fshwjw.top",
+    # ⚠ 同一台的裸 IP(43.142.115.242)—— 控制台节点形态若改成 HostName=IPv4 就必须放行
+    "43.142.115.242",
     # 倒备 DERP(bd-bj 的 derp-bj2)—— 8443 与裸 IP 都在内: 回滚到 bd-bj 时
     # 控制台节点形态是 HostName=IPv4=120.48.23.127(指纹钉住那一支), 裸 IP 必须放行。
     "derp-bj2.fshwjw.top",
@@ -65,6 +67,25 @@ DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
 })
 DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443})
 
+# ⚠⚠⚥ 舰队**自建 DERP** 的端点 —— 单独第三层(2026-12-10 实测, 台账 §0.60)
+#   控制台 region 900(shanghai) 与 901(bjc)**都指向** derp.fshwjw.top(43.142.115.242);
+#   节点形态 = HostName=derp.fshwjw.top / 无 IPv4 ⇒⇒ tailscaled 按**主机名**拨号 ⇒ 端口 8443。
+#   ⚠ 为什么必须**上行可达**(这一层就是为此存在的):
+#     这两个 region 原本只在**直连**名单里 ⇒⇒ 站点没有出网时直连必失败
+#     ⇒⇒ 站点只能退到公共 DERP(实测落到 sfo)⇒⇒ 与对端(bjc)**不在同一台中继**
+#     ⇒⇒ 数据面中继不通 ⇒⇒ 症状: 中枢 status 里 home-pc-01 显示 relay "bjc",
+#        而 `tailscale ping 100.64.43.36` 超时(2026-12-10 实测, 台账 §0.60 §二)。
+#     ⇒⇒ 把这几个端点放进**上行**层, 站点就能用回自己那台中国中继。
+#   ⚠ 端口按最小: 443(证书名形态的备用端口) + 8443(自建 derper 的真实数据面端口)。
+#   ⚠ 两条已退役的自建域名(derp-bj / derp-light)**不许**借这次改动进来。
+DEFAULT_ALLOW_FLEET_DERP_HOSTS: frozenset[str] = frozenset({
+    "derp.fshwjw.top",      # 在役: region 900 + 901 的节点主机名
+    "43.142.115.242",       # 同一台的裸 IP(控制台按 IP 解析时的形态)
+    "derp-bj2.fshwjw.top",  # 倒备(bd-bj 的 derp-bj2)
+    "120.48.23.127",        # 倒备的裸 IP(控制台形态 HostName=IPv4)
+})
+DEFAULT_ALLOW_FLEET_DERP_PORTS: frozenset[int] = frozenset({443, 8443})
+
 LOG = logging.getLogger("ts_controlplane_proxy")
 
 
@@ -75,12 +96,16 @@ def is_allowed(
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
     allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
+    fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
+    fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
 ) -> bool:
     """校验目标主机名与端口是否在严格白名单内。
 
-    ⚠ 白名单由两部分组成: **精确主机名集合**(端口用 allow_ports)+ **锚定的正则族**
-      (端口用 allow_pattern_ports, 默认只有 443)。
-    ⚠ 直连那条路径显式传 `allow_patterns=()` ⇒ ⇒ 直连只认写死的主机名
+    ⚠ 白名单由三部分组成: **精确主机名集合**(端口用 allow_ports)+ **锚定的正则族**
+      (端口用 allow_pattern_ports, 默认只有 443)+ **舰队自建 DERP 端点集合**
+      (端口用 fleet_derp_ports, 默认 443/8443)。
+    ⚠ 直连那条路径显式传 `allow_patterns=()` 与 `fleet_derp_hosts=()`
+      ⇒ ⇒ 直连只认写死的主机名
       ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的, 不是默认继承来的。
     """
     normalized = host.strip().rstrip(".").lower()
@@ -92,6 +117,11 @@ def is_allowed(
     for pattern in allow_patterns:
         if pattern.match(normalized):
             return port in set(allow_pattern_ports)
+    # ⚠ 舰队自建 DERP 这一层**独立于**上面两层: 它是「我们自己拥有的中继」,
+    #   端口与直连那一支一致 ⇒⇒ 放行面仍然只有 4 个端点 × 2 个端口。
+    fleet_set = {h.strip().rstrip(".").lower() for h in fleet_derp_hosts}
+    if normalized in fleet_set:
+        return port in set(fleet_derp_ports)
     return False
 
 
@@ -375,6 +405,8 @@ async def handle_client(
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
     allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
+    fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
+    fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -409,12 +441,16 @@ async def handle_client(
         host, port = target
         allow_socks = is_allowed(host, port, allow_hosts=allow_hosts, allow_ports=allow_ports,
                                  allow_patterns=allow_patterns,
-                                 allow_pattern_ports=allow_pattern_ports)
-        # ⚠ 直连那条路径**不认正则族** ⇒ ⇒ 只有写死的主机名能直连
+                                 allow_pattern_ports=allow_pattern_ports,
+                                 fleet_derp_hosts=fleet_derp_hosts,
+                                 fleet_derp_ports=fleet_derp_ports)
+        # ⚠ 直连那条路径**不认正则族、也不认舰队 DERP 层** ⇒ ⇒ 只有写死的主机名能直连
         #   ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的。
         allow_direct = (not allow_socks) and is_allowed(host, port, allow_hosts=direct_hosts,
                                                         allow_ports=direct_ports,
-                                                        allow_patterns=())
+                                                        allow_patterns=(),
+                                                        fleet_derp_hosts=(),
+                                                        fleet_derp_ports=())
         if not (allow_socks or allow_direct):
             first_line = raw_hdr.decode("latin-1", errors="replace").splitlines()[0][:120]
             LOG.warning("[DENY] peer=%s req=%r", peer, first_line)
@@ -483,6 +519,8 @@ async def run_server(
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
     allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
+    fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
+    fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -503,6 +541,8 @@ async def run_server(
                 allow_ports=allow_ports,
                 allow_patterns=allow_patterns,
                 allow_pattern_ports=allow_pattern_ports,
+                fleet_derp_hosts=fleet_derp_hosts,
+                fleet_derp_ports=fleet_derp_ports,
                 direct_hosts=direct_hosts,
                 direct_ports=direct_ports,
                 direct_fallback=direct_fallback,

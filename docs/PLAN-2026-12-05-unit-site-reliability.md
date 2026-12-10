@@ -7522,3 +7522,44 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | `2026-12-11 13:31:49` 窗口满 ⇒⇒ **13:36** 中枢 cron 自动收口 | 链条已 dry-run, 脚本 sha 与仓内一致 ⇒⇒ 明早扫一眼凭据与告警面 |
 | 中枢推不了 GitHub(无 WAN) | 继续 **bundle 经 MBP 代推** |
 | W7-B6 独立出口未解决 | 「同目标不同出口」的完整对照缺前置 |
+
+---
+
+## 0.72 2026-12-11 00:00-00:10 ✅⚠⚠⚥ **F1 生产复验**: §0.70 的修法在中枢**真的生效**了 ⇒⇒ PR #37 的「mbp-5-rex 改 unregistered」**第一次**在生产落地(采集面 down → skipped)
+
+### 一、部署(带读数时刻)
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ PR #50 合并 | mergeCommit `bc9a1bd`;CI run 全 success;门禁失败名 **0** 条(main 绿线基线也是 **0** ⇒ 双向差集为空) | ⇒⇒ 可合 |
+| ✅ 中枢 ff-only 合并 | `7a99118..bc9a1bd`;`git diff --name-only 7a99118 HEAD` ⇒ **只有 3 个文件**: `docs/PLAN-2026-12-05-unit-site-reliability.md` / `tests/test_sync_inventory_gate.py` / `tools/sync-fleet-inventory.sh` | ⇒⇒ 与中枢那 **7 处并发 WIP**(`config/tailscale-service-registry.toml` / `tools/cycle.sh` / `tools/ops_console.py` / `tools/ops_hub_drill.py` / `tools/serve_guard.py` / `tools/oc.py` / `tools/tailscale-service-registry.toml`)**零交集** ⇒⇒ 硬证未被触碰 |
+| ✅ WIP 指纹**逐字节**复核 | 7 个文件 sha256 前缀与部署前**完全一致**(`bf9cb32f…` / `0cef2807…` / `86d981fc…` / `0646b044…` / `cd64bb99…` / `abaf15b4…` / `cffad025…`) | ⇒⇒ 并发会话的工作**一根毛都没动** |
+| ✅ 仓内脚本 sha | `5506c52613581b351ddf466aeacd027db31bc593145d3bd25978da04a7e3dee7` | ⇒⇒ 中枢跑的就是仓里那一份 |
+| ⚠ 部署顺序(§0.70 §三 ⑤ 那条副作用) | 先 `git checkout HEAD -- inventory/hosts.toml generated/`(把 cron 写脏的复位)⇒⇒ 再 ff-only ⇒⇒ 再 checkout 一次 | ⇒⇒ 否则 `merge --ff-only` 会被本地改动挡住 |
+
+### 二、✅ 生产复验(**自然 cron 周期**, 不是手动跑的)
+
+| 读数 | ⇒ ⇒ |
+|---|---|
+| `16:05:03Z [ok] 候选源 = origin/main@bc9a1bd2d6f4dce91024ee3c62bcd3bddab308ae; 中枢 HEAD 在其祖先链上 ⇒ ⇒ 不许回退` | ⇒⇒ 源**确实是 origin/main**(不再是源机工作区)⇒⇒ 祖先链守卫**真的在跑** |
+| `16:05:03Z [ok] 中枢清单已等于源端当前内容(闩锁自愈, 记 hash=a2133e0f8e74bcf2aceb0fa4d1aebc9b)` | ⇒⇒ hash 从旧的 `5a89983e…` 变成 `a2133e0f…` ⇒⇒ **源已经换过来了** |
+| `已写入 10 个文件到 /Users/xiamingxing/Project/fleet-ops/generated` | ⇒⇒ `generated/` 由**中枢本机**生成器重生成 ⇒⇒ 不再 rsync 源机工作区的旧产物 |
+| 中枢清单: 38 台, `status = "unregistered"` = **1** 台(`mbp-5-rex`) | ⇒⇒ 修复前是 **0** 台 ⇒⇒ PR #37 的改动**第一次**在中枢生效 |
+| `git status --short inventory/ generated/` ⇒ **空** | ⇒⇒ 清单与派生工件都**跟仓里 HEAD 逐字节一致** ⇒⇒ 不再产生漂移 |
+
+### 三、⚠⚠⚥ 这次修复的**真实业务收益**(不只是「文件对了」)
+
+| 项 | 读数 |
+|---|---|
+| ✅ 采集面 `mbp-5-rex` 的状态 | 修复前: 计入 **down**(一个早就不在 tailnet 里的节点被当成「尾巴断了」);修复后: `state=skipped`, `reason="清单未声明 SSH 入口(按契约不采集)"` ⇒⇒ 这正是 PR #37 想要的效果 |
+| ✅ 采集面计数 | `up=27 / down=6 / skipped=3`(修复前 `up=26 / down=7 / skipped=3`)⇒⇒ down 少一台 |
+| ✅ 告警面 | `fleet/drift-missing-mbp-5-rex`(info,「清单里的 mbp-5-rex 在 tailnet 里找不到对应节点」)最后一条是 **2026-12-10T23:31:57** ⇒⇒ 修复后 drift_check 的 missing 判定只对 active+tailnet 生效 ⇒⇒ 这条噪音源头随清单修正而消失 |
+| ⇒⇒ **一句话** | 「清单改了、CI 绿了、也部署了」**仍然不算生效** ⇒⇒ 今晚用生产读数坐实了这条 ⇒⇒ 任何旁路写生产文件, 源必须是 git 里那一份, 且必须能判「这次写会不会把生产**往回拖**」 |
+
+### 四、⚠ 仍未解决的(不藏)
+
+| 项 | 说明 |
+|---|---|
+| ⚠ 中枢无 WAN | 继续 **bundle 经 MBP 代推** |
+| ⚠ `mbp-5-rex` 仍需在 **Rex 侧**重授权 | 清单侧现在把它标成 unregistered ⇒⇒ 采集面不再喊它 down ⇒⇒ 但**它该回来的时候还得回来** ⇒⇒ 本机无 Tailscale API 凭据 ⇒⇒ 只能用户在 Rex 侧做 |
+| ⚠ 同一类面: `tools/sync-genesis-data.sh` | §0.70 §五 已记 ⇒⇒ 实测方向是「更新」不是「回退」⇒⇒ 本轮**不动** |

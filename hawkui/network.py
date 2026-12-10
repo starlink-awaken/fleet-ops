@@ -316,11 +316,12 @@ def offline_facilities(facilities, devices: list[dict], segments=None) -> list[d
     for f in facilities or ():
         if not isinstance(f, dict):
             continue
-        for ip in (f.get("lan_ips") or ()):
-            if str(ip) in seen:
+        for address in (f.get("lan_ips") or ()):
+            ip = _ipv4(str(address))
+            if not ip or ip in seen:
                 continue
             out.append({
-                "ip": str(ip), "mac": "", "iface": "", "kind": "facility_offline",
+                "ip": ip, "mac": "", "iface": "", "kind": "facility_offline",
                 "host_id": None, "display_name": f.get("display_name", ""),
                 "access_name": f.get("access_name", ""),
                 "facility_id": f.get("id"), "facility_kind": f.get("kind"),
@@ -421,7 +422,7 @@ def segment_rows(devices: list[dict], segments: list[dict], gateways: list[dict]
         rows.append({
             "iface": s["iface"], "cidr": s["cidr"], "net": net_cidr, "ip": s["ip"],
             "gateway": next((g["ip"] for g in gateways if g["iface"] == s["iface"]), None),
-            "neighbors": len(members),
+            "neighbors": sum(d["kind"] != "facility_offline" for d in members),
             "alive": len([d for d in members if d["alive"]]),
             "hosts": len([d for d in members if d["kind"] in ("host", "self")]),
             "facilities": len([d for d in members if d["kind"] in ("facility", "facility_offline")]),
@@ -570,7 +571,7 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
             if d["kind"] == "unregistered" and d["admin_ports"]:
                 d["kind"] = "managed"
 
-    devices += offline_facilities(facilities, devices)
+    devices += offline_facilities(facilities, devices, segments)
     result = {
         "type": "network_layer", "vantage": hub_alias, "observed_at": now,
         "state": "FRESH", "reason": "",

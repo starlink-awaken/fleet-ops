@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
-<link rel="stylesheet" href="style.css?v=20261210e">
+<link rel="stylesheet" href="style.css?v=20261210f">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
 <body>
@@ -485,8 +485,8 @@
           </div>
           <div class="dom-metrics">
             <template v-for="(m, key) in o.metrics" :key="key">
-              <span v-if="m.collected" class="dom-metric" :class="m.status" :title="domThresholdText(m.metric)">
-                <em>{{ domMetricName(m.metric) }}</em>
+              <span v-if="m.collected" class="dom-metric" :class="[m.status, {calm: domMetricCalm(m)}]" :title="domMetricName(m.metric) + ' · ' + domThresholdText(m.metric)">
+                <em>{{ domMetricShort(m.metric) }}</em>
                 <span class="dom-metric-val">
                   <b>{{ m.label || m.value }}<i>{{ m.unit }}</i></b>
                   <span class="dom-margin" :class="domMarginClass(m.metric, m)">{{ domMarginText(m.metric, m) }}</span>
@@ -1033,6 +1033,6 @@
 
 <script src="vendor/vue.global.prod.js"></script>
 <script src="vendor/echarts.min.js"></script>
-<script src="app.js?v=20261210e"></script>
+<script src="app.js?v=20261210f"></script>
 </body>
 </html>

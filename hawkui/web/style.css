@@ -1405,3 +1405,22 @@ body {
 .kpi-note { font-size: var(--fs-11); color: var(--ink-3); min-height: 14px; }
 /* 阈值注释前琥珀色点 —— 与管理页阈值语义对齐 */
 .kpi-note:not(:empty)::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--warn); margin-right: 4px; vertical-align: 1px; }
+
+/* ══════════════ 15. 观察卡指标区收敛（2026-12-10 第七轮）══════════════ */
+
+/* 指标行网格化: 标签定宽不折行, 值右对齐, 余量小字 —— 长名折成碎片字的病根 */
+.dom-metric {
+  display: grid;
+  grid-template-columns: minmax(58px, auto) 1fr auto;
+  align-items: baseline;
+  column-gap: var(--s2);
+}
+.dom-metric em {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: var(--fs-11); color: var(--ink-3); letter-spacing: .01em;
+}
+.dom-metric-val b { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+
+/* 零值哨兵降淡: 0 次 panic / 权限正常是背景, 非零才值得看 */
+.dom-metric.calm { opacity: .48; }
+.dom-metric.calm .dm-bar { opacity: .25; }

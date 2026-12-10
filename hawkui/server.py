@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import sys
 import time
 import tomllib
@@ -482,17 +483,35 @@ async def build_topology() -> dict:
     if _topo_cache["data"] is not None and now - _topo_cache["at"] < 60:
         return _topo_cache["data"]
     peers, self_info = {}, {}
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "tailscale", "status", "--json",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
-        data = json.loads(out.decode() or "{}")
-        peers = data.get("Peer", {})
-        self_info = data.get("Self", {}) or {}
-    except (OSError, json.JSONDecodeError, asyncio.TimeoutError):
-        pass
+    tailscale = shutil.which("tailscale") or shutil.which("/opt/homebrew/bin/tailscale")
+    if tailscale:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                tailscale, "status", "--json",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+            data = json.loads(out.decode() or "{}")
+            peers = data.get("Peer") or {}
+            self_info = data.get("Self") or {}
+        except (OSError, UnicodeError, json.JSONDecodeError, asyncio.TimeoutError):
+            pass
+
+    def identity(*names):
+        for name in names:
+            if not isinstance(name, str) or not name.strip():
+                continue
+            key = name.strip().casefold().rstrip(".")
+            matches = [
+                hid for hid, inv in INVENTORY.items()
+                if key in {value.casefold().rstrip(".") for value in (
+                    hid, inv.get("access_name"), inv.get("ssh_alias"), inv.get("tailnet_name"),
+                    *(inv.get("aliases") or ()),
+                ) if isinstance(value, str) and value}
+            ]
+            if len(matches) == 1:
+                return matches[0]
+        return None
 
     # fleet 机器 → tailnet peer 匹配(tailnet_name / tailnet_ip / 直接从 state.json 读)
     def match_peer(inv: dict) -> dict | None:
@@ -512,13 +531,18 @@ async def build_topology() -> dict:
 
     state = read_state()
     nodes, links, matched = [], [], set()
-    self_id = next((hid for hid, inv in INVENTORY.items()
-                    if inv.get("tailnet_name", "").rstrip(".") == self_info.get("DNSName", "").rstrip(".")
-                    or self_info.get("HostName") in (inv.get("aliases") or [])), None)
-    hub_id = self_id or "control-01"
+    # 中枢来自采集状态或配置。链路来自本机的 Tailscale 观测。
+    hub_id = identity(state.get("collector")) if not is_stale(state, now) else None
+    hub_id = hub_id or identity(HUB_ALIAS, "control-01")
+    self_dns = (self_info.get("DNSName") or "").rstrip(".")
+    self_ips = self_info.get("TailscaleIPs") or ()
+    ip_matches = [hid for hid, inv in INVENTORY.items() if inv.get("tailnet_ip") in self_ips]
+    observer_id = ip_matches[0] if len(ip_matches) == 1 else identity(
+        self_dns, self_dns.partition(".")[0], self_info.get("HostName"),
+    )
 
     for hid, inv in INVENTORY.items():
-        p = match_peer(inv)
+        p = self_info if hid == observer_id else match_peer(inv)
         h = state.get("hosts", {}).get(hid, {})
         projected = project_host(hid, h, state, now)
         nodes.append({
@@ -537,10 +561,10 @@ async def build_topology() -> dict:
         })
         if p:
             matched.add(p.get("PublicKey") or p.get("HostName"))
-            if hid != hub_id:
-                links.append({"source": hub_id, "target": hid,
+            if observer_id is not None and hid != observer_id:
+                links.append({"source": observer_id, "target": hid,
                               "relay": (p.get("Relay") or "direct") if p.get("Relay") != "" else "direct"})
-    # tailnet 里存在但 fleet 未纳管的 peer(灰色挂到 hub)
+    # 未纳管 peer 仍可列出。有明确观测端时才显示连线。
     for p in peers.values():
         key = p.get("PublicKey") or p.get("HostName")
         if key not in matched:
@@ -549,9 +573,10 @@ async def build_topology() -> dict:
                           "role": "unmanaged", "status": "unknown", "on_tailnet": True,
                           "online": bool(p.get("Online")), "peer_rx": p.get("RxBytes", 0),
                           "peer_tx": p.get("TxBytes", 0)})
-            links.append({"source": hub_id, "target": nid, "relay": p.get("Relay") or "direct"})
+            if observer_id is not None:
+                links.append({"source": observer_id, "target": nid, "relay": p.get("Relay") or "direct"})
 
-    topo = {"type": "topology", "hub": hub_id, "nodes": nodes, "links": links,
+    topo = {"type": "topology", "hub": hub_id, "observer": observer_id, "nodes": nodes, "links": links,
             "tailnet_peers": len(peers), "ts": now}
     _topo_cache.update(at=now, data=topo)
     return topo

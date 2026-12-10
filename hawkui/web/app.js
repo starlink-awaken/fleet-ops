@@ -1212,6 +1212,18 @@ createApp({
       sshkey_mode: "SSH 授权文件权限位", sshdir_mode: "SSH 目录权限位",
       sshhome_mode: "SSH 家目录权限位",
     };
+    /* 卡片短名层: 窄卡放不下完整句(12-05 长名对齐 thresholds.py 是给管理页的),
+       卡内用 2-6 字短版, 全名走 title 悬浮 —— 两层各服务各的密度 */
+    const DOM_METRIC_SHORTS = {
+      panic_count_24h: "Panic 24h", sshkey_perm_bad: "SSH授权哨兵",
+      ts_gui_only: "TS形态", ts_mode: "TS形态", ts_running: "TS运行",
+      swap_total_mb: "Swap总量", swap_free_mb: "Swap剩余",
+      oom_kills_total: "OOM累计",
+      sshkey_mode: "SSH权限位", sshdir_mode: "SSH目录位", sshhome_mode: "家目录位",
+    };
+    const domMetricShort = m => DOM_METRIC_SHORTS[m] || domMetricName(m);
+    /* 零值哨兵降淡: 0 次 panic / 0 暴破 / 权限正常 —— 正常是背景 */
+    const domMetricCalm = m => m && (m.value === 0 || m.value === "0" || m.label === "0" || m.label === "否" || m.label === "正常");
     // 卷用量的键名带挂载点(vol_<BASE>_used_pct)—— 显示成"卷 BASE"
     const domMetricName = m => {
       if (DOM_METRIC_NAMES[m]) return DOM_METRIC_NAMES[m];
@@ -1917,7 +1929,7 @@ createApp({
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
-      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domSizeText,
+      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       deviceDiscovery, taskHub, resilienceOverview,

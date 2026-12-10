@@ -4,7 +4,10 @@
 # <swiftbar.hideAbout>true</swiftbar.hideAbout>
 # <swiftbar.hideRunInTerminal>true</swiftbar.hideRunInTerminal>
 # <swiftbar.hideLastUpdated>false</swiftbar.hideLastUpdated>
-"""SwiftBar 插件。只用标准库(兼容 macOS 自带 Python 3.9),只读状态文件,绝不在这里做采集。
+"""SwiftBar 插件。只用标准库（兼容 macOS 自带 Python 3.9），默认只读本地状态。
+
+fleet-ops 配置 swiftbar-mode 为 remote-summary 时，仅调用已有授权的只读摘要入口，
+以有限超时读取数据，不调度采集或展示管理动作。
 
 安装:  ln -s ~/Project/fleet-ops/swiftbar/fleet.1m.py ~/.config/swiftbar-plugins/fleet.1m.py
 """
@@ -13,10 +16,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
 import time
+from datetime import datetime
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
@@ -53,6 +60,18 @@ CENTERS = (
     ("exec-host-01", "数据中枢 · UM870"),
 )
 HEALTH_RESPONSE_LIMIT = 64 * 1024
+# cycle.sh 每小时执行一次入站探测，容许一轮调度延迟。
+V6_EXPOSURE_STALE_AFTER_S = 2 * 60 * 60
+REMOTE_SUMMARY_SOURCE = "unit-mac-03"
+REMOTE_SUMMARY_PATHS = ("b-https", "a-https", "a-ssh", "m4-ssh")
+# 既有入口的 B HTTPS、A HTTPS、A TCP/SSH、M4 SSH 预算共 36 秒。
+REMOTE_SUMMARY_TIMEOUT_S = 38
+REMOTE_SUMMARY_LIMIT = 8192
+REMOTE_SUMMARY_MAX_AGE_S = 900
+REMOTE_SUMMARY_FUTURE_SKEW_S = 30
+REMOTE_SUMMARY_STATES = (
+    ("PASS", "通过"), ("PENDING", "待验"), ("BLOCKED", "受阻"), ("INVALID", "无效"),
+)
 
 # 旧 state 无 _metrics 投影时的内置兜底(与 config/metrics.toml 保持一致)
 DEFAULT_METRICS = {
@@ -209,6 +228,69 @@ def hawkui_service_health() -> dict:
 
 def field(record, key):
     return record.get(key) if isinstance(record, dict) else None
+
+
+def v6_closed(exp, results, coverage):
+    ports = exp.get("ports")
+    required = exp.get("required_vantages")
+    observed_vantages = exp.get("vantages")
+    if (not isinstance(ports, list) or not ports
+            or any(type(port) is not int or not 1 <= port <= 65535 for port in ports)
+            or len(set(ports)) != len(ports)
+            or not isinstance(required, list) or not required
+            or any(not isinstance(name, str) or not name for name in required)
+            or len(set(required)) != len(required)
+            or not isinstance(observed_vantages, list)
+            or any(not isinstance(name, str) for name in observed_vantages)
+            or sorted(observed_vantages) != sorted(required)):
+        return False
+    if exp.get("status") != "CLOSED" or not results or results.keys() != coverage.keys():
+        return False
+    closed_ports = {str(port): "closed" for port in ports}
+    expected = len(required) * len(ports)
+    for host, merged in results.items():
+        row = coverage[host]
+        if merged != closed_ports or not isinstance(row, dict):
+            return False
+        if (row.get("status") != "CLOSED" or row.get("complete") is not True
+                or type(row.get("expected")) is not int or row["expected"] != expected
+                or type(row.get("observed")) is not int or row["observed"] != expected
+                or row.get("vantages") != {name: closed_ports for name in required}):
+            return False
+    return True
+
+
+def v6_exposure_line(exp, now):
+    results = field(exp, "results")
+    results = results if isinstance(results, dict) else {}
+    coverage = field(exp, "coverage")
+    coverage = coverage if isinstance(coverage, dict) else {}
+    ts = field(exp, "ts")
+    age = now - ts if type(ts) in (int, float) and 0 < ts <= now else None
+    stale = age is not None and age > V6_EXPOSURE_STALE_AFTER_S
+    when = f"{fmt_age(age)}前" if age is not None else "时间未知"
+    opened = {}
+    for host in results.keys() | coverage.keys():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", host):
+            continue
+        by_vantage = field(coverage.get(host), "vantages")
+        rows = [results.get(host)]
+        if isinstance(by_vantage, dict):
+            rows.extend(by_vantage.values())
+        open_ports = {int(port) for row in rows if isinstance(row, dict)
+                      for port, state in row.items() if state == "open"
+                      and re.fullmatch(r"[1-9][0-9]{0,4}", port) and int(port) <= 65535}
+        if open_ports:
+            opened[host] = sorted(open_ports)
+    if opened:
+        label = "上次入站暴露" if stale or age is None else "入站暴露"
+        return f"--🔴 {label}：{dict(sorted(opened.items()))}（{when}） | color=red size=11"
+    if stale:
+        return f"--⚠️ 入站样本已过期（{when}） | size=11"
+    if age is not None and v6_closed(exp, results, coverage):
+        scope = f"已探测 {len(results)} 台 · 每台 {len(exp['ports'])} 个端口"
+        return f"--🛡 入站样本关闭（{scope}，{when}） | size=11"
+    return f"--➖ 入站状态未知（{when}） | size=11"
 
 
 def center_service_status(section, verdict, labels, *, fresh_states=("FRESH",)):
@@ -372,7 +454,100 @@ def node_type_names(meta: dict, taxonomy: object) -> list[str]:
     return labels
 
 
+def valid_summary_count(value):
+    return type(value) is int and 0 <= value < 2 ** 53
+
+
+def capture_remote_summary(command, timeout):
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    output = bytearray()
+    reaped = False
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise subprocess.TimeoutExpired(command, timeout)
+                chunk = os.read(process.stdout.fileno(), REMOTE_SUMMARY_LIMIT + 1 - len(output))
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if len(output) > REMOTE_SUMMARY_LIMIT:
+                    raise ValueError
+        returncode = process.wait(timeout=max(0, deadline - time.monotonic()))
+        reaped = True
+        if returncode != 0:
+            raise ValueError
+        return bytes(output)
+    finally:
+        process.stdout.close()
+        if not reaped:
+            # 失败时关闭摘要进程及同组子进程，清理等待仍受限。
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def print_remote_summary() -> None:
+    reader = Path.home() / ".local/bin/fleet-ops-summary"
+    sample_line = None
+    try:
+        output = capture_remote_summary([str(reader)], REMOTE_SUMMARY_TIMEOUT_S)
+        report = json.loads(output.decode("utf-8"))
+        if not isinstance(report, dict) or report.get("source") != REMOTE_SUMMARY_SOURCE:
+            raise ValueError
+        path = report.get("access_path")
+        if path not in REMOTE_SUMMARY_PATHS:
+            raise ValueError
+        inventory = report.get("inventory_hosts")
+        tallies = report.get("maintenance")
+        if (not valid_summary_count(inventory) or inventory == 0 or not isinstance(tallies, dict)
+                or tallies.keys() != {state for state, _ in REMOTE_SUMMARY_STATES}
+                or not all(valid_summary_count(count) for count in tallies.values())
+                or sum(tallies.values()) != inventory):
+            raise ValueError
+        if path != "m4-ssh":
+            sampled = report.get("sampled_hosts")
+            alerts = report.get("active_alerts")
+            observed = report.get("observed_at")
+            now = time.time()
+            if (
+                not valid_summary_count(sampled) or sampled > inventory or not valid_summary_count(alerts)
+                or type(observed) not in (int, float) or observed <= 0
+                or not now - REMOTE_SUMMARY_MAX_AGE_S <= observed <= now + REMOTE_SUMMARY_FUTURE_SKEW_S
+            ):
+                raise ValueError
+            age = fmt_age(max(0, now - observed))
+            sample_line = f"采样 {sampled}/{inventory} · 样本 {age}前 · 活跃告警 {alerts} | size=11"
+    except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+        print("🖥 ⚪ | font=Menlo size=12")
+        print("---")
+        print("远程摘要不可用 | size=11 color=gray")
+        return
+
+    print(f"🖥 {inventory} · 只读 | font=Menlo size=12")
+    print("---")
+    print(f"运维摘要 · 来源 {REMOTE_SUMMARY_SOURCE} · 路径 {path} | size=11 color=gray")
+    print(f"资产 {inventory} · " + " · ".join(f"{label} {tallies[state]}" for state, label in REMOTE_SUMMARY_STATES)
+          + " | size=11")
+    if sample_line is not None:
+        print(sample_line)
+
+
 def main() -> None:
+    if _read("swiftbar-mode") == "remote-summary":
+        print_remote_summary()
+        return
     WOL = wol_table()
     state = load(STATE / "state.json")
     # info 级只进日报,不进菜单栏
@@ -540,14 +715,7 @@ def main() -> None:
         print("IPv6 | size=11 color=gray")
         for hid, h in sorted(v6_rows):
             print(f"--{'✅' if h['v6_egress'] else '➖'} {hid} 出站 {'可用' if h['v6_egress'] else '不可用'} | size=11")
-        if exp:
-            opened = {hid: [p for p, s in r.items() if s == "open"] for hid, r in exp.get("results", {}).items()}
-            bad = {k: v for k, v in opened.items() if v}
-            when = fmt_age(now - exp["ts"]) if exp.get("ts") else "?"
-            if bad:
-                print(f"--🔴 入站暴露: {bad} ({when}前) | color=red size=11")
-            else:
-                print(f"--🛡 外部探测入站全部关闭 ({when}前) | size=11")
+        print(v6_exposure_line(exp, now))
         print("---")
 
     # 任务事件:每个 (机器, 任务) 最近一次若是失败(24 小时内)就列出来
@@ -570,6 +738,30 @@ def main() -> None:
         print(f"任务失败 ({len(bad_jobs)}) | size=11 color=gray")
         for r in sorted(bad_jobs, key=lambda r: -r["ts"]):
             print(f"--🟠 {r.get('host')}/{r.get('job')} rc={r.get('rc', '?')} ({fmt_age(now - r['ts'])}前) | size=11")
+        print("---")
+
+    discovery = hosts.get("infra-ops-01", {}).get("tailnet_device_discovery")
+    if (isinstance(discovery, dict) and discovery.get("source") == "infra-ops-01"
+            and discovery.get("scope") == "tailnet_device_discovery"):
+        labels = {"ok": "样本有效", "stale": "样本已过期", "error": "读取失败",
+                  "invalid": "样本无效", "unavailable": "暂未取得样本"}
+        try:
+            expiry = datetime.fromisoformat(discovery["fresh_until"]).timestamp()
+            observed = datetime.fromisoformat(discovery["last_success_at"]).timestamp()
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            expiry = observed = 0
+        status = discovery.get("status")
+        if status == "ok" and expiry <= now:
+            status = "stale"
+        print("Tailnet 设备发现 | size=11 color=gray")
+        sampled = f" · 最近有效样本 {fmt_age(now - observed)}前" if 0 < observed <= now else ""
+        print(f"--{labels.get(status, '状态未知')}{sampled} | size=11")
+        counts = discovery.get("counts")
+        keys = ("present", "inventory_clue", "server_candidate", "mobile_endpoint", "identity_conflict")
+        if (status == "ok" and isinstance(counts, dict)
+                and all(type(counts.get(k)) is int and counts[k] >= 0 for k in keys)):
+            print(f"--发现 {counts['present']} 台 · 清单匹配 {counts['inventory_clue']} 台 | size=11")
+            print(f"--服务器候验 {counts['server_candidate']} 台 · 移动终端 {counts['mobile_endpoint']} 台 · 身份冲突 {counts['identity_conflict']} 台 | size=11")
         print("---")
 
     # 清单漂移(drift_check.py 每小时在 hub 上写 drift.json)

@@ -23,3 +23,12 @@ jobs:
         # 只有 `sh -n` 语法检查。片段都带 #!/bin/sh, shellcheck 据此推断 sh 方言;
         # 显式加 -s sh 也不改变结果(本地两种写法都是 0 告警)。
         run: shellcheck tools/watchdog.sh probes.d/*.sh
+      - name: hawkui 前端健康
+        # 2026-12-10 立: 当天 merge 冲突窗口期 unmerged 坏 app.js 上线导致页面白屏,
+        # 以及缓存旧版/选择器错三类假象——这一步全挡。
+        run: |
+          node --check hawkui/web/app.js
+          if rg -n '^<<<<<<<' hawkui/web/; then echo "✗ 冲突标记入库"; exit 1; fi
+          rg -c 'id="app"' hawkui/web/index.html
+          rg -c 'src="app.js"' hawkui/web/index.html
+          rg -c 'stylesheet.*style.css' hawkui/web/index.html

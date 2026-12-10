@@ -31,13 +31,29 @@ LOCK_DIR="${OMLX_LOCK_DIR:-$HOME/.local/share/omlx/run-resident.lock.d}"
 CLI_RUN="$SHIM $CLI"
 INTERVAL="${OMLX_RESIDENT_INTERVAL:-60}"
 RUN_DIR="${OMLX_RUN_DIR:-$OMLX_ROOT/run}"
-# ⚠ 加载预算(GB) —— 与 :9000 代理同一把尺子(omlx_loadplan.DEFAULT_BUDGET_GB),
-#   也与机侧 oMLX 的 memory_guard_custom_ceiling_gb=80 对齐。
-LOAD_BUDGET_GB="${OMLX_LOAD_BUDGET_GB:-72}"
 # ⚠ 解释器必须用 oMLX.app 自带的 —— /usr/bin/python3 在 unit-mac-04 上是
 #   xcode-select 存根(会弹 xcode-select 提示并失败)。
 PY="/Applications/oMLX.app/Contents/MacOS/omlx-cluster-python"
 LOADPLAN="$OMLX_ROOT/bin/omlx_loadplan.py"
+
+# ⚠ 加载预算(GB) —— **唯一真源是 bin/omlx_loadplan.py 的 DEFAULT_BUDGET_GB**。
+#   ⚠⚠ 2026-12-10 订正: 原来这里**写死 72** ⇒⇒ 与模块默认值成了**两份** ⇒⇒
+#     改了模块这边不跟着改 ⇒⇒ 口径分叉(与「CRON_BACKED_SCRIPTS 硬编码」同族的病)。
+#     2026-12-10 重标定后默认是 42 ⇒⇒ 这里再写死 72 就会**悄悄用回旧值**。
+#   ⇒ ⇒ 默认**不给** --budget-gb ⇒⇒ 让 CLI 用自己的默认值 ⇒⇒ 全程只有一份。
+#   ⇒ ⇒ 只有显式设了 OMLX_LOAD_BUDGET_GB 才覆盖(应急口子, 不用时别设)。
+#   ⚠ 用 shim 跑(与下面 CLI 一致)⇒⇒ 解释器/环境与真正加载模型的那支完全相同。
+LOAD_BUDGET_GB="$("$SHIM" -c "import sys; sys.path.insert(0, '$OMLX_ROOT/bin'); import omlx_loadplan; print(omlx_loadplan.DEFAULT_BUDGET_GB)" 2>/dev/null)"
+if [ -z "$LOAD_BUDGET_GB" ]; then
+  # ⚠ 读不到默认值 ⇒ ⇒ **不猜**(宁可让 CLI 自己报错, 也不塞一个错的数进去)
+  LOAD_BUDGET_GB="(默认读取失败)"
+  BUDGET_ARGS=""
+elif [ -n "${OMLX_LOAD_BUDGET_GB:-}" ]; then
+  LOAD_BUDGET_GB="$OMLX_LOAD_BUDGET_GB"
+  BUDGET_ARGS="--budget-gb $OMLX_LOAD_BUDGET_GB"
+else
+  BUDGET_ARGS=""
+fi
 
 if [ ! -d "$OMLX_ROOT" ]; then
   echo "[run-resident] $OMLX_ROOT 未挂载, 静默退出"
@@ -123,7 +139,10 @@ trap 'rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT
 #   这样"守护在拉 coding、代理同时放行 coding-fast"不会双双通过。
 load_check() {
   "$PY" "$LOADPLAN" --models "$OMLX_ROOT/conf/models.json" \
-    --budget-gb "$LOAD_BUDGET_GB" --key "$1" 2>&1
+    # ⚠ SC2086 是**故意的**: BUDGET_ARGS 要展开成**两个**参数(--budget-gb 与它的值),
+    #   默认是空串 ⇒⇒ 等于不传这个参数 ⇒⇒ CLI 用自己的默认值(唯一真源)。
+    # shellcheck disable=SC2086
+    $BUDGET_ARGS --key "$1" 2>&1
 }
 
 while : ; do

@@ -91,9 +91,30 @@ launchd 报 **`last exit code = 78: EX_CONFIG`** + `job state = spawn failed`，
 
 1. **机侧硬上限** —— `~/.omlx/settings.json` 的 `memory_guard_custom_ceiling_gb = 80`
    （tier=`custom`）。它只能**兜底驱逐**，拦不住「同一时刻开 8 个」。
+   ⚠⚠ **2026-12-10 实测订正**：线上实值曾是 **0.0 + tier=balanced** ⇒ ⇒
+   2026-12-06 09:14 设过 80，**09:16 被 app 重启重写回默认** ⇒ ⇒ 四天没人知道
+   ⇒ ⇒ 这道闸门当时是**关着的** ⇒ ⇒ 现在由采集面的 `omlx_machine_ceiling_gb` 盯着
+   （期望值在 `config/thresholds.toml` 的 `[omlx_machine_ceiling_gb].expect`）。
 2. **加载预算守卫** —— `bin/omlx_loadplan.py`：**加载之前**先算账
-   （已在内存的权重 + 要加的这一个 ≤ 72 GB），超了就拒绝（503）。
+   （已在内存的权重 + 要加的这一个 ≤ **42 GB**），超了就拒绝（503）。
    两条加载路径共用这一把尺子：`:9000` 按需代理与 `launchd/run-resident.sh` 常驻守护。
+
+### ⚠⚠ 两道闸门现在用**同一把尺子**（2026-12-10 重标定，台账 §0.58 / W7-F21）
+
+原来的 72 GB 是**声明权重**口径，而机侧那个 80 GB 是**整机总占用**口径 ⇒ ⇒ **量纲对不上**。
+实测占用比（2026-12-10 17:3x，unit-mac-04 实机）：
+
+| 量 | 实测 |
+|---|---|
+| 在役槽位 | coding（声明 24 GB）+ reasoning（声明 8 GB）= **32 GB 声明权重** |
+| 同机 `phys_footprint` | 24 + 30 + 0.27 + 0.015 = **54.3 GB** |
+| **占用比** | **1.70** |
+
+⚠⚠ **不能用 RSS 换算**：RSS 只有 12.0 GB ⇒ ⇒ Metal buffer 在 wired 里 ⇒ ⇒ 会低估 4.5 倍。
+
+⇒ ⇒ 加载预算现在由「机侧上限 − 余量」÷ 实测比值换算而来：
+`(80 − 8) / 1.70 = 42 GB` ⇒ ⇒ 42 × 1.70 = 71.4 GB ≤ 80 GB ⇒ ⇒ 两道闸门**终于对得上**。
+（旧值 72 ⇒ ⇒ 预测 122 GB ⇒ ⇒ 顶穿 128 GB 机器的兜底线 ⇒ ⇒ 这就是必须收窄的理由。）
 
 这直接对应 2026-12-04/05 那七次内核 panic（`watchdog timeout` + `100% of segments limit`）。
 

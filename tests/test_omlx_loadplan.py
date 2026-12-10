@@ -240,5 +240,87 @@ class ProxyContractTests(unittest.TestCase):
         self.assertIn('f"http://{HOST}:{port}/{rest}"', self.src)
 
 
+
+class MachineCeilingTests(unittest.TestCase):
+    """机侧 oMLX 内存上限的读数(2026-12-10, 台账 §0.58 / W7-F21)。
+
+    ⚠ 为什么要有: 仓内 README / run-resident.sh / omlx-autostart 都写着
+      「机侧 memory_guard_custom_ceiling_gb=80」⇒⇒ 但 2026-12-10 实测线上是
+      **0.0 + tier=balanced** ⇒⇒ 2026-12-06 09:14 设过 80, **09:16 被 app 重启
+      重写回默认** ⇒⇒ 四天没人知道 ⇒⇒ 机侧那道「兜底驱逐」是关着的。
+    ⇒ ⇒ 所以这个值必须**被读出来、被断言、被上报**。
+    """
+
+    def _write(self, body: str) -> str:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        return path
+
+    def test_reads_the_custom_ceiling(self):
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 80.0}}')
+        self.assertEqual(lp.machine_ceiling_gb(path), 80.0)
+
+    def test_zero_means_no_custom_ceiling_and_is_not_none(self):
+        """⚠ 0.0 是**有意义的值**(没设上限 = 漂移)⇒ ⇒ 绝不能与「读不到」混成 None。"""
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 0.0}}')
+        self.assertEqual(lp.machine_ceiling_gb(path), 0.0)
+
+    def test_unreadable_is_none_not_zero(self):
+        """⚠ 读不到 ⇒ ⇒ 不可判定 ⇒ ⇒ 绝不拿 0 冒充「没有上限」(读不到 ≠ 没有)。"""
+        self.assertIsNone(lp.machine_ceiling_gb("/nonexistent/settings.json"))
+        path = self._write("{ 这不是 json")
+        self.assertIsNone(lp.machine_ceiling_gb(path))
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": "很大"}}')
+        self.assertIsNone(lp.machine_ceiling_gb(path))
+
+    def test_report_emits_the_ceiling_line(self):
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 80.0}}')
+        lines = lp.report_lines({}, None, "127.0.0.1", 42, path)
+        self.assertIn("omlx_machine_ceiling_gb=80.0", lines)
+
+    def test_report_omits_the_line_when_unreadable(self):
+        """⚠ 读不到 ⇒ ⇒ 那一行**不输出** ⇒ ⇒ 采集面据此判「不可判定」而不是「漂移」。"""
+        lines = lp.report_lines({}, None, "127.0.0.1", 42, "/nonexistent/settings.json")
+        self.assertFalse([l for l in lines if l.startswith("omlx_machine_ceiling_gb=")],
+                         "读不到就整行不输出 ⇒⇒ 不拿 0 冒充")
+
+
+class BudgetRecalibrationTests(unittest.TestCase):
+    """加载预算与机侧上限**同一把尺子**(2026-12-10 重标定)。"""
+
+    def test_budget_is_derived_from_the_machine_ceiling(self):
+        """⚠ 预算不许再写死 ⇒⇒ 必须由「机侧上限 - 余量」除以实测占用比换算出来。"""
+        self.assertEqual(
+            lp.DEFAULT_BUDGET_GB,
+            round((lp.MACHINE_CEILING_GB - lp.FOOTPRINT_MARGIN_GB) / lp.OCCUPANCY_RATIO),
+        )
+        self.assertEqual(lp.MACHINE_CEILING_GB, 80.0)
+
+    def test_old_budget_would_have_overrun_the_machine(self):
+        """⚠ 旧预算 72(声明权重)⇒⇒ 预测总占用 122 GB ⇒⇒ 顶穿 128 GB 机器的兜底线
+        ⇒⇒ 这就是必须收窄的理由(用例把这个结论钉住, 别把它改回 72)。"""
+        old = 72.0
+        self.assertGreater(old * lp.OCCUPANCY_RATIO, lp.MACHINE_CEILING_GB)
+        self.assertLessEqual(lp.DEFAULT_BUDGET_GB * lp.OCCUPANCY_RATIO,
+                             lp.MACHINE_CEILING_GB)
+
+    def test_current_pair_still_fits(self):
+        """⚠ 收窄不得把**在役组合**拒掉:coding(24) + reasoning(8) = 32 ⇒⇒ 必须仍放行。"""
+        models = {"coding": {"port": 1, "size_gb": 24}, "reasoning": {"port": 2, "size_gb": 8}}
+        ok, reason, _ = lp.plan_load(models, [], "coding", lp.DEFAULT_BUDGET_GB)
+        self.assertTrue(ok, reason)
+        ok, reason, _ = lp.plan_load(models, ["coding"], "reasoning", lp.DEFAULT_BUDGET_GB)
+        self.assertTrue(ok, reason)
+
+    def test_dangerous_pair_is_refused(self):
+        """⚠ coding-fast(35) + coding(24) = 59 ⇒⇒ 预测 100 GB ⇒⇒ 必须拒(这正是
+        2026-12-05 那次 panic 的形状)。"""
+        models = {"coding": {"port": 1, "size_gb": 24}, "coding-fast": {"port": 2, "size_gb": 35}}
+        ok, reason, _ = lp.plan_load(models, ["coding"], "coding-fast", lp.DEFAULT_BUDGET_GB)
+        self.assertFalse(ok, "59 GB 声明权重 = 100 GB 实际占用 ⇒⇒ 必须拒")
+        self.assertIn("预算", reason)
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,9 +13,11 @@
          LOW swap space"
         "panic(cpu 15 …): watchdog timeout: no checkins from watchdogd in 93 seconds"
 
-    oMLX 自身的内存上限(已在机侧收紧到 tier=custom / 80 GB)只能**兜底驱逐**,
+    oMLX 自身的内存上限(机侧 memory_guard_custom_ceiling_gb, **总占用**口径)只能**兜底驱逐**,
     拦不住"同一时刻开 8 个"。⇒ 必须在**加载之前**先算账:
     已在内存的权重 + 要加的这一个 > 预算 ⇒ 拒绝加载(503), 而不是把机器推向 panic。
+    ⚠ 2026-12-10 实测订正: 机侧那个上限**曾经被 app 重启重写回默认**(0.0 + tier=balanced)
+      ⇒⇒ 「已收紧到 80」当时是**假的** ⇒⇒ 现在由采集面的 `omlx_machine_ceiling_gb` 盯着。
 
 为什么单独成文件: 代理脚本在 import 期就打开外接卷上的配置并起服务, 没法被仓内
 unittest 直接 import ⇒ 把判定逻辑拆成纯函数模块, 由代理调用, 由测试覆盖
@@ -35,9 +37,27 @@ import os
 import socket
 import sys
 
-# 加载预算(GB)。与机侧 oMLX 的 memory_guard_custom_ceiling_gb=80 对齐:
-# 权重预算留在上限之下, 剩下的留给 KV cache / 激活 / 压缩页。
-DEFAULT_BUDGET_GB = 72.0
+# 加载预算(GB)。⚠⚠ 2026-12-10 重标定(台账 §0.58 / W7-F21): 原来直接写死 72,
+#   注释说「与机侧 memory_guard_custom_ceiling_gb=80 对齐」⇒⇒ **量纲其实对不上**:
+#     · 本模块算的是**声明权重** GB(weights);
+#     · 机侧那个 80 是**整机总占用** GB(footprint)。
+#   ⇒⇒ 72 GB 权重 × 实测占用比 ⇒⇒ 预测总占用远超 80 ⇒⇒ 两个工具各用一把尺子。
+#
+# ⚠ 实测占用比(2026-12-10 17:3x, unit-mac-04 实机):
+#   在役 coding(声明 24 GB) + reasoning(声明 8 GB) = **32 GB 声明权重**
+#   ⇒⇒ 同机 phys_footprint 实测 **54.3 GB**(24 + 30 + 0.27 + 0.015)
+#   ⇒⇒ 比值 **1.70** ⇒⇒ 与台账 §0.4 F25 的「68 GB 权重 ≈ 108 GB 实际」(1.59) 同向同量级。
+#   ⚠⚠ **不能用 RSS 算**: RSS 只有 12.0 GB ⇒⇒ Metal buffer 在 wired 里, 不在 RSS
+#      ⇒⇒ 会把占用低估 4.5 倍 ⇒⇒ 口径必须是 phys_footprint。
+#
+# ⇒⇒ 现在两个工具用**同一把尺子**(总占用): 加载预算由「机侧上限 - 余量」除以实测比值换算。
+MACHINE_CEILING_GB = 80.0        # 机侧硬上限(总占用口径)—— 与 settings.json 同值
+OCCUPANCY_RATIO = 1.70           # 实测: 总占用 GB / 声明权重 GB
+FOOTPRINT_MARGIN_GB = 8.0        # 留给 KV cache / 激活 / 压缩页的余量
+DEFAULT_BUDGET_GB = round((MACHINE_CEILING_GB - FOOTPRINT_MARGIN_GB) / OCCUPANCY_RATIO)  # = 42
+
+# 机侧 settings.json 的默认位置(相对 oMLX_ROOT 的家目录)
+DEFAULT_SETTINGS_PATH = os.path.expanduser("~/.omlx/settings.json")
 
 
 def model_size_gb(models: dict, key: str):
@@ -204,14 +224,42 @@ def occupied_keys(models: dict, run_dir=None, host: str = "127.0.0.1",
     return sorted(set(listening) | set(pending))
 
 
+def machine_ceiling_gb(settings_path: str | None = None) -> float | None:
+    """机侧 oMLX 的内存上限(总占用口径, GB)。
+
+    ⚠ 返回值有**三个**含义, 别混:
+      · **正数** = 设了自定义上限(该值就是上限);
+      · **0.0** = `memory_guard_custom_ceiling_gb = 0.0` ⇒⇒ **没设**自定义上限
+        ⇒⇒ 机侧实际靠 tier + soft/hard_threshold ⇒⇒ 这**就是漂移**, 必须报出来;
+      · **None** = settings 读不到 ⇒⇒ **不可判定** ⇒⇒ 绝不拿 0 冒充「没有上限」。
+    ⚠ 2026-12-10 实测: 仓内/README/脚本都写着 80, 而线上是 0.0 + tier=balanced
+      ⇒⇒ 2026-12-06 09:14 设过 80, 09:16 被 app 重启重写回默认 ⇒⇒ 四天没人知道。
+    """
+    path = settings_path or DEFAULT_SETTINGS_PATH
+    try:
+        with open(path, encoding="utf-8") as fh:
+            conf = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    mem = conf.get("memory")
+    if not isinstance(mem, dict):
+        return None
+    value = mem.get("memory_guard_custom_ceiling_gb")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return float(value)
+
+
 def report_lines(models: dict, run_dir=None, host: str = "127.0.0.1",
-                 budget_gb: float = DEFAULT_BUDGET_GB) -> list:
+                 budget_gb: float = DEFAULT_BUDGET_GB,
+                 settings_path: str | None = None) -> list:
     """采集面用的 key=value 行(探针片段原样转发)。
 
     ⚠ 口径与守卫完全一致(同一份 occupied_keys) ⇒ 面板上看到的"已占多少"
        就是守卫算账时看到的那个数, 不会出现"面板说没事、守卫在拒"的分裂。
     ⚠ 端口探测用短超时(0.15s): 23 个槽位全探一遍的最坏耗时必须压进探针片段
        的 3s 封顶里(回环上被拒绝的连接是瞬时的, 这里只是兜底)。
+    ⚠ 机侧上限**读不到就不输出那一行**(不拿 0 冒充「没上限」)⇒ ⇒ 采集面据此判漂移。
     """
     listening, pending = load_state(models, run_dir, host, timeout=0.15)
     occupied = set(listening) | set(pending)
@@ -220,13 +268,17 @@ def report_lines(models: dict, run_dir=None, host: str = "127.0.0.1",
         size = model_size_gb(models, key)
         if size is not None:
             used += size
-    return [
+    lines = [
         "omlx_loaded_models=%d" % len(listening),
         "omlx_loading_models=%d" % len(pending),
         "omlx_loaded_gb=%.0f" % used,
         "omlx_budget_gb=%.0f" % budget_gb,
         "omlx_load_headroom_gb=%.0f" % (budget_gb - used),
     ]
+    ceiling = machine_ceiling_gb(settings_path)
+    if ceiling is not None:
+        lines.append("omlx_machine_ceiling_gb=%.1f" % ceiling)
+    return lines
 
 
 def _load_cli(argv=None) -> int:
@@ -240,6 +292,8 @@ def _load_cli(argv=None) -> int:
     ap.add_argument("--host", default="127.0.0.1", help="模型后端监听地址")
     ap.add_argument("--run-dir", default="",
                     help="pid 文件目录(默认取 models.json 的 run_dir)")
+    ap.add_argument("--settings", default=DEFAULT_SETTINGS_PATH,
+                    help="机侧 settings.json 路径(用于读内存上限; 读不到就不输出那一行)")
     ap.add_argument("--loaded", default="",
                     help="逗号分隔的「已加载」 key; 不给就自己探测端口+pid 文件")
     ap.add_argument("--report", action="store_true",
@@ -257,7 +311,7 @@ def _load_cli(argv=None) -> int:
     run_dir = args.run_dir or conf.get("run_dir")
 
     if args.report:
-        for line in report_lines(models, run_dir, args.host, args.budget_gb):
+        for line in report_lines(models, run_dir, args.host, args.budget_gb, args.settings):
             print(line)
         return 0
 

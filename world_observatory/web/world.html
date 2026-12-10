@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>世界观察台 V0.1 · 数字世界创世 P0.4+（只读候选）</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/world.css">
+  <script defer src="/world.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳至主内容</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <span class="brand-mark" aria-hidden="true">◉</span>
+        <div>
+          <div class="brand-title">世界观察台 V0.1 <span class="tag-pill">Track-B-AGY 只读候选</span></div>
+          <div id="global-meta" class="brand-sub" role="status">正在连接本机只读接口…</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="guard-pill" title="严格仅限 127.0.0.1 只读 GET，无写入端口，无 Mock 数据">127.0.0.1 · GET-ONLY · NO MOCK</span>
+        <button id="refresh-btn" class="btn-primary" type="button">刷新观测</button>
+      </div>
+    </div>
+    <nav class="tabbar" aria-label="观察台六大视图">
+      <button class="tab-btn active" data-view="all" type="button">全景总览</button>
+      <button class="tab-btn" data-view="view-a" type="button">A. 世界总览</button>
+      <button class="tab-btn" data-view="view-b" type="button">B. 设备与拓扑</button>
+      <button class="tab-btn" data-view="view-c" type="button">C. 工程指挥中心</button>
+      <button class="tab-btn" data-view="view-d" type="button">D. 数字生命</button>
+      <button class="tab-btn" data-view="view-e" type="button">E. 知识与记忆</button>
+      <button class="tab-btn" data-view="view-f" type="button">F. 价值与演化</button>
+    </nav>
+  </header>
+
+  <main id="main-content" class="container">
+    <section class="legend-bar" aria-label="状态语义图例">
+      <span class="legend-title">状态语义：</span>
+      <span class="badge" data-state="NORMAL">正常 NORMAL</span>
+      <span class="badge" data-state="ANOMALY">异常 ANOMALY</span>
+      <span class="badge" data-state="STALE">陈旧 STALE</span>
+      <span class="badge" data-state="EMPTY">空值 EMPTY</span>
+      <span class="badge" data-state="MISSING">缺测 MISSING</span>
+      <span class="badge" data-state="ERROR">错误 ERROR</span>
+      <span class="badge" data-state="UNKNOWN">未知 UNKNOWN</span>
+    </section>
+
+    <!-- VIEW A: World Overview -->
+    <section id="view-a" class="view-section" aria-labelledby="title-a">
+      <div class="section-head">
+        <h2 id="title-a"><span class="sec-code">A</span> 世界总览与服务入口健康</h2>
+        <p class="sec-desc">阶段状态、正式 D0 与 T00–T07 诚实边界、核心服务实时探针与创造者待决事项。</p>
+      </div>
+      <div id="phase-cards" class="kpi-grid"></div>
+      <div class="panel">
+        <h3>核心本机入口与历史观察台实时探针</h3>
+        <div id="service-grid" class="service-grid"></div>
+        <div id="compute-staleness-box" class="callout"></div>
+      </div>
+    </section>
+
+    <!-- VIEW B: Device & Resource Topology -->
+    <section id="view-b" class="view-section" aria-labelledby="title-b">
+      <div class="section-head">
+        <h2 id="title-b"><span class="sec-code">B</span> 设备与资源拓扑</h2>
+        <p class="sec-desc">HawkUI-Fleet 实时只读中继、Studio 72 小时独立模型窗与 unit-mac-04 根因交叉验证。</p>
+      </div>
+      <div id="topology-kpis" class="kpi-grid"></div>
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>物理节点与站点拓扑（HawkUI 实测）</h3>
+            <span id="fleet-provenance" class="prov-inline"></span>
+          </div>
+          <div class="filter-row">
+            <input id="host-filter" type="search" placeholder="筛选节点名 / 站点 / 角色 / 状态…" aria-label="筛选节点">
+            <select id="host-status-filter" aria-label="按状态筛选">
+              <option value="all">全部状态</option>
+              <option value="up">仅在线 (up)</option>
+              <option value="down">离线/异常 (down/noaccess)</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>节点</th><th>站点</th><th>角色</th><th>状态</th><th>CPU / 内存</th></tr>
+              </thead>
+              <tbody id="hosts-tbody">
+                <tr><td colspan="5" class="muted">正在读取 HawkUI 实时数据…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>unit-mac-04 可靠性与 Studio O3 模型窗口</h3>
+          <div id="mac04-panel"></div>
+          <div id="studio-window-panel" class="sub-card"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW C: Engineering Command Center -->
+    <section id="view-c" class="view-section" aria-labelledby="title-c">
+      <div class="section-head">
+        <h2 id="title-c"><span class="sec-code">C</span> 工程指挥中心（多 Agent 协作与任务 DAG）</h2>
+        <p class="sec-desc">Codex (Track-A)、AGY (Track-B-AGY)、Grok（历史保留）、Orca、持久化邮箱对账与工作包 DAG 投影。</p>
+      </div>
+      <div id="agents-grid" class="card-grid"></div>
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>跨 Agent 邮箱协议对账（HELLO / ACK / 契约）</h3>
+            <span id="mailbox-provenance" class="prov-inline"></span>
+          </div>
+          <div id="mailbox-summary"></div>
+          <div id="agy-codex-timeline" class="timeline"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>工作包 DAG 投影（非任务权威，权威在 OMO）</h3>
+            <span id="dag-provenance" class="prov-inline"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>WP</th><th>链路</th><th>状态</th><th>最新证据</th></tr>
+              </thead>
+              <tbody id="dag-tbody">
+                <tr><td colspan="4" class="muted">正在解析 work-package-dag.yaml…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW D: Digital Life -->
+    <section id="view-d" class="view-section" aria-labelledby="title-d">
+      <div class="section-head">
+        <h2 id="title-d"><span class="sec-code">D</span> 数字生命与治理边界</h2>
+        <p class="sec-desc">严格区分历史封存履职记录与当前实时态（UNKNOWN），确保工程建设权限不授予数字生命。</p>
+      </div>
+      <div id="life-panel" class="panel"></div>
+    </section>
+
+    <!-- VIEW E: Knowledge & Memory -->
+    <section id="view-e" class="view-section" aria-labelledby="title-e">
+      <div class="section-head">
+        <h2 id="title-e"><span class="sec-code">E</span> 知识与记忆应用层（AGY-03）</h2>
+        <p class="sec-desc">实时 KOS 只读检索、Agora/Cockpit 接口异常显性诊断、修订/撤回历史、信任域边界与研究课题关联。</p>
+      </div>
+      <div id="knowledge-interfaces" class="kpi-grid"></div>
+      <div class="panel">
+        <h3>实时 KOS 只读知识检索（不修改底层 Schema 或写者）</h3>
+        <form id="kos-search-form" class="filter-row">
+          <input id="kos-query-input" type="search" value="genesis" placeholder="输入关键词检索本地 KOS 知识库…" aria-label="检索知识库">
+          <button class="btn-primary" type="submit">检索 KOS</button>
+        </form>
+        <div id="kos-search-meta" class="muted small"></div>
+        <div id="kos-search-results" class="search-results"></div>
+      </div>
+      <div class="split-2">
+        <div class="panel">
+          <h3>记忆生命周期、撤回与工程经验应用</h3>
+          <div id="knowledge-assets-list"></div>
+        </div>
+        <div class="panel">
+          <h3>研究课题关联与信任域访问策略</h3>
+          <div id="research-links-list"></div>
+          <h4 class="sub-title">信任域隔离策略</h4>
+          <div id="trust-domains-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW F: Value & Evolution -->
+    <section id="view-f" class="view-section" aria-labelledby="title-f">
+      <div class="section-head">
+        <h2 id="title-f"><span class="sec-code">F</span> 价值、演化与创造者决策简报（AGY-04）</h2>
+        <p class="sec-desc">封存 INF-026 资源账本、演化实验对照边界、创造者待决事项简报与独立采用诚实标记。</p>
+      </div>
+      <div id="value-kpis" class="kpi-grid"></div>
+      <div class="split-2">
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>创造者待决事项简报（AGY-04 工具产出）</h3>
+            <span class="badge" data-state="UNKNOWN">待创造者采用</span>
+          </div>
+          <div id="decisions-list"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head-row">
+            <h3>INF-026 模型推理与资源批次实测账本</h3>
+            <span id="rollup-provenance" class="prov-inline"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>批次</th><th>响应数</th><th>输入/输出 Token</th><th>状态</th></tr>
+              </thead>
+              <tbody id="rollup-tbody">
+                <tr><td colspan="4" class="muted">正在读取 INF-026 封存汇总…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>世界观察台 V0.1 统一只读候选 · Track-B-AGY (`P04-OBS-AGY-001`) · 所有实时字段均附数据源、观测时刻与哈希证据</span>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  HawkUI-Fleet LaunchAgent 模板（Track-A MEDIUM 整改）。
+
+  原实现把 /Users/<user>/Project/fleet-ops/hawkui 硬编码进 plist，路径随 checkout
+  位置（主仓 / worktree / 其他机器）变化即失效 ⇒ 评审记为「mutable path」缺陷。
+  改为占位符模板，渲染后写入 ~/Library/LaunchAgents/ 再 load。
+
+  渲染与安装：见仓库根 tools/deploy-ops-hub-daemons.sh（幂等，含端口冲突清理）。
+  手动渲染示例：
+      sed -e "s|{{REPO}}|$HOME/Project/fleet-ops|g" \
+          -e "s|{{HOME}}|$HOME|g" \
+          launchd/com.local.hawkui-fleet.plist.tmpl > ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.local.hawkui-fleet</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{HOME}}/.local/bin/uv</string>
+        <string>run</string>
+        <string>--project</string>
+        <string>{{REPO}}/hawkui</string>
+        <string>server.py</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{{REPO}}/hawkui</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>{{HOME}}/.local/state/fleet-ops/hawkui/stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{HOME}}/.local/state/fleet-ops/hawkui/stderr.log</string>
+</dict>
+</plist>

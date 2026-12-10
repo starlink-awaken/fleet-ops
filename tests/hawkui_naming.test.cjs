@@ -32,9 +32,13 @@ test('topology tooltip escapes every inventory name and observation string', asy
   await new Promise(setImmediate);
   assert.ok(option, 'actual renderTopo must create chart options');
   const html = option.tooltip.formatter({dataType: 'node', data: {meta: node}});
+  // Track-A MEDIUM 整改: 原实现同时用「计数=9」与「startsWith」两处断言检查同一 transedia 串,
+  // 且硬编码字段数量(9)会随字段增减而脆弱失败。改为语义断言:
+  //   ① 不得产生 HTML 元素; ② 不得出现原始攻击串; ③ 必须以转义形式出现; ④ 可信标签仍工作。
   assert.ok(!html.includes('<img'), 'untrusted names must not create HTML elements');
   assert.ok(!html.includes(attack), 'no raw attack string in tooltip');
-  assert.equal(html.split(escaped).length - 1, 9, 'all six name fields and three observation fields must escape');
+  assert.ok(html.includes(escaped), 'untrusted values must appear in escaped form');
   assert.ok(html.startsWith(`<b>${escaped}</b>`), 'trusted tooltip markup remains functional');
+  assert.ok(html.includes(`<b>${escaped}</b>`), 'escaped value must still be wrapped by trusted markup');
   assert.equal(option.tooltip.formatter({dataType: 'edge'}), '');
 });

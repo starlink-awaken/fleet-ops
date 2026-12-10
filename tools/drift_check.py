@@ -17,6 +17,10 @@
                 会被系统拒绝(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 这条只在中枢上查
   swap-residue  swap 占用高位但当前没有内存压力 ⇒ ⇒ 历史换出残留, 这条 swap 告警紧迫度低
                 (只报警不抑制; 只在中枢上查)
+  obs-jobs      中枢上装着的每个 com.fleetops.* 观测作业都要有归属(要么在作业表, 要么在豁免表)
+                ⇒ ⇒ 漏项当场喊出来(只在中枢上查)
+  observer-refusal 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置/身份校验没过 ⇒ ⇒ 永不自愈
+                ⇒ ⇒ 必须 crit(只在中枢上查)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -601,6 +605,44 @@ def swap_residue_coverage(state: dict, thr: dict, state_err: str | None = None) 
     return _swap_residue_assess(state, thr, state_err)[1]
 
 
+# ───────────────── 采集器拒收(2026-12-10, 台账 §0.36/§0.41) ─────────────────
+# 事故: 2026-12-10 清单同步把 7 台 VPS 的 reach 改掉 ⇒ ⇒ 采集器**逐台拒收**它们
+#   (observation_result=profile_invalid)⇒ ⇒ 而当时**没有任何检查项**说「这是配置问题」
+#   ⇒ ⇒ 域级键反而喊「网段断电/出口故障」⇒ ⇒ 喊错方向 ⇒ ⇒ 现场是靠人盯 up 计数才发现的。
+# ⇒ ⇒ 契约: 采集器拒收 ⇒ ⇒ **确定性的本地问题**(清单口径 / 固定观察者的密钥与指纹)
+#   ⇒ ⇒ 网络再好也不会自愈 ⇒ ⇒ 不喊就等于永久静默 ⇒ ⇒ 必须 crit。
+# ⚠ 只在中枢上查: 只有采集中枢的 state.json 里才有 observation_result。
+
+
+def observer_refusal_findings(state: dict, state_err: str | None = None) -> list[dict]:
+    """采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置/身份校验没过 ⇒ ⇒ 永远不自愈。
+
+    2026-12-10 实测(台账 §0.36): 清单把 7 台 VPS 的 reach 改掉后, 采集器逐台拒收
+    (observation_result=profile_invalid)⇒ ⇒ 当时没有任何检查项说「这是配置问题」
+    ⇒ ⇒ 域级键反而喊「网段断电/出口故障」⇒ ⇒ 喊错方向 ⇒ ⇒ 这条就是补那个缺口。
+
+    ⚠ 为什么必须是 crit: 拒收是**确定性**的本地问题 ⇒ ⇒ 网络再好也不会自愈
+      ⇒ ⇒ 不喊就等于永久静默 ⇒ ⇒ 而它恰恰是「采不到」的最常见成因之一。
+    ⚠ 读不到 state.json ⇒ ⇒ 报「不可判定」(warn)⇒ ⇒ 绝不因为读不到就当没有。
+    """
+    if state_err:
+        return [{"kind": "observer-refusal", "key": "state", "severity": "warn",
+                 "msg": f"state.json 读不到 ⇒ ⇒ **不可判定**采集器是否拒收: {state_err}"}]
+    hosts = state.get("hosts") or {}
+    out: list[dict] = []
+    for hid, rec in sorted(hosts.items()):
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("observation_result") != "profile_invalid":
+            continue
+        detail = str(rec.get("reason") or "").strip()
+        out.append({"kind": "observer-refusal", "key": hid, "severity": "crit",
+                    "msg": f"{hid} 的固定观察者路径**被采集器拒收** ⇒ ⇒ 本地配置/身份校验没过"
+                           f"(清单口径, 或固定观察者的密钥/指纹)⇒ ⇒ 网络再好也不会自愈"
+                           f"⇒ ⇒ 这台机器必然采不到" + (f": {detail}" if detail else "")})
+    return out
+
+
 def _read_state() -> tuple[dict, str | None]:
     """读中枢 state.json。返回 (内容, 错误描述)。读不到 ⇒ ⇒ 内容为空且错误描述非空。"""
     try:
@@ -746,6 +788,8 @@ def run(*, notify_on: bool = False) -> dict:
         else:
             swap_findings, swap_cov = _swap_residue_assess(state, thr, state_err)
             findings += swap_findings
+        # 中枢专属: 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置问题, 永不自愈(§0.41)
+        findings += observer_refusal_findings(state, state_err)
     out = {"ts": time.time(), "findings": findings,
            "tailnet_names": tailnet_name_readings(peers, hosts),
            "swap_residue": swap_cov}

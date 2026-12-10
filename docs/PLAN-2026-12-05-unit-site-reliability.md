@@ -7161,3 +7161,51 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 一页纸必须换版本 | §0.62 §四 的「当前在用 esim2(CUCC)」**已过期** ⇒⇒ **以本节第二版为准**(否则会让运营商查错卡) |
 | ⚠ 设备侧到此为止 | 只读诊断键全空 ⇒⇒ 不要再在设备上找动作 |
 | ⚠ 用户侧仍是那三件 | ① 拿一页纸问运营商(两张卡一起查 + 覆盖变更);② 04 上补代理 env(§0.63 §八 #2);③ 纯用户侧那几件(§0.63 §八 #3) |
+
+---
+
+## 0.65 2026-12-10 22:00-22:2x ⚠⚠⚥ **站点 Linux 机群集体掉线的真因**: ① 代理地址**不一致**(一半指着已搬走的 .31) + ② ⚠⚠⚥ NO_PROXY 里**带着自建 DERP**(Linux 侧的 §0.60 坑**一直没修**) ⇒⇒ 我自己把 11 台站点的 drop-in 统一了 ⇒⇒ **5 台当场回网**
+
+### 一、⚠⚠⚥ 先看现场: 站点机群的 tailscaled 掉线**不是同一种原因**
+
+| 事实 | 证据 | 含义 |
+|---|---|---|
+| ⚠⚠⚥ 掉线时间**整齐** | 中枢 `tailscale status --json` ⇒ 8 台站点节点的 `LastSeen` 全是 `2026-12-10T10:26:04Z`(= 18:26 CST)⇒⇒ 与 §0.59 的「单位站点断网事故」同一时刻 | ⇒⇒ 一次 WAN 断, 带走一批尾巴 |
+| ⚠⚠⚥ 但**配置不一致** | 掉线的 bot-05 drop-in = `HTTP_PROXY=http://**192.168.77.31**:17890`;在线的 bot-02 drop-in = `http://**192.168.77.10**:17890` | ⇒⇒ **两个代理地址并存** ⇒⇒ 半数站点机指的是「半搬走」的那个 ⇒⇒ **SSOT 漂移** |
+| ⚠⚠⚥ **.31 的宿主自己也掉线了** | `unit-ops-01`(192.168.77.31) 的 tailscaled `LastSeen` = 10:26:04Z(离线)⇒⇒ 但它的**代理进程还活着**(从中枢 `nc -z 192.168.77.31 17890` = **OPEN**) | ⇒⇒ 「代理宿主掉线、代理还在跑」⇒⇒ 指着它的站点机等于**跟着一个孤儿代理跑** ⇒⇒ 另一台(现役的 exec-host-01 = .10)才是该指向的 |
+| ⚠⚠⚥⚠⚠⚥ **NO_PROXY 里带着自建 DERP**(Linux 侧**一直没修**) | 在线节点 bot-02 的 drop-in: `NO_PROXY=…,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top` | ⇒⇒ 站点 WAN 断 ⇒⇒ 直连必败 ⇒⇒ 写进 NO_PROXY 就是让 tailscaled **绕过**救援代理去直连 ⇒⇒ 站点退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通 ⇒⇒ **把 §0.60 刚修好的「站点用回自己的中国中继」打回原形** —— ⚠ macOS 侧 2026-12-10 修掉了, **Linux 侧这条坑一直在** |
+| ⇒ ⇒ 仓里的脚本也带着这个坑 | `tools/enable-unit-tailscale-proxy.sh` 的 NO_PROXY 行**同样**带 DERP 端点 | ⇒⇒ **谁照这个脚本下发, 谁就把坑再装回去** ⇒⇒ 本节第一件事就是修脚本 |
+
+### 二、✅ 修法: 先修脚本, 再逐台统一(备份可回滚)
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| ✅ 修脚本 | `tools/enable-unit-tailscale-proxy.sh`: NO_PROXY 去掉全部 DERP 端点(只留 本地/局域网/tailnet/MagicDNS)⇒⇒ 与 macOS 版口径一致 | 4 条新用例钉住(`tests/test_unit_proxy_injection.py`): DERP 端点不许进 NO_PROXY / 必保项不许丢 / 默认代理必须指向 exec-host-01 且**不许再出现已下线的 .31** / drop-in 必须原子写 |
+| ✅ 逐台下发 | 中枢侧(有 root + 站点 LAN): 11 台 = `bot-01~08` + `unit-hv-03` + `unit-vm-01/02` ⇒ 每台先 `cp -a` 备份旧 drop-in ⇒⇒ 再跑**仓内那份**脚本 ⇒⇒ 脚本自带自检(`Online=True && Health=[]`) | ⚠⚠⚥ **5 台当场回网**: `bot-05` / `bot-06` / `bot-07` / `bot-08` / `unit-hv-03` ⇒⇒ 全部 `Online=True, Health=[]`,且 **Relay = `shanghai` / `bjc`** ⇒⇒ **走的正是自建中国中继**(region 900/901 = `derp.fshwjw.top`)⇒⇒ §0.60 的成果在 Linux 侧也落地了 |
+| ✅ 其余站点的 drop-in 统一 | `bot-01~04` 也重装了同一份 drop-in(代理指向 .10 + NO_PROXY 干净) | ⇒⇒ 全机群**一份配置**,不再有两套 |
+| ✅ 回滚留档 | 每台 `/etc/systemd/system/tailscaled.service.d/10-controlplane-proxy.conf.bak-20261210-22xxxx` | ⇒⇒ 一条 `cp -a` 回退 |
+
+⇒ ⇒ **验收(下发后中枢 `tailscale status --json`)**: 离线节点 **13 台 ⇒ 8 台**。
+
+### 三、⚠⚠⚥ 剩下那 8 台离线节点: **逐台有归属**(没有"不知道怎么回事"的)
+
+| 节点 | 归属 | 为什么不是我这一刀能解决的 | 谁能解 |
+|---|---|---|---|
+| `unit-mac-01`(studio-01) / `unit-mac-04` | ⚠⚠ **macOS**: plist 里**没有代理 env** | 04 的 plist 实测无 `EnvironmentVariables`;macOS 侧注入要写 `/Library/LaunchDaemons/` ⇒⇒ **要 root** | ⚠ **用户**: 在 04(或 01)上跑 `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(脚本已在 04 就位, sha 与仓内一致) |
+| `unit-ops-01` | ⚠ 代理宿主自己掉线 | 中枢对 192.168.77.31 的 root **被拒**(publickey)⇒⇒ 我没有它的 root ⇒⇒ 只能换条路进 | ⚠ 用户/另一条管理通道 |
+| `unit-vm-01` / `unit-vm-02` | ⚠⚠⚥ **另一条线**: tailscaled **没有身份** | `/var/lib/tailscale/` 里**没有 `tailscaled.state`** ⇒⇒ `tailscale status` = `unexpected state: NoState` ⇒⇒ 日志是 `control: doLogin(regen=false, hasUrl=false)` ⇒⇒ 它**从来没登录过**(或身份已丢)⇒⇒ 另外从 VM 里到两个代理(`.10` 与 `.31`)**都 timeout**(LAN→VM 通、VM→LAN:17890 不通)⇒⇒ 需要 **`tailscale up`(带授权键)** + **VM→代理的路径** ⇒⇒ 与代理注入是两件事 | ⚠ 用户(授权键) + ⚠ 网络路径待查 |
+| `unit-hv-04`(285h-02) | ⚠ 机器不在网 | LAN 192.168.77.34 = `Host is down`(ARP 无响应)⇒⇒ `LastSeen` 停在 **2026-12-08** ⇒⇒ 掉线两天多了 | ⚠ 用户(现场开机 / 核地址) |
+| `unit-node-04`(compute-i9-01) | ⚠ 掉线四天多了 | `LastSeen` = **2026-12-06**;LAN 192.168.77.215 的 22 **closed** ⇒⇒ 不是今天这次事故 | ⚠ 用户/现场 |
+| 夏明星的MacBook Pro (2)(embp2014) | ⚠ 家宽侧 | home 区机器, 21:16 最后可见 | ⚠ 用户(家里网络) |
+
+⇒ ⇒ **用户要动手的清单因此从「一堆」缩成「两台 macOS + 一次键授权」** ⇒⇒ 其余都归到了明确的机器/账号上。
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ §0.60 的坑在 Linux 侧也修了 | 脚本 NO_PROXY 去掉 DERP + 4 条用例钉住 + 11 台站点机 drop-in 统一 |
+| ✅ 5 台站点机当场回网 | bot-05/06/07/08 + unit-hv-03 ⇒⇒ `Online=True, Health=[]` 且 Relay = 自建中国中继 |
+| ✅ 离线节点 13 ⇒ 8 | 每台都有归属(见 §三)⇒⇒ 没有"幻影事故" |
+| ⚠⚠ 用户侧只剩两件事 | ① **两台 macOS** 跑 `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(04 已就位;01 需要先确认脚本到位);② `unit-vm-01/02` 的 `tailscale up` 授权键 |
+| ⚠ 站点 WAN 仍未恢复 | 运营商侧(§0.64 的一页纸第二版)⇒⇒ 但**站点的尾巴已经靠救援代理续上了**, 不再是"整片熄火" |

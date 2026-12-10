@@ -1646,15 +1646,52 @@ def _tailscale_bin() -> str | None:
     return None
 
 
+# ⚠⚠⚥ tailscaled 的 socket 路径**因机器而异**, 而 CLI 的**默认值往往不是它**。
+#   实测(2026-12-11 00:2x, 中枢): 中枢的 tailscaled 是
+#     `/opt/homebrew/bin/tailscaled --socket=/var/run/tailscale.brew.sock`
+#   而 CLI 默认去找 `/var/run/tailscaled.socket`(不存在)⇒⇒ **cron 环境(非交互、无
+#   shell 别名)里 tailscale ping 直接连不上 daemon** ⇒⇒ 判据会静默退化成「不知道」。
+#   ⚠ 交互式 ssh 里能通, 是因为 `~/.zshrc` 里有
+#     `alias tailscale="tailscale --socket=/var/run/tailscale.brew.sock"`
+#     ⇒⇒ **别名只活在交互 shell 里, cron 拿不到** ⇒⇒ 绝不许依赖别名。
+# ⇒ ⇒ 所以这里**显式**解析 socket: 环境变量优先, 再按候选清单取第一个**真实存在**的。
+TAILSCALE_SOCKET_CANDIDATES = (
+    "/var/run/tailscale.brew.sock",     # Homebrew(macOS)
+    "/run/tailscale/tailscaled.sock",   # systemd(常见 Linux)
+    "/var/run/tailscaled/tailscaled.sock",
+    "/var/run/tailscaled.socket",       # 传统默认
+)
+
+
+def _tailscale_socket() -> str | None:
+    """要用的 tailscaled socket 路径。None ⇒ 用 CLI 自己的默认值。
+
+    ⚠ 判据是「这个路径**真的存在**且是个 socket」⇒ ⇒ 不猜、不认别名、不认文档。
+    """
+    env = os.environ.get("TAILSCALE_SOCKET") or ""
+    if env:
+        return env
+    for cand in TAILSCALE_SOCKET_CANDIDATES:
+        try:
+            if stat.S_ISSOCK(os.stat(cand).st_mode):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
 def _run_tailscale_ping(address: str) -> subprocess.CompletedProcess:
     """跑一次 tailscale ping(独立成函数 ⇒ ⇒ 单测可替换, 不碰真机)。"""
     binp = _tailscale_bin()
     if not binp:
         raise OSError("本机没有 tailscale 命令")
-    return subprocess.run(
-        [binp, "ping", "--c", str(TAILSCALE_PING_COUNT),
-         "--timeout", f"{TAILSCALE_PING_TIMEOUT_S}s", address],
-        capture_output=True, text=True, timeout=TAILSCALE_PING_DEADLINE)
+    cmd = [binp]
+    sock = _tailscale_socket()
+    if sock:
+        cmd += ["--socket", sock]
+    cmd += ["ping", "--c", str(TAILSCALE_PING_COUNT),
+            "--timeout", f"{TAILSCALE_PING_TIMEOUT_S}s", address]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=TAILSCALE_PING_DEADLINE)
 
 
 def tailnet_node_alive(address: str | None) -> tuple[bool | None, str]:

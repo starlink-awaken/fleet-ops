@@ -23,6 +23,7 @@
 
 用例 hermetic: 全部用替身接管 ssh 与 tailscale ping ⇒⇒ 不连任何真机、不读任何真机状态。
 """
+import os
 import subprocess
 import sys
 import unittest
@@ -101,6 +102,63 @@ def _ssh_always_timeout(profile, *, alias, address, user, command, deadline, por
                         connect_timeout=5):
     """直连与 tailnet 两条路都在**连接层**失败 ⇒⇒ 回落 kind = timeout。"""
     return completed(255, stderr=TIMEOUT_ERR)
+
+
+class TailnetSocketResolution(unittest.TestCase):
+    """⚠⚠⚥ socket 路径必须**显式**解析(台账 §0.74)。
+
+    实测事故(2026-12-11 00:2x, 中枢): 中枢的 tailscaled 跑在
+    `/var/run/tailscale.brew.sock`, 而 CLI 默认去找 `/var/run/tailscaled.socket`(不存在)
+    ⇒⇒ 交互式 ssh 里能通(`~/.zshrc` 里有 alias)⇒⇒ **cron 非交互环境拿不到 alias**
+    ⇒⇒ tailscale ping 连不上 daemon ⇒⇒ 判据静默退化成「不知道」⇒⇒ 整个归因失效。
+
+    ⇒⇒ 所以: 环境变量优先, 再按候选清单取第一个**真实存在且是 socket**的;
+      一个都没有 ⇒ 用 CLI 自己的默认值(让 CLI 自己报错, 由上层判「不知道」)。
+    """
+
+    def _make_socket(self, path):
+        import socket as _socket
+        s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        s.bind(str(path))
+        self.addCleanup(s.close)
+        return path
+
+    def test_env_var_wins(self):
+        with patch.dict(os.environ, {"TAILSCALE_SOCKET": "/tmp/explicit.sock"}):
+            self.assertEqual(collect._tailscale_socket(), "/tmp/explicit.sock")
+
+    def test_existing_socket_is_picked(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = self._make_socket(Path(tmp) / "tailscaled.sock")
+            with patch.object(collect, "TAILSCALE_SOCKET_CANDIDATES", (str(sock_path),)):
+                self.assertEqual(collect._tailscale_socket(), str(sock_path))
+
+    def test_non_socket_file_is_not_picked(self):
+        """⚠ 普通文件**不是** socket ⇒ ⇒ 不许拿它当 socket(连不上 daemon)。"""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "not-a-socket"
+            plain.write_text("x")
+            with patch.object(collect, "TAILSCALE_SOCKET_CANDIDATES", (str(plain),)):
+                self.assertIsNone(collect._tailscale_socket())
+
+    def test_nothing_available_is_none(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TAILSCALE_SOCKET", None)
+            with patch.object(collect, "TAILSCALE_SOCKET_CANDIDATES", ("/nope/x.sock",)):
+                self.assertIsNone(collect._tailscale_socket())
+
+    def test_ping_command_carries_the_socket(self):
+        """socket 必须**进命令行** ⇒ ⇒ cron 里才连得上 daemon。"""
+        with patch.object(collect, "_tailscale_socket", return_value="/var/run/tailscale.brew.sock"), \
+             patch.object(collect, "_tailscale_bin", return_value="/opt/homebrew/bin/tailscale"), \
+             patch.object(collect.subprocess, "run",
+                          return_value=ping_result(stdout=PONG)) as run:
+            collect.tailnet_node_alive("100.103.168.72")
+        cmd = run.call_args.args[0]
+        self.assertIn("--socket", cmd)
+        self.assertIn("/var/run/tailscale.brew.sock", cmd)
 
 
 class RelayUnreachableAttribution(unittest.TestCase):

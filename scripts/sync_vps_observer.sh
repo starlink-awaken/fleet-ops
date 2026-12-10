@@ -23,8 +23,13 @@ REMOTE_ROOT="/usr/local/libexec/work-agent-vps-observer"
 MODE="check"
 ONLY=""
 REMOTE_ROOT="/usr/local/libexec/work-agent-vps-observer"
-PY="$(command -v python3 || true)"
-[ -n "$PY" ] || PY="/opt/homebrew/bin/python3.13"
+# python 必须能 import tomllib(3.11+)。中枢的 /usr/bin/python3 是 3.9 ⇒ 没有 tomllib,
+# 直接用 command -v python3 会让脚本在中枢上解析不了清单。逐个候选实测, 不猜。
+PY=""
+for cand in "$(command -v python3 || true)" /opt/homebrew/bin/python3.13 /usr/local/bin/python3.13; do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  if "$cand" -c "import tomllib" >/dev/null 2>&1; then PY="$cand"; break; fi
+done
 
 while [ $# -gt 0 ]; do
   case "$1" in

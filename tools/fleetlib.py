@@ -37,7 +37,9 @@ ACCESS_NAME = re.compile(r"(?:home|unit|mobile|cloud)-(?:mac|pc|phone|node|hv|op
 MOBILE_ENDPOINT_NAME = re.compile(r"^mobile-phone-(?:0[1-9]|[1-9][0-9])$")
 
 # 端点台账(机器 × 端点 × 端口)——与 hosts.toml 同文件, 由它投影到各处
-ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh", "tcp+udp")
+ENDPOINT_TRANSPORTS = ("http", "https", "tcp", "ssh", "udp", "tcp+udp")
+# UDP 通配监听须显式声明地址族(0.0.0.0 / ::)—— "*" 不够具体
+UDP_WILDCARD_BINDS = ("0.0.0.0", "::")
 ENDPOINT_APIS = ("openai-v1", "lm-studio-native", "omlx-app", "dash", "none")
 ENDPOINT_STATUSES = ("active", "planned", "retired")
 ENDPOINT_KINDS = ("omlx_app", "lm_studio", "ollama", "lm_link")
@@ -95,12 +97,13 @@ def endpoint_reach(ep: dict, host: dict) -> str:
     local   = 只绑 127.0.0.1(仅本机可达)
     tailnet = 绑在 tailnet 地址(跨网可达)
     lan     = 绑在同网段地址(仅同网段可达)—— lan_ip 与 lan_ips 里的地址都算
+    any     = 监听声明地址族的全部接口，不代表防火墙放行
     other   = 绑在未登记的地址上(不该出现;validate 会拦)
     """
     bind = (ep.get("bind") or "").strip()
     if bind in ("127.0.0.1", "localhost", "::1"):
         return "local"
-    if bind == "*":
+    if bind == "*" or (ep.get("transport") == "udp" and bind in UDP_WILDCARD_BINDS):
         return "any"
     if host.get("tailnet_ip") and bind == host["tailnet_ip"]:
         return "tailnet"
@@ -413,8 +416,9 @@ def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
             errors.append(f"{eid}: port={port!r} 不在 1..65535")
             continue
 
-        if ep.get("transport") not in ENDPOINT_TRANSPORTS:
-            errors.append(f"{eid}: transport={ep.get('transport')!r} 不在 {ENDPOINT_TRANSPORTS}")
+        transport = ep.get("transport")
+        if transport not in ENDPOINT_TRANSPORTS:
+            errors.append(f"{eid}: transport={transport!r} 不在 {ENDPOINT_TRANSPORTS}")
         if ep.get("api", "none") not in ENDPOINT_APIS:
             errors.append(f"{eid}: api={ep.get('api')!r} 不在 {ENDPOINT_APIS}")
         if ep.get("status", "active") not in ENDPOINT_STATUSES:
@@ -424,6 +428,12 @@ def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
 
         bind = (ep.get("bind") or "").strip()
         allowed = {"127.0.0.1", "localhost", "*"}
+        if transport == "udp":
+            if ep.get("api", "none") != "none" or ep.get("kind"):
+                errors.append(f"{eid}: UDP 端点须使用 api=none，且 kind 必须为空")
+            allowed.update(UDP_WILDCARD_BINDS)
+            if bind == "*":
+                errors.append(f"{eid}: UDP 通配监听须显式声明地址族，使用 0.0.0.0 或 ::")
         for key in ("tailnet_ip", "lan_ip"):
             if host.get(key):
                 allowed.add(host[key])

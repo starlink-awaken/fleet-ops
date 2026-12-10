@@ -90,11 +90,22 @@ class AllowlistAndParseTests(unittest.TestCase):
         self.assertFalse(proxy.is_allowed("sub.evil-controlplane.tailscale.com", 443))
 
     def test_direct_allowlist_accepts_only_exact_derp_domains_and_ports(self):
-        for host in ("derp.fshwjw.top", "derp-bj.fshwjw.top", "derp-bj2.fshwjw.top", "120.48.23.127", "derp-light.fshwjw.top"):
+        for host in ("derp.fshwjw.top", "derp-bj2.fshwjw.top", "120.48.23.127"):
             self.assertTrue(proxy.is_allowed(host, 443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
             self.assertTrue(proxy.is_allowed(host, 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
-        self.assertFalse(proxy.is_allowed("derp-light.fshwjw.top", 22, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+        self.assertFalse(proxy.is_allowed("derp.fshwjw.top", 22, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
         self.assertFalse(proxy.is_allowed("evil.fshwjw.top", 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+
+    def test_retired_derp_domains_are_not_in_the_direct_allowlist(self):
+        """2026-12-09: 两条**死** DERP 域名必须不在白名单里。
+
+        derp-bj.fshwjw.top(bj-aly, 2026-12-03 停)与 derp-light.fshwjw.top(light, 2026-12-03
+        退役撤收)都不再被任何 region 指向 ⇒ 留在白名单里只是多放行两个死域名。
+        ⚠ 这条是**只减不放**的守卫: 以后有人"顺手把旧域名加回来"就会红。
+        """
+        for host in ("derp-bj.fshwjw.top", "derp-light.fshwjw.top"):
+            self.assertNotIn(host, proxy.DEFAULT_DIRECT_HOSTS)
+            self.assertFalse(proxy.is_allowed(host, 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
 
     def test_parse_connect_request_handles_valid_and_invalid_lines(self):
         self.assertEqual(

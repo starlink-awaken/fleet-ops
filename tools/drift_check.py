@@ -12,6 +12,17 @@
   missing        清单里 active 且 reach=tailnet 的机器,tailnet 里没有对应节点
   key-expiry     清单里在册节点(未打 Tag)的 Tailnet 密钥将在 30/7 天内过期或已过期
   generated      generated/ 与清单不一致(忘了 make gen)
+  expiry-calendar 到期真源(config/expiry.toml)与人读日历(docs/OPERATIONS-CALENDAR.md)对不上
+  collect-launch 中枢的 collect 步被改回「经 uv 包装启动」⇒ ⇒ launchd 下访问实验室网段
+                会被系统拒绝(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 这条只在中枢上查
+  swap-residue  swap 占用高位但当前没有内存压力 ⇒ ⇒ 历史换出残留, 这条 swap 告警紧迫度低
+                (只报警不抑制; 只在中枢上查)
+  obs-jobs      中枢上装着的每个 com.fleetops.* 观测作业都要有归属(要么在作业表, 要么在豁免表)
+                ⇒ ⇒ 漏项当场喊出来(只在中枢上查)
+  observer-refusal 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置/身份校验没过 ⇒ ⇒ 永不自愈
+                ⇒ ⇒ 必须 crit(只在中枢上查)
+  cron-entries   crontab 里引用的 com.fleetops.* 必须有归属, 且引用的仓内脚本必须存在
+                ⇒ ⇒ 引用了不存在的脚本 = 这条 cron 每次都失败 = 静默无效(只在中枢上查)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -20,22 +31,35 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import (MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir,
-                     local_host_id, state_dir)
+from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_toml,
+                     local_config_dir, local_host_id, state_dir)
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
 KEY_EXPIRY_CRIT_DAYS = 7
 CLI_CANDIDATES = (Path.home() / ".local/bin/tailscale", Path("/opt/homebrew/bin/tailscale"),
                   Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"))
+
+# 到期面: 真源 config/expiry.toml ↔ 人读投影 docs/OPERATIONS-CALENDAR.md(2026-12-09 加)
+EXPIRY_CONFIG = CONFIG / "expiry.toml"
+CALENDAR_DOC = REPO / "docs" / "OPERATIONS-CALENDAR.md"
+CALENDAR_ONCE_SECTION = "一次性到期"
+CALENDAR_PERIODIC_SECTION = "周期事件"
+CYCLE_SCRIPT = REPO / "tools" / "cycle.sh"
+COLLECT_SCRIPT = "tools/collect.py"
+LAB_LAN_HUB = "unit-mac-03"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MONTHLY_RE = re.compile(r"^每月\s*(\d{1,2})\s*日$")
 
 
 def tailscale_json() -> dict | None:
@@ -262,6 +286,557 @@ def reset_suspicion(hosts: list[dict], state: dict) -> dict:
     return out
 
 
+def parse_calendar_rows(text: str) -> tuple[list[dict], list[dict]]:
+    """解析人读日历里的两张到期表: 一次性到期行 与 周期事件行。
+
+    只认「## 一次性到期」「## 周期事件」两个小节下的表格行 —— 其它小节的表(如
+    「待补全」)不是到期投影, 混进来会误判成漂移。标题列原样取出, 供逐字比对。
+    """
+    one_time: list[dict] = []
+    monthly: list[dict] = []
+    section = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            section = line[3:].strip()
+            continue
+        if section not in (CALENDAR_ONCE_SECTION, CALENDAR_PERIODIC_SECTION):
+            continue
+        if not (line.startswith("|") and line.endswith("|")):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        head, title = cells[0], cells[1]
+        if _DATE_RE.match(head):
+            one_time.append({"date": head, "title": title})
+            continue
+        m = _MONTHLY_RE.match(head)
+        if m:
+            monthly.append({"day": int(m.group(1)), "title": title})
+    return one_time, monthly
+
+
+def expiry_calendar_findings(events: list[dict], calendar_text: str) -> list[dict]:
+    """纯函数: 比对到期真源(config/expiry.toml)与人读日历投影。
+
+    契约(与 docs/OPERATIONS-CALENDAR.md 头部一致):
+      · 真源每条 date 事件, 日历必须有一行, 日期一致且「事项」列 = title 逐字;
+      · 真源每条 monthly 事件, 日历必须有一行, 重置日一致且「事项」列 = title 逐字;
+      · 反向: 日历里的到期行也必须在真源里有对应事件(抓"真源删了但日历还留着");
+      · note 类与 date=UNKNOWN 不进日历(仅记录不告警 / 待补全)。
+
+    为什么要有这道闸: 日历是手抄投影, 2026-12-09 实测它已与真源脱节 —— 真源里
+    域名注册(2033-12-28)与实例到期(2027-09-22)早已补全, 日历却仍写 UNKNOWN;
+    tencent-light 到期日改了, 日历那一行也不会自己跟着改 ⇒ ⇒ 提醒机制本身在腐。
+    """
+    one_time, monthly = parse_calendar_rows(calendar_text)
+    findings: list[dict] = []
+    by_date = {r["date"]: r for r in one_time}
+    by_day: dict[int, dict] = {}
+    for r in monthly:
+        by_day.setdefault(r["day"], r)
+
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        etype = ev.get("type")
+        title = str(ev.get("title", "")).strip()
+        eid = str(ev.get("id", "")).strip() or "event"
+        if etype == "date":
+            ds = str(ev.get("date", "")).strip()
+            if not _DATE_RE.match(ds):
+                continue  # UNKNOWN / 非法日期 ⇒ 待补全, 不进投影
+            row = by_date.get(ds)
+            if row is None:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期真源有 {ds} {title}, 但日历 docs/OPERATIONS-CALENDAR.md 没有这一行"})
+            elif row["title"] != title:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期事项标题与日历不一致: 真源「{title}」/ 日历「{row['title']}」({ds})"})
+        elif etype == "monthly":
+            day = ev.get("day")
+            if not isinstance(day, int) or isinstance(day, bool):
+                continue
+            row = by_day.get(day)
+            if row is None:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"到期真源有每月 {day} 日 {title}, 但日历 docs/OPERATIONS-CALENDAR.md 没有这一行"})
+            elif row["title"] != title:
+                findings.append({"kind": "expiry-calendar", "key": eid, "severity": "warn",
+                                 "msg": f"周期事项标题与日历不一致: 真源「{title}」/ 日历「{row['title']}」(每月 {day} 日)"})
+
+    src_dates = {str(e.get("date", "")).strip() for e in events
+                 if isinstance(e, dict) and e.get("type") == "date"
+                 and _DATE_RE.match(str(e.get("date", "")).strip())}
+    src_days = {e.get("day") for e in events
+                if isinstance(e, dict) and e.get("type") == "monthly"
+                and isinstance(e.get("day"), int) and not isinstance(e.get("day"), bool)}
+    for r in one_time:
+        if r["date"] not in src_dates:
+            findings.append({"kind": "expiry-calendar", "key": f"calendar-{r['date']}", "severity": "warn",
+                             "msg": f"日历有 {r['date']} {r['title']}, 但到期真源 config/expiry.toml 没有这一条"})
+    for r in monthly:
+        if r["day"] not in src_days:
+            findings.append({"kind": "expiry-calendar", "key": f"calendar-day{r['day']}", "severity": "warn",
+                             "msg": f"日历有每月 {r['day']} 日 {r['title']}, 但到期真源 config/expiry.toml 没有这一条"})
+    return findings
+
+
+def expiry_calendar_findings_from_disk() -> list[dict]:
+    """从磁盘读真源与投影再对账。读不到 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。"""
+    try:
+        events = tomllib.loads(EXPIRY_CONFIG.read_text()).get("event", [])
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+        return [{"kind": "expiry-calendar", "key": "expiry.toml", "severity": "crit",
+                 "msg": f"到期真源读不到或解析失败: {EXPIRY_CONFIG} ({exc.__class__.__name__})"}]
+    try:
+        calendar_text = CALENDAR_DOC.read_text()
+    except OSError as exc:
+        return [{"kind": "expiry-calendar", "key": "OPERATIONS-CALENDAR.md", "severity": "crit",
+                 "msg": f"人读日历投影读不到: {CALENDAR_DOC} ({exc.__class__.__name__})"}]
+    return expiry_calendar_findings(events, calendar_text)
+
+
+def _hub_branch_bodies(cycle_text: str, hub: str) -> list[list[str]]:
+    """产出中枢分支的「then 段」正文(到 else / fi 为止; 支持嵌套 if)。
+
+    只取 then 段 ⇒ ⇒ else 分支(非中枢节点用的 uv 路径)不参与判定 ——
+    中枢走的是 then 段, 判错分支等于没判。
+    """
+    lines = cycle_text.splitlines()
+    out: list[list[str]] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r"\s*if\b", line) and re.search(r'"\$ME"\s*=\s*' + re.escape(hub), line):
+            body: list[str] = []
+            depth = 0
+            j = i + 1
+            while j < len(lines):
+                s = lines[j].strip()
+                if depth == 0 and (s == "fi" or s.startswith("else")):
+                    break
+                if re.match(r"if\b", s):
+                    depth += 1
+                elif s == "fi":
+                    depth -= 1
+                body.append(lines[j])
+                j += 1
+            out.append(body)
+            i = j
+        i += 1
+    return out
+
+
+def collect_launch_findings(cycle_text: str, hub: str = LAB_LAN_HUB) -> list[dict]:
+    """纯函数: 核对中枢的 collect 步是否被改回「经 uv 包装启动」。
+
+    契约(2026-12-09 实测根因): launchd 拉起的 `uv run --script` 进程访问实验室网段
+    (192.168.77.0/24)会被系统拒绝(connect() ⇒ errno=65 EHOSTUNREACH)⇒ ⇒ 中枢那一轮
+    采集把 16 台 lab 机全判 down ⇒ ⇒ 告警面被投影成 16 条 reach 假告警。
+    同一台机、同一秒、同一个解释器二进制, 直接执行 ⇒ ⇒ 全部可达 ⇒ ⇒ 变量是**启动路径**
+    (uv 包装), 不是解释器身份、不是并发、不是目标机故障。
+
+    ⇒ ⇒ 中枢的 collect 步必须用绝对路径的解释器直接跑, 不能经 uv 包装。
+    这条不变量此前只写在 cycle.sh 的一行注释里 ⇒ ⇒ 并发改动顺手拍平时没有任何工具会发现
+    ⇒ ⇒ 现在它是机器可判的契约。
+
+    读不到/结构变了 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    bodies = _hub_branch_bodies(cycle_text, hub)
+    steps: list[str] = []
+    for body in bodies:
+        for ln in body:
+            s = ln.strip()
+            if s.startswith("step collect ") and COLLECT_SCRIPT in s:
+                steps.append(s[len("step collect "):].split("||")[0].strip())
+    if not steps:
+        return [{"kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                 "msg": (f"cycle.sh 里找不到中枢({hub})的 collect 步 ⇒ ⇒ 采集走哪条路径已不可知 "
+                         f"⇒ ⇒ 请人工核对(可能是特例分支被拍平)")}]
+    for step in steps:
+        if "uv run" in step:
+            findings.append({
+                "kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                "msg": (f"中枢 collect 步经 uv 包装启动 ⇒ ⇒ launchd 下访问实验室网段会被系统拒绝"
+                        f"(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 请改用绝对路径的解释器直接跑: {step}"),
+            })
+        elif not re.search(r"(^|\s)/\S*python", step):
+            findings.append({
+                "kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                "msg": f"中枢 collect 步未使用绝对路径的解释器 ⇒ ⇒ 采集路径不可知 ⇒ ⇒ 请人工核对: {step}",
+            })
+    return findings
+
+
+def collect_launch_findings_from_disk() -> list[dict]:
+    """读 cycle.sh 再核对。读不到 ⇒ 报"读不到", 不报"一致"(读不到 ≠ 没有)。"""
+    try:
+        text = CYCLE_SCRIPT.read_text()
+    except OSError as exc:
+        return [{"kind": "collect-launch", "key": "cycle.sh", "severity": "crit",
+                 "msg": f"周期脚本读不到: {CYCLE_SCRIPT} ({exc.__class__.__name__})"}]
+    return collect_launch_findings(text)
+
+
+# ───────────────────────── swap 残留判定(2026-12-10) ─────────────────────────
+# 事实: macOS 的 `vm.swapusage` used 测的是**已换出页的总量**, 不是当前内存压力 ——
+#   没有新压力时那些页不会被换回来, 于是 swap 百分比会长期停在高位。
+#   当前压力由 mem_used_pct 表达(macOS 取 memory_pressure 的 "System-wide memory free
+#   percentage", Linux 取 MemAvailable)—— 采集面早就有这个指标, 只是 swap 判据没用它。
+#
+# ⚠ 只判「低紧迫度的残留」, **不判「误报」, 更不抑制**: 2026-12-05 unit-mac-04 内核 panic
+#   前, swap 95.4% 而 RAM 只用 38%(swap 余量仅 47MB)—— 高 swap 本身就是真风险
+#   (活着的进程的页被换出去了, 机器在颠簸)。所以本检查项只把「这条告警紧迫度低」
+#   这件事讲清楚 ⇒ ⇒ 降级/合并键/改文案这类判据改动留给 collect.py 那层由人裁决。
+SWAP_RESIDUE_GROUP = "swap_residue"
+
+
+def _num(value: object) -> float | None:
+    """数值化: bool 不算数(它是 int 的子类, 会让 True 变成 1.0)。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _host_metrics(entry: object) -> dict:
+    """state.json 的单机条目 → 指标 dict。条目本身就是指标表; 兼容未来包一层 metrics 的形状。"""
+    if not isinstance(entry, dict):
+        return {}
+    inner = entry.get("metrics")
+    return inner if isinstance(inner, dict) else entry
+
+
+def _swap_residue_assess(state: dict, thr: dict, state_err: str | None = None
+                         ) -> tuple[list[dict], dict]:
+    """内部: (findings, 覆盖率)。判定与覆盖率必须同源 ⇒ ⇒ 不允许各算各的。"""
+    findings: list[dict] = []
+    coverage = {"hosts_total": 0, "with_swap": 0, "swap_high": 0,
+                "judged": 0, "residue": 0, "pressure": 0, "tight": 0, "unknown": 0}
+
+    def add(key: str, msg: str) -> None:
+        # severity=info: 这是**元信息**(告警面在讲错一件事), 不是舰队故障 ⇒ ⇒ 不占
+        # SwiftBar 的告警位、不产生手机推送(config/routes.toml: info 只进 log)⇒ ⇒
+        # 与既有的两条 mbp-5-rex drift 观察项同族。问题消失时照样自动 resolve。
+        findings.append({"kind": "swap-residue", "key": key, "severity": "info", "msg": msg})
+
+    if state_err:
+        add("state", f"state.json 读不到 ⇒ ⇒ 无法判定 swap 残留: {state_err}")
+        return findings, coverage
+
+    cfg = thr.get(SWAP_RESIDUE_GROUP)
+    cfg = cfg if isinstance(cfg, dict) else {}
+    pressure_pct = _num(cfg.get("pressure_pct"))
+    min_headroom = _num(cfg.get("min_headroom_mb"))
+    if pressure_pct is None or min_headroom is None:
+        add("thresholds", f"thresholds.toml 的 [{SWAP_RESIDUE_GROUP}] 判据不完整"
+                          f"(pressure_pct={cfg.get('pressure_pct')!r}, "
+                          f"min_headroom_mb={cfg.get('min_headroom_mb')!r})"
+                          f" ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+
+    swap_grp = thr.get("swap_used_pct")
+    swap_grp = swap_grp if isinstance(swap_grp, dict) else {}
+    swap_warn = _num(swap_grp.get("warn"))
+    if swap_warn is None:
+        add("thresholds", "thresholds.toml 缺 [swap_used_pct].warn ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+
+    hosts = state.get("hosts") if isinstance(state, dict) else None
+    if not isinstance(hosts, dict):
+        add("state", "state.json 里没有 hosts 容器 ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+    coverage["hosts_total"] = len(hosts)
+
+    for hid, entry in sorted(hosts.items()):
+        m = _host_metrics(entry)
+        swap = _num(m.get("swap_used_pct"))
+        if swap is None:
+            continue
+        coverage["with_swap"] += 1
+        if swap < swap_warn:
+            continue
+        coverage["swap_high"] += 1
+        mem = _num(m.get("mem_used_pct"))
+        free_mb = _num(m.get("swap_free_mb"))
+        if mem is None or free_mb is None:
+            coverage["unknown"] += 1
+            missing = "mem_used_pct" if mem is None else "swap_free_mb"
+            add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但 {missing} 缺失 "
+                     f"⇒ ⇒ 无法判定这一条(读不到 ≠ 没有)")
+            continue
+        coverage["judged"] += 1
+        if mem >= pressure_pct:
+            coverage["pressure"] += 1
+            continue                       # 当前有内存压力 ⇒ 不是残留(collect.py 的 swap 告警是对的)
+        if free_mb < min_headroom:
+            coverage["tight"] += 1
+            continue                       # swap 空间真挤 ⇒ 是真风险, 不算残留(见文件头注释)
+        coverage["residue"] += 1
+        add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但当前 mem_used_pct={mem:g}% "
+                 f"< {pressure_pct:g}%(没有内存压力), 且 swap 还剩 {free_mb:g} MB 余量 "
+                 f"⇒ ⇒ 这是**历史换出残留**不是当前内存压力 ⇒ ⇒ 本条 swap 告警紧迫度低"
+                 f"(不据此抑制 collect.py 的告警)")
+    return findings, coverage
+
+
+def swap_residue_findings(state: dict, thr: dict, state_err: str | None = None) -> list[dict]:
+    """纯函数: 判定「swap 高位」是当前内存压力, 还是低紧迫度的历史换出残留。
+
+    契约(2026-12-10 实测):
+      · macOS `vm.swapusage` 的 used 是**已换出页的总量**; 没有新压力时这些页不会被换回来,
+        于是 used 长期停在高位 ⇒ ⇒ 它测的是「历史上换出过多少」, 不是「现在紧不紧」。
+      · 当前压力由 mem_used_pct 表达 —— 采集面早就有, 只是 swap 判据没用它。
+      · 「低紧迫度的换出残留」= swap 高位 + 当前 RAM 宽裕 + **swap 还有余量**。
+        第三条必需: 已知真阳性(unit-mac-04 崩溃前兆: swap 95.4% / RAM 38% / 余量 47MB)
+        会被前两条错判成残留, 被第三条挡住。
+
+    读不到 state / 阈值缺失 ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    return _swap_residue_assess(state, thr, state_err)[0]
+
+
+def swap_residue_coverage(state: dict, thr: dict, state_err: str | None = None) -> dict:
+    """覆盖率: swap 高位的机器里判定了多少台、其中多少台不可判定。
+
+    报部分覆盖的数必须同时报覆盖率 ⇒ ⇒ 这个口径随 findings 一起落到 drift.json,
+    避免「只报了 3 台残留」却不说全队有多少台 swap 高位。
+    """
+    return _swap_residue_assess(state, thr, state_err)[1]
+
+
+# ───────────────── 采集器拒收(2026-12-10, 台账 §0.36/§0.41) ─────────────────
+# 事故: 2026-12-10 清单同步把 7 台 VPS 的 reach 改掉 ⇒ ⇒ 采集器**逐台拒收**它们
+#   (observation_result=profile_invalid)⇒ ⇒ 而当时**没有任何检查项**说「这是配置问题」
+#   ⇒ ⇒ 域级键反而喊「网段断电/出口故障」⇒ ⇒ 喊错方向 ⇒ ⇒ 现场是靠人盯 up 计数才发现的。
+# ⇒ ⇒ 契约: 采集器拒收 ⇒ ⇒ **确定性的本地问题**(清单口径 / 固定观察者的密钥与指纹)
+#   ⇒ ⇒ 网络再好也不会自愈 ⇒ ⇒ 不喊就等于永久静默 ⇒ ⇒ 必须 crit。
+# ⚠ 只在中枢上查: 只有采集中枢的 state.json 里才有 observation_result。
+
+
+def observer_refusal_findings(state: dict, state_err: str | None = None) -> list[dict]:
+    """采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置/身份校验没过 ⇒ ⇒ 永远不自愈。
+
+    2026-12-10 实测(台账 §0.36): 清单把 7 台 VPS 的 reach 改掉后, 采集器逐台拒收
+    (observation_result=profile_invalid)⇒ ⇒ 当时没有任何检查项说「这是配置问题」
+    ⇒ ⇒ 域级键反而喊「网段断电/出口故障」⇒ ⇒ 喊错方向 ⇒ ⇒ 这条就是补那个缺口。
+
+    ⚠ 为什么必须是 crit: 拒收是**确定性**的本地问题 ⇒ ⇒ 网络再好也不会自愈
+      ⇒ ⇒ 不喊就等于永久静默 ⇒ ⇒ 而它恰恰是「采不到」的最常见成因之一。
+    ⚠ 读不到 state.json ⇒ ⇒ 报「不可判定」(warn)⇒ ⇒ 绝不因为读不到就当没有。
+    """
+    if state_err:
+        return [{"kind": "observer-refusal", "key": "state", "severity": "warn",
+                 "msg": f"state.json 读不到 ⇒ ⇒ **不可判定**采集器是否拒收: {state_err}"}]
+    hosts = state.get("hosts") or {}
+    out: list[dict] = []
+    for hid, rec in sorted(hosts.items()):
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("observation_result") != "profile_invalid":
+            continue
+        detail = str(rec.get("reason") or "").strip()
+        out.append({"kind": "observer-refusal", "key": hid, "severity": "crit",
+                    "msg": f"{hid} 的固定观察者路径**被采集器拒收** ⇒ ⇒ 本地配置/身份校验没过"
+                           f"(清单口径, 或固定观察者的密钥/指纹)⇒ ⇒ 网络再好也不会自愈"
+                           f"⇒ ⇒ 这台机器必然采不到" + (f": {detail}" if detail else "")})
+    return out
+
+
+def _read_state() -> tuple[dict, str | None]:
+    """读中枢 state.json。返回 (内容, 错误描述)。读不到 ⇒ ⇒ 内容为空且错误描述非空。"""
+    try:
+        return json.loads((state_dir() / "state.json").read_text()), None
+    except (OSError, ValueError) as exc:
+        return {}, f"{exc.__class__.__name__}: {exc}"
+
+
+def _read_thresholds() -> tuple[dict, str | None]:
+    """读阈值真源。返回 (内容, 错误描述)。"""
+    try:
+        return load_toml(CONFIG / "thresholds.toml"), None
+    except (OSError, ValueError) as exc:
+        return {}, f"{exc.__class__.__name__}: {exc}"
+
+
+# ───────────────── 中枢观测作业归属(2026-12-10, 台账 §0.37) ─────────────────
+# 事故: 2026-12-09 中枢从 LaunchAgent 改 cron 驱动时, 只搬了采集/同步/看门狗六项
+#   ⇒ ⇒ 8 个 com.fleetops.* 观测作业既不在 cron 也没被加载 ⇒ ⇒ 全部静默死亡
+#   ⇒ ⇒ 而且「没产出」不产生告警 ⇒ ⇒ 盲区自己不会喊。
+# ⇒ ⇒ 契约: 中枢上装着的**每一个** com.fleetops.* 作业, 要么在作业表里(有归属),
+#   要么在豁免表里(带理由)⇒ ⇒ 漏项由本检查项当场喊出来。
+OBS_JOBS_SCRIPT = REPO / "hosts" / "unit-mac-03" / "bin" / "ensure-observation-jobs.sh"
+OBS_JOBS_AGENT_DIR = Path.home() / "Library" / "LaunchAgents"
+
+
+def parse_obs_jobs_manifest(text: str) -> tuple[dict[str, dict], dict[str, str]]:
+    """纯函数: 解析作业清单脚本里的 JOBS / EXCLUDED 两张表。
+
+    返回 (作业表 {label: {kind,match,command,stdout,stderr,needs_proxy}}, 豁免表 {label: 理由})。
+    读不到 / 解析不出来 ⇒ ⇒ 返回空表 ⇒ ⇒ 调用方按「不可判定」处理(不报「一致」)。
+    """
+    jobs: dict[str, dict] = {}
+    excluded: dict[str, str] = {}
+
+    def _table(name: str) -> list[str]:
+        m = re.search(r"^" + re.escape(name) + r"='(.*?)'\s*$", text, re.S | re.M)
+        if not m:
+            return []
+        return [ln for ln in m.group(1).splitlines() if ln.strip()]
+
+    for line in _table("JOBS"):
+        f = line.split("|")
+        if len(f) != 7 or not f[0].strip():
+            continue
+        jobs[f[0].strip()] = {
+            "kind": f[1].strip(),
+            "match": f[2].strip(),
+            "command": f[3].strip(),
+            "stdout": f[4].strip(),
+            "stderr": f[5].strip(),
+            "needs_proxy": f[6].strip(),
+        }
+    for line in _table("EXCLUDED"):
+        f = line.split("|", 1)
+        if len(f) != 2 or not f[0].strip():
+            continue
+        excluded[f[0].strip()] = f[1].strip()
+    return jobs, excluded
+
+
+def obs_jobs_findings(installed: list[str], jobs: dict, excluded: dict,
+                      manifest_err: str | None = None) -> list[dict]:
+    """纯函数: 中枢上装着的观测作业是否都有归属。
+
+    ⚠ 读不到作业清单 ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    if manifest_err:
+        findings.append({"kind": "obs-jobs", "key": "manifest", "severity": "crit",
+                         "msg": f"作业清单读不到: {manifest_err} ⇒ ⇒ 无法核对中枢观测作业归属"})
+        return findings
+    known = set(jobs) | set(excluded)
+    for label in sorted(set(installed)):
+        if label in jobs:
+            continue
+        if label in excluded:
+            if not excluded[label].strip():
+                findings.append({"kind": "obs-jobs", "key": label, "severity": "warn",
+                                 "msg": f"{label} 在豁免表里但**没写理由** ⇒ ⇒ 请补理由"})
+            continue
+        findings.append({"kind": "obs-jobs", "key": label, "severity": "crit",
+                         "msg": (f"中枢装着 {label} 但它既不在作业表也不在豁免表 ⇒ ⇒ "
+                                 f"没人管它 ⇒ ⇒ 请归入 {OBS_JOBS_SCRIPT.name} 的作业表(有归属)"
+                                 f"或豁免表(带理由)")})
+    return findings
+
+
+def cron_entries_findings(crontab_text: str, jobs: dict, excluded: dict,
+                           manifest_err: str | None = None) -> list[dict]:
+    """中枢 crontab 里的作业条目也要有归属, 而且引用的脚本必须真的存在。
+
+    ⚠ 为什么**必须**查 cron(台账 §0.43): §0.37 那次事故**就是一次 cron 迁移**
+      ⇒ ⇒ 而 obs-jobs 检查项原本只核对 **launchd 的 plist** ⇒ ⇒ cron 里漏掉或
+      引错的条目**它看不见** ⇒ ⇒ 同一个坑还能再踩一次。
+    ⇒ ⇒ 两个方向:
+      ① crontab 里出现的每个 `com.fleetops.*` label ⇒ ⇒ 必须能在作业表或豁免表里
+        找到 ⇒ ⇒ 否则就是「没人管它」(crit)。
+      ② crontab 里引用的**仓内脚本路径** ⇒ ⇒ 该文件必须真的存在 ⇒ ⇒ 不存在就是
+        「这条 cron 每次都失败 ⇒ ⇒ 静默无效」(crit)。
+
+    ⚠ 读不到 crontab ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    if manifest_err:
+        findings.append({"kind": "cron-entries", "key": "manifest", "severity": "crit",
+                         "msg": f"作业清单读不到: {manifest_err} ⇒ ⇒ 无法核对 cron 条目的归属"})
+        return findings
+    known = set(jobs) | set(excluded)
+    repo_root = REPO.resolve()
+    for line in crontab_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("@"):
+            continue
+        tokens = stripped.split()
+        for label in sorted(set(re.findall(r"com\.fleetops\.[A-Za-z0-9._-]+", stripped))):
+            if label in known:
+                continue
+            findings.append({"kind": "cron-entries", "key": label, "severity": "crit",
+                             "msg": (f"crontab 里引用了 {label}, 但它既不在作业表也不在豁免表 "
+                                     f"⇒ ⇒ 没人管它 ⇒ ⇒ 请归入 {OBS_JOBS_SCRIPT.name} 的"
+                                     f"作业表(有归属)或豁免表(带理由)")})
+        for token in tokens:
+            if not token.endswith((".sh", ".py")):
+                continue
+            candidate = Path(token.replace("~", str(Path.home()), 1)) if token.startswith("~") else Path(token)
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(repo_root):
+                continue
+            if resolved.exists():
+                continue
+            findings.append({"kind": "cron-entries", "key": str(resolved), "severity": "crit",
+                             "msg": (f"crontab 引用了仓内脚本 {resolved}, 但**该文件不存在** "
+                                     f"⇒ ⇒ 这条 cron 每次都失败 ⇒ ⇒ 静默无效(看着在跑, 其实没跑)")})
+    return findings
+
+
+def crontab_text() -> tuple[str, str | None]:
+    """读本机 crontab。返回 (内容, 错误描述)。"""
+    try:
+        out = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "", f"{exc.__class__.__name__}: {exc}"
+    if out.returncode != 0:
+        # crontab -l 在「没有 crontab」时返回非 0, stderr 形如 "no crontab for user"
+        return "", out.stderr.strip() or f"crontab -l rc={out.returncode}"
+    return out.stdout, None
+
+
+def obs_jobs_manifest_from_disk() -> tuple[dict[str, dict], dict[str, str], str | None]:
+    """读作业清单脚本, 解析出 JOBS / EXCLUDED 两张表。返回 (作业表, 豁免表, 错误描述)。"""
+    try:
+        text = OBS_JOBS_SCRIPT.read_text()
+    except OSError as exc:
+        return {}, {}, f"{exc.__class__.__name__}: {exc}"
+    jobs, excluded = parse_obs_jobs_manifest(text)
+    if not jobs and not excluded:
+        return {}, {}, "作业清单解析不出 JOBS/EXCLUDED 两张表"
+    return jobs, excluded, None
+
+
+def cron_entries_findings_from_disk() -> list[dict]:
+    """核对中枢 crontab 里的作业条目(归属 + 引用的仓内脚本是否存在)。"""
+    jobs, excluded, manifest_err = obs_jobs_manifest_from_disk()
+    text, err = crontab_text()
+    if err and not text:
+        # 读不到 crontab ⇒ ⇒ 不可判定 ⇒ ⇒ 合并成一条(不静默)
+        return [{"kind": "cron-entries", "key": "crontab", "severity": "warn",
+                 "msg": f"crontab 读不到 ⇒ ⇒ 无法核对 cron 条目的归属: {err}"}]
+    return cron_entries_findings(text, jobs, excluded, manifest_err)
+
+
+def obs_jobs_findings_from_disk() -> list[dict]:
+    """中枢上核对作业归属。只在中枢上有意义(作业装在那台机器上)。"""
+    try:
+        text = OBS_JOBS_SCRIPT.read_text()
+    except OSError as exc:
+        return obs_jobs_findings([], {}, {}, f"{exc.__class__.__name__}: {exc}")
+    jobs, excluded = parse_obs_jobs_manifest(text)
+    if not jobs and not excluded:
+        return obs_jobs_findings([], {}, {}, "作业清单解析不出 JOBS/EXCLUDED 两张表")
+    try:
+        installed = sorted(p.stem for p in OBS_JOBS_AGENT_DIR.glob("com.fleetops.*.plist")
+                           if ".bak-" not in p.name)
+    except OSError as exc:
+        return obs_jobs_findings([], jobs, excluded, f"作业目录读不到: {exc}")
+    return obs_jobs_findings(installed, jobs, excluded)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -278,17 +853,38 @@ def run(*, notify_on: bool = False) -> dict:
     if generated_stale():
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
-    if is_collector():
+    findings += expiry_calendar_findings_from_disk()
+    is_hub = is_collector()
+    if is_hub:
         findings += known_hosts_gaps(hosts, local_id=local_host_id())
+        # 中枢专属: 采集步若被改回 uv 包装 ⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 提前发现,
+        # 不等 5 分钟后的告警面被 16 条 reach 假告警淹没才发现。
+        findings += collect_launch_findings_from_disk()
+        # 中枢专属: 装着的每个 com.fleetops.* 观测作业都要有归属(§0.37 的漏项契约)
+        findings += obs_jobs_findings_from_disk()
+        # 中枢专属: crontab 里的条目也要有归属, 且引用的仓内脚本必须存在(§0.43)
+        #   ⇒ ⇒ §0.37 那次事故就是 cron 迁移 ⇒ ⇒ 只查 launchd plist 抓不到同一类坑
+        findings += cron_entries_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
-    try:
-        state = json.loads((state_dir() / "state.json").read_text())
-    except (OSError, ValueError):
-        state = {}
+    state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():
         findings.append({"kind": "reset-suspect", "key": hid, "severity": "warn", "msg": msg})
+    # swap 残留判定(2026-12-10): swap 占用高位 ≠ 当前内存压力 ⇒ ⇒ 只报警不抑制。
+    # 只有中枢的 state.json 里有全队指标 ⇒ ⇒ 这条只在中枢上查(同 collect-launch)。
+    swap_cov: dict = {}
+    if is_hub:
+        thr, thr_err = _read_thresholds()
+        if thr_err:
+            findings.append({"kind": "swap-residue", "key": "thresholds", "severity": "warn",
+                             "msg": f"thresholds.toml 读不到 ⇒ ⇒ 无法判定 swap 残留: {thr_err}"})
+        else:
+            swap_findings, swap_cov = _swap_residue_assess(state, thr, state_err)
+            findings += swap_findings
+        # 中枢专属: 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置问题, 永不自愈(§0.41)
+        findings += observer_refusal_findings(state, state_err)
     out = {"ts": time.time(), "findings": findings,
-           "tailnet_names": tailnet_name_readings(peers, hosts)}
+           "tailnet_names": tailnet_name_readings(peers, hosts),
+           "swap_residue": swap_cov}
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)

@@ -31,11 +31,30 @@ if [ -n "$HUB" ] && [ "$ME" != "$HUB" ]; then
   exit 0
 fi
 
+# 单位有线探测使用独立回执。state.json 的云端快照维持原有范围。
+if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
+  step unit_endpoint_health /opt/homebrew/bin/python3.13 -I -B \
+    "$HOME/.local/lib/fleet-ops-readonly/unit_endpoint_health.py" --sample || \
+    echo "$(stamp) unit_endpoint_health unavailable"
+fi
+
 # 先补记已持久化的告警事件，采集本身仍保留独立回执。
 step alert_recover uv run --script tools/notify.py recover || echo "$(stamp) alert_recover rc=$?"
 
 echo "$(stamp) == collect"
-step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
+if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
+  # 中枢(M4 Pro)的采集必须用绝对路径的解释器直接跑, 不能经 uv 包装。
+  # 2026-12-09 实测根因: launchd 拉起的 `uv run --script` 进程访问实验室网段
+  # (192.168.77.0/24)会被系统拒绝(connect() ⇒ errno=65 EHOSTUNREACH)⇒ ⇒ 16 台 lab 机
+  # 整体假 down ⇒ ⇒ 告警面被投影成 16 条 reach 假告警。
+  # 同一台机、同一秒、同一个解释器二进制: 直接执行 ⇒ 全部可达; 经 uv 包装 ⇒ 全部 65
+  # ⇒ ⇒ 变量是启动路径, 不是解释器身份、不是并发、不是目标机故障。
+  # ⚠ 这条不变量由 tools/drift_check.py 的 collect-launch 检查项机器兜底
+  #   (中枢每小时查一次, 拍平即 crit)⇒ ⇒ 不要只靠这行注释。
+  step collect /opt/homebrew/bin/python3.13 -B tools/collect.py --notify || echo "$(stamp) collect rc=$?"
+else
+  step collect uv run --script tools/collect.py --notify || echo "$(stamp) collect rc=$?"
+fi
 
 # 中枢自愈(2026-12-09): Serve 配置存于 tailscaled 运行时状态, 重启/升级后会丢失,
 # 导致中枢在 tailnet 内失联。本步每个周期校验并在缺失时幂等重建。
@@ -52,9 +71,16 @@ step heartbeat uv run --script tools/heartbeat.py check --notify || echo "$(stam
 echo "$(stamp) == derp_tls"
 step derp_tls uv run --script tools/derp_tls_check.py --notify || echo "$(stamp) derp_tls rc=$?"
 
+# 期望值 ↔ 控制台生效值的一致性核对(2026-12-09 进环)。
+# ⚠ 以前这个工具只靠人记得手跑 ⇒ 漂移检测器不在环里就等于没有。
+#   退出码: 1 = 控制台漂移(去改控制台) / 2 = 工具或期望值侧的问题(**不是**控制台漂移)
+#   ⇒ 两种情况在告警里是**两个键**(derp-map-ssot / derp-map-tool)⇒ 不会把人引到错的方向。
+echo "$(stamp) == derp_map"
+step derp_map uv run --script tools/derp_map_check.py --notify || echo "$(stamp) derp_map rc=$?"
+
 # 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj.
 # mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。
-step snapshot_push sh -c "ssh -o BatchMode=yes -o ConnectTimeout=8 bd-bj 'mkdir -p ~/.fleet-ops/snapshot' && scp -o BatchMode=yes -o ConnectTimeout=8 -q '$STATE/state.json' bd-bj:.fleet-ops/snapshot/state.json"
+step snapshot_push /opt/homebrew/bin/python3.13 -I -B /Users/xiamingxing/.local/share/work-agent/bd-bj-snapshot-writer.1TYMnHKQ/fleet_snapshot_sender.py "$STATE/state.json" --identity /Users/xiamingxing/.ssh/work-agent-bd-bj-snapshot.CDftYleV/id_ed25519 --known-hosts /Users/xiamingxing/.ssh/work-agent-bd-bj-snapshot.CDftYleV/known_hosts
 _snap_rc=$?
 # stamp 的命令替换会清掉 $?，所以退出码先存下来。
 if [ "$_snap_rc" -ne 0 ]; then
@@ -65,7 +91,7 @@ fi
 marker="$STATE/.v6_exposure.last"
 if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   echo "$(stamp) == v6_exposure"
-  step v6_exposure uv run --script tools/v6_exposure.py --notify --tolerate-unknown || echo "$(stamp) v6_exposure rc=$?"
+  step v6_exposure uv run --script tools/v6_exposure.py --notify --tolerate-unknown --fixed-vantages-dir /Users/xiamingxing/.local/share/work-agent/fleet-v6-fixed.g499K3li || echo "$(stamp) v6_exposure rc=$?"
   echo "$(stamp) == drift_check"
   step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
   echo "$(stamp) == schedule_check"
@@ -84,4 +110,11 @@ if [ -f "$incident_feed" ]; then
     incident_rc=$?
     echo "$(stamp) service_incidents rc=$incident_rc"
   }
+fi
+
+# A/B 服务健康只由当前权威采集写者采样，其他 hub 不创建第二份状态或告警。
+if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
+  step service_health /opt/homebrew/bin/python3.13 -I -B tools/service_health_monitor.py \
+    --trust-dir "$STATE/service-health-trust" --output "$STATE/service-health/service-health.json" || \
+    echo "$(stamp) service_health sample or alert delivery unavailable"
 fi

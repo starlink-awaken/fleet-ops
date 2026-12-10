@@ -24,6 +24,6 @@ probe() { # $1=hostname; -w/timeout 2: DERP 黑洞时 3 端点最多 6s, 不吃�
     echo 1
   fi
 }
-echo "derp_bj_fail=$(probe derp-bj2.fshwjw.top)"	# 2026-12-03 段B: 901 现役迁 bd-bj(旧 derp-bj/bj-aly 已停; derp-light 随 light 退役删)
-echo "derp_sh_fail=$(probe derp.fshwjw.top)"
+echo "derp_bj_fail=$(probe derp-bj2.fshwjw.top)"	# 2026-12-09 订正: 901 已切到 derp.fshwjw.top ⇒ 本条不再是"北京在役中继", 改盯**倒备** bd-bj/derp-bj2 的可用性(它还在跑, 实测 8443 OPEN); 旧 derp-bj/bj-aly 已停, derp-light 随 light 退役删
+echo "derp_sh_fail=$(probe derp.fshwjw.top)"	# 2026-12-09 订正: derp.fshwjw.top 现在**同时**承载 region 900 与 901 ⇒ 这一条才是"在役 DERP 中继"的哨兵
 fi

@@ -38,10 +38,13 @@ GROUP_LABELS = {
     "sshbrute_today": "今日 ssh 暴破次数（累计·信息性）",
     "vol_used_pct": "外置卷已用 %（前缀组：套用到所有 vol_* 卷用量）",
     # 采集器专用组: 面板看得见但不再复制一份可编辑的数值
-    "derp_bj_fail": "DERP 北京失败哨兵",
-    "derp_sh_fail": "DERP 上海失败哨兵",
+    "derp_bj_fail": "DERP 倒备中继失败哨兵",
+    "derp_sh_fail": "DERP 在役中继失败哨兵",
     "dns_poison_fail": "DNS 污染哨兵",
     "intranet_fail": "单位内网可达哨兵",
+    "panic_count_24h": "近 24 小时内核 panic 次数",
+    "sshkey_perm_bad": "SSH 授权层权限/属主哨兵（sshd 会静默忽略 authorized_keys）",
+    "ts_gui_only": "Tailscale 形态哨兵（1=只有应用进程、没有 tailscaled 守护进程）",
 }
 
 # hub 的 check 名 → 面板的指标维度。只有能落到指标上的告警才进"阈值命中"视图;
@@ -56,11 +59,34 @@ CHECK_TO_METRIC = {
     # 告警源是"近 10 分钟失败数"(2026-12-05 口径订正): 今日累计在公网 VPS 上
     # 必然单调爬升, 当告警源会让每台公网机天天 crit。
     "sshbrute": "sshbrute_10m",
+    "panic": "panic_count_24h",
+    # SSH 授权层(2026-12-05): check 名是 sshkey_perm, 落到指标维度 sshkey_perm_bad。
+    # 不映射 ⇒ project_firing 会把这条告警整个跳过(面板"阈值命中"视图里看不见)。
+    "sshkey_perm": "sshkey_perm_bad",
+    # Tailscale 运行形态(2026-12-05): check 名是 ts_gui, 落到指标维度 ts_gui_only。
+    "ts_gui": "ts_gui_only",
+    # oMLX 加载态(2026-12-06): 权重占用 / 同时正在加载的模型数。
+    "omlx_load": "omlx_loaded_gb",
+    "omlx_loading": "omlx_loading_models",
 }
 
 # 段头可能带行尾注释(如 "[disk_used_pct]      # 数据卷已用百分比")
 _SECTION_RE = re.compile(r"^\[([A-Za-z0-9_]+)\]\s*(#.*)?$")
 _ASSIGN_RE = re.compile(r"^(\s*)(warn|crit)(\s*=\s*)(.+?)\s*$")
+
+
+# 规则算子 —— 面板判定阈值用的比较符, 是仓内**唯一**的 op 出处。
+#
+# 口径: v >= 阈值 ⇒ 越线(与采集器 tools/collect.py 的 breaches() 完全一致)。
+# 2026-12-05: 此前是 ">" —— 值恰等于阈值时采集器判 crit、面板判 ok, 两边打架。
+#
+# 消费方:
+#   · flatten()      —— 产出规则行, 面板与前端都读它;
+#   · project_firing() —— 投影行的 op 必须与触发它的规则同口径(否则面板显示
+#                        "CPU 已用 % > 90", 而实际是 ">= 90" 触发的);
+#   · hawkui/web/app.js 的 THRESHOLD_OP —— 前端过滤器用的 op, 必须与本常量一致;
+#     该一致性由 tests/test_hawkui_ui_contract.py 的静态守卫强制(失配即测试红)。
+OP = ">="
 
 
 def parse(text: str) -> dict:
@@ -76,6 +102,9 @@ def flatten(raw: dict) -> list[dict]:
 
     两档 warn/crit 展开成两条规则: 面板的刻度线取同指标里最小的阈值(最先越线的那条),
     与既有 thresholdFor 语义一致。
+
+    op 语义统一为 ">=": 采集器 tools/collect.py 的 breaches() 用的就是 >=,
+    面板若用 ">" 会出现"值恰等于阈值时采集器判 crit、面板判 ok"的分歧。
     """
     out: list[dict] = []
     for group, body in (raw or {}).items():
@@ -85,7 +114,7 @@ def flatten(raw: dict) -> list[dict]:
             value = body.get(severity)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 continue
-            out.append({"metric": group, "op": ">", "value": value, "severity": severity})
+            out.append({"metric": group, "op": OP, "value": value, "severity": severity})
     return out
 
 
@@ -222,7 +251,9 @@ def project_firing(alerts: dict, rules: list[dict], hosts: dict | None = None) -
         rows.append({
             "host": alert.get("host"),
             "metric": metric,
-            "op": ">",
+            # op 与触发这条告警的规则同口径(规则行自带 op, 来自 flatten()) ——
+            # 面板显示的 ">= 90" 必须就是真判据, 不能与实际比较符打架。
+            "op": (rule or {}).get("op", OP),
             "value": sample if isinstance(sample, (int, float)) else None,
             "threshold": rule["value"] if rule else None,
             "for_minutes": 0,

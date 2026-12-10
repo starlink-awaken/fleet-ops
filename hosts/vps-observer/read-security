@@ -49,6 +49,9 @@ if [ -x /usr/bin/lastb ]; then
     if count=$(/usr/bin/timeout -k 1s 3s /bin/bash -o pipefail -c \
         "/usr/bin/lastb -a -s '-10 minutes' 2>/dev/null | /usr/bin/awk '/ssh/ {count++}; END {print count+0}'")
     then
-        if [ "$count" -gt 0 ]; then printf 'sshbrute_10m=%s\n' "$count"; fi
+        # 0 也要输出: 窗口内 0 次失败是有效读数, 与"这台机测不了"(字段不出现)
+        # 必须区分开 —— 中枢靠"字段在不在"决定是否评估 sshbrute 这一项,
+        # 字段消失会让旧告警停在 firing(口径切换后的残影, 实测 aly 就是这样)。
+        printf 'sshbrute_10m=%s\n' "$count"
     fi
 fi

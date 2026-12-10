@@ -4,7 +4,7 @@ omlx-smart-gateway.py — Intelligent Multi-Node Heterogeneous Gateway v3.6
 Listens on: 127.0.0.1:18080
 
 Cluster Nodes (V6.2 Unified Tailnet Naming):
-  - unit-mac-01 (100.74.244.58):
+  - unit-mac-01 (100.85.78.34):
       * Splash (:8001 / :8002) & oMLX (:8000)
   - unit-mac-02 (100.124.50.75):
       * Splash (:8001 / :8002) & oMLX (:8000)
@@ -118,7 +118,7 @@ MODEL_ALIASES = {
 def _build_endpoints():
     # Default Tailscale-first endpoint pool aligned with fleet-ops V6.2 naming
     node_ips = {
-        "unit-mac-01": "100.74.244.58",
+        "unit-mac-01": "100.85.78.34",
         "unit-mac-02": "100.124.50.75",
         "home-pc-01": "100.64.43.36",
         "home-mac-01": "100.64.110.118",

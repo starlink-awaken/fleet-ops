@@ -6,6 +6,7 @@
 
   v6_exposure.py [--notify]           读 state.json 里的 v6_addr 逐台检查
   v6_exposure.py --addr studio-01=ADDR  手工指定地址(state.json 里没有时)
+  v6_exposure.py --fixed-vantages-dir DIR  调度器使用固定身份、固定命令
 
 退出码:1=EXPOSED,2=UNKNOWN,0=完整覆盖且 CLOSED。
 """
@@ -14,12 +15,14 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
 import time
 
 import notify
+import v6_fixed_transport
 from fleetlib import CONFIG, load_inventory, load_toml, state_dir
 from collect import ssh_name_resolves
 
@@ -92,6 +95,10 @@ def probe(vantage: str, addr: str, ports: list[int]) -> dict[int, str] | None:
         stdout, malformed, timed_out = exc.stdout, True, True
     except (OSError, subprocess.SubprocessError):
         return None
+    return parse_probe_response(stdout, ports, malformed=malformed, timed_out=timed_out)
+
+
+def parse_probe_response(stdout, ports, *, malformed=False, timed_out=False) -> dict[int, str] | None:
     if not isinstance(stdout, (str, bytes)):
         return None
     res: dict[int, str] = {}
@@ -120,13 +127,48 @@ def probe(vantage: str, addr: str, ports: list[int]) -> dict[int, str] | None:
     return res or None
 
 
+def fixed_input(path: Path, now: float, zones: dict[str, str], allowed_zones: list[str]
+                ) -> tuple[dict[str, str | None], str]:
+    """只使用调度器全量快照中本轮获证的两台核定资产。"""
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    stamp = state.get("ts")
+    hosts = state.get("hosts")
+    targets: dict[str, str | None] = dict.fromkeys(v6_fixed_transport.ASSETS)
+    if (state.get("collector") != "unit-mac-03" or type(stamp) not in (int, float)
+            or not now - 900 <= stamp <= now + 30 or "selected_host_ids" in state
+            or not isinstance(hosts, dict)):
+        return targets, "snapshot-unavailable"
+
+    # --only 会把上一轮的资产并回新顶层快照。即使顶层时间是新值，
+    # 也要求每台实际观测时间和采集身份都与本轮一致。
+    for asset in targets:
+        row = hosts.get(asset)
+        if zones.get(asset) not in allowed_zones or not isinstance(row, dict):
+            continue
+        source = row.get("observation_source")
+        address = row.get("v6_addr")
+        if (row.get("state") == "up" and row.get("observation_result") == "success"
+                and row.get("observed_at") == stamp and isinstance(source, dict)
+                and source.get("collector") == state["collector"] and isinstance(address, str) and address):
+            targets[asset] = address
+    return targets, "snapshot-ready"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notify", action="store_true")
     ap.add_argument("--tolerate-unknown", action="store_true",
                     help="DROP 型防火墙下 UNKNOWN 属正常态: rc 按 0 记(调度器用, 避免台账恒 fail)")
     ap.add_argument("--addr", action="append", default=[], metavar="ID=ADDR")
+    ap.add_argument("--fixed-vantages-dir", type=Path, metavar="DIR",
+                    help="固定 SSH 信任目录（与 --addr 互斥）")
     a = ap.parse_args()
+    fixed_directory = a.fixed_vantages_dir
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -144,31 +186,43 @@ def main() -> int:
     try:
         cfg = load_toml(CONFIG / "exposure.toml")
         ports = cfg["ports"]
+        allowed_zones = cfg["zones"]
         validate_ports(ports)
         required = cfg["vantages"]
         if (not isinstance(required, list) or not required
                 or any(not isinstance(v, str) or not v for v in required)
                 or len(set(required)) != len(required)):
             raise ValueError("必须配置非空、不重复的探测点列表")
+        if fixed_directory is not None and (
+            a.addr or set(required) != set(v6_fixed_transport.PROFILES) or tuple(ports) != v6_fixed_transport.PORTS
+        ):
+            raise ValueError("固定探测模式要求核定探测点与端口，且不接受 --addr")
         overrides = dict(x.split("=", 1) for x in a.addr)
     except (OSError, ValueError, KeyError) as exc:
         print(f"UNKNOWN: 配置或 --addr 无效: {exc}", file=sys.stderr)
         save()
         return 2
-    try:
-        state = json.loads((d / "state.json").read_text())
-        hosts = state.get("hosts", {})
-        targets = {hid: h["v6_addr"] for hid, h in hosts.items() if h.get("v6_addr")}
-    except (OSError, ValueError, AttributeError, TypeError):
-        targets = {}
-    targets.update(overrides)
-    zones = {h["id"]: h["zone"] for h in load_inventory()}
-    targets = {k: v for k, v in targets.items() if zones.get(k) in cfg["zones"]}
-
-    vantages = [v for v in required if ssh_name_resolves(v)]
-    snapshot["vantages"] = vantages
     snapshot["required_vantages"] = required
     snapshot["ports"] = ports
+    zones = {h["id"]: h["zone"] for h in load_inventory()}
+    if fixed_directory is None:
+        try:
+            state = json.loads((d / "state.json").read_text())
+            hosts = state.get("hosts", {})
+            targets = {hid: h["v6_addr"] for hid, h in hosts.items() if h.get("v6_addr")}
+        except (OSError, ValueError, AttributeError, TypeError):
+            targets = {}
+        targets.update(overrides)
+        targets = {k: v for k, v in targets.items() if zones.get(k) in allowed_zones}
+        vantages = [v for v in required if ssh_name_resolves(v)]
+    else:
+        targets, input_status = fixed_input(d / "state.json", snapshot["ts"], zones, allowed_zones)
+        vantages = required
+        snapshot["transport"] = "fixed-ssh-v1"
+        snapshot["input_status"] = input_status
+        if input_status == "snapshot-unavailable":
+            print("UNKNOWN: 缺少可信的 M4 当前全量采集快照", file=sys.stderr)
+    snapshot["vantages"] = vantages
     if not vantages:
         print("UNKNOWN: 本机 ssh 配置里没有任何探测点别名,无法检查", file=sys.stderr)
     if not targets:
@@ -179,9 +233,19 @@ def main() -> int:
     statuses = []
     for hid, addr in sorted(targets.items()):
         by_vantage = {}
+        diagnostics = {}
         for v in required:
             response = None
-            if v in vantages:
+            if fixed_directory is not None:
+                if addr is None:
+                    diagnostics[v] = ("snapshot-unavailable" if input_status == "snapshot-unavailable"
+                                      else "asset-sample-unavailable")
+                else:
+                    stdout, diagnosis = v6_fixed_transport.probe(fixed_directory, v, hid, addr)
+                    response = parse_probe_response(stdout, ports, malformed=diagnosis != "reply",
+                                                    timed_out=diagnosis in ("timeout", "invalid-reply"))
+                    diagnostics[v] = diagnosis if response is not None or diagnosis != "reply" else "invalid-reply"
+            elif v in vantages:
                 try:
                     response = probe(v, addr, ports)
                 except ValueError:
@@ -197,6 +261,8 @@ def main() -> int:
         statuses.append(status)
         coverage[hid] = {"status": status, "complete": complete, "expected": expected,
                          "observed": observed, "vantages": by_vantage}
+        if fixed_directory is not None:
+            coverage[hid]["transport_diagnostics"] = diagnostics
         detail = "🔴 开放: " + str(opened) if opened else "🛡 全部关闭" if status == "CLOSED" else "UNKNOWN: 探测不完整"
         print(f"{hid:12} {detail}  (有效探测 {observed}/{expected})")
         if opened and a.notify:
@@ -209,7 +275,7 @@ def main() -> int:
     rc = {"EXPOSED": 1, "UNKNOWN": 2, "CLOSED": 0}[snapshot["status"]]
     # DROP 型防火墙(家宽常态)下 UNKNOWN 结构性不可达, 是"正常态"而非故障:
     # --tolerate-unknown 供调度器(cycle.sh)用, 让 jobs 台账不记恒定 fail; snapshot.status 仍如实。
-    if rc == 2 and a.tolerate_unknown:
+    if rc == 2 and a.tolerate_unknown and snapshot.get("input_status") != "snapshot-unavailable":
         print("(tolerate-unknown: DROP 防火墙下 UNKNOWN 属正常态, rc 按 0 记)")
         return 0
     return rc

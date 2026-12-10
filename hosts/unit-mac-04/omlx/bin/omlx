@@ -8,7 +8,7 @@ omlx — 本地 MLX 模型统一命令行工具 (体系化管理 mlx_lm.server �
   omlxc serve coding         后台启动 (─f 前台)
   omlxc status               查看运行中的服务
   omlxc stop coding|all      停止
-  omlxc health [key]         探活 /v1/models
+  omlxc health [key]         探活 /v1/models (退出码: 全部健康=0, 有不健康=1)
   omlxc test coding [-m ..]  冒烟测试一次对话 (自动处理 reasoning 段, 显示 tok/s)
   omlxc doctor [--fix]       体检所有模型 config (MTP坑/权重/GGUF错位/工具缺失)
   omlxc use coding <alias>   切换某类别的 current 指向
@@ -210,18 +210,29 @@ def _api(conf, port, path, payload=None, timeout=180):
     with urllib.request.urlopen(req, timeout=timeout) as r: return json.load(r)
 
 def cmd_health(conf, args):
+    """探活: 被查的 key 全部健康 ⇒ 退出码 0; 有任一不健康 ⇒ 退出码 1。
+
+    ⚠ 退出码必须有意义(2026-12-06 真机踩坑): 原来这里恒返回 0 ——
+      run-resident.sh 的"保活常驻集"分支永远判成健康 ⇒ **常驻模型从来没被拉起来**;
+      "回收空闲槽位"分支也永远判成健康 ⇒ 每 60 秒对所有槽位重复喊一遍"卸载"。
+      探活命令说谎, 依赖它的守护进程就会空转(而且看起来"在正常工作")。
+    """
     keys=list(conf["models"]) if not args.key else [args.key]
+    bad=[]
     for key in keys:
         m=conf["models"][key]
         if not port_open(conf["host"], m["port"]):
-            if args.key: print(red(f"{key}: 端口未开"));
-            continue
+            print(red(f"{key}: 端口未开"))
+            bad.append(key); continue
         try:
             d=_api(conf, m["port"], "/v1/models", timeout=8)
             mid=d.get("data",[{}])[0].get("id","?")
             print(green(f"{key}: OK")+f"  {dim(mid)}")
         except Exception as e:
             print(red(f"{key}: 端口开但 /v1/models 失败 ({e})"))
+            bad.append(key)
+    if bad:
+        sys.exit(1)
 
 def cmd_test(conf, args):
     key=args.key; m=conf["models"].get(key) or die(f"未知模型: {key}")

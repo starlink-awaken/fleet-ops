@@ -144,6 +144,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    # 家里的系统级日报在卸不掉时仍会到点启动。hub 文件已经指向新中枢就退出，
+    # 避免同一份 state 出两份日报。本机就是 hub 时照常生成。
+    from fleetlib import local_config_dir, local_host_id
+    me = local_host_id()
+    try:
+        hub = (local_config_dir() / "hub").read_text().strip()
+    except OSError:
+        hub = ""
+    if hub and me and me != hub:
+        print(f"skip daily-report: host={me} hub={hub}")
+        return 0
     body = build(time.time())
     print(body)
     if not a.dry_run:

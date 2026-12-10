@@ -85,6 +85,27 @@ def project_host(hid, host, state, now):
     }
 
 
+def compare(value, op, limit):
+    """按 op 比较一个值与阈值 → 是否越线。
+
+    op 语义与 hawkui/thresholds.py flatten() 一致（默认口径 ">="，与采集器
+    tools/collect.py 的 breaches() 同口径）。支持 '>' / '>=' / '<' / '<='；
+    未知 op 一律判 False（不产生告警，也不猜口径）。
+    值不是数字（None / 文本 / 布尔）⇒ 判 False：缺样本不等于越线。
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    if op == '>':
+        return value > limit
+    if op == '>=':
+        return value >= limit
+    if op == '<':
+        return value < limit
+    if op == '<=':
+        return value <= limit
+    return False
+
+
 def threshold_alerts(hosts, history, thresholds, now, sample_ts=None):
     """只把可定位到成功样本的阈值展示出来；沿用样本保留原始时间。
 
@@ -105,7 +126,7 @@ def threshold_alerts(hosts, history, thresholds, now, sample_ts=None):
             value = host.get(metric)
             if not isinstance(value, (int, float)):
                 continue
-            over = value > limit if op == '>' else value < limit if op == '<' else False
+            over = compare(value, op, limit)
             if not over:
                 continue
             if minutes > 0:
@@ -114,7 +135,7 @@ def threshold_alerts(hosts, history, thresholds, now, sample_ts=None):
                           if row.get('ts', 0) >= cutoff
                           and isinstance(row.get(hid), dict)
                           and isinstance(row[hid].get(metric), (int, float))
-                          and (row[hid][metric] > limit if op == '>' else row[hid][metric] < limit)]
+                          and compare(row[hid].get(metric), op, limit)]
                 # 保留既有首轮兜底与点数口径，本次只修正时间归属。
                 if series and len(series) < max(2, int(minutes / 5)):
                     continue

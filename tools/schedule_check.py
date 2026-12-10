@@ -32,6 +32,8 @@ import notify  # noqa: E402
 AGENT_DIR = Path.home() / "Library/LaunchAgents"
 DAEMON_DIR = Path("/Library/LaunchDaemons")
 RECOVERABLE_FILE_FINDINGS = ("schedule-missing", "schedule-unreadable")
+# 用户域里这两份脚本可以只靠 crontab 活着。别的任务（含 sqlite-backup）不走这条短路。
+CRON_BACKED_SCRIPTS = ("cycle.sh", "daily_report.py")
 
 
 def parse_kind(kind: str) -> dict:
@@ -51,6 +53,33 @@ def expected_label(name: str) -> str:
 
 def _finding(kind: str, name: str, message: str) -> dict:
     return {"kind": kind, "key": name, "severity": "warn", "msg": message}
+
+
+def read_user_crontab() -> str:
+    """用户 crontab 原文。没有 crontab 时 crontab -l 退出 1，按空串处理。"""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/crontab", "-l"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return result.stdout or ""
+
+
+def crontab_covers(command: str, crontab_text: str) -> bool:
+    script = next((name for name in CRON_BACKED_SCRIPTS if name in command), None)
+    if script is None:
+        return False
+    for line in crontab_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if script in stripped:
+            return True
+    return False
 
 
 def load_plist(path: Path) -> dict | None:
@@ -129,12 +158,22 @@ def tool_matches(command: str, plist: dict, *, system: bool) -> bool:
 
 
 def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
-                  *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None) -> tuple[list[dict], dict[str, tuple[str, bool]]]:
+                  *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None,
+                  crontab_reader=None) -> tuple[list[dict], dict[str, tuple[str, bool]]]:
     """返回调度发现和已实际核验的本机任务，供告警精准恢复。"""
     findings = []
     healthy = {}
     plist_loader = plist_loader or load_plist
     runtime_checker = runtime_checker or system_job_finding
+    crontab_reader = crontab_reader or read_user_crontab
+    crontab_text: str | None = None
+
+    def user_crontab() -> str:
+        nonlocal crontab_text
+        if crontab_text is None:
+            crontab_text = crontab_reader() or ""
+        return crontab_text
+
     for job in jobs:
         if job["host"] != host_id:
             continue
@@ -142,6 +181,11 @@ def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, p
         domain = job.get("domain", "user")
         if domain not in ("system", "user"):
             findings.append(_finding("schedule-unreadable", name, f"{name} 的 launchd 域声明无效"))
+            continue
+        # 用户域：crontab 已经在跑这两份脚本时，Disabled 或缺 plist 都算健康。
+        # 短路放在读 plist 之前，避免把「cron 在跑、agent 故意停着」报成缺失。
+        if domain == "user" and crontab_covers(job["cmd"], user_crontab()):
+            healthy[name] = (domain, False)
             continue
         label = expected_label(name)
         directory = daemon_dir if domain == "system" else agent_dir
@@ -155,6 +199,12 @@ def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, p
             # sqlite-backup 是可选的 release 沙盒 runner，只在装有 plist 时核对。
             if name != "sqlite-backup":
                 findings.append(_finding("schedule-missing", name, f"{name} 已声明但 {path} 不存在"))
+            continue
+        if domain == "user" and plist.get("Disabled") is True:
+            findings.append(_finding(
+                "schedule-disabled", name,
+                f"{name} 的用户 LaunchAgent 已 Disabled，且 crontab 没有对应脚本",
+            ))
             continue
 
         expected = parse_kind(job["kind"])
@@ -177,10 +227,12 @@ def evaluate_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, p
 
 
 def check_host(jobs: list[dict], host_id: str, agent_dir: Path = AGENT_DIR, plist_loader=None,
-               *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None) -> list[dict]:
-    """保留只读对账接口，测试可注入 plist 和 launchctl 读法。"""
+               *, daemon_dir: Path = DAEMON_DIR, runtime_checker=None,
+               crontab_reader=None) -> list[dict]:
+    """保留只读对账接口，测试可注入 plist、launchctl 和 crontab 读法。"""
     findings, _ = evaluate_host(jobs, host_id, agent_dir, plist_loader,
-                                daemon_dir=daemon_dir, runtime_checker=runtime_checker)
+                                daemon_dir=daemon_dir, runtime_checker=runtime_checker,
+                                crontab_reader=crontab_reader)
     return findings
 
 
@@ -213,6 +265,8 @@ def main() -> int:
             notify.send("fleet", f"schedule-{f['kind']}-{f['key']}", f["severity"], f["msg"])
         for name, (domain, successful_exit) in healthy.items():
             kinds = RECOVERABLE_FILE_FINDINGS
+            if domain == "user":
+                kinds += ("schedule-disabled",)
             if domain == "system":
                 kinds += ("schedule-unregistered",)
             if successful_exit:

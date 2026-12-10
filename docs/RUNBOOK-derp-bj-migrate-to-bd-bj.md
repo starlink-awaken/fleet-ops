@@ -52,6 +52,31 @@ ssh control-01 '
 
 ## Step 3：三网外部验收与 Tailscale `derpMap` 切换
 
+> ⚠⚠ **本 Step 已被 2026-12-09 的反向切换取代** —— Step 2 当初把 `derpMap.Regions."901"` 指向
+> `derp-bj2.fshwjw.top`(bd-bj / 120.48.23.127); 2026-12-09 因该机出口只有 0.0998 MB/s
+> (撞 0.8 Mbps 上限), 已把 901 **改指 `derp.fshwjw.top`**(tencent-sh 宿主 43.142.115.242,
+> 与 region 900 同机), 控制台已实际改完, 仓内已同批同步。
+> ⇒ ⇒ **回滚方向也反过来了**: 现在要退回 bd-bj, 必须回到**当初那个节点的完整形态**。
+>
+> ⚠⚠⚠ **回滚配方(2026-12-09 订正 —— 原写法在契约下不成立)**:
+> 仓内 `tools/derp_tls_check.py` 的 `node_matches` 契约是「**有** cert_sha256 钉住 ⇒ 节点
+> `IPv4` 必须**等于** `HostName`(裸 IP 当主机名); **没**钉住 ⇒ 节点无 `IPv4` 且
+> `CertName ∈ {"", HostName}`」⇒ ⇒ 所以「`HostName` 写成域名 + 另填 `IPv4` + 带指纹钉住」
+> 这种**半形态**节点会**匹配不上** ⇒ ⇒ 那个 region 会静默掉出拨测集合(看着在探, 其实没人看)。
+> ⇒ ⇒ 正确的回滚 = **把节点恢复成当初那个形态**(三者同形):
+> ```
+> "HostName": "120.48.23.127",
+> "IPv4":     "120.48.23.127",
+> "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+> ```
+> ⇒ 仓内 `config/derp_map.toml` 的 region 901 也要**同步改回**:
+> `hostname = "120.48.23.127"` / `ipv4 = "120.48.23.127"` /
+> `cert_name = "sha256-raw:1b0676…d7593"`(该文件现在是端点表的**唯一真源**,
+> 形态自相矛盾会**直接报错**, 这正是它该有的行为)。
+> ⇒ 前置条件: bd-bj 的 derper 仍在跑(8443 实测 OPEN + STUN ok)且代理仍放行裸 IP
+> `120.48.23.127`(2026-12-09 清理白名单时**特意保留**了这条, 就是为了回滚能用)。
+> ⇒ 详见台账 §0.28 与 §0.29。
+
 1. 从家里 `control-01`、单位 MBP、`tencent-sh` 同时验证 `derp-bj2.fshwjw.top` 无 SNI RST 与 STUN 正常：
    ```bash
    # Python TLS + 证书校验

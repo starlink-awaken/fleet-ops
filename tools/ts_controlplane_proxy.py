@@ -29,11 +29,16 @@ DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
 DEFAULT_ALLOW_PORTS: frozenset[int] = frozenset({443, 80})
 
 DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
+    # 在役 DERP(2026-12-09 起同时承载 region 900 与 901)
     "derp.fshwjw.top",
-    "derp-bj.fshwjw.top",
+    # 倒备 DERP(bd-bj 的 derp-bj2)—— 8443 与裸 IP 都在内: 回滚到 bd-bj 时
+    # 控制台节点形态是 HostName=IPv4=120.48.23.127(指纹钉住那一支), 裸 IP 必须放行。
     "derp-bj2.fshwjw.top",
     "120.48.23.127",
-    "derp-light.fshwjw.top",
+    # ⚠ 2026-12-09 清掉两条**死条目**(只减不放):
+    #   derp-bj.fshwjw.top  —— bj-aly 的 DERP, 2026-12-03 已停(derper 停 + 证书回收)
+    #   derp-light.fshwjw.top —— tencent-light-01 的 DERP, 2026-12-03 退役撤收
+    #   两条都不再被任何 region 指向 ⇒ 留在白名单里只是"多放行两个死域名"。
 })
 DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443})
 

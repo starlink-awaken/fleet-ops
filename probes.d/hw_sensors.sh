@@ -39,10 +39,13 @@ case "$(uname -s)" in
     # ⚠ 绝不能用 exit —— 片段是按字母序拼进同一段远端 sh 的, exit 会吞掉后面的片段
     #   (probes.d/derp_tcp.sh 与 dns_poison.sh 都踩过这条, 记在案上)。拿不到就整段跳过。
     # 旧版 macOS 的温度/风扇(macOS 27 已无此采样器, 留着是为兼容老机器)。
-    for _form in "--sensors" "-s sensors"; do
-      _out=$(sudo -n /usr/bin/powermetrics $_form -n 1 -i 1000 2>/dev/null) || _out=""
-      [ -n "$_out" ] && break
-    done
+    # ⚠ 两种调用形态必须分开写: 早先是一个循环 `for _form in "--sensors" "-s sensors"`
+    #   + 不加引号的 $_form(第二种形态是两个词, 加引号会被当成一个参数)——
+    #   那种写法 shellcheck 报 SC2086, 现在拆成两条显式命令, 行为完全一致。
+    _out=$(sudo -n /usr/bin/powermetrics --sensors -n 1 -i 1000 2>/dev/null) || _out=""
+    if [ -z "$_out" ]; then
+      _out=$(sudo -n /usr/bin/powermetrics -s sensors -n 1 -i 1000 2>/dev/null) || _out=""
+    fi
     if [ -n "$_out" ]; then
       t=$(printf '%s\n' "$_out" | awk -F': ' '/CPU (die )?temperature/ {print $2}' | awk '{print $1}' | head -1)
       [ -n "$t" ] && echo "temp_c=$(printf '%.0f' "$t" 2>/dev/null)"

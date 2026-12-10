@@ -1,0 +1,80 @@
+# ⚠⚠ 本文件是 **local-ops 仓 `config/lms_identifiers.toml` 的只读镜像**。
+#
+# ⚠ **真源在 local-ops 仓**(`config/lms_identifiers.toml`)—— 本文件**不是**第二份真源，
+#   只是为了让 fleet-ops 的 CI(机器上没有 local-ops 仓)也能校验 conf 与策略是否一致。
+#   同步方式：`scripts/sync_lms_policy.py --policy <local-ops 的策略文件> --write`
+#   (中枢上部署时以中枢上 local-ops 的真源为准，见 hosts/unit-mac-03/README.md)。
+#
+# ⚠ 下面 `[models.*]` 各段与 local-ops 真源**逐字一致** ⇒ 改了真源就要同步本文件。
+#   仓内测试 `tests/test_resident_conf_policy.py` 会互校：
+#   本镜像 ⇄ `hosts/unit-mac-03/conf/lmstudio-resident-models.conf` 的 IDENTIFIER / CONTEXT
+#   ⇄ `hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml` 的三条路由。
+#
+# ⚠ 字段含义(与真源一致)：
+#   identifier  对外业务 identifier(网关请求用的模型 id)。
+#   context     上下文长度(`lms load -c` 的取值)。
+#   parallel    并行度(`lms load --parallel` 的取值)。
+#   ttl         空闲过期秒数(`lms load --ttl` 的取值)；**缺省 = 常驻**(不传 `--ttl`)。
+#
+# ⚠ 下面是 local-ops 真源的原文 ——
+
+# LM Studio 模型策略 —— modelKey → {identifier, context, parallel, ttl}(2026-12-08 立项, 2026-12-08 升级为完整策略表)。
+#
+# ⚠ 背景：fleet-ops 的 04 网关(litellm-config.yaml)要求中枢 LM Studio 以**业务 identifier**
+#   常驻模型：`mini-chat`→`google/gemma-4-e4b` · `ocr`→`glm-ocr` · `vision-lite`→`qwen/qwen3-vl-4b`。
+#   本仓旧口径一律用 `omlxc-<sha256(modelKey)[:16]>` ⇒ 同一批模型被加载成**两个实例**
+#   ⇒ 内存翻倍(中枢只有 24 GB，实测 swap 从 0 涨到 ~870 MB)、上下文互相覆盖，
+#   且网关请求会 400 或**静默回落到错误模型**(HTTP 200 但 system_fingerprint 对不上)。
+#
+# ⚠ 口径：**命中本表 ⇒ 用本表的 identifier / context / parallel / ttl；未命中 ⇒ 退回 `omlxc-<sha>` + 调用方兜底值**。
+#   唯一读取方：`bin/_lms_load_guard.py`(`load_policy` / `policy_for` / `stable_identifier`),
+#   aictl / lms-resident / runtime-guard 三个调用方共用这一份 ⇒ 改一处三者同时生效。
+#
+# ⚠ 字段含义：
+#   identifier  对外业务 identifier(网关请求用的模型 id)—— 传给 `lms load --identifier`。
+#   context     上下文长度 —— 传给 `lms load --context-length`。
+#   parallel    并行度 —— 传给 `lms load --parallel`。
+#   ttl         空闲过期秒数 —— 传给 `lms load --ttl`；**缺省 = 常驻**(不传 `--ttl` ⇒ 永不过期)。
+#
+# ⚠ 口径冲突(2026-12-08 实测)：中枢常驻守护(fleet-ops `hosts/unit-mac-03`)载入的 gemma 是
+#   ctx 65536 / parallel 4，而 runtime-guard 旧口径要求 `context == 32768 且 parallel <= 1`
+#   ⇒ 守护载入的 gemma 被判成 drift ⇒ 按 32768/1/TTL1800 重载 ⇒ 常驻策略被自己人推翻。
+#   ⇒ 本表是**逐模型**的策略表，判定与加载都从本表取 ⇒ 口径分裂被消灭。
+#
+# ⚠ `parallel = 4` 的理由：守护脚本**不传** `--parallel`(LM Studio 默认即 4，实测 `lms ps --json`
+#   给出的三个常驻实例 parallel 都是 4)；若策略里写 1，加载器会传 `--parallel 1`
+#   ⇒ 与守护产出不一致 ⇒ 故本表取 4，与守护实测口径逐字一致。
+#
+# ⚠ 向后兼容：旧的扁平 `[identifiers]` 表写法**仍能解析**(identifier 命中；
+#   context / parallel / ttl 视为**未登记** ⇒ 调用方用自己的兜底值)。
+#
+# ⚠ 本表**不是硬依赖**：文件缺失或解析失败 ⇒ 一律退回 `omlxc-<sha>`，**不抛异常**
+#   (三个调用方都被 launchd 拉起，抛异常会让守护停摆)。
+#
+# ⚠ 改本表**不影响 omlxcd**：omlxcd 3.4.0 加载时**不传 `--identifier`**
+#   (`daemon/composition.py` 只设 `ttl_seconds`)⇒ LM Studio 用 modelKey 作标识。
+#
+# ⚠ 键必须是 LM Studio 的 **modelKey**(`lms ps --json` 里的 modelKey)，不是业务 identifier；
+#   值才是业务 identifier(网关请求用的模型 id)。
+#
+# ⚠ 本表是 fleet-ops 中枢守护配置(`hosts/unit-mac-03/conf/lmstudio-resident-models.conf`)的**唯一真源**：
+#   fleet-ops 侧用 `scripts/sync_lms_policy.py` 按 modelKey 对齐生成 conf 里的 IDENTIFIER / CONTEXT。
+
+[models.qwen3-vl-4b-instruct-mlx]
+identifier = "qwen/qwen3-vl-4b"
+context = 32768
+parallel = 4
+# ttl 缺省 = 常驻：中枢空闲也不卸载(否则 JIT TTL 1800s 会把常驻集打散)。
+
+[models.gemma-4-e4b-it]
+identifier = "google/gemma-4-e4b"
+# ⚠ 65536 是既定口径(实测 131072 会打爆 Metal，致 LM Studio 进程崩溃)。
+context = 65536
+parallel = 4
+# ttl 缺省 = 常驻。
+
+[models.glm-ocr]
+identifier = "glm-ocr"
+context = 32768
+parallel = 4
+# ttl 缺省 = 常驻。

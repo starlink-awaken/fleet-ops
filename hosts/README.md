@@ -24,14 +24,21 @@ hosts/<host-id>/
 
 ## 同步
 
-每台机配一个同步脚本（本仓现有：`scripts/sync_omlx_volume.sh`）：
+每台机配一个同步脚本（本仓现有：`scripts/sync_omlx_volume.sh` 与 `scripts/sync_unit_mac03.sh`）：
 
 ```bash
 scripts/sync_omlx_volume.sh --check    # 只查漂移，不写任何东西
 scripts/sync_omlx_volume.sh             # 同步 + 装 launchd 作业
+
+scripts/sync_unit_mac03.sh --check     # 同上(unit-mac-03 的 LM Studio 常驻守护)
+scripts/sync_unit_mac03.sh              # 同步 + 装 launchd 作业
 ```
 
 `--check` 有漂移时退出码为 1，可以挂到巡检里。
+
+⚠ 落点的域不同：`scripts/sync_omlx_volume.sh` 装的是 unit-mac-04 的**系统域**作业（需要 sudo），
+`scripts/sync_unit_mac03.sh` 装的是 unit-mac-03 的**用户域** LaunchAgent（`~/Library/LaunchAgents`，不需要 sudo）。
+⇒ ⇒ 后者若 bootstrap 失败，脚本会明确报出需要人工执行的那一条命令，不会假装成功。
 
 ## 密钥
 

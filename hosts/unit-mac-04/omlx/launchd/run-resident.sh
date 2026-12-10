@@ -15,11 +15,15 @@
 #   这里比对时间戳 —— 超过 idle_ttl_sec 没人碰, 且不在常驻集里 ⇒ omlx stop <key>。
 #   下次有人请求时, 代理会再把它拉起来。
 #
+# 拉起也要过内存预算(2026-12-06 加): 常驻守护本身就是一条加载路径, 必须和
+#   :9000 代理用同一把尺子(bin/omlx_loadplan.py), 否则守卫只防住了一半。
+#
 # 本脚本由 sshd 以 forced command 调起(见 ~/.ssh/authorized_keys 的 omlx-localhost-* 条目),
 #           因为 launchd 派生的进程读不了外接盘(macOS TCC「可移除卷」限制)。
 OMLX_ROOT="${OMLX_ROOT:-/Volumes/Model/omlx}"
 CLI="$OMLX_ROOT/bin/omlx"
 SHIM="$OMLX_ROOT/bin/omlx-python-shim.sh"
+LOCK_DIR="${OMLX_LOCK_DIR:-$HOME/.local/share/omlx/run-resident.lock.d}"
 # ⚠ CLI 必须经 shim 显式执行, 不能直接当脚本跑:
 #   bin/omlx 的 shebang 指向 omlx-cluster-python, 而后者自己也是脚本 ⇒ 嵌套 shebang
 #   ⇒ macOS 的 execve 直接 ENOEXEC(shell 会兜底改用 sh, 于是"看起来跑了"其实跑的是垃圾,
@@ -27,6 +31,13 @@ SHIM="$OMLX_ROOT/bin/omlx-python-shim.sh"
 CLI_RUN="$SHIM $CLI"
 INTERVAL="${OMLX_RESIDENT_INTERVAL:-60}"
 RUN_DIR="${OMLX_RUN_DIR:-$OMLX_ROOT/run}"
+# ⚠ 加载预算(GB) —— 与 :9000 代理同一把尺子(omlx_loadplan.DEFAULT_BUDGET_GB),
+#   也与机侧 oMLX 的 memory_guard_custom_ceiling_gb=80 对齐。
+LOAD_BUDGET_GB="${OMLX_LOAD_BUDGET_GB:-72}"
+# ⚠ 解释器必须用 oMLX.app 自带的 —— /usr/bin/python3 在 unit-mac-04 上是
+#   xcode-select 存根(会弹 xcode-select 提示并失败)。
+PY="/Applications/oMLX.app/Contents/MacOS/omlx-cluster-python"
+LOADPLAN="$OMLX_ROOT/bin/omlx_loadplan.py"
 
 if [ ! -d "$OMLX_ROOT" ]; then
   echo "[run-resident] $OMLX_ROOT 未挂载, 静默退出"
@@ -59,14 +70,74 @@ TTL="$(read_cfg ttl)"
 [ -z "$SLOTS" ] && SLOTS="coding reasoning embedding"
 [ -z "$TTL" ] && TTL=900
 
-echo "[run-resident] 守护启动: 常驻=[$RESIDENT] 槽位=[$SLOTS] 空闲回收=${TTL}s"
+echo "[run-resident] 守护启动: 常驻=[$RESIDENT] 槽位=[$SLOTS] 空闲回收=${TTL}s 加载预算=${LOAD_BUDGET_GB}GB"
 
 now() { date +%s; }
 
+# ---------- 单实例守卫 ----------
+# ⚠ 为什么需要(2026-12-06 实测): launchd 的 bootout 只杀掉作业的 ssh 客户端,
+#   而这个脚本是 sshd 以 forced command 派生的 ⇒ 客户端一死, 本进程被 re-parent 到
+#   pid 1 并**继续跑**(实测: 连续部署两次 ⇒ 两份常驻守护同时在跑, 重复拉起/重复回收)。
+#   两道闸:
+#     ① 孤儿自检 —— 父进程变成 1 ⇒ 已无归属 ⇒ 退出;
+#     ② 单实例锁 —— mkdir 原子取锁; 锁在且 pid 活着 ⇒ 已有实例 ⇒ 本次退出。
+orphan_check() {
+  ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
+  if [ "$ppid" = "1" ]; then
+    echo "[run-resident] 已是孤儿(父进程=1, ssh 会话已断) —— 退出, 让 launchd 重拉"
+    exit 0
+  fi
+}
+
+acquire_single_instance() {
+  mkdir -p "$(dirname "$LOCK_DIR")"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo $$ > "$LOCK_DIR/pid"
+    return 0
+  fi
+  old="$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')"
+  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+    echo "[run-resident] 已有实例在跑 (pid=$old) —— 本次退出(单实例守卫)"
+    exit 0
+  fi
+  # 陈旧锁(前一个实例被杀、锁没清) ⇒ 清掉重取
+  rm -f "$LOCK_DIR/pid" 2>/dev/null || true
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo $$ > "$LOCK_DIR/pid"
+    return 0
+  fi
+  echo "[run-resident] 取锁失败($LOCK_DIR) —— 本次退出"
+  exit 0
+}
+
+orphan_check
+acquire_single_instance
+trap 'rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT TERM
+
+# 加载预算判定(与 :9000 代理同源) —— 0 = 放行, 非 0 = 拒绝(理由在 stdout)
+# ⚠ 为什么常驻守护也要问预算: 它同样会 `omlx serve` 拉起模型。
+#   只让代理过守卫 = 留了一扇没锁的门 ⇒ 2026-12-05 内核 panic 的根因形态
+#   (多路并发加载把 128 GB 打死)就会从这条路径复现。
+#   口径 = {端口在听} ∪ {正在加载(有 pid 文件)} ⇒ 加载期也占预算,
+#   这样"守护在拉 coding、代理同时放行 coding-fast"不会双双通过。
+load_check() {
+  "$PY" "$LOADPLAN" --models "$OMLX_ROOT/conf/models.json" \
+    --budget-gb "$LOAD_BUDGET_GB" --key "$1" 2>&1
+}
+
 while : ; do
+  orphan_check        # 每一轮都查: 部署重装时旧实例要自己退场
   # ① 保活常驻集
   for key in $RESIDENT; do
+    # ⚠ omlx health 的退出码现在是有意义的(0=健康): 原来恒返回 0 ⇒ 这个分支
+    #   永远判成健康 ⇒ 常驻模型从来没被拉起来, 而日志里看不出异常。
     if $CLI_RUN health "$key" >/dev/null 2>&1; then
+      continue
+    fi
+    reason="$(load_check "$key")"; rc=$?
+    if [ "$rc" != 0 ]; then
+      echo "[run-resident] $(date '+%F %T') $key 不拉起: $reason"
       continue
     fi
     echo "[run-resident] $(date '+%F %T') $key 不在位, 拉起"

@@ -1,0 +1,36 @@
+{
+  "adoption_level": "L0（候选，未采纳）",
+  "authority_ref": "evidence://fleet-ops-20261210",
+  "change_receipt": "readonly:fleet-ops-20261210:8c32bb71b23c",
+  "config_id": "federated-config-readonly-projection",
+  "contract_fields": [
+    "config_id",
+    "authority_ref",
+    "owner",
+    "target_ref",
+    "desired_revision",
+    "observed_revision",
+    "drift_state",
+    "last_verified_at",
+    "change_receipt",
+    "rollback_ref",
+    "recovery_status"
+  ],
+  "desired_revision": "11-fields-projection@fleet-ops-20261210",
+  "drift_state": "NONE",
+  "facts": {
+    "host_records": 38,
+    "inventory_authority": "inventory/hosts.toml",
+    "observed_at": "2026-12-10T02:50:03Z",
+    "sha256": "8c32bb71b23ca8c141b560eef62eadd4a8b83fa0865408f3c54c238ef3fb292c"
+  },
+  "generated_at": "2026-12-10T03:09:30Z",
+  "last_verified_at": "2026-12-10T02:50:03Z",
+  "observed_revision": "11-fields-projection@fleet-ops-20261210",
+  "owner": "Track-I / Fleet Ops Owner（见 OWNERSHIP.yaml:86）",
+  "recovery_status": "UNKNOWN（应用级恢复未验证）",
+  "rollback_ref": "N/A（只读投影，无生产写入）",
+  "schema_version": "fcrp-fleet-ops-impl-0.1",
+  "source_id": "fleet-ops-20261210",
+  "target_ref": "fleet-ops://inventory/hosts.toml@8c32bb71b23c"
+}

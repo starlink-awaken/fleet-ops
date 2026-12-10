@@ -1,0 +1,15 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Allowlisted HTTP CONNECT -> SOCKS5 failover proxy for Tailscale controlplane
+After=network-online.target ts-proxy-tunnel-wg-hk.service ts-proxy-tunnel-sv.service ts-proxy-tunnel-hk.service
+Wants=ts-proxy-tunnel-wg-hk.service ts-proxy-tunnel-sv.service ts-proxy-tunnel-hk.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/ts_controlplane_proxy.py --bind 192.168.77.10 --bind 127.0.0.1 --port 17890 --upstream 127.0.0.1:17893 --upstream 127.0.0.1:17891 --upstream 127.0.0.1:17892 --no-direct-fallback
+Restart=always
+RestartSec=2
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=multi-user.target

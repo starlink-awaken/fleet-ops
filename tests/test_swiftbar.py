@@ -301,7 +301,7 @@ class PluginRendering(unittest.TestCase):
              "os": "linux", "role": "worker", "tailnet_ip": "100.99.63.14", "lan_ip": "192.168.77.21",
              "node_types": ["bot"]},
             {"id": "studio-01", "access_name": "unit-mac-01", "zone": "lab", "status": "active",
-             "os": "macos", "role": "inference", "tailnet_ip": "100.74.244.58", "lan_ip": "192.168.77.222"},
+             "os": "macos", "role": "inference", "tailnet_ip": "100.85.78.34", "lan_ip": "192.168.77.202"},
             {"id": "vm-code-01", "access_name": "unit-vm-01", "zone": "lab", "status": "active",
              "os": "linux", "role": "worker", "tailnet_ip": "100.112.151.95", "lan_ip": "192.168.77.11"},
             {"id": "unit-nas-01", "access_name": "unit-nas-01", "zone": "lab", "status": "active",

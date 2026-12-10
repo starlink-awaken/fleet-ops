@@ -41,6 +41,46 @@ crit = 1.5         # 2 级(严重)起算异常; 3 级(危急)同样 ≥2
 warn = 60
 crit = 90
 
+# swap 残留判定(2026-12-10 加; **只有 tools/drift_check.py 读这一组**, 采集器与面板都不读 ——
+# 本组没有 warn/crit 键, 所以 collect.py 的 breaches() 与 hawkui 的 flatten() 都看不见它)。
+#
+# 为什么需要: macOS 的 `vm.swapusage` used 测的是**已换出页的总量**, 不是当前内存压力 ——
+# 没有新压力时那些页不会被换回来, 于是百分比会长期停在高位(实测 4 台 firing 里 3 台如此)。
+# 当前压力由 mem_used_pct 表达(macOS 取 memory_pressure 的 "System-wide memory free percentage",
+# Linux 取 MemAvailable)—— 采集面早就有这个指标, 只是 swap 判据没用它。
+#
+# 判定「低紧迫度的历史换出残留」要**同时**满足三条:
+#   ① swap_used_pct ≥ [swap_used_pct].warn   (swap 占用确实高位)
+#   ② mem_used_pct < pressure_pct             (当前没有内存压力)
+#   ③ swap_free_mb ≥ min_headroom_mb         (swap 还有余量, 不是空间真挤)
+# ⚠ 第③条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前, swap 95.4% 时
+#   RAM 只用了 38%(swap 余量仅 47 MB)—— 只看②会把这个**已知真阳性**错判成残留。
+[swap_residue]
+pressure_pct = 80        # 当前 RAM 占用低于此值 ⇒ 没有内存压力
+min_headroom_mb = 1024   # swap 余量低于此值 ⇒ 空间真挤, 一律不算残留
+
+# 近 24 小时内核 panic 报告数(0=没崩过)。发生即意味着"这台机器已经崩过"——
+# 2026-12-05 unit-mac-04 崩了两次才发现;计数是事后取证的第一入口。
+# 语义:≥1 次 ⇒ warn;≥2 次 ⇒ crit(反复崩溃)。采集器判定口径是 v >= crit ⇒ 2 次就 crit。
+[panic_count_24h]
+warn = 0.5
+crit = 2
+
+# oMLX 按需加载占用的【权重】合计(GB)。守卫的加载预算默认 72 GB。
+# ⚠ 口径提醒: 这是**权重**GB, 不是整机占用GB —— 实测 68 GB 权重 ≈ 108 GB 实际占用
+#   ⇒ swap 用到 90.7%(2026-12-06 实测, 单位站计划 §0.3 F21)。
+#   换算关系与是否改预算口径见该节; 这里先按权重口径给线, 供观察。
+[omlx_loaded_gb]
+warn = 60           # 预算的 83% ⇒ 已越过"再加载一个大模型就危险"的线
+crit = 70           # 预算的 97% ⇒ 距守卫上限只差一个 10 GB 的模型
+
+# 同时**正在加载**的模型数(有 pid 文件、端口还没开)。
+# ⚠ 2 是正常态: 常驻守护启动时会先后拉起 coding 与 reasoning, 两个加载窗口会重叠。
+#   ≥3 才是并发加载风暴的前兆(2026-12-04/05 内核 panic 的形态: 多个模型同时分配权重)。
+[omlx_loading_models]
+warn = 3
+crit = 4
+
 # ssh 暴破告警的【事件量】是"近 10 分钟失败数", 不是"今日累计"。
 # 2026-12-05 口径订正: 旧口径用今日累计, 阈值 warn=200/crit=600 —— 公网 VPS 常年被扫,
 # 累计必然随时间爬升(实测 bd-bj 修好封禁后当天仍累计 6238 次), 于是每台公网机天天 crit,
@@ -69,6 +109,17 @@ mobile = "warn"
 noaccess = "warn"
 confirm = 2
 
+# 域级失联判据(2026-12-10 加; 台账 §0.31 第一层)
+# 旧口径: 同 zone 的 active 机器**全灭**才报域级键 ⇒ ⇒ 「大面积失联但没全灭」漏报。
+# 新口径: 失联数 ≥ min_down **且** 失联率 ≥ min_ratio 才报。
+# ⚠ 为什么是「且」而不是设计稿写的「或」: 「或」会把「3 台真的坏了」也升成域级 crit
+#   ⇒ ⇒ 域级键是 crit 级 ⇒ ⇒ 宁可漏报也不误报 ⇒ ⇒ 「且」正好补上旧口径漏掉的那一类:
+#   **大面积但没全灭**。
+# ⚠ 本组没有 warn/crit 键 ⇒ ⇒ 采集器的通用阈值表与面板的规则表都看不见它 ⇒ ⇒ 零告警面影响。
+[zone_outage]
+min_down = 3        # 失联台数下限(active 台数 <3 的区无统计意义, 旧口径, 保留)
+min_ratio = 60      # 失联率下限(%)
+
 # 外网出口(TCP 223.5.5.5:53)。只对这些机器告警,其余仅展示——实验网共享同一个上游。
 # alert_roles 按角色、alert_hosts 按机器(2026-11-09 加: bot-01 role=worker, 按 role 放行会殃及全 bot 队列)。
 [egress]
@@ -78,7 +129,9 @@ primary_gw = "192.168.77.1"
 # egress_via ≠ primary_gw 且非空 → "backup-active" warn(运行在备路, 出口冗余方案 2026-11-10)
 
 # DERP 中继 TLS 拨测故障计数(0=健康, 1=故障; probes.d/derp_tls.sh)。2026-11-05 unit 端口漂移事故后加。
-# 两台同挂才会断 relay 流量, 但单台故障也要立刻知道(避免再出现"坏了 4.5 小时无感知")。
+# 2026-12-09 订正: 901 切到 derp.fshwjw.top 之后, 900 与 901 落在**同一台在役中继**上 ⇒
+#   derp_sh_fail 才是"在役中继断了"(= 全队 relay 中断); derp_bj_fail 盯的是**倒备** bd-bj
+#   (倒备不可用不立刻断流量, 但意味着没有 failover)⇒ ⇒ 两条都要盯, 含义已分开。
 [derp_bj_fail]
 warn = 0.5
 crit = 0.5
@@ -99,3 +152,27 @@ crit = 0.5
 [intranet_fail]
 warn = 0.5
 crit = 0.5
+
+# ~/.ssh 与 authorized_keys 是否会被 sshd StrictModes 忽略(0=合规, 1=不合规)。
+# 2026-12-05 unit-mac-04: 两把公钥都在文件里且无 from= 限制, sshd 仍然 Permission denied
+# —— 根因是 sshd 静默忽略权限/属主不合规的文件, 而面板只看到一句 "Permission denied"。
+[sshkey_perm_bad]
+warn = 0.5
+crit = 0.5
+
+# Tailscale 是否处于"只有应用形态、没有 tailscaled 守护进程"的状态(0=否, 1=是)。
+# 探针检测到的是【形态】, 不是商店包: 只有 Tailscale 应用/扩展进程、没有 tailscaled
+# 守护进程 ⇒ 机器重启后没人登录桌面就可能永远离线(2026-12-05 unit-mac-04)。
+# 只在【点名的机器】上告警: 2026-12-05 普查结果是 unit-mac-01 与 unit-mac-04,
+# 其余单位机已经是 tailscaled 守护进程形态, 全局告警只会变成噪声。
+# ⚠ alert_hosts 一律按 inventory/hosts.toml 的 **host id** 取值(不是 access_name):
+#   unit-mac-01 是那台机的 access_name, 它的 host id 是 studio-01 ——
+#   写 access_name 会让这台机器永远匹配不到 ⇒ 它的 ts_gui_only=1 永远不告警
+#   (2026-12-05 最终评审 I-1; 守卫见 tests/test_thresholds_alert_hosts.py)。
+# 取值说明: 该指标只有 0/1 两个值, crit = 1.5 意味着"永远只到 warn" —— 与采集器
+# breaches() 里 ts_gui 判定发出的 warn 严重度一致, 面板与采集器不打架;
+# 若将来要升成 crit, 把 crit 改成 0.5 并同步采集器判定。
+[ts_gui_only]
+warn = 0.5
+crit = 1.5
+alert_hosts = ["studio-01", "unit-mac-04"]

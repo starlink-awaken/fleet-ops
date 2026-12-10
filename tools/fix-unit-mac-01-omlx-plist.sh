@@ -4,12 +4,14 @@ set -euo pipefail
 # unit-mac-01 oMLX LaunchDaemon 修复脚本：
 # 1. 移除指向已下线 127.0.0.1:7890 的死代理环境变量；
 # 2. 将 KeepAlive 设为 True，确保异常/干净退出或断电重启后稳定拉起；
-# 3. 重载系统守护并校验 100.74.244.58:8000 (/v1/models) 应答。
+# 3. 重载系统守护并校验 100.85.78.34:8000 (/v1/models) 应答。
 # 支持：--apply-plist-only <plist_path> 仅修改 plist（供单测离线验证，不执行 sudo/launchctl）。
+# ⚠ 2026-12-06 订正：校验目标由旧 IP 100.74.244.58 改为 100.85.78.34（01 的当前 tailnet IP）。
+#   实测依据：01 的 oMLX 精确绑在 100.85.78.34:8000（netstat LISTEN），该口 curl 返回 401（要 key ⇒ 服务在应答）。
 
 PLIST="/Library/LaunchDaemons/com.local.work-agent.studio-omlx.plist"
 LABEL="com.local.work-agent.studio-omlx"
-HEALTH_URL="http://100.74.244.58:8000/v1/models"
+HEALTH_URL="http://100.85.78.34:8000/v1/models"
 BACKUP_DIR="/var/backups/fleet-ops"
 APPLY_PLIST_ONLY=0
 

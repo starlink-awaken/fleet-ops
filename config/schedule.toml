@@ -10,20 +10,20 @@
 #       note(为什么存在 —— 删任务前先读)
 
 [[job]]
-host = "control-01"
+host = "unit-mac-03"
 name = "cycle"
-domain = "system"
+domain = "user"
 kind = "interval:300"
 cmd = "sh tools/cycle.sh"
-note = "总环: collect(每5min) + heartbeat check + 每小时 v6_exposure/drift_check/events"
+note = "总环: collect(每5min) + heartbeat check + 每小时 v6_exposure/drift_check/events。2026-12-03 采集中枢从家里 M6 迁到单位 M4；无 sudo 时先挂用户 LaunchAgent，系统级守护待交互 sudo 再升。"
 
 [[job]]
-host = "control-01"
+host = "unit-mac-03"
 name = "daily-report"
-domain = "system"
+domain = "user"
 kind = "daily:8:00"
 cmd = "--script tools/daily_report.py"
-note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)"
+note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)。与采集中枢一起迁到 unit-mac-03；旧中枢上的系统级作业碰到 hub 文件不一致会自行退出。"
 
 [[job]]
 host = "control-01"
@@ -50,5 +50,5 @@ note = "SQLite 快照+上报(依赖哈希锁, 升级 fleetlib/notify/heartbeat �
 
 # 下列为 hub 上 fleet 域之外的调度存档(不校验, 备忘):
 #   drift_check / v6_exposure / events_pull —— 挂在 cycle.sh 每小时分支里, 非独立 launchd
-#   VPS 看门狗(tencent-sv) —— 在 VPS 侧 crontab, fleet 心跳反查它(light 2026-12-03 退役移除)
-#   derp-watchdog(tencent-sh) —— Linux cron */5, 存 SSH 部署, 不入 launchd 域(light/bj-aly 的已随 2026-12-03 撤收清除)
+#   VPS 看门狗(tencent-sv/tencent-light-01) —— 在 VPS 侧 crontab, fleet 心跳反查它
+#   derp-watchdog(tencent-sh/light) —— Linux cron */5, 存 SSH 部署, 不入 launchd 域

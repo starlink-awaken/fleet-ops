@@ -222,8 +222,8 @@ def ports_json(hosts: list[dict], endpoints: list[dict]) -> str:
         "generated_from": "inventory/hosts.toml",
         "scope_note": "端点台账：机器 × 端点 × 端口的唯一登记处。work-agent 的 ports.json、"
                       "omlxc 的 [[backends]]、omlx-smart-gateway 的 endpoint pool 都应从这里投影，"
-                      "不再各写一份。bind 只允许 127.0.0.1 / 该机 tailnet_ip / 该机 lan_ip / "
-                      "该机 lan_ips（多 LAN 地址）。",
+                      "不再各写一份。bind 允许回环、* 及该机登记的 Tailnet 和 LAN 地址。"
+                      "UDP 通配监听须使用 0.0.0.0 或 :: 显式声明地址族。",
         "endpoints": rows,
     }, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
 
@@ -237,6 +237,7 @@ def ports_md(hosts: list[dict], endpoints: list[dict]) -> str:
         "",
         "> 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。",
         "> 端口的唯一登记处；改端口请改清单再 `make gen`。",
+        "> UDP 通配监听按地址族登记。全部接口描述绑定范围，实际可达性由网络策略决定。",
         "",
         f"共 **{len(endpoints)}** 条端点。",
         "",

@@ -1,8 +1,10 @@
-# `tencent-light-01`（2026-12-15 到期）零中断撤收 Runbook
+# `tencent-light-01` 零中断撤收 Runbook
 
 > ✅ **2026-12-03 执行回执**: 机器侧撤收已全部完成(derper 停/cron 清/凭据证书删/mini 看门狗切双推/ACL 903 移除); ✅ 2026-12-04 CF 侧补齐: DNS derp-light 已删、dns_cf 令牌已轮换(dns_cf-acme-fleet-20261204, zone 级 fshwjw.top·仅 DNS Edit, 分发 tencent-sh/bd-bj)、旧令牌与孤儿 work-agent-acme-fshwjw 均已在 CF 撤销、bj-aly 旧副本回收。 ⚠ 勘误: 本文原写「902 上海」, 实际 derp-map 上海=900(已订正)。
+>
+> ⚠ **2026-12-09 订正（本文标题原为「2026-12-15 到期」）**: 用户口报实例**已续费一年** ⇒ ⇒ 到期日由 `2026-12-15` 顺延至 **`2027-12-15`**，退租同步顺延（真源已改 `config/expiry.toml`，人读投影已改 `docs/OPERATIONS-CALENDAR.md`）。同日实测 `82.156.154.76:22` **TCP OPEN** ⇒ 实例仍在线。撤收已完成项（derper 停／cron 清／ACL 903 移除／DNS 删／凭据 shred）**不变**，但空实例在到期前仍在线计费 ⇒ ⚠ **待裁决：作冷备（DERP 倒备候选／看门狗第四宿主／跳板）还是提前退租**。本文以下 Step 0–Step 4 作为**已执行动作的留档**保留，不再是待执行清单。
 
-> **目标**：在 2026-12-15 实例到期前，安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `900` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。
+> **目标（已达成，2026-12-03/04）**：安全摘除 `derp-light.fshwjw.top`（Tailscale RegionID `903`）与第三外部看门狗，保持 Tailnet 中继（`901` 北京 / `900` 上海）与双外部看门狗（`tencent-sv` + `bd-bj`）持续在线，无告警中断、无孤儿凭据、无残留报错。⚠ 原定触发条件「2026-12-15 实例到期」已随续费顺延至 `2027-12-15`。
 
 ---
 

@@ -14,8 +14,11 @@ import time
 import unittest
 from pathlib import Path
 
+from hawkui import thresholds
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / 'hawkui' / 'web'
+THRESHOLDS = ROOT / 'config' / 'thresholds.toml'
 
 
 def html():
@@ -24,6 +27,22 @@ def html():
 
 def css():
     return (WEB / 'style.css').read_text()
+
+
+def frontend_threshold_op(script):
+    """从 app.js 里解析出阈值过滤器**实际使用**的 op。
+
+    既认内联字面量(r.op === "..."), 也认具名常量(r.op === THRESHOLD_OP ⇒ 追到
+    它的绑定值) —— 前者防"改回内联写死", 后者防"常量忘了跟后端同步"。
+    """
+    match = re.search(r'\.op\s*===\s*(?:"([^"]*)"|([A-Za-z_$][\w$]*))', script)
+    if not match:
+        return None
+    literal, name = match.groups()
+    if literal is not None:
+        return literal
+    bound = re.search(r'(?<![.\w$])' + re.escape(name) + r'\s*=\s*"([^"]*)"', script)
+    return bound.group(1) if bound else None
 
 
 class UiContract(unittest.TestCase):
@@ -224,6 +243,31 @@ class UiContract(unittest.TestCase):
         self.assertIn('alert-row-note', text, '模板缺少告警注解落点')
         css_text = css()
         self.assertIn('.alert-group.muted', css_text, '缺少"不作为故障"分组样式')
+
+    # ── 阈值算子口径: 前端过滤器必须与后端 flatten() 同源 ──────────────────
+
+    def test_frontend_threshold_op_matches_backend_flatten(self):
+        """前端阈值过滤器的 op 必须与后端 flatten() **实际产出**的 op 一致。
+
+        后端 op 从 flatten() 的输出推导(测试里不写死字符串); 前端若用错 op ⇒
+        那个过滤器恒空 ⇒ 阈值刻度线/越线说明/余量读数**静默**消失 ——
+        仓里没有任何其它测试能发现这件事, 这条守卫就是那道网。
+        """
+        ops = {r['op'] for r in thresholds.flatten(thresholds.parse(THRESHOLDS.read_text()))}
+        self.assertEqual(len(ops), 1, 'flatten() 的 op 必须唯一')
+        backend_op = ops.pop()
+        script = (WEB / 'app.js').read_text()
+        frontend_op = frontend_threshold_op(script)
+        self.assertIsNotNone(frontend_op, 'app.js 找不到阈值过滤器的 op 比较')
+        self.assertEqual(frontend_op, backend_op,
+                         f'前端 op={frontend_op!r} 与后端 flatten() 的 {backend_op!r} 失配')
+        # app.js 必须带着后端实际产出的那个 op 字面量(它是前端的唯一口径出处)
+        self.assertIn(f'"{backend_op}"', script, 'app.js 未包含后端实际产出的 op 字面量')
+        # op 比较里不得再出现别的字面量(旧口径残留 ⇒ 前端过滤器会静默失配)
+        for used in re.findall(r'\.op\s*===\s*"([^"]*)"', script):
+            self.assertEqual(used, backend_op, f'app.js 仍用非后端口径的字面量 {used!r}')
+        # 已作废的旧 op 不得再出现在 op 比较里(HTML 转义表里的 ">" 不算)
+        self.assertNotRegex(script, r'\.op\s*===\s*">"')
 
 
 if __name__ == '__main__':

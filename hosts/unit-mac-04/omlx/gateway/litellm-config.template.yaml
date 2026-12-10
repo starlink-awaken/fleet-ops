@@ -9,6 +9,28 @@
 #   渲染由 scripts/sync_omlx_volume.sh --render-gateway 完成(密钥从机-local 文件读)。
 #   卷上的 litellm-config.yaml 是渲染后的真身, 它不进 git。
 #   占位符变量名: NVIDIA_API_KEY / ZHIPU_API_KEY / LONGCAT_API_KEY
+#
+# ── 健康检查超时策略(2026-12-06 真机实测收敛)──────────────────────────────
+#   litellm 健康检查的默认超时是 HEALTH_CHECK_TIMEOUT_SECONDS=60(litellm/constants.py),
+#   且支持**按模型**覆盖(litellm/proxy/health_check.py:200 → model_info.health_check_timeout)。
+#   实测 2026-12-06 从 unit-mac-04 出发(unit-mac-04 是 tagged 节点, 受 tailnet ACL 约束):
+#     100.93.88.38:1234  不通(ACL 不放行 :1234; 10 s 内 http=000)  → mini-chat/ocr/vision-lite
+#     100.64.43.36:1234  不通(同上)                                → fast/mid
+#     100.93.88.38:11434 通(200 / 13 ms)                            → mini-9b/embed-bge
+#   ⇒ 那 5 条 :1234 路由的健康探测**必然失败**, 但默认各自要挂满 60 s
+#     ⇒ 一次 GET /health 整体被拖到 60 s(后台健康检查已全局关闭, 只剩这条按需探测路径)。
+#   ⇒ 所以给**能被探测的**那 10 条非本地路由各加 health_check_timeout: 10 —— 快速失败。
+#   为什么是 10 秒:
+#     ① 真可达的跨节点 :11434 实测 200 只要 13 ms ⇒ 10 s 对「真可达」绰绰有余, 不会误杀;
+#     ② 对「被 ACL 挡」而言 10 s 足够判定「不通」(不是抖动), 又把等待砍到默认的 1/6。
+#   为什么**只**加在非本地路由上:
+#     10 条本地按需槽位已标 disable_background_health_check: true ⇒ 它们根本不会被探测
+#     ⇒ 给它们加超时毫无意义, 还会糊掉「能被探测的才有超时」这条界线。
+#   embed-bge 额外标 mode: embedding:
+#     它指向 Ollama 的 bge-m3(**只支持 embeddings**), 而 litellm 默认按 **chat** 模式探测
+#     ⇒ 必然 400 "bge-m3:latest does not support chat"(2026-12-06 实测)
+#     ⇒ 显式指定探测模式(litellm/proxy/health_check.py::_resolve_health_check_mode)。
+#   ⚠ 守卫: tests/test_omlx_gateway_health_timeout.py 锁住上面每一条(改模板必须同步改测试)。
 
 model_list:
   # ========== unit-mac-04 / omlx (MLX, 本机 loopback :9000 按需自启) ==========
@@ -17,101 +39,216 @@ model_list:
       model: openai//Volumes/Model/LMStudio/mlx-community/mistralai_Devstral-Small-2-24B-Instruct-2512-MLX-8Bit
       api_base: http://127.0.0.1:9000/coding/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: coder-fast
     litellm_params:
       model: openai//Volumes/Model/LMStudio/fritskarl/Qwen3.6-35B-A3B-Qwable-Holo3-Qwopus-oQ6-mtp
       api_base: http://127.0.0.1:9000/coding-fast/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: coder-next
     litellm_params:
       model: openai//Volumes/Model/LMStudio/mlx-community/Qwen3-Coder-Next-5bit
       api_base: http://127.0.0.1:9000/coding-next/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: reasoner
     litellm_params:
       model: openai//Volumes/Model/LMStudio/lmstudio-community/GLM-4.7-Flash-MLX-8bit
       api_base: http://127.0.0.1:9000/reasoning/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: reasoner-lite
     litellm_params:
       model: openai//Volumes/Model/LMStudio/mlx-community/Nemotron-Cascade-2-30B-A3B-4bit
       api_base: http://127.0.0.1:9000/reasoning-lite/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: vision
     litellm_params:
       model: openai//Volumes/Model/LMStudio/lmstudio-community/Qwen3-VL-8B-Instruct-MLX-4bit
       api_base: http://127.0.0.1:9000/vision/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: vision-large
     litellm_params:
       model: openai//Volumes/Model/LMStudio/lmstudio-community/Qwen3.6-27B-MLX-4bit
       api_base: http://127.0.0.1:9000/vision-large/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: mythos
     litellm_params:
       model: openai//Volumes/Model/LMStudio/xunkutech-ai/Qwythos-9B-Claude-Mythos-5-1M-MLX-oQ8-mtp
       api_base: http://127.0.0.1:9000/mythos/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: mythos-fast
     litellm_params:
       model: openai//Volumes/Model/LMStudio/sahilchachra/Qwythos-9B-Claude-Mythos-5-1M-mxfp4-mlx
       api_base: http://127.0.0.1:9000/mythos-fast/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
   - model_name: embed
     litellm_params:
       model: openai/qwen3-embed
       api_base: http://127.0.0.1:9000/embedding/v1
       api_key: local
+    model_info:
+      # ⚠ 排除出 litellm 的健康检查(2026-12-06 F29 收敛, 见 docs/PLAN-2026-12-05-unit-site-reliability.md §0.9)
+      #   为什么必须排除: litellm 的健康检查会对**每个 deployment 发一次测试补全**
+      #   ⇒ 落到 :9000 的推理路径 ⇒ 代理 ensure() ⇒ 【一次扫描就把 10 个本地槽位全拉起来】。
+      #   实测 2026-12-06 15:38:45: 3 秒内 touch 全部 10 个槽位 ⇒ 4 个 10 GB 模型被加载
+      #   ⇒ 峰值 72 GB(= 守卫预算上限)⇒ swap 再度逼近 panic 签名。
+      #   语义上也对: 这些槽位**常态就是未加载**(只有 coding/reasoning 常驻),
+      #   健康检查它们的结论恒为「不健康」⇒ 还会让 litellm 把流量绕开本地模型。
+      disable_background_health_check: true
 
   # ========== unit-mac-03 / LM Studio :1234 (tailnet 100.93.88.38) ==========
   # 模型 id 均按 unit-mac-03 实测 /v1/models 校对(2026-12-05)
+  # ⚠ 这三条的后端 :1234 被 tailnet ACL 挡(unit-mac-04 实测不通) ⇒ 健康检查必须 10 s 短路
+  #   (默认 60 s)—— 理由见文件头「健康检查超时策略」段。
   - model_name: mini-chat
     litellm_params:
       model: openai/google/gemma-4-e4b
       api_base: http://100.93.88.38:1234/v1
       api_key: lm-studio
+    model_info:
+      health_check_timeout: 10
   - model_name: ocr
     litellm_params:
       model: openai/glm-ocr
       api_base: http://100.93.88.38:1234/v1
       api_key: lm-studio
+    model_info:
+      health_check_timeout: 10
   - model_name: vision-lite
     litellm_params:
       model: openai/qwen/qwen3-vl-4b
       api_base: http://100.93.88.38:1234/v1
       api_key: lm-studio
+    model_info:
+      health_check_timeout: 10
 
   # ========== unit-mac-03 / Ollama :11434 (tailnet 100.93.88.38) ==========
+  # ⚠ :11434 实测可达(200 / 13 ms) ⇒ 10 s 超时对它是绰绰有余的余量, 详见文件头「健康检查超时策略」段
   - model_name: mini-9b
     litellm_params:
       model: openai/gpt-oss:20b
       api_base: http://100.93.88.38:11434/v1
       api_key: ollama
+    model_info:
+      health_check_timeout: 10
   - model_name: embed-bge
     litellm_params:
       model: openai/bge-m3:latest
       api_base: http://100.93.88.38:11434/v1
       api_key: ollama
+    model_info:
+      # ⚠ mode: embedding —— bge-m3 只支持 embeddings, 而 litellm 默认按 **chat** 模式探测
+      #   ⇒ 必然 400 "bge-m3:latest does not support chat"(2026-12-06 实测)
+      #   ⇒ 显式指定探测模式(litellm/proxy/health_check.py::_resolve_health_check_mode)
+      mode: embedding
+      health_check_timeout: 10
 
   # ========== Y7000P / LM Studio :1234 CUDA (tailnet 100.64.43.36) ==========
+  # ⚠ 同上: :1234 被 tailnet ACL 挡 ⇒ 健康检查必须 10 s 短路, 详见文件头「健康检查超时策略」段
   - model_name: fast
     litellm_params:
       model: openai/qwen/qwen3.5-9b
       api_base: http://100.64.43.36:1234/v1
       api_key: lm-studio
+    model_info:
+      health_check_timeout: 10
   - model_name: mid
     litellm_params:
       model: openai/google/gemma-4-12b-qat
       api_base: http://100.64.43.36:1234/v1
       api_key: lm-studio
+    model_info:
+      health_check_timeout: 10
 
   # ========== 云端Providers (密钥由机-local 文件渲染注入, 绝不进仓库) ==========
+  # ⚠ 云端 Provider 也要有健康检查上限(默认 60 s 会把整轮 /health 拖长), 详见文件头「健康检查超时策略」段
   - model_name: nvidia
     litellm_params:
       model: openai/deepseek-ai/deepseek-v4-flash-0731
       api_base: https://integrate.api.nvidia.com/v1
       api_key: ${NVIDIA_API_KEY}
       # NVIDIA NIM 100+ free models (40 RPM)
+    model_info:
+      health_check_timeout: 10
 
   - model_name: glm
     litellm_params:
@@ -119,6 +256,8 @@ model_list:
       api_base: https://open.bigmodel.cn/api/paas/v4
       api_key: ${ZHIPU_API_KEY}
       # GLM-4.7-Flash (needs max_tokens>50, reasoning)
+    model_info:
+      health_check_timeout: 10
 
   - model_name: longcat
     litellm_params:
@@ -126,21 +265,49 @@ model_list:
       api_base: https://api.longcat.chat/openai
       api_key: ${LONGCAT_API_KEY}
       # LongCat-2.0 (reasoning model, needs max_tokens>50)
+    model_info:
+      health_check_timeout: 10
 
-# 故障转移 + 重试: 本地主力→本地备→跨节点备
+# 故障转移 + 重试: 本地主力 →【跨节点】备(绝不本地→本地)
 # ⚠ 只允许引用本文件里真实存在的 model_name —— LiteLLM 会校验, 引用不存在的会直接起不来。
+#
+# ⚠⚠⚥ **⚠ 为什么本地模型只能回落到【跨节点】的模型**(2026-12-06 F26 定稿)
+#   :9000 按需自启代理把**任何** `/:key/v1/...` 请求都当成"要加载这个模型"
+#   (实测: 连 `GET /:key/v1/models` 这种探活都会走 ensure() ⇒ 真的加载权重)。
+#   ⇒ fallback 每往本地跳一级, 就**多加载一个本地模型**
+#   ⇒ 旧配置(coder→[coder-fast, mid] / reasoner-lite→[reasoner] / mythos↔mythos-fast)
+#      一次推理就能把多个本地模型依次拉起来 ⇒ 实测 2026-12-06 12:44:44 十个槽位
+#      在 2 秒内被全部触碰 ⇒ 68 GB 权重 ⇒ swap 94%(距内核 panic 只差一步)。
+#   ⇒ 现在的硬规则: **本地模型 → 跨节点模型**。
+#     一次推理最多加载**一个**本地模型(见 tests/test_omlx_gateway_fallbacks.py 的守卫)。
+#
+# ⚠⚠⚥ **⚠ 回落目标必须是 unit-mac-04 【真的连得上】的节点**(2026-12-06 实测)
+#   unit-mac-04 是 **tagged** 节点 ⇒ 受 tailnet ACL 约束。实测从它出发:
+#     100.93.88.38:11434  通(Ollama)      100.93.88.38:1234  不通(LM Studio)
+#     100.64.43.36:11434 通(Ollama)      100.64.43.36:1234  不通(LM Studio)
+#     连 :22(ssh)也不通 ⇒ 从 unit-mac-04 只能到别的节点的 **11434**。
+#   ⇒ 旧配置里那几条指向 :1234 的回落(mid / fast / vision-lite)其实是**死链**:
+#     本地模型一失败, 回落会一路挂到 timeout 才报错, 还白等一场。
+#   ⇒ 现在只回落 unit-mac-03 的 Ollama(:11434, 实测可达且能真推理)。
+#   ⇒ 若日后在 Tailscale 控制台放开 :1234, 可把 vision-lite / fast / mid 加回来
+#     (它们能力更强), 同时把 tests/test_omlx_gateway_fallbacks.py 的
+#     CROSS_NODE_ALLOWED_PORTS 补上 —— ⚠ 别只改配置不改守卫。
+#
+#   ⚠ mythos / mythos-fast 故意**没有** fallback:
+#     ① 1M 上下文模型, 可达的跨节点模型(gpt-oss:20b)上下文对不上 ⇒ 静默截断比失败更糟;
+#     ② 本地互备 = 再加载一份 10 GB 权重, 与本次收敛目标直接冲突。
+#   ⚠ vision / vision-large 故意**没有** fallback:
+#     可达的跨节点节点(unit-mac-03 的 Ollama)只有文本模型, 没有视觉模型
+#     ⇒ 兜到文本模型等于给出错误答案; 宁可如实失败。
 router_settings:
   fallbacks:
-    - coder: [coder-fast, mid]
-    - coder-fast: [coder, fast]
-    - coder-next: [coder]
-    - reasoner: [coder]
-    - reasoner-lite: [reasoner]
-    - vision: [vision-lite]
-    - vision-large: [vision]
-    - mythos: [mythos-fast]
-    - mythos-fast: [mythos]
-    - embed: [embed-bge]
+    - coder: [mini-9b]          # unit-mac-03 Ollama :11434(gpt-oss:20b, 跨节点可达)
+    - coder-fast: [mini-9b]    # 同上
+    - coder-next: [mini-9b]    # 同上
+    - reasoner: [mini-9b]      # 同上
+    - reasoner-lite: [mini-9b] # 同上
+    - embed: [embed-bge]        # unit-mac-03 Ollama :11434(bge-m3, 跨节点可达)
+    # ⚠ vision / vision-large / mythos / mythos-fast: 无 fallback(理由见上)
   num_retries: 2
   timeout: 300
   allowed_fails: 2
@@ -152,3 +319,8 @@ litellm_settings:
 
 general_settings:
   background_health_checks: false
+  # ⚠ 打开「跳过已禁用健康检查的 deployment」过滤(2026-12-06 F29)
+  #   配合每个本地按需槽位的 model_info.disable_background_health_check: true
+  #   ⇒ litellm 的健康检查(后台循环 **与** 按需 GET /health)都不再碰这些槽位
+  #   ⇒ 一次扫描最多加载一个本地模型(收敛目标)。
+  health_check_skip_disabled_background_models: true

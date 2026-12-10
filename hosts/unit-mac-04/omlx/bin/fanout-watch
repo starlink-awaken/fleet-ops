@@ -1,0 +1,413 @@
+#!/bin/sh
+# fanout-watch v9 —— 谁在调用本机 :4000 / :8000 的只读归案监视器
+#
+# 部署真源 = 本文件;节点副本 = ~/.local/share/fleet-ops/fanout-watch(0755,逐字节一致)。
+#
+# v8 → v9 修两个已实测缺陷:
+#   ① 祖先链会丢。v8 只在**命中瞬间**逐层 `ps -p` 追链,客户端常在追之前就退出
+#      ⇒ 该轮只剩 `CLIENT` 一行、没有 level0/level1(实测 2026-12-06 19:54:36,pid 62378)。
+#      v9: 热循环**之外**每 ~200 ms 维护一份**滚动进程表快照**;命中时用**一次 awk**
+#      从快照里走完 ppid 链(≤6 层);实时 `ps -p` 只作兜底补链,补不到写 `<missing pid=N>`。
+#      ⇒ 客户端已退出时链仍在快照里,归案证据可靠。
+#   ② CPU 高。v8 热循环每轮 ≈5–6 次 fork($( ) 子 shell + `echo | while` 管道
+#      + 逐行 `grep -q` 去重 + 每轮 `date`)⇒ 轮周期 ~4 ms ⇒ ~1700 fork/s。
+#      v9 热循环只剩 `netstat | awk` **2 次 fork**:去重改成单个 shell 变量里的 key 集合
+#      用 `case` 匹配;时间戳只在命中时取一次;其余重活(滚动快照/access log 对账/
+#      水位线/去重过期/日志轮转)全在慢路径(≥1 s 一轮)。
+#
+# CPU 口径:`ps -o pcpu` 只统计**本 shell 自身**的 CPU,不含 netstat/awk/ps 等子进程。
+#           真实系统开销(含子进程)另计,见交付报告 task-B-report.md。
+#
+# 只读:只读 netstat / ps / access log / 水位线文件;不写任何服务状态文件
+#      (仓内约定的 state / history / alerts 三类运行期文件一律不碰)。
+#
+# 自测入口:FW_CHAIN_FROM=<ps 快照文件> <pid> → 只解算并打印祖先链,不做别的事。
+
+FW_SLEEP="${FW_SLEEP:-0}"                       # 热循环采样间隔(0 = 最高采样率)
+FW_MAX_SECONDS="${FW_MAX_SECONDS:-3600}"        # 到点自己退出(24×7 节点不让诊断脚本永久占 CPU)
+FW_LOG_MAX_MB="${FW_LOG_MAX_MB:-32}"            # 日志上限,超限轮转
+FW_OUT="${FW_OUT:-$HOME/.local/share/omlx/fanout-watch-v9.log}"
+FW_SNAPDIR="${FW_SNAPDIR:-$HOME/.local/share/omlx/fanout-ps}"
+FW_PORTS="${FW_PORTS:-4000|8000}"               # 关注端口
+FW_SNAP_INTERVAL="${FW_SNAP_INTERVAL:-0.2}"     # 滚动进程表快照间隔(秒)
+FW_MAX_SNAPS="${FW_MAX_SNAPS:-50}"              # 逐命中进程表快照最多留几份
+FW_SKIP_PIDS="${FW_SKIP_PIDS:-91112 10511}"     # 网关自身 / omlx-server 自身(免得自证)
+FW_CHAIN_MAX="${FW_CHAIN_MAX:-6}"               # 祖先链最多几层
+FW_RUN="${FW_RUN:-/Volumes/Model/omlx/run}"     # 水位线目录(v8 读法,勿改)
+FW_GWLOG="${FW_GWLOG:-/var/log/omlx/launchd-gateway.out}"
+
+SNAPCUR="$FW_SNAPDIR/ps-current.txt"            # 滚动快照(只留 1 份)
+SNAPTMP="$FW_SNAPDIR/.ps-current.tmp"           # 原子替换用的临时文件
+
+# ---------------------------------------------------------------- 工具函数
+
+# 归一化输出:role cport lport rport pid proc state fip
+#   role=client → cport=客户端本地端口, rport=服务端口, fip=**服务端 IP**(对端 IP)
+#   role=server → cport=客户端端口,     lport=服务端口, fip=**客户端 IP**
+#   state / fip 是 v8 相对早期版本的关键增益,不许退化。
+# $1 = all(双向全量,慢路径用) | client(仅客户端侧,热路径用)
+snap() {
+    netstat -anv -p tcp 2>/dev/null | awk -v ports="$FW_PORTS" -v mode="${1:-all}" '
+        $1 ~ /^tcp/ {
+            lp = $4; rp = $5; st = $6; pr = $11
+            fip = rp; sub(/\.[^.]*$/, "", fip)
+            sub(/.*\./, "", lp); sub(/.*\./, "", rp)
+            if (mode != "client" && lp ~ "^(" ports ")$" && rp != "*") {
+                pid = pr; sub(/^.*:/, "", pid); sub(/:.*/, "", pr)
+                if (pr == "") pr = "-"
+                print "server", rp, lp, rp, pid, pr, st, fip
+            }
+            if (rp ~ "^(" ports ")$") {
+                pid = pr; sub(/^.*:/, "", pid); sub(/:.*/, "", pr)
+                if (pid == "" || pid == "-") pid = "0"
+                if (pr == "") pr = "-"
+                print "client", lp, lp, rp, pid, pr, st, fip
+            }
+        }'
+}
+
+# 祖先链解算:一次 awk 从进程表快照走完 ppid 链(≤ FW_CHAIN_MAX 层)。
+#   每层的取值顺序:命中瞬间的进程表(新鲜)→ 滚动快照(≤200 ms,长命进程必在)
+#                  → level0 用定向 ps 的结果 → 实时 `ps -p` 兜底 → 都没有就写 `<missing pid=N>`。
+#   ⇒ 客户端进程早已退出时,仍在快照里的 sshd-session 祖先照样能被解算出来。
+#
+# ⚠ 为什么除了滚动快照还要一份「命中瞬间的进程表」:
+#   实测客户端(curl)寿命只有 ~5 ms,而它的中间层(/bin/sh -c 包装)几乎与它同时退出
+#   ⇒ 200 ms 的滚动快照抓不到这两层,只有命中瞬间那张表能抓到。
+#   这张表在命中瞬间与定向 ps **并发**采集(两者的视角时间几乎相同),不额外增加抢链延迟。
+#
+# $1 = 目标 pid
+# $2 = 滚动快照文件
+# $3 = 命中瞬间的进程表文件(可空)
+# $4 = 定向 ps 结果文件(可空,给 level0)
+# $5 = 期望进程名(可空,用于 pid 复用校验)
+chain_from() {
+    awk -v target="$1" -v maxlevels="$FW_CHAIN_MAX" -v mapfile="$3" -v livefile="$4" -v expect="$5" '
+        BEGIN {
+            if (mapfile != "") {
+                while ((getline l < mapfile) > 0) {
+                    if (l == "") continue
+                    parse(l)
+                    if (!(NPID in fresh)) {
+                        fresh[NPID] = 1
+                        fraw[NPID] = l
+                        fppid[NPID] = NPPID
+                        fet[NPID] = NET
+                        fcmd[NPID] = NCMD
+                    }
+                }
+                close(mapfile)
+            }
+            if (livefile != "") {
+                while ((getline l < livefile) > 0) { if (l != "") { liveline = l; break } }
+                close(livefile)
+            }
+        }
+        $1 == "PID" { next }
+        {
+            parse($0)
+            if (!($1 in seen)) {
+                seen[$1] = 1
+                raw[$1] = $0
+                ppid[$1] = NPPID
+                et[$1] = NET
+                ccmd[$1] = NCMD
+            }
+        }
+        END {
+            p = target + 0
+            i = 0
+            while (i < maxlevels) {
+                if (p <= 1) break
+                line = ""
+                if (i == 0 && liveline != "") {
+                    line = liveline
+                } else if (p in fresh) {
+                    line = fraw[p]
+                    # 刚起的 sshd-session 在命中瞬间 argv 还读不到(ps 显示 "(sshd-session)"),
+                    # 滚动快照晚 ~200 ms 就有真 argv ⇒ 这种行优先用滚动快照那份
+                    if (p in seen && is_placeholder(fcmd[p]) && !is_placeholder(ccmd[p])) {
+                        line = raw[p]
+                    }
+                } else if (p in seen) {
+                    line = raw[p]
+                } else {
+                    c2 = "ps -p " p " -o pid=,ppid=,etime=,command= 2>/dev/null"
+                    while ((c2 | getline l) > 0) { line = l; break }
+                    close(c2)
+                }
+                if (line == "") {
+                    printf "      level%d: <missing pid=%d>\n", i, p
+                    break
+                }
+                parse(line)
+                if (i == 0 && !proc_ok(NCMD, expect)) {
+                    printf "      level%d: <pid-reused pid=%s expect=%s got=%s>\n", i, NPID, expect, NCMD
+                    break
+                }
+                printf "      level%d: %s %s %s %s\n", i, NPID, NPPID, NET, NCMD
+                p = NPPID + 0
+                i++
+            }
+        }
+        # ps 输出的列是右对齐的(前面有空格)⇒ 只能按字段位置切,不能按正则去前缀
+        function parse(s,   n, f, k) {
+            sub(/^[ \t]+/, "", s)
+            n = split(s, f, /[ \t]+/)
+            NPID = ""; NPPID = ""; NET = ""; NCMD = ""
+            if (n >= 1) NPID = f[1]
+            if (n >= 2) NPPID = f[2]
+            if (n >= 3) NET = f[3]
+            for (k = 4; k <= n; k++) NCMD = (k == 4) ? f[k] : NCMD " " f[k]
+        }
+        # ps 读不到 argv 时会把命令名放在括号里(如 "(sshd-session)")⇒ 质量更差
+        function is_placeholder(cmd) { return (cmd ~ /^\(/) }
+        # pid 复用校验:netstat 说这个 pid 是 proc,实时 ps 拿到的却是别的进程 ⇒ 不能归案
+        function proc_ok(cmd, want,   a, n, exe) {
+            if (want == "" || want == "-") return 1
+            n = split(cmd, a, /[ \t]+/)
+            if (n < 1) return 0
+            exe = a[1]
+            sub(/.*\//, "", exe)
+            if (exe == want) return 1
+            if (index(exe, want) == 1) return 1
+            if (index(want, exe) == 1) return 1
+            return 0
+        }
+    ' "$2" </dev/null 2>/dev/null
+}
+
+# 滚动进程表快照:热循环之外,~FW_SNAP_INTERVAL 秒一份,原子替换,只留 1 份。
+snapshot_loop() {
+    while : ; do
+        ps -axo pid,ppid,etime,command > "$SNAPTMP" 2>/dev/null && mv -f "$SNAPTMP" "$SNAPCUR"
+        sleep "$FW_SNAP_INTERVAL"
+    done
+}
+
+# ---------------------------------------------------------------- 清理
+
+cleanup() {
+    if [ -n "${SNAP_PID:-}" ]; then
+        kill "$SNAP_PID" 2>/dev/null
+        SNAP_PID=""
+    fi
+    rm -rf "$TMPD" 2>/dev/null
+    return 0
+}
+
+# ---------------------------------------------------------------- 自测入口
+# FW_CHAIN_FROM=<ps 快照文件> <pid> → 只解算并打印祖先链(供仓内测试调用)
+if [ -n "${FW_CHAIN_FROM:-}" ]; then
+    chain_from "${1:-0}" "$FW_CHAIN_FROM" "${2:-}" "${3:-}" "${4:-}"
+    exit 0
+fi
+
+# 命中处理:落 CLIENT 行 + 祖先链 + 逐命中进程表快照,并登记去重与快照清单。
+# 独立成函数 ⇒ 热循环本体里只剩判断与调用(无管道、无逐行 grep、无命令替换)。
+# $1 cport $2 lport $3 rport $4 pid $5 proc $6 state $7 fip
+record_hit() {
+    h_cport=$1; h_lport=$2; h_rport=$3; h_pid=$4; h_proc=$5; h_state=$6; h_fip=$7
+    # level0 的定向 ps 已在登记阶段并发跑完(结果在 live.<pid>),这里只做贵活。
+    # ⚠ 所有子进程一律 </dev/null:命中登记是在一个「从文件读行」的循环里跑的,
+    #   任何继承了那个 fd 的子进程(例如文件不存在时的 grep)都会把待办清单吃掉。
+    chain_out=$(chain_from "$h_pid" "$SNAPCUR" "$TMPD/map.$h_pid" "$TMPD/live.$h_pid" "$h_proc" </dev/null)
+
+    tsr=$(date '+%Y%m%d-%H%M%S|%s')                   # 命中时才取一次时间戳
+    ts=${tsr%%|*}
+    epoch=${tsr##*|}
+    hitsnap="$FW_SNAPDIR/ps-$ts-$h_pid.txt"
+
+    {
+        echo "=== 客户端 $ts ==="
+        echo "  CLIENT cport=$h_cport lport=$h_lport rport=$h_rport pid=$h_pid proc=$h_proc target=$h_fip:$h_rport state=$h_state"
+        echo "$chain_out"
+    } >> "$FW_OUT"
+
+    # 命中瞬间的完整进程表(优先用命中瞬间那张,退而用滚动快照),供事后取证
+    cp "$TMPD/map.$h_pid" "$hitsnap" 2>/dev/null || cp "$SNAPCUR" "$hitsnap" 2>/dev/null || : > "$hitsnap"
+    {
+        echo "  -- 进程表快照: $hitsnap --"
+        grep -E "(:($FW_PORTS)|healthz|/health|/v1/models|api/status|api/health)" "$hitsnap" 2>/dev/null </dev/null \
+            | grep -vE "fanout[-_]watch|grep -E" | head -20 | sed 's/^/     /'
+    } >> "$FW_OUT"
+
+    SEEN="$SEEN $h_cport:$h_pid@$epoch"
+    SNAPS="$hitsnap $SNAPS"                           # 逐命中进程表快照清单(新→旧)
+}
+
+# ---------------------------------------------------------------- 初始化
+
+mkdir -p "$FW_SNAPDIR" "$(dirname "$FW_OUT")" 2>/dev/null
+mkdir -p "$(dirname "$FW_OUT")" 2>/dev/null
+
+TMPD="${TMPDIR:-/tmp}/.fanout_watch9.$$"
+mkdir -p "$TMPD" 2>/dev/null
+CUR="$TMPD/cur"
+
+trap 'cleanup' 0
+trap 'cleanup; exit 0' INT TERM
+
+SEEN=""                       # 去重 key 集合:"cport:pid@epoch" 空格分隔(180 s 过期)
+SNAPS=""                      # 逐命中进程表快照清单(新→旧),启动时纳入历史遗留
+NOW=0                         # 上一次慢路径的秒级时间戳(命中登记用,免得每轮 date)
+prev=""                       # 水位线上一轮值
+start_epoch=$(date +%s)
+NOW=$start_epoch
+max_bytes=$(awk -v mb="$FW_LOG_MAX_MB" 'BEGIN { printf "%d", mb * 1024 * 1024 }')
+gwseen=$(wc -l < "$FW_GWLOG" 2>/dev/null || echo 0)
+last_slow=$start_epoch
+SNAPS=$(find "$FW_SNAPDIR" -name 'ps-[0-9]*.txt' -type f 2>/dev/null | sort -r | tr '\n' ' ')
+
+snapshot_loop &
+SNAP_PID=$!
+
+{
+    echo "=== v9 启动 $(date '+%F %T') ==="
+    echo "    version=v9  采样间隔=FW_SLEEP=${FW_SLEEP}s(0=最高采样率)  目标端口=${FW_PORTS}  快照间隔=${FW_SNAP_INTERVAL}s  祖先链=滚动快照(≤${FW_CHAIN_MAX}层)+实时 ps 兜底"
+    echo "    CPU 预算口径: ps -o pcpu 仅计本 shell 自身 CPU(不含 netstat/awk/ps 子进程);  运行时长上限 FW_MAX_SECONDS=${FW_MAX_SECONDS}s  日志上限 FW_LOG_MAX_MB=${FW_LOG_MAX_MB}MB  命中快照上限 ${FW_MAX_SNAPS} 份"
+    echo "    access log 基线行数 = $gwseen"
+    if [ "$FW_SLEEP" = "0" ]; then
+        echo "    ⚠ FW_SLEEP=0 = 最高采样率(实测 ≈360 轮/s,含子进程约 1 个核); 只在排障时用,常规巡检建议 FW_SLEEP=0.01"
+    fi
+} >> "$FW_OUT"
+
+# ---------------------------------------------------------------- 热循环
+# 每轮 2 次 fork:`netstat | awk` 写临时文件 + `while … done < 文件`(重定向,不 fork)。
+# 无 `echo | while` 管道、无 $( ) 子 shell、无逐行 grep、无每轮 date。
+while : ; do
+    # ==== 热循环开始(每轮 2 次 fork:netstat + awk) ====
+    snap client > "$CUR" 2>/dev/null
+
+    # ---- 第 1 遍:只做最便宜的事(去重 + 并发起跑定向 ps)----
+    # ⚠ 为什么分两遍:一次中枢调用会同时产生两条命中(curl + tailscale 本地跳板)。
+    #   若把「定向 ps」和「写日志」串在同一个循环里,前一条命中的贵活会把后一条
+    #   (也就是那个 ~5 ms 就退出的客户端)的抢链时间线推过去 ⇒ 实测 10 次丢 4 次。
+    #   现在定向 ps 全部并发起跑,贵活挪到第 2 遍 ⇒ 抢链窗口不再被邻居拖慢。
+    pending=""
+    livepids=""
+    while IFS=' ' read -r role cport lport rport pid proc state fip; do
+        if [ "$role" != "client" ]; then continue; fi
+        if [ -z "$pid" ] || [ "$pid" = "0" ]; then continue; fi
+        if [ -z "$proc" ] || [ "$proc" = "-" ]; then continue; fi   # 死进程残留的 socket,不做重活
+        case " $FW_SKIP_PIDS " in *" $pid "*) continue ;; esac
+        key="$cport:$pid"
+        case " $SEEN " in *" $key@"*) continue ;; esac    # 180 s 内同 (cport,pid) 不重复
+        SEEN="$SEEN $key@$NOW"
+
+        # 定向 ps:只查这个 pid 的 ppid/etime/command(实测 ~1.7 ms,不起 command 的全表 ps)
+        ps -p "$pid" -o pid=,ppid=,etime=,command= > "$TMPD/live.$pid" 2>/dev/null &
+        livepids="$livepids $!"
+        # 命中瞬间的整张进程表:与定向 ps 并发采集(视角时间几乎相同),
+        # 用来抓那些和客户端一样转瞬即逝的中间层(如 /bin/sh -c 包装)
+        ps -axo pid,ppid,etime,command > "$TMPD/map.$pid" 2>/dev/null &
+        livepids="$livepids $!"
+        pending="$pending
+$cport $lport $rport $pid $proc $state $fip"
+    done < "$CUR"
+
+    # ---- 第 2 遍:贵活(链解算 + 落盘 + 对账) ----
+    if [ -n "$pending" ]; then
+        # shellcheck disable=SC2086  # livepids 是多个 pid 的列表,必须拆开传
+        wait $livepids 2>/dev/null
+        # ⚠ 末尾必须带换行:read 读到没有换行符结尾的最后一行时会返回 EOF(非 0)
+        #   ⇒ while read 的循环体会跳过最后一条命中(实测每批静默丢一条)。
+        printf '%s\n' "$pending" > "$TMPD/pending"
+        while IFS=' ' read -r cport lport rport pid proc state fip; do
+            [ -n "$pid" ] || continue
+            record_hit "$cport" "$lport" "$rport" "$pid" "$proc" "$state" "$fip"
+        done < "$TMPD/pending"
+    fi
+    # ==== 热循环结束 ====
+
+    # ---------------- 慢路径(≥1 s 一轮):重活全在这里 ----------------
+    now=$(date +%s)
+    if [ $((now - last_slow)) -ge 1 ]; then
+        last_slow=$now
+        NOW=$now
+
+        # 有界:到点自己退出
+        if [ $((now - start_epoch)) -ge "$FW_MAX_SECONDS" ]; then
+            {
+                echo "=== v9 结束 $(date '+%F %T') ==="
+                echo "    已达 FW_MAX_SECONDS=${FW_MAX_SECONDS}s,自行退出"
+            } >> "$FW_OUT"
+            exit 0
+        fi
+
+        # 日志轮转:超限就轮转,保留上一份(带序号)
+        cur_bytes=$(wc -c < "$FW_OUT" 2>/dev/null || echo 0)
+        if [ "$cur_bytes" -gt "$max_bytes" ] 2>/dev/null; then
+            mv -f "$FW_OUT" "$FW_OUT.1"
+            : > "$FW_OUT"
+        fi
+
+        # sockets 全量快照(既有证据面)
+        {
+            echo "--- sockets $(date '+%F %T') ---"
+            snap all | sed 's/^/  /'
+        } >> "$FW_OUT"
+
+        # 水位线变化(v8 的读法:last-*.ts)
+        cur="$(cat "$FW_RUN"/last-*.ts 2>/dev/null | tr '\n' ',')"
+        if [ -n "$prev" ] && [ "$cur" != "$prev" ]; then
+            {
+                echo "=== 水位线变化 $(date '+%F %T') ==="
+                for f in "$FW_RUN"/last-*.ts; do
+                    printf "  %s %s\n" "$(basename "$f" .ts)" "$(cat "$f" 2>/dev/null)"
+                done
+            } >> "$FW_OUT"
+        fi
+        prev="$cur"
+
+        # 去重表过期(180 s)
+        newseen=""
+        for e in $SEEN; do
+            ep=${e##*@}
+            case "$ep" in
+                '' | *[!0-9]*) continue ;;
+            esac
+            if [ $((now - ep)) -lt 180 ]; then
+                newseen="$newseen $e"
+            fi
+        done
+        SEEN="$newseen"
+
+        # 逐命中进程表快照保留上限(按创建时间淘汰最旧的;SNAPS 里新→旧)
+        n=0
+        keep=""
+        drop=""
+        for f in $SNAPS; do
+            n=$((n + 1))
+            if [ "$n" -le "$FW_MAX_SNAPS" ]; then
+                keep="$keep $f"
+            else
+                drop="$drop $f"
+            fi
+        done
+        for f in $drop; do rm -f "$f"; done
+        SNAPS="$keep"
+
+        # access log 对账(既有证据面)
+        if [ -f "$FW_GWLOG" ]; then
+            gwn=$(wc -l < "$FW_GWLOG" 2>/dev/null || echo 0)
+            if [ "$gwn" -lt "$gwseen" ]; then
+                echo "  [网关日志被重置 $gwseen → $gwn, 重新对齐]" >> "$FW_OUT"
+                gwseen=0
+            fi
+            if [ "$gwn" -gt "$gwseen" ]; then
+                gts=$(date '+%F %T')
+                sed -n "$((gwseen + 1)),${gwn}p" "$FW_GWLOG" 2>/dev/null \
+                    | grep -E '(GET|POST|HEAD|PUT|DELETE) [^ ]+ HTTP/1' \
+                    | while IFS= read -r line; do
+                        echo "GW $gts :: $line" >> "$FW_OUT"
+                    done
+                gwseen="$gwn"
+            fi
+        fi
+    fi
+
+    if [ "$FW_SLEEP" != "0" ]; then
+        sleep "$FW_SLEEP"
+    fi
+done

@@ -36,7 +36,15 @@ REPO = Path(__file__).resolve().parent.parent
 STATE = Path.home() / ".local/state/fleet-ops"
 TS_BIN = "/opt/homebrew/bin/tailscale"
 TS_SOCKET = "/var/run/tailscale.brew.sock"
-_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+import ssl as _ssl
+
+# 内网服务多为自签证书；探测只关心"服务是否在应答"，不校验公信链。
+# 这是**探测专用**的宽松上下文，不影响任何对外 TLS 校验。
+_UNVERIFIED = _ssl._create_unverified_context()
+_NO_PROXY = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPSHandler(context=_UNVERIFIED),
+)
 
 # 上游服务：本机回环探测（不经代理，避免 Clash 对 *.ts.net 的 502 假阳性）
 UPSTREAM = {
@@ -194,6 +202,78 @@ def _alerts() -> dict:
     return {"total": total, "by_severity": sev, "delivery_failed": failed, "recent_1h": recent_1h}
 
 
+SERVICE_REGISTRY = REPO / "config/tailscale-service-registry.toml"
+
+
+def _this_host() -> str:
+    """本机在清单里的 host id（用于判定"服务是否就在本机"）。"""
+    try:
+        return subprocess.run(["hostname", "-s"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return ""
+
+
+def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
+    """按注册表探测每个服务的健康。
+
+    分三类呈现：served（经 serve 暴露）/ native（直连 tailnet）/ not_exposed（策略排除）。
+    权威仍是注册表本身；本函数只做"现在是否活着"的观测，不改任何配置。
+    """
+    try:
+        import tomllib  # noqa: F401
+        cfg = tomllib.loads(SERVICE_REGISTRY.read_text(encoding="utf-8"))
+    except Exception:
+        return {"configured": False, "items": []}
+
+    items = []
+    for s in cfg.get("service", []):
+        item = {
+            "name": s.get("name"),
+            "host": s.get("host"),
+            "port": s.get("local_port"),
+            "expose": s.get("expose"),
+            "tier": s.get("tier"),
+            "state": "UNKNOWN",
+            "http": None,
+            "latency_ms": None,
+        }
+        if offline or s.get("expose") == "none":
+            item["state"] = "NOT_EXPOSED" if s.get("expose") == "none" else "UNKNOWN"
+            items.append(item)
+            continue
+        # 探测地址构造：
+        #   · 服务就在本机（unit-mac-03）→ 用 127.0.0.1：tailscaled serve 对"自己访问自己"
+        #     的 MagicDNS 名不保证回环，会误报 DOWN。
+        #   · native → 用清单里的 tailnet IP（更贴近真实使用）。
+        #   · serve  → 用 MagicDNS 名（模拟跨机使用者的真实路径）。
+        scheme = "https" if str(s.get("protocol", "http")).lower() == "https" else "http"
+        local_host = _this_host()
+        if s.get("host") == local_host:
+            host_part = "127.0.0.1"
+        elif s.get("expose") == "native":
+            host_part = s.get("address")
+        else:
+            hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
+            host_part = f"{hostname}.starling-lungfish.ts.net"
+        url = f"{scheme}://{host_part}:{s.get('local_port')}{s.get('health_path','/')}"
+        t0 = time.time()
+        try:
+            with _NO_PROXY.open(url, timeout=timeout) as resp:
+                resp.read(256)
+                item.update(state="UP", http=resp.status, latency_ms=round((time.time()-t0)*1000, 1))
+        except urllib.error.HTTPError as exc:
+            # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
+            # 401/403 需认证；421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
+            alive = exc.code in (401, 403, 421)
+            item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
+                        latency_ms=round((time.time()-t0)*1000, 1))
+        except Exception as exc:
+            item.update(state="DOWN", error=type(exc).__name__,
+                        latency_ms=round((time.time()-t0)*1000, 1))
+        items.append(item)
+    return {"configured": True, "items": items}
+
+
 def build_snapshot(offline: bool = False) -> dict:
     now = time.time()
     if not offline and _CACHE["data"] is not None and now - _CACHE["at"] < 5:
@@ -234,6 +314,7 @@ def build_snapshot(offline: bool = False) -> dict:
         "alerts": _alerts(),
         "schedule": _cron(),
         "network": {"ok": False, "error": "offline"} if offline else _tailscale(),
+        "services_registry": _services_health(offline=offline),
     }
     if not offline:
         _CACHE.update(at=now, data=snap)
@@ -278,6 +359,7 @@ li{margin:2px 0}
 <main>
   <section><h2>设备（fleet-ops 采集）</h2><div id="dev"></div></section>
   <section><h2>中枢服务</h2><div id="svc"></div></section>
+  <section><h2>服务注册（Tailscale）</h2><div id="svcreg"></div></section>
   <section><h2>SLO</h2><div id="slo"></div></section>
   <section><h2>作业（近 1 小时）</h2><div id="jobs"></div></section>
   <section><h2>告警</h2><div id="alerts"></div></section>
@@ -336,6 +418,26 @@ async function tick(){
     $('alerts').innerHTML=row('总数',esc(al.total))+row('近 1h 投递',esc(al.recent_1h))
       +row('投递失败',esc(al.delivery_failed),al.delivery_failed?'warn':'')
       +row('按严重度',esc(sev||'—'));
+    // 服务注册（Tailscale 注册表）
+    const sr=d.services_registry||{};
+    if(sr.configured){
+      const items=sr.items||[];
+      const up=items.filter(x=>x.state==='UP'||x.state==='UP_AUTH').length;
+      const down=items.filter(x=>x.state==='DOWN').length;
+      let h=row('注册服务',items.length)+row('在线',up,'ok')+row('离线',down,down?'crit':'');
+      const off=items.filter(x=>x.state==='DOWN'||x.state==='UP_AUTH');
+      if(off.length){
+        h+='<div style="margin-top:8px"><span class="k">需关注：</span><ul>';
+        for(const x of off){
+          const tag=x.state==='UP_AUTH'?'(需认证)':'(不可达)';
+          h+=`<li>${esc(x.name)} · ${esc(x.host)}:${esc(x.port)} ${tag}</li>`;
+        }
+        h+='</ul></div>';
+      }
+      $('svcreg').innerHTML=h;
+    } else {
+      $('svcreg').innerHTML='<div class="k">未配置注册表</div>';
+    }
     // 调度与网络
     const sc=d.schedule||{},nw=d.network||{};
     $('sched').innerHTML=row('cron 作业',esc(sc.entries)+(sc.ok?'':' (读取失败)'))
@@ -374,6 +476,11 @@ def make_handler(offline: bool = False):
             path = self.path.split("?")[0]
             if path in ("/", "/index.html"):
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path == "/healthz":
+                # 极轻量：不构建快照。服务自检必须用这个，
+                # 否则 /api/observe 会嵌套调用自身导致死锁。
+                self._send(200, b"ok\n", "text/plain; charset=utf-8")
                 return
             if path == "/api/observe":
                 snap = build_snapshot(offline=offline)

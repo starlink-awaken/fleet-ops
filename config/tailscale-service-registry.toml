@@ -47,7 +47,7 @@ address = "100.93.88.38"
 local_port = 18634
 expose = "serve"
 protocol = "http"
-health_path = "/api/observe"
+health_path = "/healthz"
 tier = "T0"
 note = "体系实时观察台；10 秒刷新、采集异常分类"
 

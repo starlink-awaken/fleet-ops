@@ -462,7 +462,7 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "tencent-sv",
       "status": "active",
@@ -481,7 +481,7 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "hk-vm",
       "status": "active",
@@ -499,7 +499,7 @@
         "network"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "tencent-sh",
       "status": "active",
@@ -517,7 +517,7 @@
         "network"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "bj-aly",
       "status": "active",
@@ -535,7 +535,7 @@
         "network"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "aly",
       "status": "optional",
@@ -554,7 +554,7 @@
         "ops"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "bd-bj",
       "status": "active",
@@ -589,7 +589,7 @@
         "network"
       ],
       "os": "linux",
-      "reach": "tailnet",
+      "reach": "alias",
       "role": "vps",
       "ssh_alias": "bwg3",
       "status": "active",

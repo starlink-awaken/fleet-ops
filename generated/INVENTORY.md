@@ -37,14 +37,14 @@
 | `unit-vm-01` / 单位代码虚拟机 01 | `vm-code-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.112.151.95 (经 exec-host-01) | `root@vm-code-01` |
 | `mobile-mac-01` / 随身 MacBook Pro | `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | 算力、管理、应用 | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
 | `mobile-mac-02` / MBP 5 (rex) | `mbp-5-rex` | — | 随身 | workstation | 算力 | T2 | macos | 在役 | tailnet 直连 | 100.67.160.30 | `?@mbp-5-rex` |
-| `cloud-vps-05` / 云端 VPS 05 | `aly` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | tailnet 直连 | 100.103.168.72 | `?@aly` |
-| `cloud-vps-06` / 云端 VPS 06 | `bd-bj` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | tailnet 直连 | 100.72.90.8 | `?@bd-bj` |
-| `cloud-vps-04` / 云端 VPS 04 | `bj-aly` | — | 云 | vps | 网络 | T2 | linux | 在役 | tailnet 直连 | 100.105.22.93 | `?@bj-aly` |
+| `cloud-vps-05` / 云端 VPS 05 | `aly` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 100.103.168.72 | `?@aly` |
+| `cloud-vps-06` / 云端 VPS 06 | `bd-bj` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.72.90.8 | `?@bd-bj` |
+| `cloud-vps-04` / 云端 VPS 04 | `bj-aly` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.105.22.93 | `?@bj-aly` |
 | `cloud-vps-07` / 云端 VPS 07 | `bwg2` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 74.211.101.240 | `?@bwg2` |
-| `cloud-vps-08` / 云端 VPS 08 | `bwg3` | — | 云 | vps | 网络 | T2 | linux | 在役 | tailnet 直连 | 100.104.110.44 | `?@bwg3` |
-| `cloud-vps-02` / 云端 VPS 02 | `hk-vm` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | tailnet 直连 | 100.102.71.17 | `?@hk-vm` |
-| `cloud-vps-03` / 云端 VPS 03 | `tencent-sh` | — | 云 | vps | 网络 | T2 | linux | 在役 | tailnet 直连 | 100.84.129.26 | `?@tencent-sh` |
-| `cloud-vps-01` / 云端 VPS 01 | `tencent-sv` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | tailnet 直连 | 100.74.71.119 | `?@tencent-sv` |
+| `cloud-vps-08` / 云端 VPS 08 | `bwg3` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.104.110.44 | `?@bwg3` |
+| `cloud-vps-02` / 云端 VPS 02 | `hk-vm` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.102.71.17 | `?@hk-vm` |
+| `cloud-vps-03` / 云端 VPS 03 | `tencent-sh` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.84.129.26 | `?@tencent-sh` |
+| `cloud-vps-01` / 云端 VPS 01 | `tencent-sv` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.74.71.119 | `?@tencent-sv` |
 
 ## 按域 × 状态
 

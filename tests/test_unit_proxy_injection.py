@@ -49,12 +49,16 @@ class UnitProxyInjectionTest(unittest.TestCase):
             self.assertIn(item, self.no_proxy, f"NO_PROXY 必须保留 {item}")
 
     def test_default_proxy_points_at_exec_host_01(self):
-        """默认代理必须是 exec-host-01(192.168.77.10)⇒⇒ 不许指向已下线的 .31。"""
+        """默认代理必须是 exec-host-01(192.168.77.10)⇒⇒ 不许指向已退役的 .31。"""
         match = re.search(r'^PROXY_URL="\$\{1:-([^}]+)\}"', self.text, re.M)
         self.assertIsNotNone(match)
         self.assertEqual(match.group(1), "http://192.168.77.10:17890")
-        self.assertNotIn("192.168.77.31", self.text,
-                         "脚本里不许再出现已下线的代理地址 192.168.77.31")
+        # ⚠ 退役实例(192.168.77.31)的地址**只许出现在警示注释里**, 不许出现在任何代理 URL
+        #   (它是个没有上游的纯黑洞: 端口开着但一律 000 ⇒⇒ 指向它的机器必然掉线)
+        self.assertNotIn("http://192.168.77.31", self.text,
+                         "脚本里不许再把任何代理 URL 指向已退役的 192.168.77.31")
+        self.assertIn("192.168.77.31", self.text,
+                      "退役地址必须留在警示注释里 ⇒⇒ 下一个人才看得见为什么不能指它")
 
     def test_dropin_is_written_atomically(self):
         """写 drop-in 必须"临时文件 + 原子替换"⇒⇒ 不许留半截配置把 tailscaled 拖死。"""

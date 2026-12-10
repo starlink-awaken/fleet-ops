@@ -5188,3 +5188,62 @@ A7 既有红灯清零(只碰无人改动的文件)
 | ⚠⚠⚥ 顺带发现 | 并发会话的新采集器**删掉 6 类检查项**(panic / omlx_load / omlx_loading / sshkey_perm / ts_gui / 整条 VPS 路径)⇒ ⇒ **合入前必须先过这份清单** |
 | ⇒ ⇒ 待用户裁决 | ① 上面 A/B/C 三选一(云区观测恢复路径)② **并发会话分支的合入门槛**: 那 6 类检查项是"有意删"还是"漏了"(若是有意删, 需要新的替代信号, 不能只删不留)③ 清单同步路径是否要加门禁 |
 | ⇒ ⇒ 下一节(§0.37) | 取决于 collect.py 归属裁决: ① §0.31 三层告警治理 ② swap 判据侧改造 ③ sshkey_perm 文案与分级 ④ 新采集器的 6 类检查项补回 ⑤ B1 / B2 |
+
+---
+
+## 0.37 2026-12-10 10:35-10:55 ⚠⚠⚥ 中枢 cron 迁移**漏掉了 8 个观测作业** ⇒ ⇒ 它们的盲区**不可见**(没产出 = 没告警); 并**订正 §0.35 §五** 那句「UNAVAILABLE 是虚惊」
+
+> **为什么单独开一节**: 清遗留项「自然漂移成对证据」时, 判据是「`~/.local/share/fleet-ops/lm-drift-pair-evidence.log` 出现即为成对」⇒ ⇒ 实测**中枢与 MBP 都没有这个文件** ⇒ ⇒ 按纪律**不能**直接读成「没有成对漂移」⇒ ⇒ 追问「谁该写它」⇒ ⇒ 顺藤摸下去发现: **采集器在、驱动它的 launchd 作业没了** ⇒ ⇒ 而这个坑**不止一个作业** ⇒ ⇒ 本节把整批死掉的观测作业查清楚, 并**订正**本轮早先的一个判断。
+> ⚠ 本节是**追加式**落账, 不改动 §0 - §0.36 的任何既有正文; 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 触发: 「成对证据日志没出现」不能读成「没有成对漂移」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 判据文件**根本不存在** | 中枢与 MBP 的 `~/.local/share/fleet-ops/lm-drift-pair-evidence.log` | 两边都没有 ⇒ ⇒ 该文件**只在检出成对漂移时才追加** ⇒ ⇒ **没出现 ≠ 没有成对漂移** ⇒ ⇒ 而是「**没人跑**」⇒ ⇒ 与 §0.34「日志里没有拒绝 ≠ 从未拒绝」同族的推理陷阱 |
+| ✅ 采集器**已部署且字节一致** | 中枢 `~/.local/bin/lm-drift-pair.py` vs 仓内 `hosts/unit-mac-03/bin/lm-drift-pair.py` | sha256 **完全相同**(`320daa14…`)⇒ ⇒ 脚本侧**没有欠账** ⇒ ⇒ 差的是**驱动** |
+| ✅ 状态文件是空的 | 中枢 `~/.local/state/fleet-ops/lm-drift-pair.state` | 内容 `[]` ⇒ ⇒ 「没有已处理的对」⇒ ⇒ 与「没跑过」**不可区分** ⇒ ⇒ 这正是 fail-closed 要防的形状 |
+
+### 二、⚠⚠⚥ 根因: 2026-12-09 的 cron 迁移只搬了**采集/同步/看门狗**, **观测面被整体丢下**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 迁移的**动机**成立 | 中枢 crontab 注释(2026-12-09) | 「macOS LaunchAgent 依赖 GUI 登录会话; unit-mac-03 作为无人值守中枢, 停在登录窗口时全部 LaunchAgent 静默停止(实测导致采集中断 90 分钟)⇒ ⇒ 改为 cron 驱动」⇒ ⇒ **动机对, 覆盖面不全** |
+| ✅ cron 里**只有 6 个** | 中枢 `crontab -l` | `cycle.sh` / `sync-fleet-inventory.sh` / `sync-genesis-data.sh` / `watchdog-ops-hub.sh` / `slo_monitor.py` / `daily_report.py` ⇒ ⇒ 全是**采集与同步类** ⇒ ⇒ **一个观测类都没有** |
+| ⚠⚠⚥ 8 个 `com.fleetops.*` **既不在 cron 也没被加载** | 中枢 `launchctl list \| grep fleetops` | **输出为空** ⇒ ⇒ 无人值守状态下 launchd 用户代理**一个都没跑** ⇒ ⇒ 下面 8 个全部静默死亡 |
+| ⚠⚠⚥ 并发会话的迁移脚本**只覆盖三项** | 中枢 `tools/migrate_to_launchdaemons.py` | 默认 label 列表 = `com.fleetops.cycle` / `com.fleetops.hawkui` / `com.fleetops.world-observatory` ⇒ ⇒ **那 8 个观测作业不在名单里** ⇒ ⇒ 也没进 cron ⇒ ⇒ **现在是两头不靠** |
+| ⚠⚠⚥ 已死的作业逐个(程序 / 间隔) | 中枢 `~/Library/LaunchAgents/com.fleetops.*.plist` | ① `lm-drift-pair` → `~/.local/bin/lm-drift-pair.py --once`, **300s** ② `lmstudio-resident-guard` → `~/.local/bin/lmstudio-resident-guard.sh`, **300s** ③ `lmstudio-ensure-loop` → `~/.local/bin/lmstudio-ensure-loop.sh`, RunAtLoad ④ `lmstudio-service` → `~/.local/bin/lmstudio-service.sh`, RunAtLoad ⑤ `m4-controlplane-parent-observe` → `observe.py`, **每 5 分钟** ⑥ `m4-model-archive-integrity` → `observe-nas.py`, **每 4 小时 23 分** ⑦ `lan-sampler` / ⑧ `lan-sampler2` → `/tmp/lan_sampler*.py`(**临时探针**, 跑在 `/tmp`)⇒ ⇒ **6 个是生产观测面 + 2 个是临时探针** |
+
+### 三、⚠⚠⚥ 订正: §0.35 §五 那句「`UNAVAILABLE` 是虚惊」**说错了**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 订正 | 台账 §0.35 §五第 6 行 | 原文写「中枢 `state.json` 里 `unit-mac-03` 那条 `"state": "UNAVAILABLE"` 是**嵌套观测段**(m4 控制面父节点)的字段, 被摊平脚本覆盖到了顶层 ⇒ ⇒ **不是**主机可达性状态 ⇒ ⇒ **虚惊, 不是新缺陷**」⇒ ⇒ **前半句对(字段位置), 后半句错** ⇒ ⇒ 它**不是虚惊**: 那个字段来自 `com.fleetops.m4-controlplane-parent-observe`, 而**该作业正是上面第 ⑤ 个死掉的观测作业** ⇒ ⇒ 它返回 UNAVAILABLE 是**如实反映「观测器没跑」** ⇒ ⇒ **是缺陷, 不是噪声** ⇒ ⇒ **以本节为准** |
+| ✅ 可交叉验证 | 中枢 `~/.local/share/fleet-ops/lmstudio-resident-guard.log` | mtime = **2026-12-10 00:37** ⇒ ⇒ 即 GUI 会话结束那一刻停止 ⇒ ⇒ **不是"最近没触发", 是"驱动没了"** |
+| ⚠⚠⚥ 隐蔽性 | 本仓纪律「读不到 ≠ 没有」 | 这些作业**没产出**时, 采集面看到的是「字段缺失 / UNAVAILABLE / state 为空」⇒ ⇒ **不会升起任何告警** ⇒ ⇒ 盲区**自己不会喊** ⇒ ⇒ 与 §0.31 要治理的「信噪比失衡」是**反向**问题: 这里是**信噪比为零** |
+
+### 四、⚠ 修法(**要用户裁决**, 本轮不擅自改中枢 crontab)
+
+| 选项 | 做法 | 代价 / 风险 |
+|---|---|---|
+| ⚠ **A. cron 补齐 6 个生产观测作业** | 按各自 plist 的 `ProgramArguments` + 间隔写 6 条 crontab | 与中枢现有 cron 迁移**同一形状**(不需 sudo)⇒ ⇒ **但**若并发会话随后用 `migrate_to_launchdaemons.py` 把同一批 label 迁成 LaunchDaemon ⇒ ⇒ **会双跑** ⇒ ⇒ 必须与对方**协调顺序** |
+| ⚠ **B. 用并发会话现成的迁移脚本** | `sudo python3 tools/migrate_to_launchdaemons.py --apply <6 个 label>` | 脚本已支持任意 label ⇒ ⇒ **零新代码** ⇒ ⇒ 但**要 sudo**(写 `/Library/LaunchDaemons` + system launchd)⇒ ⇒ **需单独批准** ⇒ ⇒ 且脚本是**对方的 WIP 文件**, 本轮不动 |
+| ⚠ **C. 清掉 2 个 `/tmp` 临时探针** | 删 `com.fleetops.lan-sampler{,2}.plist` | 这两个跑的是 `/tmp/lan_sampler*.py` ⇒ ⇒ **重启必失** ⇒ ⇒ 属残留调试作业 ⇒ ⇒ 清理**低风险**, 但同样是中枢运行态变更 ⇒ ⇒ 需点头 |
+
+### 五、⚠ 本节带来的遗留状态变化
+
+| 项 | 变化 |
+|---|---|
+| ⚠⚠⚥ 自然漂移成对证据**仍不可得** | 该遗留项**没有因为本节而关闭** ⇒ ⇒ 判据文件不出现的原因**已定位为「驱动没了」** ⇒ ⇒ 修好驱动(A 或 B)之前, 它**不可能**出现 ⇒ ⇒ 记为**已定位未修复** |
+| ⚠⚠⚥ M4 控制面父节点 / 模型归档完整性观测**在盲区** | 这两条是 §0.36 里 `cloud-zone` 与 DERP 冗余判断的**证据面之一** ⇒ ⇒ 它们哑 ⇒ ⇒ 之前基于「没报错」得出的判断**都要打折** ⇒ ⇒ 尤其 §0.33 遗留的「TCC 机制层未直读」与「跨中继冗余」两项, 其证据链有一环在这批哑掉的作业里 |
+| ⚠ LM Studio 三件套保活**在盲区** | `lmstudio-ensure-loop` / `lmstudio-service` / `lmstudio-resident-guard` 全哑 ⇒ ⇒ 常驻模型的保活与形状漂移观测**都没人盯** ⇒ ⇒ 与 §0.35 的 swap 残留问题**同族**(都是「没人看 ⇒ 不会喊」) |
+| ✅ 本轮改动**零重叠** | 本轮只碰 `tools/drift_check.py` / `config/thresholds.toml` / `tests/` / `docs/` | 与并发会话在改的 `tools/collect.py` / `inventory/hosts.toml` / `hawkui/*` / `tools/*daemons*.sh` **零重叠** ⇒ ⇒ 本轮的三次提交可以先合先推 |
+
+### 六、⚠⚠⚥ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ 根因 | 2026-12-09 的 cron 迁移只搬了采集/同步/看门狗**六项**, **8 个 `com.fleetops.*` 观测作业既不在 cron 也没被加载** ⇒ ⇒ 6 个生产观测面 + 2 个 `/tmp` 临时探针**全部静默死亡** ⇒ ⇒ 且「没产出」不产生告警 ⇒ ⇒ **盲区不可见** |
+| ⚠⚠⚥ 订正 | §0.35 §五「`UNAVAILABLE` 是虚惊」**不成立** ⇒ ⇒ 它是 `m4-controlplane-parent-observe` 没跑的真实反映 ⇒ ⇒ **以本节为准** |
+| ⇒ ⇒ 待用户裁决 | ① §0.36 的 VPS 观测恢复(A/B/C 三选一)② 本节的观测作业复活(A/B/C 三选一; 两者**都必须与并发会话协调顺序**, 否则双跑或回退)③ §0.31 三层告警治理 / swap 判据侧 / sshkey_perm 文案 —— 全部等 `tools/collect.py` 归属 |
+| ⇒ ⇒ 下一节(§0.38) | 取决于上面的裁决; 在此之前, **本仓可继续推进的只剩不碰 `collect.py`、不碰中枢运行态的部分** |

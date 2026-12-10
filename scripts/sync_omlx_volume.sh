@@ -73,6 +73,15 @@ FILES=(
   "conf/models.json|$REMOTE_ROOT/conf/models.json"
 )
 
+# ⚠⚠⚥ 三个 runner 也要**纳入漂移比对**(2026-12-10 台账 §0.58 遗留三的根因):
+#   这三个脚本装在**家目录**(launchd 能读 home, 但读不了外接卷)⇒⇒ 不在卷上,
+#   所以它们**不在 FILES 里** —— 以前 push 会写、**check 从不查**
+#   ⇒⇒ 结果「run-resident.sh 里写死了 72」这个漂移能潜伏四天没人知道
+#   ⇒⇒ **只写不查 = 假的声明化**。这里把它们也列进来, check 与 push 同一份清单。
+#   ⚠ 目标路径用 $HOME 展开 —— 本机与目标机是同一用户同一路径(见下面 plist 模板的 __HOME__)。
+RUNNERS=(run-autostart.sh run-gateway.sh run-resident.sh)
+RUNNER_DIR="\$HOME/.local/share/omlx"   # ⚠ 远端要用 $HOME, 不能用本机的
+
 say() { printf '%s\n' "$*"; }
 hr() { printf '%s\n' "------------------------------------------------------------"; }
 
@@ -101,6 +110,19 @@ if [ "$MODE" = "check" ]; then
       say "  OK      $rel"
     else
       say "  DRIFT   $rel   本地 ${local_sha:0:12}  远端 ${rem_sha:0:12}"
+      drift=1
+    fi
+  done
+  # ⚠⚠⚥ 三个 runner 的漂移(2026-12-10 补: 以前只写不查 ⇒⇒ 漂移能潜伏四天)。
+  #   ⚠ 它们装在**家目录** ⇒⇒ 目标路径是 $HOME/.local/share/omlx/ ⇒⇒ 远端要用 $HOME 展开。
+  for r in "${RUNNERS[@]}"; do
+    local_sha="$(shasum -a 256 "$SRC/launchd/$r" | awk '{print $1}')"
+    rem_sha="$(ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
+      "if [ -f \"$RUNNER_DIR/$r\" ]; then shasum -a 256 \"$RUNNER_DIR/$r\" | awk '{print \$1}'; else echo -; fi" 2>/dev/null)"
+    if [ "$rem_sha" = "$local_sha" ]; then
+      say "  OK      launchd/$r"
+    else
+      say "  DRIFT   launchd/$r   本地 ${local_sha:0:12}  远端 ${rem_sha:0:12}"
       drift=1
     fi
   done
@@ -262,7 +284,7 @@ fi
 # 这三个 runner 与 launchd 无关(任何时候都该是最新的), 所以放在 launchd 分支之外。
 say "写入启动脚本"
 ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" "mkdir -p ~/.local/share/omlx"
-for r in run-autostart.sh run-gateway.sh run-resident.sh; do
+for r in "${RUNNERS[@]}"; do
   scp -q -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$SRC/launchd/$r" "$HOST:/tmp/$r"
   ssh -o BatchMode=yes -o ConnectTimeout=20 $SSH_OPTS "$HOST" \
     "install -m 755 /tmp/$r ~/.local/share/omlx/$r && unlink /tmp/$r"

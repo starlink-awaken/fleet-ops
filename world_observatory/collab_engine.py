@@ -136,6 +136,7 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     messages: list[MailboxMessage] = []
     seen_ids: dict[str, list[str]] = {}
     channel_counts: dict[str, int] = {}
+    unreadable_details: list[dict[str, Any]] = []
     digest = hashlib.sha256()
 
     for label, root in roots:
@@ -145,7 +146,19 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
             chan_key = f"{label}/{subdir.name}"
             channel_counts[chan_key] = 0
             for item in sorted(p for p in subdir.glob("*.json") if p.is_file() and not p.is_symlink()):
-                raw = item.read_bytes()
+                relative_path = f"{chan_key}/{item.name}"
+                channel_counts[chan_key] += 1
+                try:
+                    raw = item.read_bytes()
+                except OSError as exc:
+                    unreadable_details.append({"path": relative_path, "errno": exc.errno})
+                    digest.update(chan_key.encode("utf-8"))
+                    digest.update(b"\0")
+                    digest.update(item.name.encode("utf-8"))
+                    digest.update(b"\0read-error:")
+                    digest.update(str(exc.errno).encode("ascii"))
+                    digest.update(b"\n")
+                    continue
                 item_sha = hashlib.sha256(raw).hexdigest()
                 digest.update(chan_key.encode("utf-8"))
                 digest.update(b"\0")
@@ -153,7 +166,6 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
                 digest.update(b"\0")
                 digest.update(item_sha.encode("ascii"))
                 digest.update(b"\n")
-                channel_counts[chan_key] += 1
                 is_legacy = False
                 try:
                     parsed = json.loads(raw.decode("utf-8"))
@@ -255,18 +267,21 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     agy_codex_msgs.sort(key=lambda e: e["created_at"])
 
     overall_state = "NORMAL"
-    if not messages:
+    if not messages and not unreadable_details:
         overall_state = "EMPTY"
-    elif invalid_msgs or duplicate_ids:
+    elif invalid_msgs or duplicate_ids or unreadable_details:
         overall_state = "ANOMALY"
 
     return {
         "observed_at": iso_utc(),
         "state": overall_state,
-        "total_messages": len(messages),
+        "mailbox_complete": not unreadable_details,
+        "total_messages": len(messages) + len(unreadable_details),
         "valid_messages": len(valid_msgs),
         "legacy_pre_alignment_messages": len(legacy_msgs),
-        "invalid_messages": len(invalid_msgs),
+        "invalid_messages": len(invalid_msgs) + len(unreadable_details),
+        "unreadable_messages": len(unreadable_details),
+        "unreadable_details": unreadable_details,
         "duplicate_ids": duplicate_ids,
         "channel_counts": channel_counts,
         "corpus_sha256": digest.hexdigest(),
@@ -286,7 +301,13 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
             }
             for e in agy_codex_msgs
         ],
-        "invalid_details": [{"path": m.path, "errors": m.errors} for m in invalid_msgs],
+        "invalid_details": [
+            *[{"path": m.path, "errors": m.errors} for m in invalid_msgs],
+            *[
+                {"path": item["path"], "errors": [f"Mailbox read failed (errno={item['errno']})"]}
+                for item in unreadable_details
+            ],
+        ],
     }
 
 

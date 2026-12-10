@@ -267,6 +267,97 @@ def test_med4_fixture_mailbox_reconciliation_and_fresh_process_recovery(tmp_path
     assert r2["corpus_sha256"] == r1["corpus_sha256"]
 
 
+def test_mailbox_read_failure_is_reported_and_scan_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mailbox = tmp_path / "genesis-collaboration/mailbox"
+    channel = mailbox / "codex-to-agy"
+    good = _sample_msg("good-status", "STATUS", "codex-track-a", "agy-track-b")
+    unreadable = _sample_msg("transient-read-error", "STATUS", "codex-track-a", "agy-track-b")
+    append_message_exclusive(channel, good, allowed_root=tmp_path)
+    blocked_path = append_message_exclusive(channel, unreadable, allowed_root=tmp_path)
+
+    original_read_bytes = Path.read_bytes
+
+    def fail_one_mailbox_read(path: Path) -> bytes:
+        if path == blocked_path:
+            raise OSError(11, "Resource deadlock avoided")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_one_mailbox_read)
+    result = scan_mailbox_roots([("genesis-collaboration/mailbox", mailbox)])
+
+    assert result["state"] == "ANOMALY"
+    assert result["mailbox_complete"] is False
+    assert result["total_messages"] == 2
+    assert result["valid_messages"] == 1
+    assert result["invalid_messages"] == 1
+    assert result["unreadable_messages"] == 1
+    assert result["channel_counts"]["genesis-collaboration/mailbox/codex-to-agy"] == 2
+    assert result["unreadable_details"] == [
+        {
+            "path": "genesis-collaboration/mailbox/codex-to-agy/transient-read-error.json",
+            "errno": 11,
+        }
+    ]
+    assert result["invalid_details"][-1] == {
+        "path": "genesis-collaboration/mailbox/codex-to-agy/transient-read-error.json",
+        "errors": ["Mailbox read failed (errno=11)"],
+    }
+    assert "body" not in str(result["unreadable_details"])
+
+    command_view = collect_view_c_command(tmp_path)
+    mailbox_envelope = command_view["mailbox_reconciliation"]
+    assert mailbox_envelope["state"] == "ANOMALY"
+    assert mailbox_envelope["data"]["mailbox_complete"] is False
+    assert mailbox_envelope["data"]["unreadable_details"] == result["unreadable_details"]
+
+
+
+def test_full_observatory_route_survives_mailbox_read_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mailbox = tmp_path / "genesis-collaboration/mailbox"
+    channel = mailbox / "codex-to-agy"
+    message = _sample_msg("transient-read-error", "STATUS", "codex-track-a", "agy-track-b")
+    blocked_path = append_message_exclusive(channel, message, allowed_root=tmp_path)
+    original_read_bytes = Path.read_bytes
+
+    def fail_one_mailbox_read(path: Path) -> bytes:
+        if path == blocked_path:
+            raise OSError(11, "Resource deadlock avoided")
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_one_mailbox_read)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(tmp_path, enable_live_http=False))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request(
+            "GET",
+            "/api/observatory/full",
+            headers={"Host": f"127.0.0.1:{server.server_port}"},
+        )
+        response = conn.getresponse()
+        body = response.read()
+        assert response.status == 200
+        payload = json.loads(body)
+        mailbox_envelope = payload["views"]["C_command"]["mailbox_reconciliation"]
+        assert mailbox_envelope["state"] == "ANOMALY"
+        assert mailbox_envelope["data"]["mailbox_complete"] is False
+        assert mailbox_envelope["data"]["unreadable_details"] == [
+            {
+                "path": "genesis-collaboration/mailbox/codex-to-agy/transient-read-error.json",
+                "errno": 11,
+            }
+        ]
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # --- 6. LOW-1 & LOW-2 Regressions: Physical Read/Write Separation + XSS Escaping ---
 
 def test_low1_world_observatory_has_no_write_thought_capture_and_creator_lab_is_separate(tmp_path: Path):

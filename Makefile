@@ -1,7 +1,9 @@
 .PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
 
 test:
-	uv run --python 3.12 python -m unittest discover -s tests -v
+	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
+	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
+	uv run --python 3.12 --with pytest python -m unittest discover -s tests -v
 
 gen:
 	uv run --script tools/inventory_gen.py --write

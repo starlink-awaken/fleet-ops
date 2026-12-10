@@ -10,17 +10,18 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "tools"
 WATCHDOG = TOOLS / "watchdog-ops-hub.sh"
 SYNC = TOOLS / "sync-genesis-data.sh"
+INV_SYNC = TOOLS / "sync-fleet-inventory.sh"
 MIGRATE = TOOLS / "migrate_to_launchdaemons.py"
 
 
 class ScriptContract(unittest.TestCase):
     def test_scripts_exist_and_executable(self):
-        for p in (WATCHDOG, SYNC):
+        for p in (WATCHDOG, SYNC, INV_SYNC):
             self.assertTrue(p.exists(), f"{p.name} 缺失")
             self.assertTrue(os.access(p, os.X_OK), f"{p.name} 不可执行")
 
     def test_shell_syntax(self):
-        for p in (WATCHDOG, SYNC):
+        for p in (WATCHDOG, SYNC, INV_SYNC):
             r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{p.name} 语法错误: {r.stderr}")
 
@@ -123,3 +124,26 @@ class MigrateContract(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InventorySyncContract(unittest.TestCase):
+    def test_syncs_inventory_and_generated_only(self):
+        """只同步清单与派生工件, 不动代码与配置, 降低误伤面。"""
+        text = INV_SYNC.read_text()
+        self.assertIn("inventory/hosts.toml", text)
+        self.assertIn("generated/", text)
+
+    def test_guards_against_overwriting_local_edits(self):
+        """中枢侧文件被人改过(hash 变化)时必须跳过, 不能覆盖。"""
+        text = INV_SYNC.read_text()
+        self.assertIn(".last_synced_hash", text)
+        self.assertIn("不同步以免覆盖", text)
+
+    def test_local_host_detection_by_hostname(self):
+        """两台机器 fleet-ops 路径相同, 必须按主机名判断本机。"""
+        text = INV_SYNC.read_text()
+        self.assertIn("hostname", text)
+        self.assertNotIn('"$DST_REPO" = "$SRC_REPO"', text)
+
+    def test_tolerates_unreachable_source(self):
+        self.assertIn("ConnectTimeout", INV_SYNC.read_text())

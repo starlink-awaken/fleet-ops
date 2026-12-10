@@ -36,6 +36,97 @@ REPO = Path(__file__).resolve().parent.parent
 STATE = Path.home() / ".local/state/fleet-ops"
 TS_BIN = "/opt/homebrew/bin/tailscale"
 TS_SOCKET = "/var/run/tailscale.brew.sock"
+
+# ── 访问计数（L4「真实用户使用」的量化证据）──────────────────────────────
+# 设计约束：
+#   · 不记 IP / UA / 路径参数 —— 只记「哪天、哪类入口、多少次」，无隐私风险。
+#   · 内存累加，按周期落盘：前端每 5s 轮询 /api/observe，逐次写盘会造成无谓 IO。
+#   · 只保留最近 30 天，文件不会无限增长。
+ACCESS_STATE = STATE / "access-counts.json"
+_ACCESS_MEM: dict[str, dict[str, int]] = {}   # {"YYYY-MM-DD": {"/": n, "/api/observe": m}}
+_ACCESS_LAST_FLUSH = [0.0]
+_ACCESS_LOCK = __import__("threading").Lock()
+_ACCESS_KEEP_DAYS = 30
+
+
+def _access_bucket(path: str) -> str | None:
+    """把请求归成粗粒度桶；返回 None 表示**不计数**。
+
+    刻意只保留两类：页面（/）与数据接口（/api/observe）。
+    /healthz 是自检、favicon 是浏览器噪声——都不代表"有人在使用"，
+    计入会虚增 L4「真实用户使用」的证据。
+    """
+    if path == "/api/observe":
+        return "/api/observe"
+    if path in ("/", "/index.html"):
+        return "/"
+    return None
+
+
+def _access_bump(path: str) -> None:
+    key = _access_bucket(path)
+    if key is None:
+        return
+    today = time.strftime("%Y-%m-%d")
+    with _ACCESS_LOCK:
+        day = _ACCESS_MEM.setdefault(today, {})
+        day[key] = day.get(key, 0) + 1
+
+
+def _access_flush(force: bool = False) -> None:
+    """把内存计数并入磁盘；默认 60s 内只写一次。"""
+    now = time.time()
+    if not force and now - _ACCESS_LAST_FLUSH[0] < 60:
+        return
+    with _ACCESS_LOCK:
+        if not _ACCESS_MEM:
+            return
+        try:
+            disk = json.loads(ACCESS_STATE.read_text(encoding="utf-8")) if ACCESS_STATE.exists() else {}
+        except Exception:
+            disk = {}
+        for day, buckets in _ACCESS_MEM.items():
+            target = disk.setdefault(day, {})
+            for k, v in buckets.items():
+                target[k] = target.get(k, 0) + v
+        _ACCESS_MEM.clear()
+        # 只留最近 N 天
+        keep = sorted(disk.keys())[-_ACCESS_KEEP_DAYS:]
+        disk = {d: disk[d] for d in keep}
+        try:
+            ACCESS_STATE.parent.mkdir(parents=True, exist_ok=True)
+            ACCESS_STATE.write_text(json.dumps(disk, ensure_ascii=False, sort_keys=True, indent=1),
+                                    encoding="utf-8")
+            _ACCESS_LAST_FLUSH[0] = now
+        except Exception:
+            pass
+
+
+def _access_summary() -> dict:
+    """返回近 7 天 / 今日的访问汇总（含尚未落盘的内存部分）。"""
+    _access_flush()
+    try:
+        disk = json.loads(ACCESS_STATE.read_text(encoding="utf-8")) if ACCESS_STATE.exists() else {}
+    except Exception:
+        disk = {}
+    with _ACCESS_LOCK:
+        merged = {d: dict(b) for d, b in disk.items()}
+        for d, b in _ACCESS_MEM.items():
+            tgt = merged.setdefault(d, {})
+            for k, v in b.items():
+                tgt[k] = tgt.get(k, 0) + v
+    days = sorted(merged.keys())[-7:]
+    week_total = sum(sum(merged[d].values()) for d in days)
+    today = time.strftime("%Y-%m-%d")
+    return {
+        "today": merged.get(today, {}),
+        "today_total": sum(merged.get(today, {}).values()),
+        "last7_days": {d: sum(merged[d].values()) for d in days},
+        "last7_total": week_total,
+        "days_recorded": len(merged),
+        "note": "只记天数/入口/次数，不记 IP/UA",
+    }
+
 import ssl as _ssl
 
 # 内网服务多为自签证书；探测只关心"服务是否在应答"，不校验公信链。
@@ -327,6 +418,7 @@ def build_snapshot(offline: bool = False) -> dict:
         "schedule": _cron(),
         "network": {"ok": False, "error": "offline"} if offline else _tailscale(),
         "services_registry": _services_health(offline=offline),
+        "access": _access_summary(),
     }
     if not offline:
         _CACHE.update(at=now, data=snap)
@@ -376,6 +468,7 @@ li{margin:2px 0}
   <section><h2>作业（近 1 小时）</h2><div id="jobs"></div></section>
   <section><h2>告警</h2><div id="alerts"></div></section>
   <section><h2>调度与网络</h2><div id="sched"></div></section>
+  <section><h2>访问量（不记 IP/UA）</h2><div id="access"></div></section>
 </main>
 <div class="foot">只读聚合 · 10 秒刷新 · 所有数据来自既有权威（fleet-ops / Tailscale / cron），本页不持有权威</div>
 <script>
@@ -453,6 +546,13 @@ async function tick(){
       $('svcreg').innerHTML='<div class="k">未配置注册表</div>';
     }
     // 调度与网络
+    const ac=d.access||{};
+    if(ac.days_recorded!==undefined){
+      $('access').innerHTML=row('今日访问',(ac.today_total??0)+' 次')
+        +row('近 7 天',(ac.last7_total??0)+' 次')
+        +row('记录天数',(ac.days_recorded??0)+' 天')
+        +row('说明',esc(ac.note||''));
+    }
     const sc=d.schedule||{},nw=d.network||{};
     $('sched').innerHTML=row('cron 作业',esc(sc.entries)+(sc.ok?'':' (读取失败)'))
       +row('Tailnet peers',esc(nw.peers??'—'))
@@ -488,6 +588,8 @@ def make_handler(offline: bool = False):
 
         def do_GET(self) -> None:
             path = self.path.split("?")[0]
+            # 访问计数：不记 IP/UA，只记天数/入口/次数（L4「真实用户使用」量化）
+            _access_bump(path)
             if path in ("/", "/index.html"):
                 self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
                 return

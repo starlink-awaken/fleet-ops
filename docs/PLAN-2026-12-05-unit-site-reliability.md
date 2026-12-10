@@ -6181,3 +6181,99 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⇒ ⇒ 已采样本**不回填** | 修复前的 6 个 null 样本保持 null ⇒⇒ 但它们**只影响 RTT 分位**、不影响判据 ⇒⇒ 24h 窗口照常满 |
 | ⇒ ⇒ 明日收口(2026-12-11 13:35 窗口满) | 中枢两条命令: ① `python3 -B tools/station_gateway_rehearsal.py --state ~/.local/state/fleet-ops/station-gateway-rehearsal.json` ② `python3 -B tools/station_gateway_criterion.py --state ~/.local/state/fleet-ops/station-gateway.jsonl --rehearsal ~/.local/state/fleet-ops/station-gateway-rehearsal.json --decide ~/.local/state/fleet-ops/station-gateway-criterion.json` ⇒⇒ 结论 `candidate` ⇒⇒ **凭据落盘** ⇒⇒ 告警面**自动**纳入(不改任何代码)⇒⇒ 之后每小时的 `drift_check` 就会按该凭据判「连续 2 个样本不可达 ⇒ ⇒ crit」 |
 | ⇒ ⇒ 其余待办不变 | ① bwg2 恢复后装远端账号 ② 并发会话的 40 项红灯(其中 `test_federated_config_projection.py` 缺 pytest 是**新增**的一盏, 根因是它 `import pytest` 而 CI 环境没有 ⇒ ⇒ 建议它改用 `unittest.skipUnless` 或让 CI 装上 pytest)③ B1 / B2 与 NAS `chmod 700` 的老裁决 |
+
+---
+
+## 0.52 2026-12-10 16:05-16:35 ✅ 第三层的**数据源**也归入机器管辖 ⇒ ⇒ 观测器停了 / cron 条目被删, 自己会喊 ⇒ ⇒ 中枢实测 6 条声明一致 + 负对照成立
+
+> 本节记录 §0.50/§0.51 落地后的**复查**发现的两处洞、修法、**中枢实测**与**负对照**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口一: 观测器是 24h 窗口的**唯一数据源**, 而「没产出」不产生任何告警
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 数据源的生死没人管 | 中枢 `station-gateway.jsonl` | 观测器停了 ⇒ ⇒ 窗口永远填不满 ⇒ ⇒ 判据永远定不出来 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 而「没产出」**不产生告警**⇒ ⇒ 盲区自己不会喊(§0.37 那次「8 个观测作业静默死亡」的**同一种形状**) |
+| ⚠⚠⚥ 以前连「窗口填不满」都不会有人知道 | `tools/station_gateway_criterion.py` | 窗口不满 ⇒ ⇒ 结论 `undecidable` ⇒ ⇒ 拒绝写凭据 ⇒ ⇒ **fail-closed 正确** ⇒ ⇒ 但「为什么永远填不满」这件事**没人问** ⇒ ⇒ 只表现为「明天再说」⇒ ⇒ **无界等待** |
+
+### 二、⚠⚠⚥ 缺口二: 观测器的 cron 条目**只活在 crontab 里**, 仓里没有主人
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 全仓查不到它的归属 | `grep -rn "station-gateway-observer" config/ hosts/ tools/` | 只有脚本自身 ⇒ ⇒ **没有任何登记** ⇒ ⇒ 它在仓里**没有主人** |
+| ⚠⚠⚥ 对账器也看不见它 | `tools/schedule_check.py` 的 `CRON_BACKED_SCRIPTS` | 原为 `("cycle.sh", "daily_report.py")` ⇒ ⇒ 观测器**不在**其中 ⇒ ⇒ cron 条目被删时 `schedule-missing` **不会**为它触发 ⇒ ⇒ 又是静默 |
+
+### 三、✅ 修法: 走**既有**机制, 不新造一套
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 登记进调度真源 | `config/schedule.toml` 的 `[[job]] name = "station-gateway-observer"` | 调度域的**唯一事实源**里有了它(host=unit-mac-03 / domain=user / interval:300)⇒ ⇒ 删任务前先读 note |
+| ✅ 进 cron 短路名单 | `tools/schedule_check.py` 的 `CRON_BACKED_SCRIPTS` | 收录 `station-gateway-observer.sh` ⇒ ⇒ crontab 里在 ⇒ ⇒ 算健康; 被删 ⇒ ⇒ **报 `schedule-missing`** ⇒ ⇒ 不再静默 |
+| ✅ 数据源存活检查 | `tools/drift_check.py` 的 `station_gateway_observer_findings()` | 查「最近还有没有新样本」⇒ ⇒ 阈值 `[station_gateway].max_sample_age_min = 15`(5 分钟一个样本 ⇒ ⇒ 连续 3 个点没来才算停)⇒ ⇒ 落 `thresholds.toml`, **不硬编码** |
+| ✅ ts 格式真源只一份 | `tools/station_gateway_criterion.py` 的 `parse_sample_ts()` | 告警侧不再各写一个 `strptime` ⇒ ⇒ 与评估器同源(SSOT) |
+| ✅ 一个根因只出一声 | `station_gateway_findings(..., samples_warn=False)` | 「样本读不到」由观测器那条统一报(它说得更全: 既判不了观测器, 也判不了站网关)⇒ ⇒ 不制造重复告警 |
+| ⭐ 噪声与**暴露面**成正比 | `armed` 参数 | 凭据还没裁定 ⇒ ⇒ **warn**; 已在告警面 ⇒ ⇒ **crit**(第三层已武装而数据源死了 ⇒ ⇒ **告警面瞎了**) |
+
+### 四、✅ 中枢实测: 归属有了, 零噪声保持, 负对照成立
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 调度对账认它了 | 中枢 `uv run --script tools/schedule_check.py` | `✅ unit-mac-03 调度与 schedule.toml 一致 (6 条声明)` ⇒⇒ 由 **5 条变 6 条** ⇒⇒ 观测器有归属了 ⇒⇒ 零 finding |
+| ✅ 零噪声保持 | 中枢 `uv run --script tools/drift_check.py` | `station-gateway` finding **0 条**; `station_gateway.observer` = `{"state":"alive","samples":36,"last_sample":"2026-12-10T16:25:00+0800","age_min":4.2,"armed":false}` ⇒ ⇒ 数据源活着 ⇒ ⇒ **不报** |
+| ✅ 人读输出仍明写未纳入 | 同上 | `[info] 站网关(第三层): …**未纳入**告警面… ⇒ ⇒ 这**不等于**「站网关正常」` |
+| ⭐ **负对照**(数据源停了) | 中枢用**隔离** `FLEET_OPS_STATE` 塞一份 149.5 分钟前的样本 | `[warn] station-gateway: 站网关观测器**149.5 分钟没有新样本**(阈值 15 分钟) ⇒ ⇒ 24h 窗口永远填不满 ⇒ ⇒ 查 cron 条目与脚本` ⇒ ⇒ 报告 `{"state":"stale","age_min":149.5}` ⇒ ⇒ **这条检查真的会喊**, 不是永远返回空 |
+| ⚠⚠⚥ 负对照**又暴露出**一块 | 同上(第一次造样本时用了未来时间戳) | 负数年龄(-1317 分钟)被判成 `alive` ⇒ ⇒ **未来时间戳 = 读数不可信**, 不能据此说它活着 ⇒ ⇒ 补: `age_min < 0` ⇒ ⇒ 判「不可判定」⇒ ⇒ warn(与「读不到 ≠ 正常」同一条纪律) |
+| ✅ 该盲区已补并**在生产复验** | PR #23(`21bdee0`)下发后, 中枢隔离目录塞一份未来时间戳 | `[warn] station-gateway: 站网关最后一条样本的时间戳在**未来**(-1281.3 分钟) ⇒ ⇒ 读数不可信 ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 绝不据此说它活着` ⇒⇒ 两侧都验过了 |
+| ✅ 用例 | `tests/test_station_gateway_observer_liveness.py`(19 项) | 站网关相关 **94 项全绿**; 新增 4 项(未来时间戳 / armed 升级 crit / 未 armed 是 warn / 用例钉死 `now` 不依赖墙钟) |
+| ✅ 正对照(生产态) | 中枢 `uv run --script tools/drift_check.py` | `observer` = `{"state":"alive","samples":38,"last_sample":"2026-12-10T16:35:00+0800","age_min":3.7,"armed":false}` ⇒⇒ `station-gateway` finding **0 条** ⇒⇒ **零噪声保持** |
+
+### 五、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #22 → `1d62393`; PR #23 → `21bdee0` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 观测器归属、存活检查、未来时间戳盲区都在生产 |
+| ✅ 第三层现在是**两级都有哨兵** | 判据侧(§0.50): 凭据有效 + 连续不可达 ⇒ ⇒ crit; 数据源侧(本节): 观测器停更 ⇒ ⇒ warn(已在告警面时 ⇒ ⇒ crit)⇒ ⇒ 两者任一坏掉都会喊 |
+| ✅ 观测器在仓里有主人 | `config/schedule.toml` 登记 + `schedule_check` 机器可查 ⇒ ⇒ 条目被删 ⇒ ⇒ `schedule-missing` |
+| ⚠ 已知遗留(本节**不**动) | ① cron 条目**没有安装器** ⇒ ⇒ 重装中枢时得手工补(与 `cycle.sh` / `daily_report.py` 同款现状)② 白名单里的存量调用(见 §0.53) |
+
+---
+
+## 0.53 2026-12-10 16:35-16:50 ⚠⚠⚥⚠⚥ 本地跑全量**永久挂死** ⇒ ⇒ 根因: `subprocess.run` 没断 stdin ⇒ ⇒ 修掉 + 变成机器契约
+
+> 本节记录一个**只有本地交互式跑才会撞上**的隐患: CI 里 stdin 是 `/dev/null` ⇒ ⇒ CI **看不见**它。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥⚠⚥ 事故: 全量单测**永久挂死**(本地)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥⚠⚥ 现象 | `TZ=UTC python3 -B -m unittest discover -s tests` | 跑 **6 分钟**没结束 ⇒⇒ 进程只用了 **1.35 秒 CPU** ⇒⇒ **不是慢, 是卡住** |
+| ⚠⚠⚥ 取证: 栈停在等子进程 | `sample <pid> 3` | `poll()` ⇒⇒ 在等一个子进程 ⇒⇒ 子进程是 `/bin/bash …/lmstudio-resident-guard.sh` |
+| ⚠⚠⚥ 取证: **重定向 stdin 就好了** | 同一条命令 `< /dev/null` | **8.9 秒**跑完, 46 项全绿 ⇒⇒ 根因坐实 ⇒⇒ **子进程继承了终端 stdin** |
+| ⚠⚠⚥ 根因 | `tests/test_lmstudio_resident_guard.py` 的 `subprocess.run([...], capture_output=True)` | 没给 `stdin` ⇒⇒ 子进程继承父进程的 stdin(交互式时是**终端**)⇒⇒ 守护脚本某条路径去读 stdin ⇒⇒ **永久阻塞** ⇒⇒ 整轮单测陪葬 |
+| ⚠⚠⚥ **CI 看不见** | GitHub Actions | runner 的 stdin 是 `/dev/null` ⇒⇒ 脚本读 stdin 立刻 EOF ⇒⇒ CI 一路绿 ⇒⇒ **这个坑只有本地跑会撞上** |
+
+### 二、✅ 修法: 断 stdin + 兜底 timeout + **变成机器契约**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 确认会挂死的那处补上 | `tests/test_lmstudio_resident_guard.py` | 执行守护脚本的调用加 `stdin=subprocess.DEVNULL, timeout=120` ⇒⇒ 既不给它读的机会, 读了也不陪葬整轮 |
+| ✅ 本轮碰过的测试文件同样补 | 站网关四件套 + `tests/test_sync_inventory_gate.py` | 同样 `stdin=DEVNULL` + `timeout` |
+| ✅ 机器契约 | 新增 `tests/test_subprocess_hygiene.py` | **凡在 `tests/` 里「会执行」的 subprocess 调用必须有 timeout**(纯 `sh -n` 语法检查除外)⇒⇒ 不许再出现这种挂死 |
+| ⚠ 存量债务**可见化** | 同上的 `ALLOWLIST` | 还有 **17 处 / 12 个文件**在并发会话的文件范围里 ⇒⇒ 本轮不碰(撞车风险)⇒⇒ 列成**显式白名单 + 逐文件计数**⇒⇒ 债务可见、**只减不增** |
+
+### 三、✅ 验证: 挂死消除, 且零新增失败
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **不重定向 stdin** 也跑完了 | `TZ=UTC python3 -B -m unittest discover -s tests` | `Ran 1178 tests / failures=12, errors=28` ⇒⇒ **40 项 = `origin/main` 基线** ⇒⇒ 零新增失败; 耗时 **156 秒**(挂死前是 ∞) |
+| ✅ 站网关相关 | `tests/test_station_gateway_*.py` | **94 项全绿** |
+| ✅ CI 同构 | PR #22 run `48504183049` / PR #23 run `48506084143` | `Ran 1178` / `Ran 1181 tests` ⇒⇒ 均 `failures=12, errors=28` = **40 项**, 构成与基线同构(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ 零新增失败 |
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 单测不再能挂死整轮 | 「跑东西的调用必须有 timeout」变成机器契约 ⇒⇒ 以后新增文件默认合规 ⇒⇒ 不靠人记得 |
+| ✅ 债务可见 | 17 处 / 12 个文件的存量缺口列在 `tests/test_subprocess_hygiene.py` 的 `ALLOWLIST` 里 ⇒⇒ 谁加固谁划掉 ⇒⇒ 白名单只减不增 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 并发会话的 40 项红灯 ④ B1 / B2 与 NAS `chmod 700` 的老裁决

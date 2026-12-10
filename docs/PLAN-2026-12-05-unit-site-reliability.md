@@ -7338,7 +7338,6 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 教训进了**仓内真源**并有测试钉住 | 看门狗认「退役标记」+ 4 条新用例 ⇒⇒ 同一类事故(看门狗复活刻意停掉的服务)**不再可能复发** |
 | ✅ 「设备面已探尽」现在是**实测事实**, 不是印象 | CPE 17 个只读键逐个实测(只有 `apn` 有值, 且值正确)⇒⇒ 剩下的**只能**运营商或现场 |
 | ⚠ 备份出网路径是断的(新发现) | `.10` 的 sv/hk 两条 SOCKS 隧道 000 ⇒⇒ 记为遗留, 不假装它是好的 |
-||||||| parent of 06f4d07 (fix(ops): 云 VPS 的 tailnet 回落预算按**实测**重给 ⇒⇒ 4 台活着的 VPS 不再被报成 down ⇒ 台账 §0.68)
 
 ---
 
@@ -7630,6 +7629,45 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠ **中继路径本身没修** | 这次只改的是**归因**(不再喊错方向)⇒⇒ 跨区 DERP 互连那一跳**仍然不通** ⇒⇒ `aly` / `bj-aly` **依然采不到指标** ⇒⇒ 真修仍需 §0.69 的 ①/②(都已被否)⇒⇒ 要修得动, 得先解决「中国 DERP ↔ 欧美 DERP 互连」或「给中枢一条公网出口」⇒⇒ 记为遗留 |
 | ⚠ 每次回落失败多一次子进程 | 最坏 +18s/台(ping deadline)⇒⇒ 只发生在**已经失败**的机器上 ⇒⇒ 当前 2 台 ⇒⇒ 可接受 |
 | ⚠ 采集面 down 台数**不变**(仍是 down) | 本次刻意**不改**状态词表 ⇒⇒ 「down 台数」里仍含这两台 ⇒⇒ 但单机键文案、域级键文案、SwiftBar 计数、HawkUI 状态都已区分 ⇒⇒ 下一轮若要把它们从 down 计数里彻底剔出去, 需要另立一条状态(会牵动 6 处看板/告警口径)⇒⇒ 记为遗留 |
+
+---
+
+## 0.74 2026-12-11 00:2x-00:4x ⚠⚠⚥ **裁决①的第一版在生产上没生效** —— 真因是 `tailscale` CLI 的 **socket 路径**: 交互式 ssh 能通, **cron 拿不到那个 shell 别名** ⇒⇒ 判据静默退化成「不知道」⇒⇒ 修法: **显式**解析 socket
+
+### 一、事实(实测, 带读数时刻)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 部署后第一轮采集(00:26:28)**归因没换方向** | `aly` / `bj-aly` 的 `observation_result` 仍是 `timeout`, reason 仍是「公网 IP 连接超时; tailnet 回落两次都超时(路径抖动或对端不可达)」⇒⇒ **§0.73 的判据在生产上没生效** | ⇒⇒ 幸好去看了生产读数(而不是只看「CI 绿 + 单测绿」就宣布修好) |
+| ⚠⚠⚥ cron 环境里 `tailscale` **连不上 daemon** | 用 cron 的 PATH/HOME 跑 `tailscale ping --c 3 --timeout 5s 100.103.168.72` ⇒ `failed to connect to local tailscaled … dial unix /var/run/tailscaled.socket: connect: no such file or directory` | ⇒⇒ CLI 去找**默认** socket `/var/run/tailscaled.socket`, 而中枢的 daemon 在**别的**路径 |
+| 中枢的 tailscaled 实际 socket | 进程: `/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`(root, LaunchDaemon)⇒⇒ `/var/run/tailscale.brew.sock` **存在**, `/var/run/tailscaled.socket` **不存在** | ⇒⇒ 判据必须**显式**指路 |
+| ⚠⚠⚥ 为什么交互式 ssh 里能通 | `~/.zshrc:77-78` ⇒ `# tailscale CLI -> brew daemon socket (mac-mini-brew)` / `alias tailscale="tailscale --socket=/var/run/tailscale.brew.sock"` | ⇒⇒ **别名只活在交互 shell** ⇒⇒ cron(非交互)**拿不到** ⇒⇒ 我早先的手工实测(走 ssh)其实**掩盖了**这个缺陷 |
+| ⇒⇒ 所以第一版为什么「静默退化」 | 判据拿不到 pong ⇒⇒ 按 fail-closed 返回「**不知道**」⇒⇒ 于是**照旧报失联** ⇒⇒ 行为与改之前**一模一样** | ⇒⇒ **fail-closed 救了它**: 没证据就不下结论 ⇒⇒ 但也意味着「没生效」与「生效但判不出来」在日志上**长得一样** |
+
+### 二、⇒ ⇒ 修法
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `tools/collect.py` 新增 `TAILSCALE_SOCKET_CANDIDATES` 与 `_tailscale_socket()` | 解析顺序: ① 环境变量 `TAILSCALE_SOCKET` ⇒⇒ ② 候选清单里第一个**真实存在且 `stat.S_ISSOCK`** 的(`/var/run/tailscale.brew.sock` → `/run/tailscale/tailscaled.sock` → `/var/run/tailscaled/tailscaled.sock` → `/var/run/tailscaled.socket`)⇒⇒ ③ 一个都没有 ⇒ 用 CLI 自己的默认值(让 CLI 自己报错 ⇒ 上层判「不知道」) |
+| ✅ `_run_tailscale_ping()` 把 socket **进命令行** | `--socket <path>` ⇒⇒ cron 里才连得上 daemon;⚠ **绝不依赖 shell 别名** ⇒⇒ 别名不是契约 |
+| ✅ 新增 5 条契约测试 | 环境变量优先 / 真实 socket 被选中 / **普通文件不算 socket** / 一个都没有 ⇒ None / **socket 必须进命令行** |
+
+### 三、✅ 生产复验(部署前先在中枢实测)
+
+```
+socket = /var/run/tailscale.brew.sock
+100.103.168.72 ⇒ alive= True | pong from cloud-vps-05 (100.103.168.72) via DERP(iad) in 238ms
+100.105.22.93 ⇒ alive= True | pong from cloud-vps-04 (100.105.22.93) via DERP(nue) in 332ms
+```
+(在中枢上用 **cron 的 PATH/HOME** 实跑, 不是交互式 ssh ⇒⇒ 这才是生产形态)
+
+### 四、⚠⚠⚥ 教训(比这个 bug 本身更值钱)
+
+| 教训 | 说明 |
+|---|---|
+| ⚠⚠⚥ **单测把整个外部命令替身掉了 ⇒ ⇒ 它抓不到「调用契约」问题** | `tests/test_collect_relay_unreachable.py` 把 `_run_tailscale_ping` 整个替身掉 ⇒⇒ 于是 **CLI 的参数/环境/socket 解析**这一层**零覆盖** ⇒⇒ 而这一层恰好在生产上炸了 ⇒⇒ ⇒ **外部命令的调用方式必须靠生产实测兜住, 单测兜不住** |
+| ⚠⚠⚥ **交互式会话会掩盖 cron 形态的缺陷** | 我手工实测走的是 ssh(交互 shell, 有 alias)⇒⇒ 「能通」⇒⇒ 而 cron 拿不到 alias ⇒⇒ ⇒ **凡是只在 cron 里跑的路径, 验证必须用 cron 的 PATH/HOME 复现** |
+| ⚠⚠⚥ **fail-closed 是双刃的** | 判据拿不到证据 ⇒ 静默退回旧行为 ⇒⇒ **「没生效」与「生效但判不出来」在日志上长得一样** ⇒⇒ ⇒ 改完之后必须看**生产读数**, 不能只看「CI 绿 + 单测绿」就宣布修好(今晚这次是**先看了生产读数才发现没生效**, 否则这一版会带着「已修好」的标签进仓) |
 
 ---
 

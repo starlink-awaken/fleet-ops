@@ -6792,3 +6792,14 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠ **LM Studio 层的 peer 链接仍未恢复**(但**不阻塞**任何依赖) | 中枢 `lms ps` | 只显示 `Local` 三行, 无对端行 ⇒⇒ 枢纽的 `lmlink-connector` 仍指着**陈旧直连端点**(MBP 的 `192.168.77.2`, §0.26 归因)⇒⇒ 修法 = 重启中枢的 LM Studio 强制重新解析; ⚠ **但中枢的 LM Studio 正扛着 `ocr`/`vision-lite`/`mini-chat` 三条刚恢复的路由** ⇒⇒ **P0 期间不做自伤动作** ⇒⇒ 留待站点恢复后再处理 |
 
 ⇒ ⇒ **网关 `fast`/`mid` 两条路由现在只差一件**: unit-mac-04 的 tailnet(那次 root 动作)⇒⇒ 网络层与服务层都已通。
+
+### 十五、✅ 收尾四件事: sv 侧 mtr 出结果了 / 漂移成对证据的真实现状 / `hosts.toml` 的并发事实 / 监护器真源已补上
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **sv 侧 mtr**(台账 §0.4x 遗留的 (c) 已补上) | tencent-sv `mtr -r -c 20 -w 39.144.78.132` | 路径 = Tencent 内网(29.x) ⇒⇒ **AS6453 `lvw-losangeles.as6453.net`(洛杉矶骨干)** ⇒⇒ 回国国际段(221.183.x / 221.179.x)⇒⇒ 终点;逐跳丢包: hop7 `64.86.26.20` **60.0%**、hop8–9 **85–95%**、hop13–14 **65–75%**、hop17 **75%**;延迟从 ~13 ms 抬到 **~190 ms**;终点不回应(站点 WAN 仍断 ⇒ 本次测的是**线路侧**) |
+| ⇒ ⇒ **归因: 是线路问题, 不是腾讯云风控** | 同上 + §0.4x 的既有实测 | §0.4x 测过**站→sv 5/5 成功零丢包** ⇒⇒ 两条方向**严重不对称** ⇒⇒ 「对称风控」解释力弱, 「**绕洛杉矶 + 国际段丢包**」解释力强 ⇒⇒ ⚠ 仍缺 (a) 腾讯云工单的风控状态确认 ⇒⇒ **但工单现在有更硬的证据可贴**(这段绕路 + 逐跳丢包), 比「偶尔丢包」有说服力 ⇒⇒ 「同目标不同出口」的完整对照仍由 **W7-B6 独立出口**承接 |
+| ⚠ **自然漂移成对证据的真实现状** | 中枢 `hosts/unit-mac-03/bin/lm-drift-pair.py --status` | `观测面漂移 0 / 纠正面漂移 0 / 纠正动作 0 / **成对 0 / 0**` ⇒⇒ 采集器**活着且如实报 0** ⇒⇒ **至今没有自然漂移发生**(不是采集器失灵)⇒⇒ 这项只能**等**, 已把「等」的状态写清楚 |
+| ⚠⚠ **`inventory/hosts.toml` 现在被 4 个并发工作树修改** | 扫 `fleet-ops-worktrees/*` + `orca/workspaces/*` + `/private/tmp/fleet-ops-*` 的 `git status inventory/hosts.toml` | 命中 4 个(2026-12-02-rollup / 2026-12-03-service-catalog-native / 235h-service-pilot / pve-admission-hub)⇒⇒ **现在动它必然冲突** ⇒⇒ `mbp-5-rex` 的处置**只能留给用户裁决**: 2026-12-10 实测它在 MagicDNS 上**根本不解析** ⇒⇒ 不是「离线」而是**不在这个 tailnet 里** |
+| ✅ **ollama 监护器的真源缺口已补上** | 中枢 `~/local-ops` | 按该仓**既有惯例**(README 索引里「2026-11-01 从 mbp 收编入库 —— 此前只存在于 `~/.local/bin`, 丢失即断 oMLX 自愈链」)⇒⇒ 收编为 **`bin/ollama-server-launch.sh`** + README 索引一行;提交 **`ec167cf`**(⚠ hub 无 WAN 推不了 GitHub ⇒⇒ **用 bundle 经 MBP 代推** ⇒⇒ 远端 main = `ec167cf`)⇒⇒ 「机-local 脚本没有真源」这个缺口从此闭合 |
+| ⚠ **为什么现在仍不重启中枢 LM Studio**(把 deferral 的理由写实) | 中枢 `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` 的 peer 分支 | 守护策略是「**对端 peer 提供了同名 id ⇒ 路由不会静默回落, 但本地副本缺失, 仍要补载**」⇒⇒ 即使 peer 链接恢复, 那三个模型**仍会在本地加载** ⇒⇒ **重启省不了内存**(中枢 free 页只剩 ~276 MB)⇒⇒ 收益仅是 `lms ps` 多几行 peer ⇒⇒ **不值得在 P0 期间动扛着三条刚恢复路由的 LM Studio** ⇒⇒ 留待站点恢复后再处理 |

@@ -17,9 +17,15 @@ uv run server.py # → http://localhost:3000
 开机自启(可选,默认不加载):
 
 ```bash
-cp launchd/com.local.hawkui-fleet.plist ~/Library/LaunchAgents/
+# 模板化路径（Track-A MEDIUM 整改：原 plist 硬编码 checkout 路径，换工作树/机器即失效）
+sed -e "s|{{REPO}}|$HOME/Project/fleet-ops|g" \
+    -e "s|{{HOME}}|$HOME|g" \
+    launchd/com.local.hawkui-fleet.plist.tmpl > ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 launchctl load ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 ```
+
+> ⚠️ 无人值守机器请改用 cron 方案（见仓库根 `docs/OPS-HUB-RUNBOOK.md`）：
+> macOS LaunchAgent 仅在该用户有 GUI 登录会话时运行，登录窗口状态下会静默停止。
 
 ## 页面
 

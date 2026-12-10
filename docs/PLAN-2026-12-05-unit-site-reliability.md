@@ -7430,7 +7430,7 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 
 | 事实 | 说明 |
 |---|---|
-| ⚠⚠⚥ 两���隧道当前都探不通 | `ts-proxy-tunnel-sv`(到 tencent-sv)/ `ts-proxy-tunnel-wg-hk`(到 hk-vm)在 `.10` 的看门狗日志里 `consecutive_failures=4/3` |
+| ⚠⚠⚥ 两条隧道当前都探不通 | `ts-proxy-tunnel-sv`(到 tencent-sv)/ `ts-proxy-tunnel-wg-hk`(到 hk-vm)在 `.10` 的看门狗日志里 `consecutive_failures=4/3` |
 | ⇒⇒ 根因与本节**同类** | 那两条隧道就是 SSH 到这两台 VPS ⇒⇒ 对端/路径不稳 ⇒⇒ **备份出网路径当前是断的** |
 | ✅ 但**主路径没受影响** | `.10` 的代理 ExecStart 带 `--http-upstream 192.168.77.2:17890`(走 MBP)⇒⇒ 实测经 `.10` 拨 `controlplane.tailscale.com/key` = **200**、`integrate.api.nvidia.com/v1/models` = **200** ⇒⇒ 现役面正常 |
 | ⇒⇒ 处置 | 记为遗留(与 §0.67 §五 同一条), **不假装它是好的**;真正的修复随 ①/②/③ 的决策一起定 |

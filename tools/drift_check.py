@@ -15,6 +15,8 @@
   expiry-calendar 到期真源(config/expiry.toml)与人读日历(docs/OPERATIONS-CALENDAR.md)对不上
   collect-launch 中枢的 collect 步被改回「经 uv 包装启动」⇒ ⇒ launchd 下访问实验室网段
                 会被系统拒绝(errno=65)⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 这条只在中枢上查
+  swap-residue  swap 占用高位但当前没有内存压力 ⇒ ⇒ 历史换出残留, 这条 swap 告警紧迫度低
+                (只报警不抑制; 只在中枢上查)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -33,8 +35,8 @@ from datetime import datetime
 from pathlib import Path
 
 import notify
-from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, local_config_dir,
-                     local_host_id, state_dir)
+from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_toml,
+                     local_config_dir, local_host_id, state_dir)
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -473,6 +475,148 @@ def collect_launch_findings_from_disk() -> list[dict]:
     return collect_launch_findings(text)
 
 
+# ───────────────────────── swap 残留判定(2026-12-10) ─────────────────────────
+# 事实: macOS 的 `vm.swapusage` used 测的是**已换出页的总量**, 不是当前内存压力 ——
+#   没有新压力时那些页不会被换回来, 于是 swap 百分比会长期停在高位。
+#   当前压力由 mem_used_pct 表达(macOS 取 memory_pressure 的 "System-wide memory free
+#   percentage", Linux 取 MemAvailable)—— 采集面早就有这个指标, 只是 swap 判据没用它。
+#
+# ⚠ 只判「低紧迫度的残留」, **不判「误报」, 更不抑制**: 2026-12-05 unit-mac-04 内核 panic
+#   前, swap 95.4% 而 RAM 只用 38%(swap 余量仅 47MB)—— 高 swap 本身就是真风险
+#   (活着的进程的页被换出去了, 机器在颠簸)。所以本检查项只把「这条告警紧迫度低」
+#   这件事讲清楚 ⇒ ⇒ 降级/合并键/改文案这类判据改动留给 collect.py 那层由人裁决。
+SWAP_RESIDUE_GROUP = "swap_residue"
+
+
+def _num(value: object) -> float | None:
+    """数值化: bool 不算数(它是 int 的子类, 会让 True 变成 1.0)。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _host_metrics(entry: object) -> dict:
+    """state.json 的单机条目 → 指标 dict。条目本身就是指标表; 兼容未来包一层 metrics 的形状。"""
+    if not isinstance(entry, dict):
+        return {}
+    inner = entry.get("metrics")
+    return inner if isinstance(inner, dict) else entry
+
+
+def _swap_residue_assess(state: dict, thr: dict, state_err: str | None = None
+                         ) -> tuple[list[dict], dict]:
+    """内部: (findings, 覆盖率)。判定与覆盖率必须同源 ⇒ ⇒ 不允许各算各的。"""
+    findings: list[dict] = []
+    coverage = {"hosts_total": 0, "with_swap": 0, "swap_high": 0,
+                "judged": 0, "residue": 0, "pressure": 0, "tight": 0, "unknown": 0}
+
+    def add(key: str, msg: str) -> None:
+        # severity=info: 这是**元信息**(告警面在讲错一件事), 不是舰队故障 ⇒ ⇒ 不占
+        # SwiftBar 的告警位、不产生手机推送(config/routes.toml: info 只进 log)⇒ ⇒
+        # 与既有的两条 mbp-5-rex drift 观察项同族。问题消失时照样自动 resolve。
+        findings.append({"kind": "swap-residue", "key": key, "severity": "info", "msg": msg})
+
+    if state_err:
+        add("state", f"state.json 读不到 ⇒ ⇒ 无法判定 swap 残留: {state_err}")
+        return findings, coverage
+
+    cfg = thr.get(SWAP_RESIDUE_GROUP)
+    cfg = cfg if isinstance(cfg, dict) else {}
+    pressure_pct = _num(cfg.get("pressure_pct"))
+    min_headroom = _num(cfg.get("min_headroom_mb"))
+    if pressure_pct is None or min_headroom is None:
+        add("thresholds", f"thresholds.toml 的 [{SWAP_RESIDUE_GROUP}] 判据不完整"
+                          f"(pressure_pct={cfg.get('pressure_pct')!r}, "
+                          f"min_headroom_mb={cfg.get('min_headroom_mb')!r})"
+                          f" ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+
+    swap_grp = thr.get("swap_used_pct")
+    swap_grp = swap_grp if isinstance(swap_grp, dict) else {}
+    swap_warn = _num(swap_grp.get("warn"))
+    if swap_warn is None:
+        add("thresholds", "thresholds.toml 缺 [swap_used_pct].warn ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+
+    hosts = state.get("hosts") if isinstance(state, dict) else None
+    if not isinstance(hosts, dict):
+        add("state", "state.json 里没有 hosts 容器 ⇒ ⇒ 无法判定 swap 残留")
+        return findings, coverage
+    coverage["hosts_total"] = len(hosts)
+
+    for hid, entry in sorted(hosts.items()):
+        m = _host_metrics(entry)
+        swap = _num(m.get("swap_used_pct"))
+        if swap is None:
+            continue
+        coverage["with_swap"] += 1
+        if swap < swap_warn:
+            continue
+        coverage["swap_high"] += 1
+        mem = _num(m.get("mem_used_pct"))
+        free_mb = _num(m.get("swap_free_mb"))
+        if mem is None or free_mb is None:
+            coverage["unknown"] += 1
+            missing = "mem_used_pct" if mem is None else "swap_free_mb"
+            add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但 {missing} 缺失 "
+                     f"⇒ ⇒ 无法判定这一条(读不到 ≠ 没有)")
+            continue
+        coverage["judged"] += 1
+        if mem >= pressure_pct:
+            coverage["pressure"] += 1
+            continue                       # 当前有内存压力 ⇒ 不是残留(collect.py 的 swap 告警是对的)
+        if free_mb < min_headroom:
+            coverage["tight"] += 1
+            continue                       # swap 空间真挤 ⇒ 是真风险, 不算残留(见文件头注释)
+        coverage["residue"] += 1
+        add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但当前 mem_used_pct={mem:g}% "
+                 f"< {pressure_pct:g}%(没有内存压力), 且 swap 还剩 {free_mb:g} MB 余量 "
+                 f"⇒ ⇒ 这是**历史换出残留**不是当前内存压力 ⇒ ⇒ 本条 swap 告警紧迫度低"
+                 f"(不据此抑制 collect.py 的告警)")
+    return findings, coverage
+
+
+def swap_residue_findings(state: dict, thr: dict, state_err: str | None = None) -> list[dict]:
+    """纯函数: 判定「swap 高位」是当前内存压力, 还是低紧迫度的历史换出残留。
+
+    契约(2026-12-10 实测):
+      · macOS `vm.swapusage` 的 used 是**已换出页的总量**; 没有新压力时这些页不会被换回来,
+        于是 used 长期停在高位 ⇒ ⇒ 它测的是「历史上换出过多少」, 不是「现在紧不紧」。
+      · 当前压力由 mem_used_pct 表达 —— 采集面早就有, 只是 swap 判据没用它。
+      · 「低紧迫度的换出残留」= swap 高位 + 当前 RAM 宽裕 + **swap 还有余量**。
+        第三条必需: 已知真阳性(unit-mac-04 崩溃前兆: swap 95.4% / RAM 38% / 余量 47MB)
+        会被前两条错判成残留, 被第三条挡住。
+
+    读不到 state / 阈值缺失 ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    return _swap_residue_assess(state, thr, state_err)[0]
+
+
+def swap_residue_coverage(state: dict, thr: dict, state_err: str | None = None) -> dict:
+    """覆盖率: swap 高位的机器里判定了多少台、其中多少台不可判定。
+
+    报部分覆盖的数必须同时报覆盖率 ⇒ ⇒ 这个口径随 findings 一起落到 drift.json,
+    避免「只报了 3 台残留」却不说全队有多少台 swap 高位。
+    """
+    return _swap_residue_assess(state, thr, state_err)[1]
+
+
+def _read_state() -> tuple[dict, str | None]:
+    """读中枢 state.json。返回 (内容, 错误描述)。读不到 ⇒ ⇒ 内容为空且错误描述非空。"""
+    try:
+        return json.loads((state_dir() / "state.json").read_text()), None
+    except (OSError, ValueError) as exc:
+        return {}, f"{exc.__class__.__name__}: {exc}"
+
+
+def _read_thresholds() -> tuple[dict, str | None]:
+    """读阈值真源。返回 (内容, 错误描述)。"""
+    try:
+        return load_toml(CONFIG / "thresholds.toml"), None
+    except (OSError, ValueError) as exc:
+        return {}, f"{exc.__class__.__name__}: {exc}"
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -490,20 +634,30 @@ def run(*, notify_on: bool = False) -> dict:
         findings.append({"kind": "generated", "key": "generated", "severity": "warn",
                          "msg": "generated/ 与清单不一致,请运行 make gen 并提交"})
     findings += expiry_calendar_findings_from_disk()
-    if is_collector():
+    is_hub = is_collector()
+    if is_hub:
         findings += known_hosts_gaps(hosts, local_id=local_host_id())
         # 中枢专属: 采集步若被改回 uv 包装 ⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 提前发现,
         # 不等 5 分钟后的告警面被 16 条 reach 假告警淹没才发现。
         findings += collect_launch_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
-    try:
-        state = json.loads((state_dir() / "state.json").read_text())
-    except (OSError, ValueError):
-        state = {}
+    state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():
         findings.append({"kind": "reset-suspect", "key": hid, "severity": "warn", "msg": msg})
+    # swap 残留判定(2026-12-10): swap 占用高位 ≠ 当前内存压力 ⇒ ⇒ 只报警不抑制。
+    # 只有中枢的 state.json 里有全队指标 ⇒ ⇒ 这条只在中枢上查(同 collect-launch)。
+    swap_cov: dict = {}
+    if is_hub:
+        thr, thr_err = _read_thresholds()
+        if thr_err:
+            findings.append({"kind": "swap-residue", "key": "thresholds", "severity": "warn",
+                             "msg": f"thresholds.toml 读不到 ⇒ ⇒ 无法判定 swap 残留: {thr_err}"})
+        else:
+            swap_findings, swap_cov = _swap_residue_assess(state, thr, state_err)
+            findings += swap_findings
     out = {"ts": time.time(), "findings": findings,
-           "tailnet_names": tailnet_name_readings(peers, hosts)}
+           "tailnet_names": tailnet_name_readings(peers, hosts),
+           "swap_residue": swap_cov}
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)

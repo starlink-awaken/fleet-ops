@@ -41,6 +41,24 @@ crit = 1.5         # 2 级(严重)起算异常; 3 级(危急)同样 ≥2
 warn = 60
 crit = 90
 
+# swap 残留判定(2026-12-10 加; **只有 tools/drift_check.py 读这一组**, 采集器与面板都不读 ——
+# 本组没有 warn/crit 键, 所以 collect.py 的 breaches() 与 hawkui 的 flatten() 都看不见它)。
+#
+# 为什么需要: macOS 的 `vm.swapusage` used 测的是**已换出页的总量**, 不是当前内存压力 ——
+# 没有新压力时那些页不会被换回来, 于是百分比会长期停在高位(实测 4 台 firing 里 3 台如此)。
+# 当前压力由 mem_used_pct 表达(macOS 取 memory_pressure 的 "System-wide memory free percentage",
+# Linux 取 MemAvailable)—— 采集面早就有这个指标, 只是 swap 判据没用它。
+#
+# 判定「低紧迫度的历史换出残留」要**同时**满足三条:
+#   ① swap_used_pct ≥ [swap_used_pct].warn   (swap 占用确实高位)
+#   ② mem_used_pct < pressure_pct             (当前没有内存压力)
+#   ③ swap_free_mb ≥ min_headroom_mb         (swap 还有余量, 不是空间真挤)
+# ⚠ 第③条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前, swap 95.4% 时
+#   RAM 只用了 38%(swap 余量仅 47 MB)—— 只看②会把这个**已知真阳性**错判成残留。
+[swap_residue]
+pressure_pct = 80        # 当前 RAM 占用低于此值 ⇒ 没有内存压力
+min_headroom_mb = 1024   # swap 余量低于此值 ⇒ 空间真挤, 一律不算残留
+
 # 近 24 小时内核 panic 报告数(0=没崩过)。发生即意味着"这台机器已经崩过"——
 # 2026-12-05 unit-mac-04 崩了两次才发现;计数是事后取证的第一入口。
 # 语义:≥1 次 ⇒ warn;≥2 次 ⇒ crit(反复崩溃)。采集器判定口径是 v >= crit ⇒ 2 次就 crit。

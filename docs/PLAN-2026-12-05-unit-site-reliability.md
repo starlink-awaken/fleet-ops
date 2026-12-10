@@ -6758,3 +6758,21 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠ **这个脚本没有仓内副本** | `grep -rl ollama-server-launch` 在 fleet-ops 与 local-ops 两仓 | **两仓都没有**(只有一份 plan 文档提到它) ⇒⇒ 机-local 脚本**没有真源** ⇒⇒ 本次只改了机-local + 留备份 + 落账; **要不要给它一个仓内真源, 属用户裁决**(⚠ 按既有纪律「留副本 = 第二份真源」, 在没定归属前**不**往 fleet-ops 里塞副本) |
 
 ⇒ ⇒ **网关两条 ollama 路由的上游已复活**; 但 04 够不到它(它的 tailnet 仍黑)⇒⇒ 那两条路由仍要等那次 root 动作。
+
+### 十二、✅ 明日收口(第三层告警面)**整条命令链已当场预演**(不等明天才发现跑不通)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **漏报侧**已验过 | 中枢 `tools/station_gateway_rehearsal.py --state /tmp/station-gw-rehearsal-20261210.json` | `verdict: proven` ⇒ 负对照(`203.0.113.1` 保留地址)三个口径**全 fail**、正对照(真实网关 `192.168.77.1`)**全 ok** ⇒⇒ 同一套探针、同一时刻 ⇒⇒ 「可达⇒ok / 不可达⇒fail」两头都成立 |
+| ✅ **fail-closed 现场演练** | 中枢 `tools/station_gateway_criterion.py --rehearsal <产物> --decide /tmp/station-gw-CRED2.json` | 窗口未满 ⇒⇒ **`[拒绝] 结论是 undecidable`**、**rc=1**、**凭据文件未写出** ⇒⇒ 第三层告警的唯一开关**保持关闭** ⇒⇒ 「证据不足就不开告警」这条契约**实测过**, 不是纸面 |
+| ⚠ 当前进度 | 同上 | 样本 **75** 个 / 窗口 **6.14 h**(要求 ≥24 个且 ≥24.0 h)⇒⇒ 窗口满点 = **2026-12-11 13:31:49** |
+| ⇒ ⇒ 明天的一条命令链 | — | ① `station_gateway_rehearsal.py --state <json>`(秒级, 已证明会 proven)② `station_gateway_criterion.py --rehearsal <json> --decide <凭据路径>`⇒⇒ 两条都成立后**第三层告警面自动生效** |
+
+### 十三、⚠ 本轮扫尾查到的三条事实(其中两条要人动手)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠ 站点 WAN **仍不通**(40 分钟后复测) | 中枢 `curl -m 8 https://derp21c.tailscale.com/derp/regions` 与 `https://github.com` | 两个都 **http=000** ⇒⇒ 5G CPE 仍未恢复 ⇒⇒ **真修仍是那一次现场重启**; 救援通道继续保留 |
+| ⚠⚠⚥ 5G CPE 的重启**确实远程做不到** | MBP `curl http://192.168.1.1/php/indexdata.php` 与 `php/index.php` | 两个都 **http=200 但 body 长度 0** ⇒⇒ 需管理账号登录会话; 其 `js/index.js` 里确有 `reboot`/`Login`/`Logout` 逻辑 ⇒⇒ **没有凭据 ⇒⇒ 只能物理重启或你登录管理页点重启** |
+| ⚠ `mbp-5-rex` 不是「离线」, 是**不在这个 tailnet 里** | MBP `tailscale ping mbp-5-rex` | `lookup mbp-5-rex: no such host` ⇒⇒ MagicDNS **根本不解析**(不是 peer 存在但离线)⇒⇒ 清单条目与实况不符 ⇒⇒ **命名归一仍属用户裁决**(⚠ 且它属并发会话的命名工作流范围 ⇒⇒ 本轮不碰 `inventory/hosts.toml`) |
+| ⚠⚠ 网关 `fast`/`mid` 两条路由**还差第三件** | MBP `curl http://100.64.43.36:1234/v1/models`; y7000p `netstat -ano \| findstr 1234` 与 `tasklist \| findstr /i lmstudio` | :1234 **无监听**、**无 LM Studio 进程** ⇒⇒ **对端的服务本身没在跑**(网络层本轮已修好: `tailscale ping` 65–148 ms)⇒⇒ 要等「04 的 tailnet 恢复」+「y7000p 上起 LM Studio」两件都到位 |

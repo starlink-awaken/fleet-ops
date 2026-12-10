@@ -7630,3 +7630,32 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠ **中继路径本身没修** | 这次只改的是**归因**(不再喊错方向)⇒⇒ 跨区 DERP 互连那一跳**仍然不通** ⇒⇒ `aly` / `bj-aly` **依然采不到指标** ⇒⇒ 真修仍需 §0.69 的 ①/②(都已被否)⇒⇒ 要修得动, 得先解决「中国 DERP ↔ 欧美 DERP 互连」或「给中枢一条公网出口」⇒⇒ 记为遗留 |
 | ⚠ 每次回落失败多一次子进程 | 最坏 +18s/台(ping deadline)⇒⇒ 只发生在**已经失败**的机器上 ⇒⇒ 当前 2 台 ⇒⇒ 可接受 |
 | ⚠ 采集面 down 台数**不变**(仍是 down) | 本次刻意**不改**状态词表 ⇒⇒ 「down 台数」里仍含这两台 ⇒⇒ 但单机键文案、域级键文案、SwiftBar 计数、HawkUI 状态都已区分 ⇒⇒ 下一轮若要把它们从 down 计数里彻底剔出去, 需要另立一条状态(会牵动 6 处看板/告警口径)⇒⇒ 记为遗留 |
+
+---
+
+## 0.75 2026-12-11 00:4x ✅⚠⚠⚥ **裁决② 的价值立刻兑现**: 让 27 个用例真跑 ⇒⇒ **第一条就炸红** ⇒⇒ 炸出一个**真实的可移植性缺陷**(macOS-only 的 `st_flags`) ⇒⇒ 修掉
+
+### 一、事实
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ PR #53 的 CI **第一次跑 pytest 步骤就红** | `tests/test_world_observatory_agy.py::test_mailbox_validation_dedup_exclusive_append_and_hello_ack FAILED` ⇒ `AttributeError: 'os.stat_result' object has no attribute 'st_flags'` ⇒ 栈顶 `world_observatory/collab_engine.py:189` | ⇒⇒ **27 个用例从没跑过**这件事, 立刻暴露了一个**真实缺陷** |
+| 缺陷本体 | `collab_engine.is_dataless()` ⇒ `os.stat(path).st_flags` ⇒ `st_flags` 是 **macOS 独有**的 stat 字段 ⇒ Linux 上 `os.stat_result` **没有**它 ⇒ 抛 `AttributeError` ⇒ 而 `except OSError` **抓不到** `AttributeError` | ⇒⇒ **Linux 上每次扫信箱都会崩** |
+| ⚠ 这是**遗漏**, 不是设计 | 同仓另两处同一判据**都带守卫**: `world_observatory/server.py:104` ⇒ `getattr(asset_path.stat(), "st_flags", 0) & SF_DATALESS`;`world_observatory/provenance.py:175` ⇒ `getattr(st, "st_flags", 0) & SF_DATALESS` | ⇒⇒ 只有 `collab_engine.py` 这一处没跟 ⇒⇒ 修法**照抄兄弟**即可 |
+| ⇒ ⇒ 语义不是「降级」 | 非 macOS 上 `flags = 0` ⇒ 判「不是 dataless」⇒ Linux **本来就没有**云同步占位符这种概念 ⇒⇒ 判定结果**正确**, 不是把判据放宽 | |
+| ⇒ ⇒ 全仓再扫一遍 | `st_birthtime` / `os.getxattr` / `fcntl` / `resource` / `termios` 等 macOS-only API ⇒ **0 处**;其余 `st_size` / `st_mtime` 都是 POSIX 标准字段 | ⇒⇒ 移植面**只有这一个洞** |
+
+### 二、⇒ ⇒ 修法 + 防回归
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `world_observatory/collab_engine.py` | `is_dataless()` 改成 `getattr(os.stat(path), "st_flags", 0)` ⇒⇒ 与 `server.py` / `provenance.py` **逐字一致** |
+| ✅ 新增可移植性契约用例 | `test_is_dataless_is_portable_to_non_darwin`: 用「一个**没有** `st_flags` 的 stat 结果」在**任何**平台复现 Linux 形态 ⇒⇒ 断言「不抛异常」且「判为不是 dataless」⇒⇒ **不许**以后再把 macOS-only 字段裸取 |
+
+### 三、⇒ ⇒ 教训
+
+| 教训 | 说明 |
+|---|---|
+| ⚠⚠⚥ **「CI 绿」不等于「跑过」, 更不等于「跑得过」** | 这 27 个用例绿了很久 —— 因为它们**从没被收集过** ⇒⇒ 一旦真跑, 立刻炸出生产代码里的真缺陷 ⇒⇒ ⇒ **把测试接进 CI 的收益, 就是它会告诉你「原来这里没跑过」** |
+| ⚠⚠⚥ 加一条 CI 步骤 ⇒ 要预期它**第一次就红** | 本次 PR 的 CI 从「红」变成「绿」的过程 = 一条真实缺陷被修 ⇒⇒ 如果当时因为「一红就回退」而不加这步, 这个缺陷会继续躺在仓里 |
+| ⚠ 一处遗漏 vs 三处正确 ⇒ **用兄弟实现当判据** | 判据不该是「我以为 macOS 有什么」, 而是「**同仓其他地方怎么写的**」⇒⇒ 三比一 ⇒⇒ 少数派是错的 |

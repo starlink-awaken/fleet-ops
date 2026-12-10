@@ -180,6 +180,37 @@ def test_mailbox_validation_dedup_exclusive_append_and_hello_ack(tmp_path: Path)
     assert res["pending_acks"] == []
 
 
+def test_is_dataless_is_portable_to_non_darwin(monkeypatch, tmp_path: Path):
+    """⚠⚠⚥ `st_flags` 是 macOS 独有 ⇒⇒ 非 macOS 上**不许**抛异常(台账 §0.75)。
+
+    实测事故(2026-12-11, CI ubuntu-latest): 27 个 pytest 风格用例真跑起来后,
+    `collab_engine.is_dataless` 里的 `os.stat(path).st_flags` 立刻炸红
+    (`AttributeError: 'os.stat_result' object has no attribute 'st_flags'`)
+    ⇒⇒ 而 `except OSError` 抓不到 AttributeError ⇒⇒ Linux 上每次扫信箱都崩。
+
+    ⇒ 本用例用「一个没有 st_flags 的 stat 结果」在**任何**平台复现那个形态
+      ⇒⇒ 断言: 不抛异常, 且判定为「不是 dataless」(Linux 本来就没有这种占位符)。
+    """
+    from world_observatory import collab_engine
+
+    class _NoFlags:
+        """模拟 Linux 的 os.stat_result: 没有 st_flags 属性。"""
+
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "st_flags":
+                raise AttributeError(name)
+            return getattr(self._real, name)
+
+    target = tmp_path / "msg.json"
+    target.write_text("{}", encoding="utf-8")
+    real_stat = os.stat
+    monkeypatch.setattr(collab_engine.os, "stat", lambda p, *a, **k: _NoFlags(real_stat(p)))
+    assert collab_engine.is_dataless(target) is False
+
+
 @pytest.mark.skipif(
     not REAL_GENESIS_ROOT.exists(),
     reason=(

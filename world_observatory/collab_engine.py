@@ -184,9 +184,21 @@ def is_sync_duplicate(path: Path) -> bool:
 
 
 def is_dataless(path: Path) -> bool:
-    """判断路径是否为云同步占位文件(dataless), 该类文件读取会阻塞。"""
+    """判断路径是否为云同步占位文件(dataless), 该类文件读取会阻塞。
+
+    ⚠⚠⚥ `st_flags` 是 **macOS 独有**的 stat 字段 ⇒⇒ Linux 上 `os.stat()` 返回的
+      `os.stat_result` **没有**这个属性 ⇒⇒ 直接取会抛 `AttributeError`
+      ⇒⇒ 而 `except OSError` **抓不到**它 ⇒⇒ ⇒ Linux 上每次扫信箱都会崩。
+      实测(2026-12-11, CI ubuntu-latest): 27 个 pytest 风格用例**真跑起来**后,
+      这条**立刻**把 CI 炸红(`AttributeError: 'os.stat_result' object has no
+      attribute 'st_flags'`)⇒⇒ 之前它们从没跑过 ⇒⇒ 这是「CI 绿 ≠ 跑过」的活例子。
+    ⇒ ⇒ 解法与同仓另两处一致(`server.py` / `provenance.py` 都用 getattr 探测):
+      先 getattr 探测 ⇒⇒ 非 macOS 上 flags=0 ⇒⇒ 一律「不是 dataless」(Linux 本来
+      就没有这种占位符概念)⇒⇒ 语义正确, 不是把判据降级。
+    """
     try:
-        return bool(os.stat(path).st_flags & SF_DATALESS)
+        flags = getattr(os.stat(path), "st_flags", 0)
+        return bool(flags & SF_DATALESS)
     except OSError:
         return False
 

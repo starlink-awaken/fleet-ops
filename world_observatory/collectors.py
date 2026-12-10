@@ -99,15 +99,38 @@ def _probe_service_liveness(
         elif isinstance(body.get("bos_registry"), dict) and (body["bos_registry"].get("broken_count") or 0) > 0:
             state = "ANOMALY"
             note = f"Healthy HTTP 200, but {body['bos_registry']['broken_count']} broken BOS URIs"
+
+    # Track-B LOW 发现整改（"freshness UNKNOWN → NORMAL"）：
+    # HTTP 200 只证明**服务在响应**，不证明**数据新鲜**。此前无条件写
+    # freshness="FRESH", age_seconds=0, source_time_utc=now 属 fail-open——
+    # 把未知的采集时刻伪造成"刚刚"。现按上游是否给出源时间戳分开处理：
+    #   有源时间戳 → 用真实 age 分类；无 → freshness 记 UNKNOWN，不冒充 FRESH。
+    source_time = None
+    age_s: int | None = None
+    if isinstance(body, dict):
+        for key in ("ts", "generated_at", "observed_at", "timestamp", "source_time_utc"):
+            value = body.get(key)
+            if value:
+                source_time = str(value)
+                break
+    if source_time is not None:
+        age_s = age_seconds_from_dt(parse_iso_timestamp(source_time))
+        fresh = classify_freshness(age_s, 600)
+        if fresh == "UNKNOWN":
+            note = f"{note}; 源时间戳无法解析"
+    else:
+        fresh = "UNKNOWN"
+        note = f"{note}; 上游未提供源时间戳，数据新鲜度不可判定"
+
     return make_envelope(
         state=state,
         source=url,
         data={"name": name, "role": role, "http_status": 200, "summary": body if isinstance(body, dict) else "ok"},
         observed_at=now_str,
-        source_time_utc=now_str,
-        freshness="FRESH",
-        age_seconds=0,
-        freshness_threshold_s=60,
+        source_time_utc=source_time,
+        freshness=fresh,
+        age_seconds=age_s,
+        freshness_threshold_s=600,
         evidence_refs=[url],
         note=note,
     )

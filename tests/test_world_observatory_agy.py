@@ -564,3 +564,38 @@ def test_capture_thought_note_requires_explicit_root(tmp_path: Path):
         allowed_root=tmp_path / "sandbox",
     )
     assert entry["status"] == "CAPTURED_LOCAL_DRAFT"
+
+
+def test_liveness_without_source_timestamp_is_unknown_not_fresh(monkeypatch):
+    """Track-B LOW 整改: 上游 200 但无源时间戳时, freshness 必须是 UNKNOWN, 不得伪造成 FRESH。"""
+    from world_observatory.collectors import _probe_service_liveness
+
+    def fake_probe(url, timeout=2.0, parse_json=True):
+        return 200, {"state": "ok"}, None   # 无 ts/generated_at 等字段
+
+    monkeypatch.setattr("world_observatory.collectors._probe_http", fake_probe)
+    env = _probe_service_liveness("svc", "http://127.0.0.1:9999/health",
+                                  role="test", enable_live_http=True)
+    assert env["state"] == "NORMAL", "服务在响应, state 仍应正常"
+    assert env["freshness"] == "UNKNOWN", "无源时间戳时新鲜度必须 UNKNOWN"
+    assert env["age_seconds"] is None, "不得编造 age=0"
+    assert env["source_time_utc"] is None, "不得把本地时间冒充源时间"
+    assert "未提供源时间戳" in (env.get("note") or "")
+
+
+def test_liveness_with_source_timestamp_uses_real_age(monkeypatch):
+    """有源时间戳时应据其真实 age 分类, 而非固定 FRESH。"""
+    from datetime import datetime, timedelta, timezone
+    from world_observatory.collectors import _probe_service_liveness
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+
+    def fake_probe(url, timeout=2.0, parse_json=True):
+        return 200, {"state": "ok", "ts": old_ts}, None
+
+    monkeypatch.setattr("world_observatory.collectors._probe_http", fake_probe)
+    env = _probe_service_liveness("svc", "http://127.0.0.1:9999/health",
+                                  role="test", enable_live_http=True)
+    assert env["freshness"] == "STALE", "2 小时前的源时间超过 600s 阈值应判 STALE"
+    assert env["age_seconds"] and env["age_seconds"] > 600
+    assert env["source_time_utc"] == old_ts

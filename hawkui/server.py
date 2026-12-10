@@ -931,6 +931,17 @@ async def h_index(request):
 # ───────────────────────── 启动 ─────────────────────────
 
 
+@web.middleware
+async def _static_no_cache(request, handler):
+    """静态资源 no-cache(2026-12-10): 浏览器对无缓存头资源做启发式缓存,
+    改版后用户侧持续吃到旧 app.js/style.css —— revalidate 每次发生, 改动秒生效。"""
+    resp = await handler(request)
+    path = request.path
+    if path == "/" or path.startswith(("/app.js", "/style.css", "/vendor")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 def make_app(*, config_path: Path | None = None, state_path: Path | None = None) -> web.Application:
     global CONFIG, CONFIG_PATH, FLEET_STATE
     if config_path is not None:
@@ -940,7 +951,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     CONFIG = load_config()
     _cache.update(state_mtime=0.0, state=None)
     _topo_cache.update(at=0.0, data=None)
-    app = web.Application()
+    app = web.Application(middlewares=[_static_no_cache])
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)
     app.router.add_get("/api/history", h_history)

@@ -8,12 +8,25 @@
 1. 只允许 HTTP CONNECT 到精确白名单域名及 443/80 端口, 非白名单一律 403 Forbidden, 绝不成为开放代理;
 2. 上行通过 SOCKS5 ATYP=0x03 (域名交由海外 VPS 端解析, 绕过本地 DNS 污染), 并支持多上行顺序故障切换;
 3. 仅允许绑定明确指定的内网/回环 IP (--bind), 绝不默认 0.0.0.0。
+
+⚠⚠ 2026-12-10(B1): 白名单新增 **公共 DERP 舰队**这一族(精确正则, 不是通配)。
+  为什么: 单位实验网在**对称 NAT**后面 ⇒ ⇒ 直连数据面不成立 ⇒ ⇒ 只能借 DERP 中继;
+    而此前白名单只有「控制面 4 域名 + 自建 DERP」⇒ ⇒ **公共 DERP 一律 403**
+    ⇒ ⇒ 单位节点的数据面被**封死在自建那一套**⇒ ⇒ 自建中继全挂时数据面是**断**(不是降级)
+    ⇒ ⇒ 这是一条单点。
+  ⇒ ⇒ 放行公共 DERP ⇒ ⇒ 单位节点可选用整个公共 DERP 舰队 ⇒ ⇒ 单点消掉 ⇒ ⇒ **零成本**。
+  ⚠ 为什么是精确正则而不是通配: `*.tailscale.com` 会把 login/log/其他子域一并放进来
+    ⇒ ⇒ 暴露面扩大 ⇒ ⇒ 代理离「开放代理」更近一步。
+    ⇒ ⇒ 只放行 `derp<数字><可选小写字母>.tailscale.com` 这一族(实测形态, 见 DERP_HOST_PATTERN)。
+  ⚠ 走哪条路: 公共 DERP 走 **SOCKS 上行**(海外 VPS)⇒ ⇒ 与控制面同一条路径
+    ⇒ ⇒ 单位节点到公共 DERP 的可达性由海外出口保证, 不依赖国内直连。
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import logging
+import re
 import signal
 import socket
 import struct
@@ -27,6 +40,16 @@ DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
     "log.tailscale.io",
 })
 DEFAULT_ALLOW_PORTS: frozenset[int] = frozenset({443, 80})
+
+# ⚠⚠ 公共 DERP 主机名族(2026-12-10 实测 93 个, 取自中枢 `tailscale debug derp-map`):
+#   形态一律是 derp<数字><可选小写字母>.tailscale.com —— derp1f / derp10b / derp28e / derp9f …
+#   ⇒ ⇒ 用**锚定的精确正则**表达这一族 ⇒ ⇒ 新增 DERP 节点不必改代码, 也不必烂在名单里。
+#   ⚠ 锚定 + 只匹配这一族 ⇒ ⇒ 绝不会匹配 login/log/controlplane ⇒ ⇒ 暴露面不扩大。
+DERP_HOST_PATTERN = re.compile(r"^derp\d+[a-z]?\.tailscale\.com$")
+DEFAULT_ALLOW_HOST_PATTERNS: tuple[re.Pattern[str], ...] = (DERP_HOST_PATTERN,)
+# ⚠ 正则族**单独一套端口**: 公共 DERP 只跑 HTTPS(443)⇒ ⇒ 80 端口对它没有意义
+#   ⇒ ⇒ 不放行 ⇒ ⇒ 暴露面按最小来(精确名单那侧仍保留 443/80, 那是控制面的历史需求)。
+DEFAULT_ALLOW_PATTERN_PORTS: frozenset[int] = frozenset({443})
 
 DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
     # 在役 DERP(2026-12-09 起同时承载 region 900 与 901)
@@ -50,13 +73,26 @@ def is_allowed(
     port: int,
     allow_hosts: Iterable[str] = DEFAULT_ALLOW_HOSTS,
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
+    allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
+    allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
 ) -> bool:
-    """校验目标主机名与端口是否在严格白名单内。"""
+    """校验目标主机名与端口是否在严格白名单内。
+
+    ⚠ 白名单由两部分组成: **精确主机名集合**(端口用 allow_ports)+ **锚定的正则族**
+      (端口用 allow_pattern_ports, 默认只有 443)。
+    ⚠ 直连那条路径显式传 `allow_patterns=()` ⇒ ⇒ 直连只认写死的主机名
+      ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的, 不是默认继承来的。
+    """
     normalized = host.strip().rstrip(".").lower()
     if not normalized or len(normalized) > 253:
         return False
     allowed_set = {h.strip().rstrip(".").lower() for h in allow_hosts}
-    return normalized in allowed_set and port in set(allow_ports)
+    if normalized in allowed_set:
+        return port in set(allow_ports)
+    for pattern in allow_patterns:
+        if pattern.match(normalized):
+            return port in set(allow_pattern_ports)
+    return False
 
 
 def parse_connect_request(raw: bytes) -> tuple[str, int] | None:
@@ -273,6 +309,8 @@ async def handle_client(
     upstreams: Sequence[tuple[str, int, float]],
     allow_hosts: Iterable[str] = DEFAULT_ALLOW_HOSTS,
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
+    allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
+    allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -305,8 +343,14 @@ async def handle_client(
             return
 
         host, port = target
-        allow_socks = is_allowed(host, port, allow_hosts=allow_hosts, allow_ports=allow_ports)
-        allow_direct = (not allow_socks) and is_allowed(host, port, allow_hosts=direct_hosts, allow_ports=direct_ports)
+        allow_socks = is_allowed(host, port, allow_hosts=allow_hosts, allow_ports=allow_ports,
+                                 allow_patterns=allow_patterns,
+                                 allow_pattern_ports=allow_pattern_ports)
+        # ⚠ 直连那条路径**不认正则族** ⇒ ⇒ 只有写死的主机名能直连
+        #   ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的。
+        allow_direct = (not allow_socks) and is_allowed(host, port, allow_hosts=direct_hosts,
+                                                        allow_ports=direct_ports,
+                                                        allow_patterns=())
         if not (allow_socks or allow_direct):
             first_line = raw_hdr.decode("latin-1", errors="replace").splitlines()[0][:120]
             LOG.warning("[DENY] peer=%s req=%r", peer, first_line)
@@ -371,6 +415,8 @@ async def run_server(
     *,
     allow_hosts: Iterable[str] = DEFAULT_ALLOW_HOSTS,
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
+    allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
+    allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -388,6 +434,8 @@ async def run_server(
                 upstreams=upstreams,
                 allow_hosts=allow_hosts,
                 allow_ports=allow_ports,
+                allow_patterns=allow_patterns,
+                allow_pattern_ports=allow_pattern_ports,
                 direct_hosts=direct_hosts,
                 direct_ports=direct_ports,
                 direct_fallback=direct_fallback,

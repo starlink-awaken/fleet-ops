@@ -8,8 +8,11 @@
   1. **只在连接层失败时回落**(超时/无路由)。认证失败说明"对端在、只是不认这把钥匙"
      ⇒ ⇒ 换路也白搭 ⇒ ⇒ 不回落。
   2. 回落**不改身份口径**: 同一把钉死指纹照旧生效 ⇒ ⇒ 表写错 ⇒ ssh 直接拒 ⇒ fail-closed。
-  3. 没有 tailnet 对应节点的机器(bwg2)⇒ ⇒ 不回落, 只走公网那条。
-  4. 回落必须**可见**(observation_transport)⇒ ⇒ 否则"数据其实是从中继打过去的"没人知道。
+  3. 回落**要重试**: tailnet 路径对部分云 VPS 是抖的(同一台 hk-vm 手动连 3/3 通,
+     采集那一轮却超时)⇒ ⇒ 单次尝试会把**可用**节点误判成 down ⇒ ⇒ 最多试 2 次。
+  4. 没有 tailnet 对应节点的机器(bwg2)⇒ ⇒ 不回落, 只走公网那条。
+  5. 回落必须**可见**(observation_transport)⇒ ⇒ 否则"数据其实是从中继打过去的"没人知道。
+  6. 失败原因必须**精确**: 不许笼统写"两条路都不通"(那是不实描述)。
 """
 import subprocess
 import sys
@@ -55,6 +58,25 @@ class VpsTailnetFallbackTest(unittest.TestCase):
         # 先公网后 tailnet, 且用的是 tailnet 对应节点的地址
         self.assertEqual(calls, ["43.142.115.242", "100.84.129.26"])
 
+    def test_flaky_tailnet_path_is_retried(self):
+        """tailnet 路径抖动(第一次超时、第二次通)⇒ ⇒ 不许把可用节点判成 down。"""
+        calls = []
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+            calls.append(address)
+            if address == "43.142.115.242":
+                return completed(255, stderr=TIMEOUT_ERR)
+            if calls.count("100.84.129.26") == 1:
+                raise subprocess.TimeoutExpired("ssh", deadline)
+            return completed(0, stdout=GOOD_OUT)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run), \
+             patch.object(collect, "parse_vps_observer", return_value={"os": "linux"}):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "up")
+        self.assertEqual(res["observer_transport"], "tailnet")
+        self.assertEqual(calls, ["43.142.115.242", "100.84.129.26", "100.84.129.26"])
+
     def test_auth_failure_does_not_fall_back(self):
         calls = []
         with patch.object(collect, "_run_fixed_observer", side_effect=recorder(calls, 255, stderr=DENIED_ERR)):
@@ -67,7 +89,22 @@ class VpsTailnetFallbackTest(unittest.TestCase):
         with patch.object(collect, "_run_fixed_observer", side_effect=recorder(calls, 255, stderr=TIMEOUT_ERR)):
             res = collect.probe_vps_observer({}, host_id="tencent-sh")
         self.assertEqual(res["state"], "down")
-        self.assertIn("两条路都不通", res["reason"])
+        self.assertIn("tailnet 回落两次都超时", res["reason"])
+
+    def test_tailnet_auth_rejection_reason_is_precise(self):
+        """tailnet 回落被认证拒绝 ⇒ ⇒ 原因要点名"认证被拒", 不许说"路径不通"。"""
+        calls = []
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+            calls.append(address)
+            if address == "43.142.115.242":
+                return completed(255, stderr=TIMEOUT_ERR)
+            return completed(255, stderr=DENIED_ERR)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "down")
+        self.assertIn("认证被拒", res["reason"])
 
     def test_host_without_tailnet_peer_does_not_fall_back(self):
         """bwg2 没有 tailnet 对应节点(被墙 VPS)⇒ ⇒ 回落拿不到地址 ⇒ 只走公网那条。"""
@@ -76,6 +113,7 @@ class VpsTailnetFallbackTest(unittest.TestCase):
             res = collect.probe_vps_observer({}, host_id="bwg2")
         self.assertEqual(res["state"], "down")
         self.assertEqual(calls, ["74.211.101.240"])
+        self.assertIn("tailnet 无对应节点", res["reason"])
 
     def test_tailnet_table_is_consistent(self):
         for hid, addr in collect.VPS_OBSERVER_TAILNET_TARGETS.items():

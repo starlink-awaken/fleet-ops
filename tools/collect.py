@@ -1608,15 +1608,39 @@ def _run_vps_observer_tailnet(profile: dict, host_id: str):
     """直连公网 IP 不可达时的回落通道: 走 tailnet, 但**同一把钉死指纹**照旧生效。
 
     ⇒ ⇒ 身份不靠"这张表写对了"来保证, 而靠主机键指纹全等 ⇒ ⇒ 表写错 ⇒ ssh 直接拒 ⇒ fail-closed。
+
+    ⚠ 要重试(实测): tailnet 路径到部分云 VPS 是**抖的** —— 2026-12-10 中枢侧同一台
+    hk-vm, 手动连 3/3 通, 而采集那一轮就超时; 而 aly / bj-aly 有时连 TCP 都建不上
+    (DERP 中继抖动 + 对端 tailscaled 的可达性)⇒ ⇒ 单次尝试会把**可用**的节点误判成 down。
+    ⇒ ⇒ 回落最多试 2 次(每次 deadline 12s), 两次都失败才算这条路不通。
+
+    返回 (reply | None, kind): kind ∈ {"ok", "no_peer", "timeout", "auth", "other"} ⇒⇒
+    调用方据此写**精确**的原因(不许笼统说"两条路都不通" —— 那是不实描述)。
     """
     address = _vps_observer_tailnet_address(host_id)
     if address is None:
-        return None
-    try:
-        return _run_fixed_observer(profile, alias=f"{host_id}-observer", address=address,
-                                   user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND, deadline=22)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
+        return None, "no_peer"
+    kind = "other"
+    for attempt in range(2):
+        try:
+            reply = _run_fixed_observer(profile, alias=f"{host_id}-observer", address=address,
+                                       user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND,
+                                       deadline=12)
+        except subprocess.TimeoutExpired:
+            kind = "timeout"
+            continue
+        except OSError:
+            kind = "other"
+            continue
+        if reply.returncode == 0:
+            return reply, "ok"
+        reason = ""
+        if reply.returncode == 255:
+            reason, _ = ssh_failure(reply.stderr, reply.returncode)
+        if "permission denied" in reason.lower():
+            return reply, "auth"          # 认证问题重试也没用 ⇒ 立刻收手
+        kind = "timeout" if ssh_connect_timed_out(reason) or ssh_connect_no_route(reason) else "other"
+    return None, kind
 
 
 def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
@@ -1637,12 +1661,13 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
         reply = None
     except OSError:
         return {"state": "noaccess", "reason": "VPS 固定 SSH 客户端无法启动"}
+    tailnet_kind = None
     if reply is not None and reply.returncode == 255:
         reason, _ = ssh_failure(reply.stderr, reply.returncode)
         # ⚠ 直连公网 IP 在「单位站点没 WAN」的视点下**必然**连不上 ⇒ ⇒ 改走 tailnet 路径。
         #   只在**连接层**失败时回落: 认证失败说明"对端在、只是不认这把钥匙" ⇒ ⇒ 换路也白搭。
         if ssh_connect_timed_out(reason) or ssh_connect_no_route(reason):
-            fallback = _run_vps_observer_tailnet(profile, host_id)
+            fallback, tailnet_kind = _run_vps_observer_tailnet(profile, host_id)
             if fallback is not None and fallback.returncode == 0:
                 reply, transport = fallback, "tailnet"
     if reply is None:
@@ -1652,7 +1677,7 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
             reason, _ = ssh_failure(reply.stderr, reply.returncode)
             if ssh_connect_timed_out(reason):
                 return {"state": "down", "observation_result": "timeout",
-                        "reason": "VPS 固定 SSH 连接超时(公网 IP 与 tailnet 两条路都不通)"}
+                        "reason": "VPS 固定观察通道不可达: " + _vps_unreachable_reason(tailnet_kind)}
             state = classify_failure(reason)
         else:
             state = "noaccess"
@@ -1665,6 +1690,19 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
                 "reason": "VPS 固定探针输出不符合约定"}
     return {"state": "up", "probe_ms": round((time.monotonic() - started) * 1000),
             "observer_transport": transport, **metrics}
+
+
+def _vps_unreachable_reason(kind: str | None) -> str:
+    """直连公网 IP 不通时的**精确**原因(不写"两条路都不通"这种笼统话)。"""
+    if kind is None:
+        return "公网 IP 连接超时(未走 tailnet 回落)"
+    if kind == "no_peer":
+        return "公网 IP 连接超时; tailnet 无对应节点(回落不适用)"
+    if kind == "auth":
+        return "公网 IP 连接超时; tailnet 回落**认证被拒**(观察者公钥/权限问题)"
+    if kind == "timeout":
+        return "公网 IP 连接超时; tailnet 回落两次都超时(路径抖动或对端不可达)"
+    return "公网 IP 连接超时; tailnet 回落也失败"
 
 
 def probe_official_vps(h: dict) -> dict:

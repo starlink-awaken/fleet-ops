@@ -30,12 +30,21 @@ import threading
 import time
 
 TAILSCALE = "/opt/homebrew/bin/tailscale"
+# 部分机器（brew 版）用自定义 socket，此时 CLI 默认路径连不上 daemon。
+TAILSCALE_SOCKET = os.environ.get("TAILSCALE_SOCKET", "")
+
+
+def _tailscale_cmd() -> list[str]:
+    cmd = [TAILSCALE]
+    if TAILSCALE_SOCKET:
+        cmd.append(f"--socket={TAILSCALE_SOCKET}")
+    return cmd
 
 
 def resolve_tailnet_ipv4() -> str | None:
     try:
         out = subprocess.run(
-            [TAILSCALE, "ip", "-4"], capture_output=True, text=True, timeout=5
+            _tailscale_cmd() + ["ip", "-4"], capture_output=True, text=True, timeout=5
         )
         if out.returncode == 0:
             for line in out.stdout.splitlines():

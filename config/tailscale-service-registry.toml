@@ -134,11 +134,11 @@ name = "omlx-router"
 host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 9000
-expose = "serve"
+expose = "native"
 protocol = "http"
-health_path = "/v1/models"
+health_path = "/coding/v1/models"
 tier = "T1"
-note = "oMLX 路由；绑定 127.0.0.1"
+note = "oMLX 路由; URL 形如 /<模型key>/v1/...; 探活用 /coding/v1/models(catalog 不加载权重)"
 
 # ── 已绑 tailnet，直接可达（只登记，不 serve）────────────────────────
 [[service]]

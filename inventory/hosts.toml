@@ -87,11 +87,11 @@ node_types = ["compute"]
 tier = "T2"
 zone = "mobile"
 os = "macos"
-status = "active"
+status = "unregistered"
 reach = "tailnet"
 tailnet_name = "mbp-5-rex"
 tailnet_ip = "100.67.160.30"
-notes = "2026-12-02 用户确认通过 Rex 接入 Tailnet 的合法 macOS 终端(KeyExpiry 2027-05-31)；Tailscale MagicDNS 实测为 mbp-5-rex.starling-lungfish.ts.net。无 ssh 入口 ⇒ collect 按 skipped 处理；不自动授予 SSH/管理/派工权限。"
+notes = "2026-12-02 用户确认通过 Rex 接入 Tailnet 的合法 macOS 终端(KeyExpiry 2027-05-31)；Tailscale MagicDNS 实测为 mbp-5-rex.starling-lungfish.ts.net。无 ssh 入口 ⇒ collect 按 skipped 处理；不自动授予 SSH/管理/派工权限。⚠⚠⚥ 2026-12-10 20:1x 订正(追加式, 不改上文正文): 中枢侧实测该节点**已不在这个 tailnet 里**(不是「离线」): `tailscale status --json` 全量 33 个 peer 里 **无任何** 匹配(`mbp-5-rex` / `mobile-mac-02` / `100.67.160.30` 三种口径均无命中); `tailscale ping 100.67.160.30` = `no matching peer`; MagicDNS `mbp-5-rex` 与 `mbp-5-rex.starling-lungfish.ts.net` 均不解析 ⇒⇒ 之前 §0.60 记的「MagicDNS no such host」在此得到**更硬的证据**(不是解析偶发, 是节点根本不在)。⇒⇒ 按契约把 status 从 active 改为 **unregistered**(collect 对 unregistered 按 skipped 处理 ⇒⇒ 不再把一个不存在的节点算进「tailnet 节点 down」的面; drift_check 的 missing 判定只对 active+tailnet 生效 ⇒⇒ 这条假缺口随之消失)。⇒⇒ 待用户在 Rex 侧重新授权后再改回 active。"
 
 [[host]]
 id = "infer-01"

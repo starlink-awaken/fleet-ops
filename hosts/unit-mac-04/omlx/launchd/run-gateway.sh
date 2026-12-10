@@ -52,4 +52,37 @@ fi
 #      加白名单要人工一步; 而 tailscaled 本身是系统应用不受影响);
 #   ② 对外暴露由 tailscale serve 承担(它按 MagicDNS 名做 Host 路由),
 #      单一 socket 归属更干净, 不会两个进程抢同一个端口。
+#
+# ⚠⚠⚥ 云端 Provider 的出网策略(2026-12-10 实测, 台账 §0.61):
+#   站点 WAN 的唯一出口是 5G CPE 的蜂窝上行, 而该 CPE 的调制解调器**未驻网**
+#   (实测 rsrp=0 / 无运营商 / waninfo 无 IP, 2026-12-10)⇒⇒ 本机**整机没有出网**
+#   ⇒⇒ 网关三条云端路由(nvidia / glm / longcat)的上游调用全部超时(站点侧 http=000)。
+#   ⇒⇒ 但站点有一条**可用的兜底出网**: 救援代理(exec-host-01 的控制面代理)
+#       → HTTP 上行 → MBP 出口(实测 MBP 有 WAN)⇒⇒ 云端 Provider 走这条路可通。
+#   ⚠ 为什么是「**直连优先, 探测失败才回落**」而不是无条件走代理:
+#     ① 站点直连恢复后自动改回直连 ⇒⇒ **不需要人工再动一次**(代理撤了也不影响);
+#     ② 无条件走代理 ⇒⇒ 云端流量永远借道 MBP ⇒⇒ 救援通道一旦撤除, 云端路由就跟着断。
+#   ⚠ 每次启动都重新判定 ⇒⇒ 直连恢复后重拉网关即自动切回, 无残留状态。
+#   ⚠ NO_PROXY 必须覆盖**本机直连的路由目标**(同站点 LAN 与 tailnet):
+#     否则 mini-chat / ocr / ollama / fast / mid 这些**本地**上游会被塞进代理
+#     ⇒⇒ 代理只放行云端 Provider ⇒⇒ 它们一律 403 ⇒⇒ 本地路由反而被弄坏。
+RESCUE_PROXY_URL="${RESCUE_PROXY_URL:-http://192.168.77.10:17890}"
+CLOUD_PROBE_URL="${CLOUD_PROBE_URL:-https://integrate.api.nvidia.com/v1/models}"
+# ⚠ NO_PROXY 用**精确主机/地址**, 不用 CIDR —— 客户端库(httpx/requests)对 CIDR 写法
+#   的支持不一致 ⇒⇒ 写 CIDR 等于「以为绕过了、其实没绕过」⇒⇒ 必须逐个列全。
+GATEWAY_NO_PROXY="localhost,127.0.0.1,192.168.77.203,100.93.88.38,100.64.43.36,.ts.net"
+
+if curl -s -m 6 -o /dev/null "$CLOUD_PROBE_URL" 2>/dev/null; then
+  echo "[run-gateway] 云端直连可用 ⇒⇒ 不启用救援代理"
+else
+  HTTP_PROXY="$RESCUE_PROXY_URL"
+  HTTPS_PROXY="$RESCUE_PROXY_URL"
+  http_proxy="$RESCUE_PROXY_URL"
+  https_proxy="$RESCUE_PROXY_URL"
+  NO_PROXY="$GATEWAY_NO_PROXY"
+  no_proxy="$GATEWAY_NO_PROXY"
+  export HTTP_PROXY HTTPS_PROXY http_proxy https_proxy NO_PROXY no_proxy
+  echo "[run-gateway] 云端直连不可用 ⇒⇒ 回落救援代理 $RESCUE_PROXY_URL (NO_PROXY=$GATEWAY_NO_PROXY)"
+fi
+
 exec "$GW_BIN" --config "$GW_CFG" --host 127.0.0.1 --port 4000

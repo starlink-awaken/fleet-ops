@@ -31,6 +31,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 from collections.abc import Iterable, Sequence
 
 DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
@@ -86,6 +87,43 @@ DEFAULT_ALLOW_FLEET_DERP_HOSTS: frozenset[str] = frozenset({
 })
 DEFAULT_ALLOW_FLEET_DERP_PORTS: frozenset[int] = frozenset({443, 8443})
 
+# ⚠⚠⚥ 舰队**云端 Provider 出口** —— 单独第四层(2026-12-10 实测, 台账 §0.61)
+#   背景: 站点 WAN 的唯一出口是 5G CPE 的蜂窝上行(实测 waninfo 无 IP/网关/DNS,
+#     调制解调器 rsrp=0 未驻网)⇒⇒ 站点**整机**没有出网 ⇒⇒ 网关三条云端路由
+#     (nvidia / glm / longcat)的上游调用全部超时(站点侧实测 http=000)。
+#   ⇒⇒ 但站点仍有一条**可用的出网**: 救援代理(exec-host-01 的控制面代理)→
+#     HTTP 上行 → MBP 出口(实测 43.173.115.36 有 WAN)⇒⇒ 云端 Provider 走这条路可通。
+#   ⚠ 为什么要**精确主机名**而不是整族放行:
+#     云端 API 是**要花钱、带凭据**的面 ⇒⇒ 放行整族等于把出口交给任意 Provider
+#     ⇒⇒ 只放行当前**三条路由真正用到**的两个主机, 端口按最小只 443。
+#   ⚠ 为什么**只走上行**、不走直连: 这一层的语义是「站点自己没出网时的兜底」;
+#     站点直连恢复后由客户端侧(run-gateway.sh 的直连探测)自动切回直连
+#     ⇒⇒ 代理这边保持"上行族"的既有语义, 不改路径优先级(不在 P0 期间动已验证路径)。
+#   ⚠ 智谱(open.bigmodel.cn)**不进**这一层: 该路由已改指 NVIDIA 的 z-ai/glm-5.3-flash
+#     (2026-12-10 实测, 台账 §0.60)⇒⇒ 智谱原生路由退役 ⇒⇒ 不再为一个退役上游开口子。
+DEFAULT_ALLOW_CLOUD_API_HOSTS: frozenset[str] = frozenset({
+    "integrate.api.nvidia.com",  # nvidia(minimax-m3.1-flash) + glm(z-ai/glm-5.3-flash) 两条路由的 Provider
+    "api.longcat.chat",          # longcat(LongCat-2.0) 路由的 Provider
+})
+DEFAULT_ALLOW_CLOUD_API_PORTS: frozenset[int] = frozenset({443})
+
+# ⚠⚠⚥ DNS 结果缓存(2026-12-10 实测, 台账 §0.61)
+#   现象: 直连降级每失败一次就要解析一次域名 ⇒⇒ 站点几十台 tailscaled 同时重连 DERP
+#     ⇒⇒ 并发解析把系统解析器压满 ⇒⇒ macOS 的解析器在压力下返回
+#     **EAI_NONAME**(报文 "nodename nor servname provided, or not known"),
+#     而这些域名**明明存在**(实测 dig 与 getaddrinfo 全部正常)⇒⇒ 是压力, 不是域名错。
+#   实测(MBP 代理日志 18:28~20:21): 成功 132984 次 / DNS 失败 17468 次 ⇒⇒ **11.6%**。
+#   ⚠ 为什么「重试一次」不够(实测): 失败率只从 11.6% 降到 10.8%
+#     ⇒⇒ 因为饱和窗口比重试间隔(1.2 s)长 ⇒⇒ 第二次解析照样撞上同一个饱和窗口
+#     ⇒⇒ **必须减少解析次数本身**, 而不是多试一次。
+#   ⇒⇒ 缓存解析结果(DERP 这一族只有 32~93 个名字)⇒⇒ 解析量从「每次拨号一次」
+#     降到「每个名字每 5 分钟一次」⇒⇒ 解析器不再饱和 ⇒⇒ 失败率应当塌下去。
+#   ⚠ 只缓存 **IPv4**: 出口是 IPv4 的(MBP 的 WAN 就是 IPv4)⇒⇒ 少一条路 = 少一种失败。
+#   ⚠ 缓存里的 IP 连不上时**必须丢掉它**⇒⇒ 下次重新解析 ⇒⇒ 不会把一个坏地址钉住。
+DNS_CACHE_TTL = 300.0
+DNS_CACHE_MAX_ENTRIES = 512
+_DNS_CACHE: dict[str, tuple[str, float]] = {}
+
 LOG = logging.getLogger("ts_controlplane_proxy")
 
 
@@ -98,13 +136,16 @@ def is_allowed(
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
     fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
     fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
+    cloud_api_hosts: Iterable[str] = DEFAULT_ALLOW_CLOUD_API_HOSTS,
+    cloud_api_ports: Iterable[int] = DEFAULT_ALLOW_CLOUD_API_PORTS,
 ) -> bool:
     """校验目标主机名与端口是否在严格白名单内。
 
-    ⚠ 白名单由三部分组成: **精确主机名集合**(端口用 allow_ports)+ **锚定的正则族**
+    ⚠ 白名单由四部分组成: **精确主机名集合**(端口用 allow_ports)+ **锚定的正则族**
       (端口用 allow_pattern_ports, 默认只有 443)+ **舰队自建 DERP 端点集合**
-      (端口用 fleet_derp_ports, 默认 443/8443)。
-    ⚠ 直连那条路径显式传 `allow_patterns=()` 与 `fleet_derp_hosts=()`
+      (端口用 fleet_derp_ports, 默认 443/8443)+ **云端 Provider 主机集合**
+      (端口用 cloud_api_ports, 默认只有 443)。
+    ⚠ 直连那条路径显式传 `allow_patterns=()`、`fleet_derp_hosts=()` 与 `cloud_api_hosts=()`
       ⇒ ⇒ 直连只认写死的主机名
       ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的, 不是默认继承来的。
     """
@@ -122,6 +163,11 @@ def is_allowed(
     fleet_set = {h.strip().rstrip(".").lower() for h in fleet_derp_hosts}
     if normalized in fleet_set:
         return port in set(fleet_derp_ports)
+    # ⚠⚠ 云端 Provider 这一层同样独立: 它是「站点自己没出网时的兜底出口」,
+    #   只认两个精确主机名, 端口只 443 ⇒⇒ 放行面 = 2 个主机 × 1 个端口。
+    cloud_set = {h.strip().rstrip(".").lower() for h in cloud_api_hosts}
+    if normalized in cloud_set:
+        return port in set(cloud_api_ports)
     return False
 
 
@@ -289,6 +335,32 @@ async def _dial_http_connect(
         raise
 
 
+async def _resolve_host_ipv4(host: str, ttl: float = DNS_CACHE_TTL) -> str:
+    """解析主机名并缓存结果(只取 IPv4)。
+
+    ⚠ 为什么要有这层缓存(2026-12-10 实测, 台账 §0.61):
+      直连降级**每失败一次就要解析一次** ⇒⇒ 站点几十台 tailscaled 同时重连 DERP
+      ⇒⇒ 并发解析把系统解析器压满 ⇒⇒ macOS 解析器在压力下返回 EAI_NONAME
+      (实测日志: 成功 132984 / DNS 失败 17468 ⇒⇒ 11.6%, 而这些域名明明都能解析)
+      ⇒⇒ 缓存把解析量降到「每个名字每 5 分钟一次」⇒⇒ 饱和自然消失。
+    ⚠ 只取 IPv4: 出口是 IPv4 的 ⇒⇒ 少一条路 = 少一种失败。
+    ⚠ 缓存条目用完上限就整体清空(而不是 LRU)⇒⇒ 实现简单且不会长期持有旧地址。
+    """
+    now = time.monotonic()
+    cached = _DNS_CACHE.get(host)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM, family=socket.AF_INET)
+    if not infos:
+        raise OSError(f"DNS 无 IPv4 结果: {host!r}")
+    ip = str(infos[0][4][0])
+    if len(_DNS_CACHE) >= DNS_CACHE_MAX_ENTRIES:
+        _DNS_CACHE.clear()
+    _DNS_CACHE[host] = (ip, now + ttl)
+    return ip
+
+
 async def open_upstream(
     host: str,
     port: int,
@@ -297,6 +369,7 @@ async def open_upstream(
     http_upstreams: Sequence[tuple[str, int, float]] = (),
     direct_fallback: bool = True,
     direct_timeout: float = 4.5,
+    direct_attempts: int = 2,
     retry_delay: float = 1.2,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
     """按顺序尝试多路上行: **HTTP 上行 → SOCKS5 上行 → 直连降级**。
@@ -304,6 +377,16 @@ async def open_upstream(
     ⚠ 顺序是刻意的(2026-12-10 单位站断网事故): HTTP 上行排在最前, 因为它是
       「借道**有出网**的那台机器上的白名单代理」⇒⇒ 站点自己没出网时它是唯一能用的路。
     ⚠ SOCKS5 上行保留在后面: 站点自己有出网时, 走 SOCKS 隧道仍是首选(不改既有行为)。
+
+    ⚠⚠⚥ 直连降级**必须重试**(2026-12-10 实测, 台账 §0.61):
+      MBP 上的本代理(唯一有出网的那台)在 20:0x~20:2x 之间, 直连降级共 **134956 次**成功,
+      同时有 **18056 次**因为 `gaierror`(DNS 解析瞬时失败, 报文原文
+      "nodename nor servname provided, or not known")把**整条连接**丢掉 —— **13%**。
+      ⇒⇒ 根因: 站点几十台 tailscaled 同时重连 DERP ⇒⇒ 并发解析把系统解析器压满
+      ⇒⇒ 单次解析失败 = 这条连接当场报废 ⇒⇒ 站点侧表现为「DERP 时断时续」,
+        云端路由偶发 000(实测 LongCat 首次 000、后三次 401)。
+      ⇒⇒ 重试一次(短延迟)即可吃掉绝大多数瞬时解析失败 ⇒⇒ 改动极小、收益直接。
+      ⇒⇒ 只重试**直连降级**这一段: HTTP/SOCKS 上行各自已有自己的重试/容灾顺序。
     """
     errors: list[str] = []
     attempts = 2 if (upstreams and not direct_fallback and retry_delay > 0) else 1
@@ -324,14 +407,25 @@ async def open_upstream(
                 errors.append(f"socks5://{u_host}:{u_port} -> {type(exc).__name__}: {exc}")
 
     if direct_fallback:
-        try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port),
-                timeout=direct_timeout,
-            )
-            return reader, writer, "direct"
-        except (OSError, asyncio.TimeoutError) as exc:
-            errors.append(f"direct -> {type(exc).__name__}: {exc}")
+        for attempt in range(max(1, direct_attempts)):
+            if attempt > 0 and retry_delay > 0:
+                await asyncio.sleep(retry_delay)
+            try:
+                ip = await _resolve_host_ipv4(host)
+            except (OSError, asyncio.TimeoutError) as exc:
+                errors.append(f"dns({host}) -> {type(exc).__name__}: {exc}")
+                continue
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(ip, port),
+                    timeout=direct_timeout,
+                )
+                return reader, writer, "direct"
+            except (OSError, asyncio.TimeoutError) as exc:
+                errors.append(f"direct -> {type(exc).__name__}: {exc}")
+                # ⚠ 缓存里的 IP 连不上 ⇒⇒ 可能已失效 ⇒⇒ 丢掉它, 下次重新解析
+                #   (否则一个坏地址会被钉住 5 分钟)
+                _DNS_CACHE.pop(host, None)
 
     raise OSError("; ".join(errors) or "无可用上行链路")
 
@@ -407,6 +501,8 @@ async def handle_client(
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
     fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
     fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
+    cloud_api_hosts: Iterable[str] = DEFAULT_ALLOW_CLOUD_API_HOSTS,
+    cloud_api_ports: Iterable[int] = DEFAULT_ALLOW_CLOUD_API_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -443,14 +539,19 @@ async def handle_client(
                                  allow_patterns=allow_patterns,
                                  allow_pattern_ports=allow_pattern_ports,
                                  fleet_derp_hosts=fleet_derp_hosts,
-                                 fleet_derp_ports=fleet_derp_ports)
-        # ⚠ 直连那条路径**不认正则族、也不认舰队 DERP 层** ⇒ ⇒ 只有写死的主机名能直连
+                                 fleet_derp_ports=fleet_derp_ports,
+                                 cloud_api_hosts=cloud_api_hosts,
+                                 cloud_api_ports=cloud_api_ports)
+        # ⚠ 直连那条路径**不认正则族、不认舰队 DERP 层、也不认云端 Provider 层**
+        #   ⇒ ⇒ 只有写死的主机名能直连
         #   ⇒ ⇒ 「哪一族走 SOCKS、哪一族走直连」是显式的。
         allow_direct = (not allow_socks) and is_allowed(host, port, allow_hosts=direct_hosts,
                                                         allow_ports=direct_ports,
                                                         allow_patterns=(),
                                                         fleet_derp_hosts=(),
-                                                        fleet_derp_ports=())
+                                                        fleet_derp_ports=(),
+                                                        cloud_api_hosts=(),
+                                                        cloud_api_ports=())
         if not (allow_socks or allow_direct):
             first_line = raw_hdr.decode("latin-1", errors="replace").splitlines()[0][:120]
             LOG.warning("[DENY] peer=%s req=%r", peer, first_line)
@@ -521,6 +622,8 @@ async def run_server(
     allow_pattern_ports: Iterable[int] = DEFAULT_ALLOW_PATTERN_PORTS,
     fleet_derp_hosts: Iterable[str] = DEFAULT_ALLOW_FLEET_DERP_HOSTS,
     fleet_derp_ports: Iterable[int] = DEFAULT_ALLOW_FLEET_DERP_PORTS,
+    cloud_api_hosts: Iterable[str] = DEFAULT_ALLOW_CLOUD_API_HOSTS,
+    cloud_api_ports: Iterable[int] = DEFAULT_ALLOW_CLOUD_API_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_fallback: bool = True,
@@ -543,6 +646,8 @@ async def run_server(
                 allow_pattern_ports=allow_pattern_ports,
                 fleet_derp_hosts=fleet_derp_hosts,
                 fleet_derp_ports=fleet_derp_ports,
+                cloud_api_hosts=cloud_api_hosts,
+                cloud_api_ports=cloud_api_ports,
                 direct_hosts=direct_hosts,
                 direct_ports=direct_ports,
                 direct_fallback=direct_fallback,

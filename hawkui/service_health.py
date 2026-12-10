@@ -2,15 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import ssl
-import stat
-import tempfile
 import time
 from pathlib import Path
 
@@ -28,23 +25,12 @@ SSH_ARGS = (
     "/usr/bin/ssh", "-nT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
     "-o", "UpdateHostKeys=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=2",
 )
-A_SSH_ADDRESS = "100.111.221.105"
-A_SSH_TARGET = f"fleet-hawkui-ro@{A_SSH_ADDRESS}"
-A_SUMMARY_COMMAND = "fleet-hawkui-read-v1"
-A_HOST_KEY_SHA256 = "0ce9fd3205cf9bfb6029e72e5dfbff016f569c5583e04ee2b17c53826faa3d09"
-A_READER_DIRECTORY = Path(".ssh/work-agent-hawkui-reader")
-A_SSH_ARGS = (
-    *SSH_ARGS, "-F", "/dev/null", "-p", "22",
-    "-oControlMaster=no", "-oConnectionAttempts=1",
-    "-oIdentityAgent=none", "-oIdentityFile=none", "-oCertificateFile=none",
-    "-oIdentitiesOnly=yes", "-oPreferredAuthentications=publickey", "-oPubkeyAuthentication=yes",
-    "-oPasswordAuthentication=no", "-oKbdInteractiveAuthentication=no",
-    "-oGSSAPIAuthentication=no", "-oHostbasedAuthentication=no",
-    "-oPubkeyAcceptedAlgorithms=ssh-ed25519", "-oHostKeyAlgorithms=ssh-ed25519",
-    f"-oHostKeyAlias={A_SSH_ADDRESS}", "-oGlobalKnownHostsFile=/dev/null",
-    "-oVerifyHostKeyDNS=no", "-oCheckHostIP=no",
-    "-oProxyCommand=none", "-oProxyJump=none", "-oPermitLocalCommand=no",
-    "-oClearAllForwardings=yes", "-oForwardAgent=no", "-oForwardX11=no",
+A_SUMMARY_COMMAND = "/usr/bin/python3 -I -B -c " + shlex.quote(
+    "import json, runpy, sys; "
+    "module = runpy.run_path('/usr/local/libexec/work-agent/fleet-ops-health.py',"
+    "run_name='__fleet_recovery__'); "
+    "status, payload = module['response']('/summary', module['load_view']); "
+    "sys.exit(1) if status != 200 else print(json.dumps(payload, allow_nan=False))"
 )
 M6_PROBES_COMMAND = '/bin/cat "$HOME/.local/state/work-agent-service-monitor/snapshot.json"'
 ENDPOINT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,79}")
@@ -62,40 +48,14 @@ INCIDENT_SOURCE_ERRORS = {"MISSING", "UNREADABLE", "MALFORMED", "STALE", "CLOCK_
 INCIDENT_SOURCE_STATUSES = INCIDENT_SOURCE_ERRORS | {"FRESH", "DUPLICATE", "OUT_OF_ORDER"}
 INCIDENT_LISTENER_CHECK = "listener_registration"
 INCIDENT_LISTENER_NODES = ("infra-ops-01", "infra-net-01")
-INCIDENT_RESPIRE_CHECK = "respire_readiness"
-INCIDENT_RESPIRE_NODE = "compute-i9-01"
 INCIDENT_SERVICE_LIMIT = 256
-INCIDENT_CHECK_LIMIT = INCIDENT_SERVICE_LIMIT + len(INCIDENT_LISTENER_NODES) + 1
+INCIDENT_CHECK_LIMIT = INCIDENT_SERVICE_LIMIT + len(INCIDENT_LISTENER_NODES)
 ROLE_STATES = ("FRESH", "STALE", "CLOCK_SKEW", "UNAVAILABLE")
 ROLE_METRICS = ("cpu_used_pct", "mem_used_pct", "disk_used_pct")
 ROLE_PATHS = ("lan", "tailnet")
 ROLE_UNITS = ("nginx.service", "work-agent-dns-pilot.service", "tailscaled.service")
 UNIT_STATES = ("active", "inactive", "failed", "transitioning", "unknown")
 UNIT_SERVICE_HOSTS = ("exec-host-01", "vm-code-01", "vm-browser-01")
-UNIT_ENDPOINT_SCHEMA = "unit-endpoint-health/v1"
-UNIT_ENDPOINT_ALERT_SCHEMA = "unit-endpoint-alerts/v1"
-UNIT_ENDPOINT_SOURCE = "unit-mac-03"
-DERP_RELAY_SCHEMA = "fleet-derp-health/v1"
-DERP_RELAY_REGIONS = {"900", "901"}
-DERP_RELAY_RESULTS = ("PASS", "FAILED", "NOT_CONFIRMED")
-DERP_RELAY_MAP_STATES = ("OK", "DRIFT", "UNAVAILABLE")
-RESPIRE_BACKUP_SCHEMA = "fleet-respire-backup/v1"
-RESPIRE_BACKUP_TIMING_FIELDS = {"schema", "source", "sampled_at"}
-RESPIRE_BACKUP_FIELDS = RESPIRE_BACKUP_TIMING_FIELDS | {
-    "archive_status", "archived_at", "recovery_status", "restored_at",
-}
-RESPIRE_ARCHIVE_PRESENT = ("VERIFIED", "OVERDUE")
-RESPIRE_ARCHIVE_ABSENT = ("INVALID", "UNAVAILABLE")
-RESPIRE_RECOVERY_VERIFIED = ("SAME_ARCHIVE", "OLDER_ARCHIVE")
-UNIT_ENDPOINT_IDS = (
-    "bot-01-lb-worker", "bot-02-lb-worker", "bot-03-lb-worker",
-    "bot-04-lb-worker", "bot-05-pbs", "bot-06-lb-worker",
-)
-UNIT_ENDPOINT_REASONS = {
-    "UP": {"VERIFIED"},
-    "DOWN": {"TRANSPORT", "TLS", "HTTP_STATUS", "INVALID_RESPONSE", "IDENTITY"},
-    "UNAVAILABLE": {"NOT_UNIT_LAN"},
-}
 
 SHADOW_ROUTES = {
     "infra-ops-01": ("local",),
@@ -312,11 +272,7 @@ def project_incident_event(event: object, through: float) -> dict:
             or at > through or not isinstance(reason, str)):
         raise ValueError("invalid incident transition")
     if kind == "SERVICE":
-        if check == INCIDENT_RESPIRE_CHECK:
-            expected_reason = "PASS" if action == "RESOLVE" else "UNREADY"
-            if endpoint != INCIDENT_RESPIRE_NODE or reason != expected_reason:
-                raise ValueError("invalid Respire incident")
-        elif check == INCIDENT_LISTENER_CHECK:
+        if check == INCIDENT_LISTENER_CHECK:
             expected_reason = "PASS" if action == "RESOLVE" else "LISTENER_REVIEW"
             if endpoint not in INCIDENT_LISTENER_NODES or reason != expected_reason:
                 raise ValueError("invalid listener incident")
@@ -422,198 +378,6 @@ def project_unit_service_health(reading: object, now: float) -> dict:
             return unavailable
     return {"state": "FRESH", **timing, "hosts": projected}
 
-
-def project_unit_endpoint_health(reading: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    metadata = {"schema": UNIT_ENDPOINT_SCHEMA, "source": UNIT_ENDPOINT_SOURCE}
-    if not isinstance(reading, dict) or any(reading.get(key) != value for key, value in metadata.items()):
-        return unavailable
-    state = reading.get("state")
-    keys = {"schema", "source", "state"}
-    if state in ("STALE", "UNAVAILABLE") and reading.keys() == keys:
-        return {"state": state, **metadata}
-    if state not in ("FRESH", "STALE"):
-        return unavailable
-    keys.add("sampled_at")
-    if state == "FRESH":
-        keys.add("endpoints")
-    if reading.keys() != keys:
-        return unavailable
-
-    sampled = reading["sampled_at"]
-    if type(sampled) is not int or not 0 < sampled <= now + MAX_CLOCK_SKEW_SECONDS:
-        return unavailable
-    age = max(0, now - sampled)
-    timing = {**metadata, "sampled_at": sampled, "age_seconds": int(age)}
-    if state == "STALE":
-        return {"state": "STALE", **timing}
-
-    entries = reading["endpoints"]
-    if not isinstance(entries, dict) or entries.keys() != set(UNIT_ENDPOINT_IDS):
-        return unavailable
-    projected = {}
-    for endpoint_id in UNIT_ENDPOINT_IDS:
-        row = entries[endpoint_id]
-        if not isinstance(row, dict) or row.keys() != {"state", "reason"}:
-            return unavailable
-        status, reason = row["state"], row["reason"]
-        if (not isinstance(status, str) or not isinstance(reason, str)
-                or reason not in UNIT_ENDPOINT_REASONS.get(status, ())):
-            return unavailable
-        projected[endpoint_id] = {"state": status, "reason": reason}
-    if age > STALE_AFTER_SECONDS:
-        return {"state": "STALE", **timing}
-    return {"state": "FRESH", **timing, "endpoints": projected}
-
-
-def project_unit_endpoint_alerts(reading: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    metadata = {"schema": UNIT_ENDPOINT_ALERT_SCHEMA, "source": UNIT_ENDPOINT_SOURCE}
-    if not isinstance(reading, dict) or any(reading.get(key) != value for key, value in metadata.items()):
-        return unavailable
-    state = reading.get("state")
-    keys = {"schema", "source", "state"}
-    if state == "UNAVAILABLE" and reading.keys() == keys:
-        return {**metadata, "state": state}
-    if state not in ("FRESH", "STALE"):
-        return unavailable
-    keys.add("observed_at")
-    if state == "FRESH":
-        keys.add("firing")
-    if reading.keys() != keys:
-        return unavailable
-    stamp = reading["observed_at"]
-    if type(stamp) is not int or not 0 < stamp <= now + MAX_CLOCK_SKEW_SECONDS:
-        return unavailable
-    timing = {**metadata, "observed_at": stamp}
-    if state == "STALE":
-        return {**timing, "state": "STALE"}
-    firing = reading["firing"]
-    if (not isinstance(firing, list) or len(firing) > len(UNIT_ENDPOINT_IDS)
-            or any(type(endpoint) is not str or endpoint not in UNIT_ENDPOINT_IDS for endpoint in firing)
-            or len(set(firing)) != len(firing)):
-        return unavailable
-    if now - stamp > STALE_AFTER_SECONDS:
-        return {**timing, "state": "STALE"}
-    firing_ids = [endpoint_id for endpoint_id in UNIT_ENDPOINT_IDS if endpoint_id in firing]
-    return {**timing, "state": "FRESH", "firing": firing_ids}
-
-
-M4_SHADOW_NODES = {
-    "exec-host-01", "infra-net-01", "infra-ops-01", "vm-browser-01", "vm-code-01",
-}
-M4_SHADOW_FIELDS = {
-    "version", "source", "central_source", "state", "observed_at", "authorizes_switch",
-}
-M4_SHADOW_CURRENT_FIELDS = M4_SHADOW_FIELDS | {"window_started_at", "cadence_seconds", "cycles", "nodes"}
-
-
-def project_m4_shadow_diagnostics(data: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    if not isinstance(data, dict):
-        return unavailable
-    stamp = data.get("observed_at")
-    if (type(data.get("version")) is not int or data["version"] != 1
-            or data.get("source") != "infra-ops-01" or data.get("central_source") != "unit-mac-03"
-            or data.get("authorizes_switch") is not False
-            or type(stamp) is not int or not 0 < stamp < 253_402_300_799 or stamp > now + 15):
-        return unavailable
-    if data.get("state") == "STALE":
-        return data if data.keys() == M4_SHADOW_FIELDS and now - stamp > STALE_AFTER_SECONDS else unavailable
-    if data.get("state") not in ("OBSERVED", "DEGRADED") or data.keys() != M4_SHADOW_CURRENT_FIELDS:
-        return unavailable
-    window = data["window_started_at"]
-    counts = data["cycles"]
-    nodes = data["nodes"]
-    if (type(window) is not int or not 0 < window <= stamp or data["cadence_seconds"] != 300
-            or type(data["cadence_seconds"]) is not int
-            or not isinstance(counts, dict) or counts.keys() != {"observed", "fully_paired", "missed"}
-            or any(type(value) is not int or not 0 <= value < 2**53 for value in counts.values())
-            or counts["fully_paired"] > counts["observed"]
-            or not isinstance(nodes, dict) or nodes.keys() != M4_SHADOW_NODES
-            or any(value not in ("PAIRED", "UNPAIRED") for value in nodes.values())):
-        return unavailable
-    latest_fully_paired = all(value == "PAIRED" for value in nodes.values())
-    observed_window = latest_fully_paired and counts["missed"] == 0
-    if (counts["observed"] < 1 or (latest_fully_paired and counts["fully_paired"] < 1)
-            or (data["state"] == "OBSERVED") != observed_window):
-        return unavailable
-    base = {
-        "version": 1, "source": "infra-ops-01", "central_source": "unit-mac-03",
-        "observed_at": stamp, "authorizes_switch": False,
-    }
-    if now - stamp > STALE_AFTER_SECONDS:
-        return {**base, "state": "STALE"}
-    return {**base, "state": data["state"], "cadence_seconds": 300, "window_started_at": window,
-            "cycles": counts, "nodes": nodes}
-
-
-def project_derp_relay_health(data: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    if (not isinstance(data, dict) or data.get("schema") != DERP_RELAY_SCHEMA
-            or data.get("source") != UNIT_ENDPOINT_SOURCE):
-        return unavailable
-    stamp = data.get("sampled_at")
-    if type(stamp) is not int or not 0 < stamp <= now:
-        return unavailable
-    timing = {"schema": DERP_RELAY_SCHEMA, "source": UNIT_ENDPOINT_SOURCE, "sampled_at": stamp}
-    stale = now - stamp > STALE_AFTER_SECONDS
-    if data.get("state") == "STALE":
-        if stale and data.keys() == {"state", "schema", "source", "sampled_at"}:
-            return {"state": "STALE", **timing}
-        return unavailable
-    if (data.get("state") != "FRESH"
-            or data.keys() != {"state", "schema", "source", "sampled_at", "map_status", "regions"}):
-        return unavailable
-    map_status, regions = data["map_status"], data["regions"]
-    if (map_status not in DERP_RELAY_MAP_STATES
-            or not isinstance(regions, dict) or regions.keys() != DERP_RELAY_REGIONS
-            or any(value not in DERP_RELAY_RESULTS for value in regions.values())):
-        return unavailable
-    unconfirmed = sum(value == "NOT_CONFIRMED" for value in regions.values())
-    if (map_status == "OK" and unconfirmed) or (map_status == "UNAVAILABLE" and unconfirmed != len(regions)):
-        return unavailable
-    if stale:
-        return {"state": "STALE", **timing}
-    return {"state": "FRESH", **timing, "map_status": map_status, "regions": regions}
-
-
-def project_respire_backup(data: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    if (not isinstance(data, dict) or data.get("schema") != RESPIRE_BACKUP_SCHEMA
-            or data.get("source") != UNIT_ENDPOINT_SOURCE):
-        return unavailable
-    stamp = data.get("sampled_at")
-    if type(stamp) is not int or not 0 < stamp <= now:
-        return unavailable
-    timing = {"schema": RESPIRE_BACKUP_SCHEMA, "source": UNIT_ENDPOINT_SOURCE, "sampled_at": stamp}
-    stale = now - stamp > STALE_AFTER_SECONDS
-    if data.get("state") == "STALE":
-        if stale and data.keys() == RESPIRE_BACKUP_TIMING_FIELDS | {"state"}:
-            return {"state": "STALE", **timing}
-        return unavailable
-    if data.get("state") != "FRESH" or data.keys() != RESPIRE_BACKUP_FIELDS | {"state"}:
-        return unavailable
-    archive_status, archived = data["archive_status"], data["archived_at"]
-    recovery_status, restored = data["recovery_status"], data["restored_at"]
-    if archive_status in RESPIRE_ARCHIVE_PRESENT:
-        if type(archived) is not int or not 0 < archived <= stamp:
-            return unavailable
-    elif archive_status not in RESPIRE_ARCHIVE_ABSENT or archived is not None:
-        return unavailable
-    if recovery_status in RESPIRE_RECOVERY_VERIFIED:
-        if archived is None or type(restored) is not int or not 0 < restored <= stamp:
-            return unavailable
-        if recovery_status == "SAME_ARCHIVE" and restored < archived:
-            return unavailable
-    elif recovery_status != "NOT_VERIFIED" or restored is not None:
-        return unavailable
-    if stale:
-        return {"state": "STALE", **timing}
-    return {
-        "state": "FRESH", **timing, "archive_status": archive_status, "archived_at": archived,
-        "recovery_status": recovery_status, "restored_at": restored,
-    }
 
 def project_shadow_coverage(reading: object, now: float) -> dict:
     unavailable = {"state": "UNAVAILABLE"}
@@ -805,99 +569,6 @@ def project_listener_inventory(reading: object, now: float) -> dict:
     return {"state": "FRESH", **timing, "verdict": verdict, "nodes": projected}
 
 
-def project_x99_endpoint(reading: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    identity = {"schema": 1, "observer": "unit-ops-01", "asset": "unit-node-03", "transport": "unit-lan"}
-    if (not isinstance(reading, dict) or type(reading.get("schema")) is not int
-            or any(reading.get(key) != value for key, value in identity.items())):
-        return unavailable
-    stamp, state = reading.get("observed_at"), reading.get("state")
-    if type(stamp) not in (int, float) or not 0 < stamp <= now + MAX_CLOCK_SKEW_SECONDS:
-        return unavailable
-    common = {*identity, "observed_at", "state"}
-    age = max(0, now - stamp)
-    timing = {**identity, "observed_at": stamp, "age_seconds": int(age)}
-    if state == "STALE" and reading.keys() == common:
-        return {"state": "STALE", **timing}
-    reasons = ("VERIFIED", "IDENTITY", "TLS", "TRANSPORT", "HTTP_PROTOCOL", "HTTP_STATUS")
-    if state != "FRESH" or reading.keys() != common | {"reason"} or reading["reason"] not in reasons:
-        return unavailable
-    if age > STALE_AFTER_SECONDS:
-        return {"state": "STALE", **timing}
-    return {"state": "FRESH", **timing, "reason": reading["reason"]}
-
-
-X99_STORAGE_MAX_AGE = 720
-X99_DRIVE_SLOTS = ("system", "mirror-1", "mirror-2", "archive", "nvme-quarantine")
-X99_STORAGE_COUNTERS = {
-    "pending": 2**64, "reallocated": 2**64, "uncorrectable": 2**64, "media_errors": 2**128,
-}
-X99_STORAGE_TEST_STATES = ("passed", "running", "failed_or_interrupted", "not_recorded")
-
-
-def project_x99_drive(row: object) -> dict:
-    unavailable = {"collection": "UNAVAILABLE"}
-    if not isinstance(row, dict) or row.get("collection") != "SAMPLED":
-        return unavailable
-    projected = {"collection": "SAMPLED"}
-    for field, choices in (
-        ("smart_passed", (True, False)),
-        ("test", X99_STORAGE_TEST_STATES),
-        ("test_kind", ("short", "extended")),
-    ):
-        if field not in row:
-            continue
-        value = row[field]
-        if type(value) is not type(choices[0]) or value not in choices:
-            return unavailable
-        projected[field] = value
-    bounds = {
-        "temperature_c": (-40, 120), "remaining_percent": (0, 100),
-        **{field: (0, limit - 1) for field, limit in X99_STORAGE_COUNTERS.items()},
-    }
-    for field, (low, high) in bounds.items():
-        if field not in row:
-            continue
-        value = row[field]
-        if type(value) is not int or not low <= value <= high:
-            return unavailable
-        projected[field] = value
-    if "remaining_percent" in projected and projected.get("test") != "running":
-        return unavailable
-    return projected
-
-
-def project_x99_storage(reading: object, now: float) -> dict:
-    unavailable = {"state": "UNAVAILABLE"}
-    if not isinstance(reading, dict):
-        return unavailable
-    state, age = reading.get("state"), reading.get("age_seconds")
-    if state not in ("FRESH", "STALE") or type(age) not in (int, float) or not 0 <= age <= now:
-        return unavailable
-    # A reports the actual source age, which includes both collection hops.
-    timing = {"observed_at": now - age, "age_seconds": age}
-    if state == "STALE":
-        return {"state": "STALE", **timing}
-
-    identity = {"observer": "unit-ops-01", "asset": "unit-node-03"}
-    if any(reading.get(key) != value for key, value in identity.items()):
-        return unavailable
-    if age > X99_STORAGE_MAX_AGE:
-        return {"state": "STALE", **timing}
-
-    drives = reading.get("drives")
-    if not isinstance(drives, dict) or drives.keys() != set(X99_DRIVE_SLOTS):
-        return unavailable
-    return {"state": "FRESH", **identity, **timing,
-            "drives": {slot: project_x99_drive(drives[slot]) for slot in X99_DRIVE_SLOTS}}
-
-
-X99_DIAGNOSTICS = {
-    "x99_pve_endpoint": project_x99_endpoint,
-    "x99_storage": project_x99_storage,
-}
-
-
 def project_summary(summary: object, now: float, service_available: bool = True) -> dict:
     result = project_service_health(summary, now)
     if not service_available:
@@ -905,31 +576,12 @@ def project_summary(summary: object, now: float, service_available: bool = True)
             result["summary_available"] = False
         else:
             result = {"state": "UNAVAILABLE"}
-    if isinstance(summary, dict):
-        for name, projector in X99_DIAGNOSTICS.items():
-            if name in summary:
-                result[name] = projector(summary[name], now)
     if isinstance(summary, dict) and "role_health" in summary:
         result["role_health"] = project_role_health(summary["role_health"], now)
     if isinstance(summary, dict) and "service_incidents" in summary:
         result["service_incidents"] = project_service_incidents(summary["service_incidents"], now)
     if isinstance(summary, dict) and "unit_service_health" in summary:
         result["unit_service_health"] = project_unit_service_health(summary["unit_service_health"], now)
-    if (isinstance(summary, dict) and summary.get("source") == UNIT_ENDPOINT_SOURCE
-            and "unit_endpoint_health" in summary):
-        result["unit_endpoint_health"] = project_unit_endpoint_health(summary["unit_endpoint_health"], now)
-    if (isinstance(summary, dict) and summary.get("source") == UNIT_ENDPOINT_SOURCE
-            and "unit_endpoint_alerts" in summary):
-        result["unit_endpoint_alerts"] = project_unit_endpoint_alerts(summary["unit_endpoint_alerts"], now)
-    if (isinstance(summary, dict) and summary.get("source") == UNIT_ENDPOINT_SOURCE
-            and "m4_shadow_diagnostics" in summary):
-        result["m4_shadow_diagnostics"] = project_m4_shadow_diagnostics(summary["m4_shadow_diagnostics"], now)
-    if (isinstance(summary, dict) and summary.get("source") == UNIT_ENDPOINT_SOURCE
-            and "derp_relay_health" in summary):
-        result["derp_relay_health"] = project_derp_relay_health(summary["derp_relay_health"], now)
-    if (isinstance(summary, dict) and summary.get("source") == UNIT_ENDPOINT_SOURCE
-            and "respire_backup" in summary):
-        result["respire_backup"] = project_respire_backup(summary["respire_backup"], now)
     if isinstance(summary, dict) and "shadow_coverage" in summary:
         result["shadow_coverage"] = project_shadow_coverage(summary["shadow_coverage"], now)
     if isinstance(summary, dict) and "listener_inventory" in summary:
@@ -957,11 +609,8 @@ def useful_diagnostic(projected: dict) -> bool:
     if incidents.get("ledger_status") in ("FRESH", "STALE", "CLOCK_SKEW") or incidents.get("ledger_error"):
         return True
     return projected.get("summary_available") is False or any(
-        name not in ("unit_endpoint_health", "unit_endpoint_alerts", "m4_shadow_diagnostics",
-                     "derp_relay_health", "respire_backup")
-        and isinstance(section, dict)
-        and section.get("state") not in (None, "UNAVAILABLE")
-        for name, section in projected.items()
+        isinstance(section, dict) and section.get("state") not in (None, "UNAVAILABLE")
+        for section in projected.values()
     )
 
 
@@ -1006,59 +655,13 @@ async def fetch_https_projection(context: ssl.SSLContext) -> dict | None:
         return {"state": "UNAVAILABLE"}
 
 
-def a_ssh_credentials(directory: Path) -> tuple[Path, bytes]:
-    owner = os.getuid()
-    identity = directory / "id_ed25519"
-    dot_ssh = directory.parent.lstat()
-    key_directory = directory.lstat()
-    key = identity.lstat()
-    if (
-        directory.resolve(strict=True) != directory
-        or not stat.S_ISDIR(dot_ssh.st_mode) or dot_ssh.st_uid != owner or dot_ssh.st_mode & 0o022
-        or not stat.S_ISDIR(key_directory.st_mode) or key_directory.st_uid != owner
-        or stat.S_IMODE(key_directory.st_mode) != 0o700
-        or not stat.S_ISREG(key.st_mode) or key.st_uid != owner
-        or stat.S_IMODE(key.st_mode) != 0o600 or key.st_nlink != 1
-    ):
-        raise ValueError("invalid A reader identity files")
-
-    descriptor = os.open(directory / "known_hosts", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        pin = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(pin.st_mode) or pin.st_uid != owner or pin.st_nlink != 1
-                or stat.S_IMODE(pin.st_mode) != 0o600):
-            raise ValueError("invalid A reader trust file")
-        entry = stream.read(1025)
-    if len(entry) > 1024 or len(entry.splitlines()) != 1:
-        raise ValueError("invalid A reader trust entry")
-    host, algorithm, encoded_key = entry.split()
-    key_blob = base64.b64decode(encoded_key, validate=True)
-    if (host != A_SSH_ADDRESS.encode("ascii") or algorithm != b"ssh-ed25519"
-            or hashlib.sha256(key_blob).hexdigest() != A_HOST_KEY_SHA256):
-        raise ValueError("invalid A reader host key")
-    return identity, b" ".join((host, algorithm, base64.b64encode(key_blob))) + b"\n"
-
-
-async def fetch_a_summary() -> object:
-    try:
-        identity, trusted_entry = a_ssh_credentials(Path.home() / A_READER_DIRECTORY)
-        # Trust only the verified entry for this invocation, even if the source file changes.
-        with tempfile.NamedTemporaryFile(prefix="hawkui-a-known-hosts-", dir="/tmp") as pin:
-            pin.write(trusted_entry)
-            pin.flush()
-            ssh_args = (*A_SSH_ARGS, "-i", str(identity), f"-oUserKnownHostsFile={pin.name}")
-            return await fetch_ssh_json(A_SSH_TARGET, A_SUMMARY_COMMAND, ssh_args=ssh_args)
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-
-async def fetch_ssh_json(host: str, command: str, *, ssh_args: tuple[str, ...] = SSH_ARGS) -> object:
+async def fetch_ssh_json(host: str, command: str) -> object:
     process = None
 
     async def read_payload():
         nonlocal process
         process = await asyncio.create_subprocess_exec(
-            *ssh_args, host, command, start_new_session=True, limit=MAX_RESPONSE_BYTES + 1,
+            *SSH_ARGS, host, command, start_new_session=True, limit=MAX_RESPONSE_BYTES + 1,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -1118,37 +721,6 @@ def project_m6_probes(snapshot: object, now: float) -> dict:
     }, now)
 
 
-def refresh_x99_storage_age(diagnostics: dict, now: float) -> None:
-    reading = diagnostics.get("x99_storage", {})
-    if reading.get("state") != "FRESH":
-        return
-    observed = reading["observed_at"]
-    age = max(reading["age_seconds"], now - observed)
-    if age > X99_STORAGE_MAX_AGE:
-        diagnostics["x99_storage"] = {"state": "STALE", "observed_at": observed, "age_seconds": round(age, 1)}
-    else:
-        reading["age_seconds"] = round(age, 1)
-
-
-def project_a_shadow_fallback(summary: object, now: float) -> dict:
-    if not isinstance(summary, dict) or "shadow_coverage" not in summary:
-        return {}
-    main_fields = {"source", "stale", "state_ts"}
-    missing_main = summary.get("status") == "unavailable" and main_fields.isdisjoint(summary)
-    known_main = (
-        "status" not in summary and summary.get("source") in ("control-01", UNIT_ENDPOINT_SOURCE)
-        and type(summary.get("stale")) is bool
-        and incident_timestamp(summary.get("state_ts"))
-        and summary["state_ts"] <= now + MAX_CLOCK_SKEW_SECONDS
-    )
-    if not (missing_main or known_main):
-        return {}
-    shadow = project_shadow_coverage(summary["shadow_coverage"], now)
-    if shadow["state"] == "UNAVAILABLE":
-        return {}
-    return {"summary_available": False, "shadow_coverage": shadow}
-
-
 async def fetch_service_health(settings: object) -> dict:
     if not isinstance(settings, dict):
         return {"state": "UNAVAILABLE"}
@@ -1166,41 +738,18 @@ async def fetch_service_health(settings: object) -> dict:
         return {"state": "UNAVAILABLE"}
 
     projected = await fetch_https_projection(context)
-    https_transport_failed = projected is None
-    x99 = {}
     if projected is not None:
-        x99 = {name: projected[name] for name in X99_DIAGNOSTICS if name in projected}
-        existing = {key: value for key, value in projected.items() if key not in X99_DIAGNOSTICS}
-        if (projected["state"] != "UNAVAILABLE" or useful_diagnostic(existing)
-                or not any(reading["state"] in ("FRESH", "STALE") for reading in x99.values())):
-            return projected
-    a_summary = await fetch_a_summary()
+        return projected
+    a_summary = await fetch_ssh_json("unit-ops-01", A_SUMMARY_COMMAND)
     now = time.time()
-    if isinstance(a_summary, dict):
-        for name, projector in X99_DIAGNOSTICS.items():
-            if name not in a_summary:
-                continue
-            reading = projector(a_summary[name], now)
-            previous = x99.get(name)
-            if previous is None or (
-                reading["state"] in ("FRESH", "STALE")
-                and reading["observed_at"] > previous.get("observed_at", -1)
-            ):
-                x99[name] = reading
     if (
-        isinstance(a_summary, dict) and a_summary.get("source") == "unit-mac-03"
+        isinstance(a_summary, dict) and a_summary.get("source") == "control-01"
         and a_summary.get("stale") is False
         and fresh_timestamp(a_summary.get("state_ts"), now, SOURCE_STALE_AFTER_SECONDS)
     ):
         projected = project_summary(a_summary, now)
         if projected["state"] == "FRESH":
-            refresh_x99_storage_age(x99, now)
-            return {**projected, **x99, "access_path": "a-ssh"}
+            return {**projected, "access_path": "a-ssh"}
     m6_snapshot = await fetch_ssh_json("home-mac-01", M6_PROBES_COMMAND)
-    now = time.time()
-    refresh_x99_storage_age(x99, now)
-    shadow = project_a_shadow_fallback(a_summary, now) if https_transport_failed else {}
-    projected = {**project_m6_probes(m6_snapshot, now), **x99, **shadow}
-    if projected["state"] == "FRESH":
-        projected["access_path"] = "m6-ssh"
-    return projected
+    projected = project_m6_probes(m6_snapshot, time.time())
+    return {**projected, "access_path": "m6-ssh"} if projected["state"] == "FRESH" else projected

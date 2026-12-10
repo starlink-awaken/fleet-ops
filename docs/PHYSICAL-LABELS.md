@@ -52,7 +52,7 @@ LAN .21 | TS .99.63.14 | SN DJD0
 | **`unit-mac-01`** | `studio-01` | Mac Studio M5 Max 64G | **`YY0C706R44`** | `bc:89:c1:da:79:d5` | `192.168.77.202` (登记 `.103`) | `100.74.244.58` | 支持 `say` 语音喊话 |
 | **`unit-mac-02`** | `unit-studio-01` | Mac Studio M5 Max 64G | **`VJ0QJJ4XQJ`** | `bc:89:c1:d8:b6:83` | `192.168.77.200` (登记 `.112`) | `100.124.50.75` | 支持 `say` 语音喊话 |
 | **`unit-mac-03`** | `unit-mac-03` | Mac mini M4 Pro 24G | **`NJK02QWYXG`** | `d0:11:e5:0c:e6:40` | `192.168.77.203` (登记 `.226`) | `100.93.88.38` | 支持 `say` 语音喊话（原家庭中枢） |
-| **`unit-mac-04`** | `unit-mac-04` | Mac Studio M5 Max 128GB | **`JCXF2YW002`** | `bc:89:c1:d8:c4:ba` | `192.168.77.204` | `100.106.3.109` (2026-12-08 订正, 旧 `100.73.85.45` 为死地址) | 普通计算节点 |
+| **`unit-mac-04`** | `unit-mac-04` | Mac Studio M5 Max 128GB | **`JCXF2YW002`** | `bc:89:c1:d8:c4:ba` | `192.168.77.204` | `100.73.85.45` | 普通计算节点 |
 | **`unit-nas-01`** | `unit-nas-01` | 绿联 DH4300 Plus NAS | **`c838b3535d85cad3`** | `6c:1f:f7:ae:44:d0` | `192.168.77.235` | `100.78.228.91` | 4 盘位 ARM NAS（Docker TS + `UG_SSH_INPUT` 放行） |
 
 ---

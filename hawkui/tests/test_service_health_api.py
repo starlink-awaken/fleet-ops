@@ -230,10 +230,7 @@ class ServiceHealthAPITest(unittest.IsolatedAsyncioTestCase):
         service_health = await self.start_upstream(summary)
         client = await self.start_client({"cert_path": str(self.cert_path)})
         try:
-            with (
-                patch.object(service_health, "REQUEST_TIMEOUT_SECONDS", 0.2),
-                patch.object(service_health, "fetch_ssh_json", return_value=None),
-            ):
+            with patch.object(service_health, "REQUEST_TIMEOUT_SECONDS", 0.2):
                 self.assertEqual(await asyncio.wait_for(self.get_projection(client), 2), {"state": "UNAVAILABLE"})
         finally:
             release.set()

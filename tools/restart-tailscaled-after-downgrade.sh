@@ -42,7 +42,26 @@ if [ "$FAILED" -ne 0 ]; then
 fi
 
 echo
-echo "=== 2) 重启 unit-mac-04 tailscaled ==="
+echo "=== 2) 修正 serve target 为 IPv4（幂等）==="
+# 教训：target 写 http://localhost:PORT 时，macOS 会优先解析到 IPv6 ::1，
+# 而本地模型服务通常只监听 IPv4 127.0.0.1 ⇒ serve 返回 502。必须显式写 127.0.0.1。
+serve_fix() {
+  local host="$1"; shift
+  local ts="/opt/homebrew/bin/tailscale"
+  if [ -n "$host" ]; then
+    ts="ssh -o BatchMode=yes -o ConnectTimeout=10 $host $ts --socket=/var/run/tailscale.brew.sock"
+  fi
+  local p
+  for p in "$@"; do
+    ${ts} serve --bg --http="$p" "http://127.0.0.1:$p" >/dev/null 2>&1 \
+      && printf '  %-14s :%s -> 127.0.0.1:%s\n' "${host:-MBP}" "$p" "$p"
+  done
+}
+serve_fix "" 8000 1234 11434 18080
+serve_fix "unit-mac-04" 9000
+
+echo
+echo "=== 3) 重启 unit-mac-04 tailscaled ==="
 echo "    （SSH 会断开，属正常；tailscaled 会在数秒内重新上线）"
 ssh -t unit-mac-04 'sudo launchctl kickstart -k system/com.tailscale.tailscaled' || true
 sleep 8

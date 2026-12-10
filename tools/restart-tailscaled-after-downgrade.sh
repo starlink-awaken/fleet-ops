@@ -87,20 +87,22 @@ done
 echo
 echo "=== 5) 校验 serve 是否真正加载 ==="
 probe() {
-  local host="$1" name="$2" port="$3"
+  local host="$1" name="$2" port="$3" path="${4:-/v1/models}"
   local code
   if [ -n "$host" ]; then
     code=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" \
-      "curl -s --max-time 8 -o /dev/null -w '%{http_code}' http://$name:$port/v1/models" 2>/dev/null || echo ERR)
+      "curl -s --max-time 8 -o /dev/null -w '%{http_code}' http://$name:$port$path" 2>/dev/null || echo ERR)
   else
-    code=$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' "http://$name:$port/v1/models" 2>/dev/null || echo ERR)
+    code=$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' "http://$name:$port$path" 2>/dev/null || echo ERR)
   fi
-  printf '  %-24s %s\n' "$name:$port" "$code"
+  printf '  %-26s %s\n' "$name:$port$path" "$code"
 }
 
 MBP_NAME="mobile-mac-01.starling-lungfish.ts.net"
 U4_NAME="unit-mac-04.starling-lungfish.ts.net"
 for p in 8000 1234 11434 18080; do probe "" "$MBP_NAME" "$p"; done
+# 8888 是纯 http.server 对照: 用 / 路径, 其 200 证明"tailscaled 能反代任意本地服务"
+probe "" "$MBP_NAME" 8888 "/"
 probe "unit-mac-04" "$U4_NAME" 9000
 
 echo

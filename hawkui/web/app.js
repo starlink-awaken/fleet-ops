@@ -38,22 +38,26 @@ const ZONE_COLORS = {
 };
 const STATUS_NAMES = {
   up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集",
+  relay_unreachable: "中继路径不可达",
   skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知",
 };
 const STATUS_COLORS = {
   up: "#12875a", down: "#d23a44", warn: "#ad6c0e", crit: "#d23a44",
   unknown: "#64748b", timeout: "#ad6c0e", noaccess: "#ad6c0e", skipped: "#64748b",
+  relay_unreachable: "#ad6c0e",
 };
 /* 状态 → 色调（只用于状态语义） */
 const STATUS_TONE = {
   up: "ok", down: "crit", crit: "crit", warn: "warn",
   timeout: "warn", noaccess: "warn", skipped: "idle", unknown: "idle",
+  relay_unreachable: "warn",
 };
 /* 状态 → 严重度排序（越小越严重） */
 const STATUS_SEVERITY = {
   down: 0, crit: 0, timeout: 1, noaccess: 1, warn: 2, skipped: 3, unknown: 3, up: 4,
+  relay_unreachable: 1,
 };
-const PROBLEM_STATUSES = new Set(["down", "crit", "warn", "timeout", "noaccess"]);
+const PROBLEM_STATUSES = new Set(["down", "crit", "warn", "timeout", "noaccess", "relay_unreachable"]);
 /* 主机 breaches 的键名 → 指标名 */
 const BREACH_KEY = {
   cpu_used_pct: "cpu", mem_used_pct: "mem", disk_used_pct: "disk",
@@ -64,6 +68,7 @@ const BREACH_KEY = {
 const OBS_RESULT_TEXT = {
   success: "已采集", failure: "采集失败", failed: "采集失败", timeout: "超时",
   skipped: "未采集", unknown: "未知", error: "采集失败",
+  relay_unreachable: "中继路径不可达(节点在线)",
 };
 const TRANSPORT_TEXT = {
   tailnet: "Tailnet", lan: "LAN", ssh: "SSH", local: "本机", unknown: "未知通道",
@@ -99,7 +104,8 @@ const zoneName = z => ZONE_NAMES[z] || z || "—";
 const statusName = s => STATUS_NAMES[s] || s || "未知";
 const zoneColor = z => ZONE_COLORS[z] || ZONE_COLORS["?"];
 /* 清单显式声明"预期离线"的机器: 长期关机/端口未开放 ⇒ 不可达属预期, 不是故障 */
-const OFFLINE_STATUSES = new Set(["down", "noaccess", "timeout"]);
+// ⚠⚠⚥ relay_unreachable 也算「离线」⇒ ⇒ 它在拓扑里**连不上**(台账 §0.73)
+const OFFLINE_STATUSES = new Set(["down", "noaccess", "timeout", "relay_unreachable"]);
 /* 采集失败类状态(连不上/超时/连上但采不到)—— 与"指标越线"(crit/warn)分开处理 */
 const UNREACHABLE_STATUSES = new Set(["down", "noaccess", "timeout"]);
 /* 故障分层由服务端按告警同口径算出(reach.confirm), 前端只消费不二次推断:
@@ -127,6 +133,7 @@ const statusText = h => {
     if (st === "down") return "持续不可达";
     if (st === "timeout") return "持续超时";
     if (st === "noaccess") return "持续无法采集";
+    if (st === "relay_unreachable") return "持续中继路径不可达(节点在线)";
   }
   return statusName(st);
 };

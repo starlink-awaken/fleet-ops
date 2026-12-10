@@ -136,17 +136,28 @@ def bar8(v: float, vmax: float = 100.0) -> str:
 
 
 def host_summary(hosts: Iterable[dict]) -> tuple[int, str]:
-    """展示采集器状态。无法连接和无权限都计入探测失败。"""
+    """展示采集器状态。无法连接和无权限都计入探测失败。
+
+    ⚠⚠⚥ 台账 §0.73: 「**节点在线但数据面不通**」那一类**单列** ⇒ ⇒ 不许混进「探测失败」
+      ⇒ ⇒ 混进去就等于喊「机器挂了」⇒ ⇒ 运维会去查电、查机器(而机器其实活着)。
+      判据是 `observation_result`(证据), 不是人工名单(名单会腐)。
+    """
+    rows = list(hosts)
     counts = Counter()
-    for host in hosts:
+    relay = 0
+    for host in rows:
         state = host.get("state")
         counts[state if isinstance(state, str) else "unknown"] += 1
+        if host.get("observation_result") == "relay_unreachable":
+            relay += 1
     total = sum(counts.values())
     online = counts["up"]
-    failed = counts["down"] + counts["noaccess"]
+    failed = counts["down"] + counts["noaccess"] - relay
     skipped = counts["skipped"]
-    unknown = total - online - failed - skipped
+    unknown = total - online - failed - skipped - relay
     parts = [f"在线 {online}/{total}", f"探测失败 {failed}", f"跳过 {skipped}"]
+    if relay:
+        parts.append(f"路径不可达(节点在线) {relay}")
     if unknown:
         parts.append(f"未知 {unknown}")
     return online, " · ".join(parts)
@@ -878,8 +889,13 @@ def main() -> None:
                 print(f"🟠 {title} {h['tier']}  无法采集 | font=Menlo size=12 color=orange")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             elif st == "down":
-                label = "采集超时" if h.get("observation_result") == "timeout" else "不可达"
-                print(f"🔴 {title} {h['tier']}  {label} | font=Menlo size=12 color=red")
+                if h.get("observation_result") == "relay_unreachable":
+                    # ⚠⚠⚥ 节点**在线**, 只是跨区 DERP 中继路径不通(台账 §0.73)
+                    #   ⇒ ⇒ 不许用红色喊「不可达」⇒ ⇒ 那会让人去查电、查机器
+                    print(f"🟠 {title} {h['tier']}  中继路径不可达(节点在线) | font=Menlo size=12 color=orange")
+                else:
+                    label = "采集超时" if h.get("observation_result") == "timeout" else "不可达"
+                    print(f"🔴 {title} {h['tier']}  {label} | font=Menlo size=12 color=red")
                 print(f"--{h.get('reason', '')[:100]} | size=11")
             else:
                 label = "已跳过" if st == "skipped" else "状态未知"

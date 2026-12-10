@@ -32,6 +32,10 @@ def host_status(host):
     result = host.get('observation_result')
     if result == 'timeout':
         return 'timeout'
+    if result == 'relay_unreachable':
+        # ⚠⚠⚥ 节点**在线**但 SSH 数据面不通(台账 §0.73)⇒ ⇒ 单独一种状态
+        #   ⇒ ⇒ 不许混进「不可达」⇒ ⇒ 混进去就是喊「机器挂了」⇒ ⇒ 运维会去查电、查机器
+        return 'relay_unreachable'
     state = host.get('state')
     if state != 'up':
         return state if state in ('down', 'noaccess', 'skipped') else 'unknown'

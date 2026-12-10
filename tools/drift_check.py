@@ -617,6 +617,95 @@ def _read_thresholds() -> tuple[dict, str | None]:
         return {}, f"{exc.__class__.__name__}: {exc}"
 
 
+# ───────────────── 中枢观测作业归属(2026-12-10, 台账 §0.37) ─────────────────
+# 事故: 2026-12-09 中枢从 LaunchAgent 改 cron 驱动时, 只搬了采集/同步/看门狗六项
+#   ⇒ ⇒ 8 个 com.fleetops.* 观测作业既不在 cron 也没被加载 ⇒ ⇒ 全部静默死亡
+#   ⇒ ⇒ 而且「没产出」不产生告警 ⇒ ⇒ 盲区自己不会喊。
+# ⇒ ⇒ 契约: 中枢上装着的**每一个** com.fleetops.* 作业, 要么在作业表里(有归属),
+#   要么在豁免表里(带理由)⇒ ⇒ 漏项由本检查项当场喊出来。
+OBS_JOBS_SCRIPT = REPO / "hosts" / "unit-mac-03" / "bin" / "ensure-observation-jobs.sh"
+OBS_JOBS_AGENT_DIR = Path.home() / "Library" / "LaunchAgents"
+
+
+def parse_obs_jobs_manifest(text: str) -> tuple[dict[str, dict], dict[str, str]]:
+    """纯函数: 解析作业清单脚本里的 JOBS / EXCLUDED 两张表。
+
+    返回 (作业表 {label: {kind,match,command,stdout,stderr,needs_proxy}}, 豁免表 {label: 理由})。
+    读不到 / 解析不出来 ⇒ ⇒ 返回空表 ⇒ ⇒ 调用方按「不可判定」处理(不报「一致」)。
+    """
+    jobs: dict[str, dict] = {}
+    excluded: dict[str, str] = {}
+
+    def _table(name: str) -> list[str]:
+        m = re.search(r"^" + re.escape(name) + r"='(.*?)'\s*$", text, re.S | re.M)
+        if not m:
+            return []
+        return [ln for ln in m.group(1).splitlines() if ln.strip()]
+
+    for line in _table("JOBS"):
+        f = line.split("|")
+        if len(f) != 7 or not f[0].strip():
+            continue
+        jobs[f[0].strip()] = {
+            "kind": f[1].strip(),
+            "match": f[2].strip(),
+            "command": f[3].strip(),
+            "stdout": f[4].strip(),
+            "stderr": f[5].strip(),
+            "needs_proxy": f[6].strip(),
+        }
+    for line in _table("EXCLUDED"):
+        f = line.split("|", 1)
+        if len(f) != 2 or not f[0].strip():
+            continue
+        excluded[f[0].strip()] = f[1].strip()
+    return jobs, excluded
+
+
+def obs_jobs_findings(installed: list[str], jobs: dict, excluded: dict,
+                      manifest_err: str | None = None) -> list[dict]:
+    """纯函数: 中枢上装着的观测作业是否都有归属。
+
+    ⚠ 读不到作业清单 ⇒ ⇒ 报「不可判定」, 不报「一致」(读不到 ≠ 没有)。
+    """
+    findings: list[dict] = []
+    if manifest_err:
+        findings.append({"kind": "obs-jobs", "key": "manifest", "severity": "crit",
+                         "msg": f"作业清单读不到: {manifest_err} ⇒ ⇒ 无法核对中枢观测作业归属"})
+        return findings
+    known = set(jobs) | set(excluded)
+    for label in sorted(set(installed)):
+        if label in jobs:
+            continue
+        if label in excluded:
+            if not excluded[label].strip():
+                findings.append({"kind": "obs-jobs", "key": label, "severity": "warn",
+                                 "msg": f"{label} 在豁免表里但**没写理由** ⇒ ⇒ 请补理由"})
+            continue
+        findings.append({"kind": "obs-jobs", "key": label, "severity": "crit",
+                         "msg": (f"中枢装着 {label} 但它既不在作业表也不在豁免表 ⇒ ⇒ "
+                                 f"没人管它 ⇒ ⇒ 请归入 {OBS_JOBS_SCRIPT.name} 的作业表(有归属)"
+                                 f"或豁免表(带理由)")})
+    return findings
+
+
+def obs_jobs_findings_from_disk() -> list[dict]:
+    """中枢上核对作业归属。只在中枢上有意义(作业装在那台机器上)。"""
+    try:
+        text = OBS_JOBS_SCRIPT.read_text()
+    except OSError as exc:
+        return obs_jobs_findings([], {}, {}, f"{exc.__class__.__name__}: {exc}")
+    jobs, excluded = parse_obs_jobs_manifest(text)
+    if not jobs and not excluded:
+        return obs_jobs_findings([], {}, {}, "作业清单解析不出 JOBS/EXCLUDED 两张表")
+    try:
+        installed = sorted(p.stem for p in OBS_JOBS_AGENT_DIR.glob("com.fleetops.*.plist")
+                           if ".bak-" not in p.name)
+    except OSError as exc:
+        return obs_jobs_findings([], jobs, excluded, f"作业目录读不到: {exc}")
+    return obs_jobs_findings(installed, jobs, excluded)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -640,6 +729,8 @@ def run(*, notify_on: bool = False) -> dict:
         # 中枢专属: 采集步若被改回 uv 包装 ⇒ ⇒ 16 台 lab 机整体假 down ⇒ ⇒ 提前发现,
         # 不等 5 分钟后的告警面被 16 条 reach 假告警淹没才发现。
         findings += collect_launch_findings_from_disk()
+        # 中枢专属: 装着的每个 com.fleetops.* 观测作业都要有归属(§0.37 的漏项契约)
+        findings += obs_jobs_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():

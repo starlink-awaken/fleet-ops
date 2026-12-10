@@ -31,6 +31,39 @@ LM Studio **不报 400**, 而是**静默回落到当时唯一在池的 `glm-ocr`
 | `conf/lmstudio-resident-models.conf` | `~/.config/fleet-ops/lmstudio-resident-models.conf` | 守护要用的清单: 三个模型的 key / identifier / 上下文 / 最小可用内存 + 判定口径。**identifier 与 context 由 local-ops 策略生成**(见下) |
 | `conf/lms-model-policy.toml` | **不落中枢** | local-ops `config/lms_identifiers.toml` 的**只读镜像**, 只为让 CI 能校验(见下) |
 | `launchd/com.fleetops.lmstudio-resident-guard.plist` | `~/Library/LaunchAgents/com.fleetops.lmstudio-resident-guard.plist` | 用户域 LaunchAgent 模板(占位符 `__HOME__` / `__USER__`) |
+| `bin/ensure-observation-jobs.sh` | **不复制**(中枢直接调仓内路径) | 观测作业的「确保在跑」执行器 + **作业清单**(见下节) |
+
+## 观测作业怎么在中枢上活着(cron 驱动, 2026-12-10)
+
+⚠⚠⚥ **LaunchAgent 在这台无人值守中枢上不可用**: macOS 的用户域 LaunchAgent 只在该用户
+有 GUI 登录会话时运行 ⇒ ⇒ 中枢停在登录窗口时全部静默停止(2026-12-09 实测导致采集中断
+90 分钟)⇒ ⇒ 2026-12-09 起改由 **cron** 驱动。
+
+⚠⚠⚥ 但那次迁移**只搬了采集/同步/看门狗六项** ⇒ ⇒ 8 个 `com.fleetops.*` 观测作业
+**既不在 cron 也没被加载** ⇒ ⇒ 自然漂移成对证据 / M4 父节点观测 / 模型归档完整性 /
+LM Studio 三件套保活**全部静默死亡**, 而且「没产出」不产生告警 ⇒ ⇒ **盲区自己不会喊**
+(台账 §0.37)。
+
+⇒ ⇒ 现在中枢的 crontab 里多了 6 条, 全部调 `bin/ensure-observation-jobs.sh`:
+
+| cron 节奏 | 作业 | 类型 | 说明 |
+|---|---|---|---|
+| `*/5 * * * *` | `com.fleetops.lm-drift-pair` | oneshot | 自然漂移的成对证据采集(§0.23 遗留项) |
+| `*/5 * * * *` | `com.fleetops.lmstudio-resident-guard` | oneshot | 常驻模型补载(qwen -> gemma -> glm-ocr, 顺序不可反) |
+| `*/5 * * * *` | `com.fleetops.m4-controlplane-parent-observe` | oneshot | M4 控制面父节点观测(主/备可达性) |
+| `23 */4 * * *` | `com.fleetops.m4-model-archive-integrity` | oneshot | 模型归档完整性(每 4 小时 23 分) |
+| `* * * * *` | `com.fleetops.lmstudio-ensure-loop` | daemon | `:1234` 绑定自愈(长驻 ⇒ **只在没在跑时**拉起) |
+| `* * * * *` | `com.fleetops.lmstudio-service` | daemon | LM Studio 常驻服务(长驻 ⇒ 同上; **且必须先确认 7890 代理在听**, 否则不拉 —— 死代理坑, 台账 §0.17) |
+
+**作业清单是唯一归属表**: 中枢上装着的每一个 `com.fleetops.*` 作业, 要么在脚本的
+`JOBS` 表里(有归属), 要么在 `EXCLUDED` 表里(带理由)⇒ ⇒
+
+- 仓内单测 `tests/test_observation_jobs.py` 断言: 仓内每个 `com.fleetops.*.plist` 都有归属;
+- 中枢 `tools/drift_check.py` 的 **`obs-jobs`** 检查项每小时核对**中枢实装**的作业 ⇒ ⇒
+  装了却没归属 ⇒ ⇒ **crit** ⇒ ⇒ 这类漏项以后自己会喊, 不靠人记得。
+
+⚠ 若并发会话日后用 `tools/migrate_to_launchdaemons.py` 把同一批 label 迁成 LaunchDaemon
+⇒ ⇒ **cron 与 daemon 会双跑** ⇒ ⇒ 迁移时必须**从 crontab 里摘掉对应条目**。
 
 ## SSOT 方向: 模型策略的真源在 local-ops 仓
 

@@ -160,8 +160,9 @@ Base URL: `http://localhost:3000` — 全部 JSON;WS 与 HTTP 并存。
   "unavailable_metrics": ["disk_used_pct", "net_tx_kbps"]   // history.jsonl 确实没有这两项
 }
 ```
-> `history.jsonl` 只采集 CPU/内存/负载/下载四项 —— 磁盘与上传**没有历史样本**,端点用
-> `unavailable_metrics` 显式声明,前端据此显示"磁盘与上传历史未采集",不画空曲线。
+> `history.jsonl` 的字段集由 `config/metrics.toml` 各段 `history = true` 驱动(加趋势指标不改代码)。
+> 2026-12-10 起:CPU/内存/磁盘/负载/Swap/温度/↓↓都在采集——**Swap/温度/上传从该日下轮起积累**(老样本无此字段);
+> 端点仍用 `unavailable_metrics` 显式声明缺项,前端不画空曲线。
 
 ### `GET /api/history?host=<id>&hours=<n>`
 历史序列(上限 48h,来自 history.jsonl)。

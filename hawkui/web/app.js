@@ -952,6 +952,32 @@ createApp({
       { id: "warn", label: "警告", items: firingAlerts.value.filter(a => a.severity === "warn" && !a.note) },
       { id: "muted", label: "不作为故障", items: firingAlerts.value.filter(a => a.note) },
     ].filter(g => g.items.length));
+    /* 同 check 聚合: 19 条里 swap×6/known-hosts×4 同类平铺是乱源。
+       ≥2 台同 check 折成聚合行(点击展开逐台处置), 单条保持现状。 */
+    const expandedAgg = ref(new Set());
+    const isAggOpen = check => expandedAgg.value.has(check);
+    function toggleAgg(check) {
+      const s = new Set(expandedAgg.value);
+      s.has(check) ? s.delete(check) : s.add(check);
+      expandedAgg.value = s;
+    }
+    const alertRows = g => {
+      const byCheck = new Map(); const rows = [];
+      for (const a of g.items) {
+        const slot = byCheck.get(a.check);
+        if (!slot) { byCheck.set(a.check, a); rows.push(a); continue; }
+        if (!slot.agg) {
+          const agg = { agg: true, check: a.check, hosts: [slot, a],
+                        total: slot.count + a.count,
+                        worst: a.count >= slot.count ? a : slot, key: "agg:" + a.check };
+          rows[rows.indexOf(slot)] = agg; byCheck.set(a.check, agg);
+        } else {
+          slot.hosts.push(a); slot.total += a.count;
+          if (a.count >= slot.worst.count) slot.worst = a;
+        }
+      }
+      return rows;
+    };
     const alertOpMsg = ref("");
     async function actAlert(a, action) {
       alertOpMsg.value = `${action} ${a.key} …`;
@@ -1095,6 +1121,8 @@ createApp({
         { name: "↓ 下载", data: hist.net_rx_kbps },
         { name: "↑ 上传", data: hist.net_tx_kbps, yAxisIndex: 1 },
       ], ["#1c6bb8", "#c44a64"], false, { secondAxis: true, right: 46, zoom: true });
+      charts.disk = mk(chartEls.disk, [{ name: "磁盘%", data: hist.disk_used_pct, markLine: markFor("disk_used_pct") }], ["#ad6c0e"], true, { zoom: true });
+      charts.swap = mk(chartEls.swap, [{ name: "Swap%", data: hist.swap_used_pct, markLine: markFor("swap_used_pct") }], ["#c44a64"], true, { zoom: true });
     }
 
     /* ── 拓扑：确定性径向布局 ── */
@@ -1952,7 +1980,7 @@ createApp({
       SHADOW_SAMPLE_STATES, SHADOW_PAIR_STATES, SHADOW_ROUTES,
       serviceIncidents, latestServiceIncident, incidentSourceText, incidentLedgerText, incidentEndpointText, incidentEventTime,
       roleHealth, opsRole, networkRole, roleStateText, roleAttemptText, ROLE_PATHS, ROLE_UNIT_NAMES, ROLE_UNIT_STATES,
-      firingAlerts, alertGroups, actAlert, alertOpMsg, infoFiringAlerts,
+      firingAlerts, alertGroups, alertRows, isAggOpen, toggleAgg, actAlert, alertOpMsg, infoFiringAlerts,
       attention, attentionReason, attentionShown, attentionHidden, attentionExpanded,
       thresholdHitCount, thresholdFor, thresholdNote, meterState, statusPill, statusText,
       marginText, marginClass,

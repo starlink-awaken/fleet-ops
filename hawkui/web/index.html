@@ -598,19 +598,46 @@
             <div class="alert-row alert-row-head">
               <span>主机</span><span>告警内容</span><span>检查项</span><span>次数</span><span>操作</span>
             </div>
-            <div class="alert-row" v-for="a in g.items" :key="a.key">
-              <span class="alert-cell-host"><i class="alert-dot"></i>{{ a.host }}</span>
-              <span class="alert-cell-msg" :title="a.msg">
-                {{ a.msg }}
-                <em class="alert-row-note" v-if="a.note">{{ a.note }}</em>
-              </span>
-              <span class="alert-cell-check">{{ a.check }}</span>
-              <span class="alert-cell-count" :class="{hot: a.count >= 100, mid: a.count >= 10}">×{{ a.count }}</span>
-              <span class="alert-cell-btns">
-                <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音 1h</button>
-                <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'resolve')">已处理</button>
-              </span>
-            </div>
+            <template v-for="r in alertRows(g)" :key="r.agg ? ('agg:' + r.check) : r.key">
+              <!-- 聚合行: 同 check ≥2 台折叠, 点击展开逐台处置 -->
+              <div v-if="r.agg" class="alert-row alert-agg" :class="{open: isAggOpen(r.check)}" @click="toggleAgg(r.check)">
+                <span class="alert-cell-host"><i class="alert-dot"></i>{{ r.worst.host }}<em class="agg-n">等 {{ r.hosts.length }} 台</em></span>
+                <span class="alert-cell-msg" :title="r.worst.msg">
+                  {{ r.check }} 同型告警 · {{ r.hosts.length }} 台主机
+                  <em class="agg-toggle">{{ isAggOpen(r.check) ? '收起明细 ▲' : '展开明细 ▼' }}</em>
+                </span>
+                <span class="alert-cell-check">{{ r.check }}</span>
+                <span class="alert-cell-count" :class="{hot: r.total >= 100, mid: r.total >= 10}">×{{ r.total }}</span>
+                <span class="alert-cell-btns"><em class="agg-hint">点击行展开</em></span>
+              </div>
+              <!-- 单条行: 无同型同伴时保持现状 -->
+              <div v-else class="alert-row">
+                <span class="alert-cell-host"><i class="alert-dot"></i>{{ r.host }}</span>
+                <span class="alert-cell-msg" :title="r.msg">
+                  {{ r.msg }}
+                  <em class="alert-row-note" v-if="r.note">{{ r.note }}</em>
+                </span>
+                <span class="alert-cell-check">{{ r.check }}</span>
+                <span class="alert-cell-count" :class="{hot: r.count >= 100, mid: r.count >= 10}">×{{ r.count }}</span>
+                <span class="alert-cell-btns">
+                  <button class="btn sm" :disabled="!exec.token" @click="actAlert(r, 'silence')">静音 1h</button>
+                  <button class="btn sm" :disabled="!exec.token" @click="actAlert(r, 'resolve')">已处理</button>
+                </span>
+              </div>
+              <!-- 聚合展开的逐台明细 -->
+              <template v-if="r.agg && isAggOpen(r.check)">
+                <div class="alert-row alert-agg-item" v-for="a in r.hosts" :key="a.key">
+                  <span class="alert-cell-host"><i class="alert-dot"></i>{{ a.host }}</span>
+                  <span class="alert-cell-msg" :title="a.msg">{{ a.msg }}</span>
+                  <span class="alert-cell-check">{{ a.check }}</span>
+                  <span class="alert-cell-count" :class="{hot: a.count >= 100, mid: a.count >= 10}">×{{ a.count }}</span>
+                  <span class="alert-cell-btns">
+                    <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'silence')">静音 1h</button>
+                    <button class="btn sm" :disabled="!exec.token" @click="actAlert(a, 'resolve')">已处理</button>
+                  </span>
+                </div>
+              </template>
+            </template>
           </div>
         </div>
         <div v-if="alertOpMsg" class="th-msg" style="margin-top:var(--s3)">{{ alertOpMsg }}</div>
@@ -1016,6 +1043,8 @@
         <div class="chart-card"><h4>内存 %</h4><div :ref="el => chartEls.mem = el" class="chart-box"></div></div>
         <div class="chart-card"><h4>负载 / 核</h4><div :ref="el => chartEls.load = el" class="chart-box"></div></div>
         <div class="chart-card"><h4>网络 kbps</h4><div :ref="el => chartEls.net = el" class="chart-box"></div></div>
+        <div class="chart-card"><h4>磁盘 %</h4><div :ref="el => chartEls.disk = el" class="chart-box"></div></div>
+        <div class="chart-card"><h4>Swap %</h4><div :ref="el => chartEls.swap = el" class="chart-box"></div></div>
       </div>
 
       <div class="chart-foot">

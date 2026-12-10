@@ -1452,3 +1452,19 @@ body {
 }
 .dom-metric.crit em, .dom-metric.warn em { color: var(--ink-2); }
 .dom-group.ok .dom-card .dom-issues { display: none; }
+
+/* ══════════════ 17. 告警同型聚合（2026-12-10 第九轮）══════════════ */
+
+/* 聚合行: 可点击折叠的组头 —— 同 check 多台的视觉收束 */
+.alert-agg { cursor: pointer; background: var(--surface-2); }
+.alert-agg:hover { background: var(--surface-3); }
+.alert-agg.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.alert-agg .agg-n { font-style: normal; color: var(--ink-3); font-weight: 400; margin-left: 5px; font-size: var(--fs-11); }
+.alert-agg .agg-toggle { font-style: normal; color: var(--zone-cloud); font-size: var(--fs-11); margin-left: var(--s2); white-space: nowrap; }
+.alert-agg .agg-hint { font-style: normal; color: var(--ink-3); font-size: var(--fs-11); }
+/* 展开的逐台明细: 缩进 + 去点, 视觉上属于上方聚合组 */
+.alert-agg-item { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
+.alert-agg-item .alert-dot { opacity: .45; }
+
+/* 详情图表: 2×2 → 3 列自适应(磁盘/Swap 第五六图, 2026-12-10 第九轮) */
+.detail-charts { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }

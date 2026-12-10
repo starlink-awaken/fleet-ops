@@ -9,7 +9,15 @@ set -euo pipefail
 # 支持：--apply-plist-only <plist_path> 离线仅修改 plist（供单测使用）。
 
 DEFAULT_PROXY_URL="http://192.168.77.10:17890"
-NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top"
+# ⚠⚠⚥ NO_PROXY 里**不许**出现自建 DERP 端点(2026-12-10 实测, 台账 §0.61):
+#   站点 WAN 断(5G CPE 未驻网)⇒⇒ 直连必失败 ⇒⇒ tailscaled 只有借**救援代理**才够得到
+#   我们的中国中继(§0.60 §二 修的就是这件事: 代理白名单第三层「舰队自建 DERP」)。
+#   ⇒⇒ 那些端点一旦写进 NO_PROXY, tailscaled 就会**绕过**代理去直连它们
+#   ⇒⇒ 直连必败 ⇒⇒ 站点又退回公共 DERP(实测落到 sfo)⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通
+#   ⇒⇒ 也就是说: 这一行会把 §0.60 刚修好的东西**打回原形**。
+#   ⇒⇒ 所以 NO_PROXY 只覆盖**本地/局域网/tailnet 地址**与 MagicDNS 域, DERP 一律走代理。
+#   ⚠ CIDR 写法在这里是安全的: tailscaled 是 Go 写的, net/http 的代理规则**支持** CIDR。
+NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
 BACKUP_DIR="/var/backups/fleet-ops"
 
 PLIST=""

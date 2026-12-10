@@ -124,6 +124,34 @@ DNS_CACHE_TTL = 300.0
 DNS_CACHE_MAX_ENTRIES = 512
 _DNS_CACHE: dict[str, tuple[str, float]] = {}
 
+def _raise_fd_limit() -> str:
+    """把本进程的 **fd 软上限**抬到硬上限(能抬多高抬多高)。
+
+    ⚠⚠⚥ 为什么必须做这件事(2026-12-10 实测, 台账 §0.61):
+      launchd 起的代理进程继承 **256** 的 fd 软上限(实测 `launchctl limit maxfiles`
+      = `256 unlimited`)⇒⇒ 本代理是**站点唯一的出网**那一环, 站点几十台 tailscaled
+      的 DERP 隧道**同时**开着 ⇒⇒ 每条隧道吃 2 个 fd(客户端 + 上行)⇒⇒
+      fd 数很快撞到 256 ⇒⇒ 新 CONNECT 直接 **EMFILE**(`[Errno 24] Too many open files`)
+      ⇒⇒ 实测症状: 20:31:57 一次 nvidia 云端调用因此 500,
+      站点侧表现为「DERP 时断时续 / 云端路由偶发失败」。
+      ⚠ 关键点: 光调 `LimitNOFILE` 配置不够 —— 那是**机器本地**的, 而代理的真源在仓里
+      ⇒⇒ 在代码里自己抬(软上限 ≤ 硬上限, 不需要特权)⇒⇒ 两台(launchd / systemd)都自动受益。
+    """
+    try:
+        import resource
+    except ImportError:  # pragma: no cover —— 非 POSIX 平台没有这个概念
+        return "不可用(非 POSIX)"
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+    if target <= soft:
+        return f"已是 {soft}(硬上限 {hard})⇒⇒ 不动"
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
+    except (ValueError, OSError) as exc:
+        return f"抬升失败({type(exc).__name__}: {exc})⇒⇒ 保持 {soft}"
+    return f"{soft} ⇒⇒ {target}(硬上限 {hard})"
+
+
 LOG = logging.getLogger("ts_controlplane_proxy")
 
 
@@ -705,6 +733,9 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         stream=sys.stdout,
     )
+
+    # ⚠⚠⚥ 抬 fd 上限必须**在**开始收连接**之前**做 ⇒⇒ launchd 给的 256 根本不够用
+    LOG.info("fd 软上限: %s", _raise_fd_limit())
 
     binds = args.bind if args.bind else ["192.168.77.10", "127.0.0.1"]
     upstream_specs = args.upstream if args.upstream else ["127.0.0.1:17891", "127.0.0.1:17892"]

@@ -6713,6 +6713,7 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 |---|---|
 | ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器** ⇒⇒ 仍是**真正的修法**; 本节与 §0.59 都只是**止血** ⇒⇒ **WAN 恢复前不要撤救援通道** |
 | ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理** ⇒⇒ 修法 = 仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env ⇒⇒ **需要一次 root 动作**(中枢与 04 均无 sudo 票据)⇒⇒ 修好后它能连上**自建中继** ⇒⇒ 连带恢复 `fast`/`mid` 两条路由与两条 ollama 路由 |
+| ⚠⚠⚥ **用户那一个 root 动作里还藏着一个会把 §0.60 打回原形的坑**(已在本轮从仓里改掉) | `tools/enable-macos-tailscale-proxy.sh` 的 `NO_PROXY_VAL` | 脚本原本把**自建 DERP 端点**(`derp.fshwjw.top` / `derp-bj2.fshwjw.top` / `120.48.23.127` 等)写进了 NO_PROXY ⇒⇒ tailscaled 会**绕过**救援代理去**直连**它们 ⇒⇒ 站点没 WAN ⇒⇒ 直连必败 ⇒⇒ 退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通 ⇒⇒ 也就是说: 用户若照原样执行, 会把 §0.60 刚修好的「站点用回自己的中国中继」**打回原形** ⇒⇒ **已改**: NO_PROXY 只留 本地 / LAN / tailnet / MagicDNS, DERP 一律走代理; 并加用例钉住「DERP 端点不许进 NO_PROXY」(负对照实测变红) |
 | ⚠ **智谱原生路由** | 需要**完整**的 ZHIPU key(id.secret 各 32 位)⇒⇒ 用户贴到机-local 密钥文件 ⇒⇒ 按模板里的恢复指引改回 api_base/model ⇒⇒ 重渲染下发 |
 | ⚠ 中枢仓仍落后 | 中枢到 GitHub 要过白名单代理(不放行 GitHub ⇒⇒ **不扩暴露面, 不做**)⇒⇒ 用 git bundle 补齐(见 §0.60 §八) |
 
@@ -6870,6 +6871,18 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 修法一: 直连降级**重试一次** | `tools/ts_controlplane_proxy.py`: `open_upstream(..., direct_attempts=2)` | 只动直连这一段, HTTP/SOCKS 上行各自的顺序与容灾**不变** ⇒⇒ 用例钉住(改回 `direct_attempts=1` ⇒⇒ 用例变红) |
 | ✅ 修法二(真正的修复): **DNS 结果缓存** | 同文件 `_resolve_host_ipv4()` + `_DNS_CACHE`(TTL 300 s / 上限 512 条 / 只取 IPv4) | 解析量从「**每次拨号一次**」降到「每个名字每 5 分钟一次」⇒⇒ 解析器不再饱和 ⇒⇒ 缓存里的 IP 连不上时**立刻丢掉**(不会把坏地址钉住 5 分钟) |
 | ✅ **效果(实测)** | 20:36:51 上线后同口径分段统计 | 成功 5579 / gaierror 77 ⇒⇒ **1.36%** ⇒⇒ 相对修复前 **11.61%** 降了约 **8.5 倍** ⇒⇒ 站点的 DERP 连接不再「时断时续」 |
+
+### 七之二、⚠⚠⚥ 顺带坐实**第三个**真缺陷: 代理进程的 fd 上限只有 **256** ⇒⇒ 直接 EMFILE
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 现象 | 网关 `nvidia` 路由一次调用 | **500 / 148.5 s** ⇒⇒ 此前同一路由是 200 ⇒⇒ 不是模型问题 ⇒⇒ 查代理日志 |
+| ⚠⚠⚥ 直接原因 | MBP 代理日志 20:31:57 | `err=… -> OSError: [Errno 24] Too many open files; direct -> gaierror …` ⇒⇒ **EMFILE** ⇒⇒ 新 CONNECT 根本建不出来 ⇒⇒ 云端路由 500、站点侧「DERP 时断时续」 |
+| ⚠⚠⚥ 根因 | `launchctl limit maxfiles` | **软上限 256**(硬上限 unlimited)⇒⇒ launchd 起的代理只继承 256 ⇒⇒ 本代理是**站点唯一出网**那一环, 几十台 tailscaled 的 DERP 隧道同时开着, **每条隧道吃 2 个 fd**(客户端 + 上行)⇒⇒ 必然撞墙 |
+| ⚠⚠⚥ 现场复核 | 重启后立刻数 fd | 代理**刚起来**就已经 **485 个 fd** ⇒⇒ 旧的 256 上限下**几秒内**就会再次 EMFILE ⇒⇒ 之前那个 148 s 的 500 不是偶发 |
+| ✅ 修法: **在代码里抬**(不是改机器本地配置) | `tools/ts_controlplane_proxy.py`: `_raise_fd_limit()` + `main()` 启动即调 | 把 fd 软上限抬到**硬上限**(≤65536)⇒⇒ launchd / systemd **两台都受益**, 不依赖 plist / unit 的本地配置 ⇒⇒ 实测 MBP `256 ⇒⇒ 65536`、exec-host-01 `1024 ⇒⇒ 65536` |
+| ✅ 效果 | 网关 `nvidia` 路由连测 3 次 | **3/3 = 200**, 耗时 1.1 / 1.5 / 2.5 s ⇒⇒ 对比修复前的 148 s + 500 ⇒⇒ 判定: **fd 上限才是那个 500 的真凶**(DNS 那条是独立的第二层问题) |
+| ✅ 用例 | `tests/test_proxy_direct_fallback_retry.py` | 行为级验证(把软上限**人为压到 64**, 再看函数能不能抬回高位)⇒⇒ ⚠ 负对照实测: 把抬升逻辑整体短路成「不抬」⇒⇒ 用例**变红**(只断言「没变小」是假通过) |
 
 ### 八、⚠ 仍然未解决(需要人)
 

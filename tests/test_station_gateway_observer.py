@@ -37,8 +37,11 @@ ONBOARD = REPO / "tools" / "onboard-unit-linux.sh"
 def run_script(env_extra=None, args=()):
     env = dict(os.environ)
     env.update(env_extra or {})
+    # ⚠ stdin 断开 + timeout(台账 §0.53): 跑仓内脚本的测试**不许**让子进程继承终端 stdin
+    #   ⇒ ⇒ 否则脚本一读 stdin 就永久阻塞 ⇒ ⇒ 整轮单测挂死(CI 里看不出来, 因为那边是 /dev/null)。
     return subprocess.run(["/bin/sh", str(SCRIPT), *args],
-                          capture_output=True, text=True, env=env)
+                          capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL, timeout=60)
 
 
 class GatewayAddressIsSingleSource(unittest.TestCase):

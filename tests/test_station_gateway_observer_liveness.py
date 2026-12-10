@@ -90,6 +90,36 @@ class ObserverLiveness(unittest.TestCase):
         self.assertEqual(report["state"], "undeterminable")
         self.assertIn("绝不据此说它活着", findings[0]["msg"])
 
+    def test_future_timestamp_is_not_alive(self):
+        """⚠ 负数年龄 = 时间戳在**未来** ⇒ ⇒ 读数不可信 ⇒ ⇒ 不可判 ⇒ ⇒ 不说它活着。
+
+        (时钟错了 / 读数被改 ⇒⇒ 都不能当成「还活着」⇒⇒ 与「读不到 ≠ 正常」同一条纪律。)
+        """
+        now = datetime(2026, 12, 11, 13, 37, 0, tzinfo=TZ8)
+        findings, report = drift_check.station_gateway_observer_findings(
+            [sample("2026-12-11T14:00:01+0800")], max_age_min=15, now=now)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(report["state"], "undeterminable")
+        self.assertNotEqual(report["state"], "alive")
+        self.assertIn("未来", findings[0]["msg"])
+
+    def test_armed_escalates_to_crit(self):
+        """⚠ 已在告警面时数据源死了 ⇒ ⇒ **crit**(告警面瞎了)⇒ ⇒ 噪声与暴露面成正比。"""
+        now = datetime(2026, 12, 11, 13, 37, 0, tzinfo=TZ8)
+        stale = sample("2026-12-11T12:00:01+0800")
+        findings, report = drift_check.station_gateway_observer_findings(
+            [stale], max_age_min=15, now=now, armed=True)
+        self.assertEqual(findings[0]["severity"], "crit")
+        self.assertIn("告警面**瞎了**", findings[0]["msg"])
+        self.assertIs(report["armed"], True)
+
+    def test_not_armed_is_warn(self):
+        now = datetime(2026, 12, 11, 13, 37, 0, tzinfo=TZ8)
+        stale = sample("2026-12-11T12:00:01+0800")
+        findings, _ = drift_check.station_gateway_observer_findings(
+            [stale], max_age_min=15, now=now, armed=False)
+        self.assertEqual(findings[0]["severity"], "warn")
+
     def test_parser_is_shared_with_the_evaluator(self):
         """⚠ ts 格式真源只有一份(§0.52)⇒ ⇒ 告警侧不许各写一个 strptime。"""
         ts = "2026-12-11T13:35:01+0800"

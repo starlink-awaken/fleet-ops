@@ -84,6 +84,18 @@ VPS_OBSERVER_TARGETS = {
 }
 VPS_OBSERVER_USER = "fleet-vps-observer"
 VPS_OBSERVER_COMMAND = "fleet-vps-probe-v1"
+# ⚠⚠⚥ 2026-12-10 22:4x 中枢实测(→ hk-vm, 经 tailnet 回落): 云 VPS 的 tailscaled 是
+#   **DERP 中继**的 —— 它们的 UDP/41641 被云厂商封了(`tailscale ping` 实测
+#   "pong … via DERP(hkg) in 273ms" + "direct connection not established")
+#   ⇒⇒ SSH 的**握手(banner exchange)**要 10~13s, 探针本身(含 DERP 可达性检查)
+#   最慢一次跑到 **45s**。
+#   ⇒⇒ 而回落通道原来的预算只有 ConnectTimeout=5 / deadline=12 ⇒⇒ **每一次回落都超时**
+#   ⇒⇒ 4 台**活着的** VPS(hk-vm / aly / bj-aly / tencent-sh)被报成 down。
+#   ⇒⇒ 预算必须按**实测**给, 不能按「机房就在旁边」的直觉给。
+#   ⚠ 代价: 最坏情况下单台 VPS 的观察耗时 = 公网 ~5s + 2 × 60s ⇒ 采集周期变长;
+#     但这几台本来就在 5 分钟一轮的 cron 里并行跑 ⇒ 不影响其他主机。
+VPS_TAILNET_CONNECT_TIMEOUT = 20
+VPS_TAILNET_DEADLINE = 60
 # 云 VPS 的 tailnet 对应节点(2026-12-10 中枢实测解出)。
 # ⚠ 身份**不是靠人写的对应关系**认的, 而是靠**同一把钉死指纹**: tailnet 节点呈现的
 #   ED25519 主机键指纹 == VPS_OBSERVER_TARGETS 里钉死的那个 ⇒ ⇒ 同一台机器(实测:
@@ -1231,9 +1243,14 @@ def _run_i9_observer(profile: dict) -> subprocess.CompletedProcess[str]:
 
 def _run_fixed_observer(profile: dict, *, alias: str, address: str, user: str,
                         command: str, deadline: int, port: int = 22,
-                        source: str | None = None) -> subprocess.CompletedProcess[str]:
+                        source: str | None = None,
+                        connect_timeout: int = 5) -> subprocess.CompletedProcess[str]:
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("固定观察者 SSH 端口无效")
+    # ⚠ ConnectTimeout 只约束**连接/握手**阶段(拿到 banner 之前), 不约束命令执行时长;
+    #   命令阶段的上限是 subprocess 的 deadline ⇒ 两个预算要分开给。
+    if type(connect_timeout) is not int or not 1 <= connect_timeout <= 300:
+        raise ValueError("固定观察者 SSH 连接超时无效")
     # SSH 只读取本轮已验的主机密钥记录。
     with tempfile.TemporaryDirectory(prefix="fleet-fixed-observer-", dir="/tmp") as directory:
         known = Path(directory) / "known_hosts"
@@ -1241,7 +1258,8 @@ def _run_fixed_observer(profile: dict, *, alias: str, address: str, user: str,
         with os.fdopen(fd, "w", encoding="ascii") as handle:
             handle.write(profile["host_key_line"])
         cmd = ["/usr/bin/ssh", "-F", "/dev/null", "-n", "-T",
-               "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes",
+               "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect_timeout}",
+               "-o", "StrictHostKeyChecking=yes",
                "-o", f"HostKeyAlias={alias}", "-o", "HostKeyAlgorithms=ssh-ed25519",
                "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null",
                "-o", "CheckHostIP=no", "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no",
@@ -1625,7 +1643,8 @@ def _run_vps_observer_tailnet(profile: dict, host_id: str):
         try:
             reply = _run_fixed_observer(profile, alias=f"{host_id}-observer", address=address,
                                        user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND,
-                                       deadline=12)
+                                       deadline=VPS_TAILNET_DEADLINE,
+                                       connect_timeout=VPS_TAILNET_CONNECT_TIMEOUT)
         except subprocess.TimeoutExpired:
             kind = "timeout"
             continue
@@ -1639,7 +1658,19 @@ def _run_vps_observer_tailnet(profile: dict, host_id: str):
             reason, _ = ssh_failure(reply.stderr, reply.returncode)
         if "permission denied" in reason.lower():
             return reply, "auth"          # 认证问题重试也没用 ⇒ 立刻收手
-        kind = "timeout" if ssh_connect_timed_out(reason) or ssh_connect_no_route(reason) else "other"
+        # ⚠⚠⚥ **握手阶段**超时(连 banner 都没拿到)与「连上了但探针没跑完」是两种故障面
+        #   ⇒⇒ 原因文案必须分开写, 否则运维会去查错方向(以为机器挂了, 其实路径慢)。
+        #   ⚠ 必须看**原始 stderr**: ssh 的真实输出是两行 ——
+        #     "Connection timed out during banner exchange"
+        #     "Connection to <ip> port 22 timed out"
+        #   而 ssh_failure() 的口径是「取最后一条可识别的错误」⇒⇒ 归一化后
+        #   banner 这一层信息**会被抹掉** ⇒⇒ 只看归一化的 reason 永远认不出握手超时。
+        if "banner exchange" in (reply.stderr or "").lower():
+            kind = "banner"
+        elif ssh_connect_timed_out(reason) or ssh_connect_no_route(reason):
+            kind = "timeout"
+        else:
+            kind = "other"
     return None, kind
 
 
@@ -1702,6 +1733,9 @@ def _vps_unreachable_reason(kind: str | None) -> str:
         return "公网 IP 连接超时; tailnet 回落**认证被拒**(观察者公钥/权限问题)"
     if kind == "timeout":
         return "公网 IP 连接超时; tailnet 回落两次都超时(路径抖动或对端不可达)"
+    if kind == "banner":
+        return ("公网 IP 连接超时; tailnet 回落两次都在**握手阶段**超时"
+                "(DERP 中继路径慢, banner 都没走完 ⇒ 对端可能是在的)")
     return "公网 IP 连接超时; tailnet 回落也失败"
 
 

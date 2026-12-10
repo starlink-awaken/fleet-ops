@@ -34,7 +34,8 @@ def completed(rc=0, stdout="", stderr=""):
 
 
 def recorder(box, rc=0, stdout="", stderr=""):
-    def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+    def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                 connect_timeout=5):
         box.append(address)
         return completed(rc, stdout=stdout, stderr=stderr)
     return fake_run
@@ -44,7 +45,8 @@ class VpsTailnetFallbackTest(unittest.TestCase):
     def test_connect_timeout_falls_back_to_tailnet(self):
         calls = []
 
-        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                 connect_timeout=5):
             calls.append(address)
             if address == "43.142.115.242":
                 return completed(255, stderr=TIMEOUT_ERR)
@@ -62,7 +64,8 @@ class VpsTailnetFallbackTest(unittest.TestCase):
         """tailnet 路径抖动(第一次超时、第二次通)⇒ ⇒ 不许把可用节点判成 down。"""
         calls = []
 
-        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                 connect_timeout=5):
             calls.append(address)
             if address == "43.142.115.242":
                 return completed(255, stderr=TIMEOUT_ERR)
@@ -95,7 +98,8 @@ class VpsTailnetFallbackTest(unittest.TestCase):
         """tailnet 回落被认证拒绝 ⇒ ⇒ 原因要点名"认证被拒", 不许说"路径不通"。"""
         calls = []
 
-        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None):
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                 connect_timeout=5):
             calls.append(address)
             if address == "43.142.115.242":
                 return completed(255, stderr=TIMEOUT_ERR)
@@ -122,6 +126,76 @@ class VpsTailnetFallbackTest(unittest.TestCase):
 
     def test_unknown_host_has_no_tailnet_address(self):
         self.assertIsNone(collect._vps_observer_tailnet_address("nosuch-node"))
+
+
+class VpsTailnetBudgetTest(unittest.TestCase):
+    """⚠⚠⚥ 2026-12-10 22:4x 实测: 云 VPS 的 tailnet 路径是 **DERP 中继**的。
+
+    握手(banner exchange)要 10~13s, 探针本身最慢一次跑到 45s
+    ⇒⇒ 回落通道原来的 ConnectTimeout=5 / deadline=12 ⇒⇒ **每一次回落都超时**
+    ⇒⇒ 4 台活着的 VPS 被报成 down。
+    ⇒⇒ 预算必须按实测给; 且**握手超时**与**探针没跑完**必须分开写原因。
+    """
+
+    def test_tailnet_fallback_uses_measured_budget(self):
+        """回落必须用实测预算(ConnectTimeout=20 / deadline=60), 不许用 5s/12s。"""
+        seen = {}
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                     connect_timeout=5):
+            if address == "43.142.115.242":
+                return completed(255, stderr=TIMEOUT_ERR)
+            seen["deadline"] = deadline
+            seen["connect_timeout"] = connect_timeout
+            return completed(0, stdout=GOOD_OUT)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run), \
+             patch.object(collect, "parse_vps_observer", return_value={"os": "linux"}):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "up")
+        self.assertEqual(seen["deadline"], 60, "回落的总预算必须覆盖实测最慢的 45s 探针")
+        self.assertEqual(seen["connect_timeout"], 20, "握手预算必须覆盖实测的 13s banner 交换")
+
+    def test_budget_constants_are_not_shrunk_back(self):
+        """预算常量必须常量化且不得回落到 5s/12s 那种「按本地机房直觉」的值。"""
+        self.assertGreaterEqual(collect.VPS_TAILNET_CONNECT_TIMEOUT, 20)
+        self.assertGreaterEqual(collect.VPS_TAILNET_DEADLINE, 60)
+
+    def test_banner_exchange_timeout_has_its_own_reason(self):
+        """握手阶段超时 ⇒ 原因要点名「握手阶段」, 不许混成「路径不通」。
+
+        ⚠ 用**真实**的 ssh 输出形状(两行): 第一行是 banner 超时, 第二行是
+        「Connection to <ip> port 22 timed out」⇒⇒ ssh_failure() 取最后一条
+        ⇒⇒ 归一化后 banner 这层信息会丢 ⇒⇒ 必须从原始 stderr 认。
+        """
+        banner_err = ("Connection timed out during banner exchange\n"
+                      "Connection to 100.84.129.26 port 22 timed out\n")
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                     connect_timeout=5):
+            if address == "43.142.115.242":
+                return completed(255, stderr=TIMEOUT_ERR)
+            return completed(255, stderr=banner_err)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "down")
+        self.assertIn("握手阶段", res["reason"])
+        self.assertNotIn("回落两次都超时", res["reason"])
+
+    def test_probe_not_finished_keeps_timeout_reason(self):
+        """连上了但探针没在预算内跑完 ⇒ 仍是「回落两次都超时」这一类。"""
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                     connect_timeout=5):
+            if address == "43.142.115.242":
+                return completed(255, stderr=TIMEOUT_ERR)
+            raise subprocess.TimeoutExpired("ssh", deadline)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "down")
+        self.assertIn("tailnet 回落两次都超时", res["reason"])
 
 
 if __name__ == "__main__":

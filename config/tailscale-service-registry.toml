@@ -252,3 +252,14 @@ protocol = "http"
 health_path = "/"
 tier = "T2"
 note = "代理控制面；含 secret，不 serve"
+
+[[service]]
+name = "unit-studio-01-omlx"
+host = "unit-studio-01"
+address = "100.124.50.75"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "unit-mac-02 oMLX；实测中枢可达 401(需认证)；由覆盖对账补登记"

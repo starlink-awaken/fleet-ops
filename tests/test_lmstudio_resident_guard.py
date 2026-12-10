@@ -272,6 +272,12 @@ class FakeLmsRun:
         proc = subprocess.run(
             ["/bin/bash", str(GUARD), *args],
             capture_output=True, text=True, env=env,
+            # ⚠⚠⚥ 2026-12-10 实测(台账 §0.53): 这里**必须**断 stdin + 给 timeout。
+            #   守护脚本在某条路径上会去读 stdin ⇒ ⇒ 旧写法让子进程继承父进程的 stdin
+            #   ⇒ ⇒ 本地(交互式)跑时它读终端 ⇒ ⇒ **永久阻塞** ⇒ ⇒ 整轮单测挂死
+            #   ⇒ ⇒ 而 CI 里 stdin 是 /dev/null ⇒ ⇒ CI 从来看不见这个坑 ⇒ ⇒ 只能靠本地跑撞上。
+            #   ⇒ ⇒ 两条都补上: stdin 断开(不给它读的机会) + timeout(读了就当失败, 不用整轮陪葬)。
+            stdin=subprocess.DEVNULL, timeout=120,
         )
         return proc
 

@@ -141,8 +141,10 @@ class Harness(unittest.TestCase):
         return env
 
     def _run(self, **extra):
+        # §0.53: 断 stdin + 兜底超时 ⇒ ⇒ 免得脚本读 stdin 时把整轮单测挂死
         return subprocess.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True,
-                              env=self._env(**extra))
+                              env=self._env(**extra),
+                              stdin=subprocess.DEVNULL, timeout=120)
 
     def _log(self) -> str:
         p = self.state / "inventory-sync" / "sync.log"
@@ -255,10 +257,11 @@ class LatchSelfHeal(Harness):
         self.candidate.write_text(GOOD_INVENTORY, encoding="utf-8")
         self._write_center_copy('[[host]]\nid = "旧版本"\n')
         self._write_last_hash("更旧的版本\n")
-        subprocess.run(["git", "init", "-q", str(self.dst)], check=True)
-        subprocess.run(["git", "-C", str(self.dst), "add", "inventory/hosts.toml"], check=True)
+        subprocess.run(["git", "init", "-q", str(self.dst)], check=True, timeout=60)
+        subprocess.run(["git", "-C", str(self.dst), "add", "inventory/hosts.toml"], check=True,
+                        timeout=60)
         subprocess.run(["git", "-C", str(self.dst), "-c", "user.email=t@t", "-c", "user.name=t",
-                        "commit", "-q", "-m", "old version"], check=True)
+                        "commit", "-q", "-m", "old version"], check=True, timeout=60)
         out = self._run(STUB_PREFLIGHT_RC=0)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertTrue(self._synced(), "仓里提交过的旧版本被当成手改 ⇒ ⇒ 保护过严")
@@ -306,7 +309,9 @@ class EndToEndWithRealPreflight(Harness):
         self.candidate.write_text(inventory, encoding="utf-8")
         env = self._env()
         env["FLEET_PYTHON"] = sys.executable
-        return subprocess.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True, env=env)
+        # §0.53: 断 stdin + 兜底超时 ⇒ ⇒ 免得脚本读 stdin 时把整轮单测挂死
+        return subprocess.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True, env=env,
+                              stdin=subprocess.DEVNULL, timeout=120)
 
     def test_section036_shape_is_rejected(self):
         out = self._run_real(BAD_INVENTORY)

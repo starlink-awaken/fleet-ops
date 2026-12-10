@@ -200,6 +200,8 @@ class DiskPath(unittest.TestCase):
     """**磁盘读取路径**也要钉住 ⇒ ⇒ 免得「纯函数对了、接线错了」这类漏网。
 
     ⚠ 走 `FLEET_OPS_STATE` 覆盖状态目录 ⇒ ⇒ 全在临时目录里跑 ⇒ ⇒ 不碰真实机器状态。
+    ⚠ §0.52 起, 磁盘路径上**有两条**独立的话: ① 判据那条(凭据/站网关状态)
+      ② 观测器那条(数据源还活着吗)⇒ ⇒ 断言要**分开**看, 别混成一条。
     """
 
     def _run(self, tmp: Path, files: dict[str, str]) -> tuple[list[dict], dict]:
@@ -217,18 +219,26 @@ class DiskPath(unittest.TestCase):
             else:
                 os.environ["FLEET_OPS_STATE"] = old
 
+    @staticmethod
+    def _keys(findings):
+        return sorted(f["key"] for f in findings)
+
     def test_no_credential_is_silent(self):
+        """⚠ 凭据不存在 ⇒ ⇒ **判据那条**零噪声(§0.50 的契约)⇒ ⇒ 但观测器那条会说话。"""
         with tempfile.TemporaryDirectory() as tmp:
             findings, report = self._run(Path(tmp), {})
-            self.assertEqual(findings, [])
+            criterion_side = [f for f in findings if f["key"] in ("credential", "gateway")]
+            self.assertEqual(criterion_side, [], "未裁定时判据那条不该有 finding ⇒ ⇒ 每天多一条噪声")
             self.assertEqual(report["state"], "undecided")
+            self.assertEqual(self._keys(findings), ["observer"])
 
     def test_broken_credential_warns(self):
         with tempfile.TemporaryDirectory() as tmp:
             findings, report = self._run(Path(tmp),
                                          {"station-gateway-criterion.json": "{not json"})
-            self.assertEqual(len(findings), 1)
-            self.assertEqual(findings[0]["severity"], "warn")
+            self.assertIn("credential", self._keys(findings))
+            cred = [f for f in findings if f["key"] == "credential"][0]
+            self.assertEqual(cred["severity"], "warn")
             self.assertEqual(report["state"], "credential-unreadable")
 
     def test_valid_credential_and_failing_samples_raises_crit(self):
@@ -239,19 +249,25 @@ class DiskPath(unittest.TestCase):
                 "station-gateway-criterion.json": json.dumps(good_artifact(), ensure_ascii=False),
                 "station-gateway.jsonl": "\n".join(rows) + "\n",
             })
-            self.assertEqual(len(findings), 1)
+            self.assertEqual(self._keys(findings), ["gateway"])
             self.assertEqual(findings[0]["severity"], "crit")
             self.assertEqual(report["state"], "unreachable")
 
     def test_missing_samples_file_warns_not_reachable(self):
-        """⚠ 凭据在、样本文件不在 ⇒ ⇒ 判不了 ⇒ ⇒ warn ⇒ ⇒ **绝不**报「可达」。"""
+        """⚠ 凭据在、样本文件不在 ⇒ ⇒ 判不了 ⇒ ⇒ warn ⇒ ⇒ **绝不**报「可达」。
+
+        ⚠ 且此时第三层**已在告警面**⇒ ⇒ 观测器那条升级成 crit(告警面瞎了)。
+        """
         with tempfile.TemporaryDirectory() as tmp:
             findings, report = self._run(Path(tmp), {
                 "station-gateway-criterion.json": json.dumps(good_artifact(), ensure_ascii=False),
             })
-            self.assertEqual(len(findings), 1)
-            self.assertEqual(findings[0]["severity"], "warn")
             self.assertEqual(report["state"], "undeterminable")
+            self.assertIn("gateway", self._keys(findings))
+            self.assertIn("observer", self._keys(findings))
+            obs = [f for f in findings if f["key"] == "observer"][0]
+            self.assertEqual(obs["severity"], "crit",
+                             "已在告警面上时数据源死了 ⇒ ⇒ 告警面瞎了 ⇒ ⇒ 该是 crit")
 
     def test_corrupt_sample_lines_are_skipped_not_fatal(self):
         rows = [json.dumps(sample("fail", "fail", "fail", "2026-12-11T13:30:00+0800")),
@@ -262,7 +278,7 @@ class DiskPath(unittest.TestCase):
                 "station-gateway-criterion.json": json.dumps(good_artifact(), ensure_ascii=False),
                 "station-gateway.jsonl": "\n".join(rows) + "\n",
             })
-            self.assertEqual(len(findings), 1)
+            self.assertEqual(self._keys(findings), ["gateway"])
             self.assertEqual(findings[0]["severity"], "crit",
                              "坏行只是被跳过, 好样本仍应参与判定 ⇒ ⇒ 不许整份作废")
 
@@ -350,7 +366,8 @@ class DecideCli(unittest.TestCase):
                 [sys.executable, "-B", str(REPO / "tools" / "station_gateway_criterion.py"),
                  "--state", str(state), "--min-hours", "24",
                  "--rehearsal", str(self._rehearsal(tmp)), "--decide", str(out_path)],
-                capture_output=True, text=True)
+                capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=120)  # §0.53: 断 stdin + 兜底超时
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             art = json.loads(out_path.read_text(encoding="utf-8"))
             ok, why = sgc.validate_decision(art)
@@ -371,7 +388,8 @@ class DecideCli(unittest.TestCase):
                 [sys.executable, "-B", str(REPO / "tools" / "station_gateway_criterion.py"),
                  "--state", str(state), "--min-hours", "24",
                  "--decide", str(out_path)],
-                capture_output=True, text=True)
+                capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=120)  # §0.53: 断 stdin + 兜底超时
             self.assertNotEqual(proc.returncode, 0)
             self.assertFalse(out_path.exists(), "不可判定时竟写出了凭据 ⇒ ⇒ 告警会被误开")
 
@@ -386,7 +404,8 @@ class DecideCli(unittest.TestCase):
                 [sys.executable, "-B", str(REPO / "tools" / "station_gateway_criterion.py"),
                  "--state", str(state), "--min-hours", "48",
                  "--rehearsal", str(self._rehearsal(tmp)), "--decide", str(out_path)],
-                capture_output=True, text=True)
+                capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=120)  # §0.53: 断 stdin + 兜底超时
             self.assertNotEqual(proc.returncode, 0)
             self.assertFalse(out_path.exists(), "窗口不足竟写出了凭据 ⇒ ⇒ 告警会被误开")
 

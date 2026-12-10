@@ -32,8 +32,11 @@ import notify  # noqa: E402
 AGENT_DIR = Path.home() / "Library/LaunchAgents"
 DAEMON_DIR = Path("/Library/LaunchDaemons")
 RECOVERABLE_FILE_FINDINGS = ("schedule-missing", "schedule-unreadable")
-# 用户域里这两份脚本可以只靠 crontab 活着。别的任务（含 sqlite-backup）不走这条短路。
-CRON_BACKED_SCRIPTS = ("cycle.sh", "daily_report.py")
+# 用户域里这几份脚本可以只靠 crontab 活着。别的任务（含 sqlite-backup）不走这条短路。
+# ⚠ station-gateway-observer.sh 是第三层 24h 判据窗口的**唯一数据源**(台账 §0.52)
+#   ⇒ ⇒ 它必须在短名单里 ⇒ ⇒ 这样 crontab 条目被删时, 本对账器会报 schedule-missing
+#   ⇒ ⇒ 而不是「没产出 ⇒ ⇒ 不产生告警 ⇒ ⇒ 盲区自己不会喊」(§0.37 同族)。
+CRON_BACKED_SCRIPTS = ("cycle.sh", "daily_report.py", "station-gateway-observer.sh")
 
 
 def parse_kind(kind: str) -> dict:

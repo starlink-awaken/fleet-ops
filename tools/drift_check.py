@@ -26,7 +26,8 @@
   station-gateway 站网关(第三层)不可达 ⇒ ⇒ **判据裁定凭据存在且证据齐全**才纳入告警面
                 ⇒ ⇒ 凭据不存在 = 有意未裁定 ⇒ ⇒ 不报 finding(零噪声), 但报告写明「未纳入告警面」
                 ⇒ ⇒ 连续 confirm 个样本都不可达才 crit; 判不了 ⇒ ⇒ warn, 绝不报「可达」
-                (只在中枢上查; 台账 §0.31 / §0.49 / §0.50)
+                ⇒ ⇒ 同一检查项还盯**数据源**: 观测器多久没出样本(§0.52)⇒ ⇒ 停了会喊
+                (只在中枢上查; 台账 §0.31 / §0.49 / §0.50 / §0.52)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -41,7 +42,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import notify
@@ -52,7 +53,7 @@ from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_t
 # ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT)。
 try:
     from station_gateway_criterion import (DECISION_FILE, evaluate_criterion_state,
-                                           validate_decision)
+                                           parse_sample_ts, validate_decision)
 except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ 报「不可判」, 不报「正常」
     DECISION_FILE = "station-gateway-criterion.json"
     _STATION_IMPORT_ERROR = str(_exc)
@@ -62,6 +63,9 @@ except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ �
 
     def evaluate_criterion_state(samples, criteria, confirm=2):  # type: ignore[misc]
         return {"state": "undeterminable", "why": f"判据模块导入失败: {_STATION_IMPORT_ERROR}"}
+
+    def parse_sample_ts(ts):  # type: ignore[misc]
+        return None
 else:
     _STATION_IMPORT_ERROR = None
 
@@ -860,7 +864,7 @@ def obs_jobs_findings_from_disk() -> list[dict]:
 
 def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
                               samples: list[dict] | None, samples_err: str | None,
-                              confirm: int = 2) -> tuple[list[dict], dict]:
+                              confirm: int = 2, *, samples_warn: bool = True) -> tuple[list[dict], dict]:
     """第三层: 「站网关不可达」(§0.31 / §0.49)。
 
     ⚠ 这条检查项的**唯一开关**是「判据裁定凭据」(由 station_gateway_criterion.py --decide
@@ -870,6 +874,8 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
       ⇒ ⇒ 免得每天多一条噪声; 但报告里会写明「站网关状态**未纳入**告警面」。
     ⚠ 读不到 ≠ 没有: 凭据在但读不出来 / 证据不足 ⇒ ⇒ warn(明确说「没纳入告警面」);
       凭据有效但样本读不到 ⇒ ⇒ warn(说「判不了」, 绝不报「可达」)。
+    ⚠ samples_warn=False ⇒ ⇒ 「样本读不到」**不在这条报** ⇒ ⇒ 留给观测器那条统一报
+      ⇒ ⇒ 一个根因只出一声(§0.52)。
     """
     findings: list[dict] = []
     # ⚠ 「是否纳入告警面」是**独立字段** ⇒ ⇒ 不要把它塞进 why 里 ⇒ ⇒
@@ -905,8 +911,9 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
                                           f"(判据: {artifact.get('label') or criteria})")})
     if samples_err:
         report.update({"state": "undeterminable", "why": samples_err})
-        findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
-                         "msg": f"站网关样本读不到 ⇒ ⇒ 判不了站网关是否不可达: {samples_err}"})
+        if samples_warn:
+            findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
+                             "msg": f"站网关样本读不到 ⇒ ⇒ 判不了站网关是否不可达: {samples_err}"})
         return findings, report
 
     verdict = evaluate_criterion_state(samples or [], criteria, confirm)
@@ -924,8 +931,66 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
     return findings, report
 
 
-def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
-    """从状态目录读判据凭据与样本, 跑第三层检查。"""
+def station_gateway_observer_findings(samples: list[dict] | None, max_age_min: int,
+                                      now: datetime | None = None,
+                                      samples_err: str | None = None,
+                                      armed: bool = False) -> tuple[list[dict], dict]:
+    """第三层的**数据源**还活着吗?(台账 §0.52)
+
+    ⚠ 为什么要有这条(§0.37 的同族教训): 观测器是 24h 窗口的**唯一数据源** ⇒ ⇒
+      它一停, 窗口就永远填不满 ⇒ ⇒ 判据永远定不出来 ⇒ ⇒ 第三层永远上不了告警面
+      ⇒ ⇒ 而「没产出」**不产生任何告警**⇒ ⇒ 盲区自己不会喊。
+      ⇒ ⇒ 所以这里查的是「最近还有没有新样本」⇒ ⇒ 停了就会喊, 不靠人记得。
+    ⚠ 读不到 ≠ 没有: 样本读不出来 / 时间戳解析不了 ⇒ ⇒ warn(说判不了), **绝不**说它活着。
+    ⚠ armed(凭据有效 ⇒ ⇒ 第三层**已在**告警面): 这时数据源死了 = **告警面瞎了**
+      ⇒ ⇒ 升级成 crit ⇒ ⇒ 噪声与暴露面成正比(还没装上时只是 warn)。
+    """
+    report: dict = {"state": "unknown", "samples": 0, "last_sample": None, "age_min": None,
+                    "armed": armed}
+    sev = "crit" if armed else "warn"
+    extra = ("⇒ ⇒ 第三层**已在**告警面, 现在数据源死了 ⇒ ⇒ 告警面**瞎了**"
+             if armed else "⇒ ⇒ 第三层还没上告警面(判据未裁定)")
+    if samples_err:
+        report.update({"state": "unreadable", "why": samples_err})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关样本读不到 ⇒ ⇒ 判不了观测器是否还活着, 也判不了站网关是否不可达: "
+                         f"{samples_err} ⇒ ⇒ 24h 窗口可能永远填不满 {extra}")}], report
+    rows = samples or []
+    report["samples"] = len(rows)
+    if not rows:
+        report.update({"state": "no-samples"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": ("站网关观测器**一个样本都没产出** ⇒ ⇒ 24h 窗口永远填不满 "
+                         f"⇒ ⇒ 第三层的判据永远定不出来 ⇒ ⇒ 查 cron 条目与脚本 {extra}")}], report
+    last_ts = rows[-1].get("ts")
+    report["last_sample"] = last_ts
+    parsed = parse_sample_ts(last_ts)
+    if parsed is None:
+        report.update({"state": "undeterminable", "why": f"最后一条样本的 ts 解析不了: {last_ts!r}"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": ("站网关最后一条样本的时间戳解析不了 ⇒ ⇒ 判不了观测器是否还活着 "
+                         f"⇒ ⇒ 绝不据此说它活着: {last_ts!r} {extra}")}], report
+    now = now or datetime.now(timezone.utc)
+    age_min = round((now - parsed).total_seconds() / 60, 1)
+    report["age_min"] = age_min
+    if age_min > max_age_min:
+        report.update({"state": "stale"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关观测器**{age_min} 分钟没有新样本**(阈值 {max_age_min} 分钟)"
+                         f" ⇒ ⇒ 24h 窗口永远填不满 ⇒ ⇒ 第三层的判据永远定不出来"
+                         f" ⇒ ⇒ 查 cron 条目与脚本 {extra}")}], report
+    report.update({"state": "alive"})
+    return [], report
+
+
+def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15) -> tuple[list[dict], dict]:
+    """从状态目录读判据凭据与样本, 跑第三层检查。
+
+    ⚠ 样本**总是**读(哪怕凭据还没裁定)⇒ ⇒ 因为「观测器还活着吗」与「判据裁没裁」
+      **无关**⇒ ⇒ 数据源死了必须有人喊(§0.52 的教训: §0.37 那次「没产出 ⇒ ⇒
+      不产生告警 ⇒ ⇒ 盲区自己不会喊」)。
+    ⚠ max_age_min 读不到/不合法 ⇒ ⇒ **不判**观测器死活(不能确认就不判)⇒ ⇒ warn 一次。
+    """
     d = state_dir()
     artifact_path = d / DECISION_FILE
     artifact: dict | None = None
@@ -941,7 +1006,11 @@ def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
     samples: list[dict] = []
     samples_err: str | None = None
     sample_path = d / "station-gateway.jsonl"
-    if artifact is not None:
+    if not sample_path.exists():
+        # ⚠ 文件**不存在** ≠ 读不出来 ⇒ ⇒ 它就是「一个样本都没产出」⇒ ⇒ 交给观测器那条
+        #   按「no-samples」说(更可行动: 查 cron 条目与脚本)⇒ ⇒ 别混成「读不出来」。
+        samples = []
+    else:
         try:
             for line in sample_path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
@@ -955,7 +1024,29 @@ def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
                     samples.append(row)
         except OSError as exc:
             samples_err = f"{exc.__class__.__name__}: {exc}"
-    return station_gateway_findings(artifact, artifact_err, samples, samples_err, confirm)
+
+    findings: list[dict] = []
+    # ⚠ 先判凭据(要知道第三层**是不是已经在告警面上**)⇒ ⇒ 再判数据源
+    #   ⇒ ⇒ 数据源死了时, 已在告警面 ⇒ ⇒ crit(告警面瞎了); 还没上 ⇒ ⇒ warn。
+    cred_findings, report = station_gateway_findings(
+        artifact, artifact_err, samples, samples_err, confirm, samples_warn=False)
+    armed = report.get("in_alert_surface") is True
+    if not isinstance(max_age_min, int) or max_age_min < 1:
+        # 阈值读不到 ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 不能确认就不判(不能拿默认值蒙过去)
+        obs_report = {"state": "no-threshold", "armed": armed,
+                      "why": "thresholds.toml 缺 [station_gateway].max_sample_age_min"}
+        findings.append({"kind": "station-gateway", "key": "threshold", "severity": "warn",
+                         "msg": "thresholds.toml 的 [station_gateway].max_sample_age_min 读不到 "
+                                "⇒ ⇒ 判不了站网关观测器是否还活着(不能确认就不判)"})
+    else:
+        obs_findings, obs_report = station_gateway_observer_findings(
+            samples, max_age_min, samples_err=samples_err, armed=armed)
+        findings += obs_findings
+
+    # ⚠ 「样本读不到」由**观测器那条**统一报(它说得更全: 既判不了观测器, 也判不了站网关)
+    #   ⇒ ⇒ 这里不让凭据那条重复报 ⇒ ⇒ 一个根因只出一声。
+    report["observer"] = obs_report
+    return findings + cred_findings, report
 
 
 def run(*, notify_on: bool = False) -> dict:
@@ -1007,7 +1098,9 @@ def run(*, notify_on: bool = False) -> dict:
         # 第三层: 「站网关不可达」(§0.31/§0.49)⇒ ⇒ **判据裁定凭据存在且证据齐全**
         #   才纳入告警面 ⇒ ⇒ 阈值也读不到就不喊(不能确认就不喊)⇒ ⇒ fail-closed。
         #   ⚠ 复用上面那一次 thresholds 读取 ⇒ ⇒ 免得同一份文件读两遍、两遍结论不一致。
-        sg_confirm = (thr.get("station_gateway") or {}).get("confirm")
+        sg_group = thr.get("station_gateway") or {}
+        sg_confirm = sg_group.get("confirm")
+        sg_max_age = sg_group.get("max_sample_age_min")
         if thr_err or not isinstance(sg_confirm, int) or sg_confirm < 1:
             station_gateway = {"state": "no-threshold", "in_alert_surface": False,
                                "alert_surface_note": "「站网关不可达」**未纳入**告警面",
@@ -1016,7 +1109,7 @@ def run(*, notify_on: bool = False) -> dict:
                              "msg": "thresholds.toml 的 [station_gateway].confirm 读不到 ⇒ ⇒ "
                                     "「站网关不可达」**未纳入**告警面(不能确认就不喊)"})
         else:
-            sg_findings, station_gateway = station_gateway_from_disk(sg_confirm)
+            sg_findings, station_gateway = station_gateway_from_disk(sg_confirm, sg_max_age)
             findings += sg_findings
     out = {"ts": time.time(), "findings": findings,
            "tailnet_names": tailnet_name_readings(peers, hosts),

@@ -64,6 +64,11 @@ field() {
     printf '%s\n' "$1" | cut -d'|' -f"$2"
 }
 
+expand_home() {
+    # 表里的 $HOME 必须在**运行时**展开(表是单引号字面量)⇒ ⇒ 这里做一次替换。
+    printf '%s' "$1" | sed "s|\$HOME|$HOME|g"
+}
+
 proxy_listening() {
     lsof -nP -iTCP:7890 -sTCP:LISTEN 2>/dev/null | grep -q '127.0.0.1:7890' && return 0
     return 1
@@ -75,16 +80,18 @@ ensure_one() {
     _kind=$(field "$_line" 2)
     _match=$(field "$_line" 3)
     _cmd=$(field "$_line" 4)
-    _out=$(field "$_line" 5)
-    _err=$(field "$_line" 6)
+    _out=$(expand_home "$(field "$_line" 5)")
+    _err=$(expand_home "$(field "$_line" 6)")
     _proxy=$(field "$_line" 7)
 
     if [ "$_kind" = "oneshot" ]; then
         # 展开 $HOME 后按空格切词执行(路径里没有空格)
         _argv=""
         for _w in $_cmd; do
-            _argv="$_argv $(printf '%s' "$_w" | sed "s|\$HOME|$HOME|g")"
+            _argv="$_argv $(expand_home "$_w")"
         done
+        mkdir -p "$(dirname "$_out")" 2>/dev/null || true
+        mkdir -p "$(dirname "$_err")" 2>/dev/null || true
         # shellcheck disable=SC2086
         $_argv >>"$_out" 2>>"$_err"
         _rc=$?
@@ -106,7 +113,7 @@ ensure_one() {
     mkdir -p "$(dirname "$_err")" 2>/dev/null || true
     _argv=""
     for _w in $_cmd; do
-        _argv="$_argv $(printf '%s' "$_w" | sed "s|\$HOME|$HOME|g")"
+        _argv="$_argv $(expand_home "$_w")"
     done
     # shellcheck disable=SC2086
     nohup $_argv >>"$_out" 2>>"$_err" &

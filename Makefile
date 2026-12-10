@@ -1,10 +1,10 @@
 .PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
 
 test:
-	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
-	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
-	# --with pytest: 仓内已有 pytest 风格测试；--with pyyaml: world_observatory 读 YAML 配置。
-	uv run --python 3.12 --with pytest --with pyyaml python -m unittest discover -s tests -v
+	# 依赖从 requirements-dev.txt 取（仓内唯一声明处）：仓内已有 pytest 风格的测试
+	# (如 tests/test_federated_config_projection.py、tests/test_world_observatory_agy.py)，
+	# unittest discover 收集时会 import 它们，缺 pytest / yaml 会导致 loader 报 ImportError。
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
 
 gen:
 	uv run --script tools/inventory_gen.py --write

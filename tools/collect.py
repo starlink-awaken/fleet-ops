@@ -1610,6 +1610,81 @@ def parse_vps_observer(text: str) -> dict:
     return result
 
 
+# ⚠⚠⚥ 「节点活着但数据面不通」必须与「机器真挂了」分开(台账 §0.69 §三 ③ / §0.73)。
+#   判据: `tailscale ping` 走的是**控制面**的 disco 探测 ⇒ ⇒ 即使 TCP 22 在数据面上不通,
+#   它也能证明节点**在 tailnet 里活着** ⇒ ⇒ 这一条就能把「跨区 DERP 中继路径不可达」
+#   与「机器宕机」分开。
+#   实测(2026-12-11 00:0x, 中枢侧): aly → `pong from cloud-vps-05 via DERP(iad) in 219ms`;
+#   bj-aly → `pong from cloud-vps-04 via DERP(nue) in 682ms`; 而同一时刻两者 TCP 22 都不通
+#   ⇒⇒ 机器活着, 断的是 SSH 数据面(跨区 DERP 互连那一跳)。
+#   ⚠ 单次 ping 会抖(实测 `--c 1 --timeout 8s` 对 bj-aly 超时, 默认多次却 682ms 通)
+#   ⇒⇒ 必须多试几次; 实测 `--c 3 --timeout 5s` 两台各 3/3 通, 耗时 ~1.5~2.0s。
+#   ⚠ 「读不到 ≠ 没有」: ping 跑不起来 / 输出看不懂 / 全部超时 ⇒ ⇒ 一律判「不知道」
+#   ⇒ ⇒ 不许拿它说「节点在线」, 也不许拿它说「节点已死」。
+TAILSCALE_PING_COUNT = 3
+TAILSCALE_PING_TIMEOUT_S = 5
+TAILSCALE_PING_DEADLINE = 18
+TAILSCALE_BIN_CANDIDATES = (
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/usr/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+)
+
+
+def _tailscale_bin() -> str | None:
+    """找 tailscale 可执行文件(固定路径优先, 再扫 PATH)。找不到 ⇒ None。"""
+    for cand in TAILSCALE_BIN_CANDIDATES:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d:
+            continue
+        p = os.path.join(d, "tailscale")
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _run_tailscale_ping(address: str) -> subprocess.CompletedProcess:
+    """跑一次 tailscale ping(独立成函数 ⇒ ⇒ 单测可替换, 不碰真机)。"""
+    binp = _tailscale_bin()
+    if not binp:
+        raise OSError("本机没有 tailscale 命令")
+    return subprocess.run(
+        [binp, "ping", "--c", str(TAILSCALE_PING_COUNT),
+         "--timeout", f"{TAILSCALE_PING_TIMEOUT_S}s", address],
+        capture_output=True, text=True, timeout=TAILSCALE_PING_DEADLINE)
+
+
+def tailnet_node_alive(address: str | None) -> tuple[bool | None, str]:
+    """tailnet 节点是否**在控制面里活着**。返回 (alive, detail)。
+
+    alive=True  ⇒ 节点在线(机器没挂), 只是 SSH 数据面不通 ⇒ ⇒ 归「中继路径不可达」
+    alive=False ⇒ tailnet 里**根本没有**这个节点(真掉了)
+    alive=None  ⇒ **判不出来**(ping 跑不起来 / 输出看不懂 / 全部超时)
+                  ⇒ ⇒ 「读不到 ≠ 没有」⇒ ⇒ 调用方**不许**据此说节点在线, 也不许说它死了
+    """
+    if not address:
+        return None, "无 tailnet 地址"
+    try:
+        proc = _run_tailscale_ping(address)
+    except subprocess.TimeoutExpired:
+        return None, "tailscale ping 超时(判不了存活)"
+    except OSError as exc:
+        return None, f"tailscale ping 起不来: {exc}"
+    out = ((proc.stdout or "") + " " + (proc.stderr or "")).strip()
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    detail = lines[0][:120] if lines else ""
+    low = out.lower()
+    if "pong from" in low:
+        return True, detail
+    if "no matching peer" in low or "no such node" in low:
+        return False, detail or "no matching peer"
+    # ⚠ 其余一律「判不出来」⇒ ⇒ 保持 fail-closed(证据不足不许下结论)
+    return None, detail or "tailscale ping 输出无法判定"
+
+
 def _vps_observer_tailnet_address(host_id: str) -> str | None:
     """云 VPS 的 tailnet 地址(无对应节点 ⇒ None)。只认 IPv4 字面量。"""
     address = VPS_OBSERVER_TAILNET_TARGETS.get(host_id)
@@ -1701,6 +1776,20 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
             fallback, tailnet_kind = _run_vps_observer_tailnet(profile, host_id)
             if fallback is not None and fallback.returncode == 0:
                 reply, transport = fallback, "tailnet"
+            elif tailnet_kind in ("timeout", "banner"):
+                # ⚠⚠⚥ **中继路径不可达 ≠ 机器宕机**(台账 §0.69 §三 ③ / §0.73)
+                #   tailnet 也连不上时, 用**控制面**的 `tailscale ping` 判「节点还活着吗」:
+                #   · pong ⇒⇒ 节点在线 ⇒⇒ 断的是 SSH 数据面(跨区 DERP 互连那一跳)
+                #           ⇒⇒ 归「路径不可达」, 不许说成「机器挂了」(否则运维去查电和机器)
+                #   · 判不出来 ⇒⇒ 保持 fail-closed(证据不足不许说节点在线)⇒⇒ 照旧报失联
+                _addr = _vps_observer_tailnet_address(host_id)
+                _alive, _detail = tailnet_node_alive(_addr)
+                if _alive is True:
+                    return {"state": "down", "observation_result": "relay_unreachable",
+                            "relay_unreachable": True,
+                            "reason": ("tailnet 节点**在线**(tailscale ping 成功: " + _detail
+                                       + ")⇒ ⇒ 但 SSH 数据面不可达 ⇒ ⇒ 跨区 DERP 中继路径问题, "
+                                       + "**不是机器宕机**")}
     if reply is None:
         return {"state": "down", "observation_result": "timeout", "reason": "VPS 固定探针超时"}
     if reply.returncode:
@@ -2292,6 +2381,27 @@ def isolate_fixed_derp_counters(observation: dict) -> None:
         observation["legacy_derp_tcp"] = {"scope": "fixed-addresses", "failure_counts": values}
 
 
+def reach_alert_what(res: dict) -> str:
+    """单机 reach 键的**前缀文案** ⇒ ⇒ 归因必须准确(台账 §0.41 / §0.73)。
+
+    ⚠⚠⚥ 「节点在线但数据面不通」不许喊「不可达」⇒ ⇒ 喊错方向 ⇒ ⇒ 运维会去查电、查机器
+      (而机器其实活着, 断的是跨区 DERP 中继那一跳)。
+    """
+    if _is_relay_unreachable(res):
+        return "中继路径不可达(节点在线, 不是宕机)"
+    return "不可达" if res.get("state") == "down" else "无法采集(对端有响应)"
+
+
+def _is_relay_unreachable(res: dict | None) -> bool:
+    """这一条是「**节点在线但数据面不通**」⇒ ⇒ 不是宕机, 也不是被拒收。
+
+    ⇒ ⇒ 这是**第三类**故障面(台账 §0.73): `tailscale ping` 有 pong ⇒ ⇒ 机器在 tailnet 里
+      活着 ⇒ ⇒ 断的是 SSH 数据面(跨区 DERP 互连那一跳)⇒ ⇒ 运维去查电/查机器都是白跑。
+    ⇒ ⇒ 判据是**证据**(pong), 不是名单 ⇒ ⇒ 名单会腐, 证据不会。
+    """
+    return isinstance(res, dict) and res.get("observation_result") == "relay_unreachable"
+
+
 def _is_refusal(res: dict) -> bool:
     """这台机器是**被采集器拒收**, 还是**网络/对端失联**?
 
@@ -2369,9 +2479,12 @@ def zone_outages(hosts: list[dict], results: list[dict], thr: dict | None = None
             continue
         # 归因: 失联里有多少台是**被采集器拒收**(本地配置/契约问题)而不是网络故障
         refused = sorted(hid for hid, r in lost if _is_refusal(r))
+        # ⚠⚠⚥ 第三类: **节点在线但数据面不通**(§0.73)⇒ ⇒ 单独点名, 不许混进「网络失联」
+        relay = sorted(hid for hid, r in lost if _is_relay_unreachable(r))
         out[zone] = {"down": down, "total": total, "ratio": ratio,
                      "hosts": sorted(hid for hid, _ in lost),
-                     "refused": refused, "refusal_count": len(refused)}
+                     "refused": refused, "refusal_count": len(refused),
+                     "relay_blocked": relay, "relay_blocked_count": len(relay)}
     return out
 
 
@@ -2384,24 +2497,37 @@ def zone_outage_message(zone: str, row: dict) -> str:
       · 全部是**拒收** ⇒ ⇒ 「被采集器拒收(本地配置/契约问题), 不是网络故障」
       · 部分拒收 ⇒ ⇒ 两种原因都点名
       · 没有拒收 ⇒ ⇒ 才是「网段断电/出口故障?」
+    ⚠⚠⚥ **第三类**(台账 §0.73): 「**节点在线但数据面不通**」⇒ ⇒ 单独点名
+      ⇒ ⇒ 否则运维会照着「失联」去查电、查机器, 而机器其实活着(§0.69 实测: aly / bj-aly
+      的 `tailscale ping` 都有 pong, 断的是跨区 DERP 互连那一跳)。
     """
     refused = row.get("refused") or []
     n_ref = row.get("refusal_count", len(refused))
+    relay = row.get("relay_blocked") or []
+    n_relay = row.get("relay_blocked_count", len(relay))
     hosts = row.get("hosts") or []
     names = ", ".join(hosts[:8])
     more = " …" if len(hosts) > 8 else ""
+    relay_note = ""
+    if n_relay:
+        relay_note = (f"; 其中 {n_relay} 台**节点在线但 SSH 数据面不通**"
+                      f"(跨区 DERP 中继路径, 不是宕机): {', '.join(relay[:8])}")
     if n_ref and n_ref == row.get("down"):
         return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器**被采集器拒收**"
                 f"(本地配置/契约不符, 不是网络故障): {names}{more}")
+    if n_relay and n_relay == row.get("down"):
+        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器**SSH 数据面不通**"
+                f"(节点在线, 跨区 DERP 中继路径, 不是宕机): {names}{more}")
     if n_ref:
         return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器失联"
                 f"({row.get('ratio', 0):.0f}%), 其中 {n_ref} 台**被采集器拒收**"
-                f"(本地配置/契约问题), 其余 {row['down'] - n_ref} 台为网络/对端失联: {names}{more}")
+                f"(本地配置/契约问题), 其余 {row['down'] - n_ref} 台为网络/对端失联: "
+                f"{names}{more}{relay_note}")
     if row.get("down") == row.get("total"):
         return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器全员失联"
-                f"(网段断电/出口故障?)")
+                f"(网段断电/出口故障?){relay_note}")
     return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器失联"
-            f"({row.get('ratio', 0):.0f}%): {names}{more}")
+            f"({row.get('ratio', 0):.0f}%): {names}{more}{relay_note}")
 
 
 def main() -> int:
@@ -2527,7 +2653,7 @@ def main() -> int:
             if res["state"] in ("down", "noaccess"):
                 if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                     sev = reach_severity(h, res["state"], thr)
-                    what = "不可达" if res["state"] == "down" else "无法采集(对端有响应)"
+                    what = reach_alert_what(res)
                     msg = f"{what}(连续 {res['fails']} 次): {res['reason']}"
                     if zone_out:
                         # ★ 第二层: 域级已触发 ⇒ ⇒ 单机键**降级为 info**, 不删不改键。
@@ -2614,8 +2740,11 @@ def main() -> int:
 
     up = sum(r["state"] == "up" for r in results)
     down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]
+    # ⚠⚠⚥ 第三类单列(§0.73): 节点在线但数据面不通 ⇒ ⇒ 别混进「down 台数」里误导运维
+    relay = [h["id"] for h, r in zip(probed, results) if _is_relay_unreachable(r)]
     skipped = sum(r["state"] == "skipped" for r in results)
-    print(f"采集完成: up={up} down={down or 0} skipped={skipped}  -> {d / 'state.json'}")
+    _relay_note = f" (其中 {len(relay)} 台节点在线/数据面不通: {', '.join(relay)})" if relay else ""
+    print(f"采集完成: up={up} down={down or 0} skipped={skipped}{_relay_note}  -> {d / 'state.json'}")
     return 0
 
 

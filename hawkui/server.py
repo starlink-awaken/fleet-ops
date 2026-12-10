@@ -308,7 +308,9 @@ INVENTORY = load_inventory()
 # 连续失败未达 confirm ⇒ 单轮采样失败, 只是"抖动", 不叫故障; 达 confirm ⇒ 真实故障。
 # 分层判定放在服务端, 前端不二次推断 —— 避免客户端/服务端两套标准。
 
-UNREACHABLE_STATUSES = ("down", "noaccess", "timeout")
+# ⚠⚠⚥ relay_unreachable(节点在线但数据面不通, 台账 §0.73)也是**够不着** ⇒ ⇒ 必须算故障
+#   ⇒ ⇒ 不许漏在 UNREACHABLE_STATUSES 外面 ⇒ ⇒ 否则它会被算成 "ok"。
+UNREACHABLE_STATUSES = ("down", "noaccess", "timeout", "relay_unreachable")
 
 
 def reach_confirm() -> int:

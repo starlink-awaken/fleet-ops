@@ -13,6 +13,11 @@
   4. 没有 tailnet 对应节点的机器(bwg2)⇒ ⇒ 不回落, 只走公网那条。
   5. 回落必须**可见**(observation_transport)⇒ ⇒ 否则"数据其实是从中继打过去的"没人知道。
   6. 失败原因必须**精确**: 不许笼统写"两条路都不通"(那是不实描述)。
+  7. ⚠⚠⚥ 2026-12-11(台账 §0.73)新增: 回落也失败时, 采集器会用 **控制面**的
+     `tailscale ping` 判「节点还活着吗」⇒ ⇒ pong ⇒ ⇒ 归「中继路径不可达」(不是宕机)。
+     ⇒ ⇒ **本文件的所有用例都必须把 ping 接管住** ⇒ ⇒ 否则单测会去**真机**上 ping
+     (违反本仓 hermetic 纪律)⇒ ⇒ 而且真机 ping 成功会把「回落超时」的断言打翻。
+     ⇒ ⇒ 替身取「**判不出来**」(不是「已死」)⇒ ⇒ 回落超时的原有断言一字不改地继续成立。
 """
 import subprocess
 import sys
@@ -33,6 +38,26 @@ def completed(rc=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(args=["ssh"], returncode=rc, stdout=stdout, stderr=stderr)
 
 
+def ping_unknown():
+    """tailscale ping 的替身: **判不出来**(既不是「在线」也不是「已死」)。
+
+    ⚠ 取「判不出来」而不是「已死」⇒ ⇒ 回落超时的原有断言(原因文案)一字不改地继续成立;
+      「在线」那一支由 tests/test_collect_relay_unreachable.py 单独钉住。
+    """
+    return subprocess.CompletedProcess(args=["tailscale", "ping"], returncode=1,
+                                      stdout='ping "100.84.129.26" timed out\nno reply\n',
+                                      stderr="")
+
+
+class _PingStubbed(unittest.TestCase):
+    """⚠ hermetic: tailscale ping 必须被接管住(台账 §0.73 新增的调用点)。"""
+
+    def setUp(self):
+        p = patch.object(collect, "_run_tailscale_ping", return_value=ping_unknown())
+        p.start()
+        self.addCleanup(p.stop)
+
+
 def recorder(box, rc=0, stdout="", stderr=""):
     def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
                  connect_timeout=5):
@@ -41,7 +66,7 @@ def recorder(box, rc=0, stdout="", stderr=""):
     return fake_run
 
 
-class VpsTailnetFallbackTest(unittest.TestCase):
+class VpsTailnetFallbackTest(_PingStubbed):
     def test_connect_timeout_falls_back_to_tailnet(self):
         calls = []
 
@@ -128,7 +153,7 @@ class VpsTailnetFallbackTest(unittest.TestCase):
         self.assertIsNone(collect._vps_observer_tailnet_address("nosuch-node"))
 
 
-class VpsTailnetBudgetTest(unittest.TestCase):
+class VpsTailnetBudgetTest(_PingStubbed):
     """⚠⚠⚥ 2026-12-10 22:4x 实测: 云 VPS 的 tailnet 路径是 **DERP 中继**的。
 
     握手(banner exchange)要 10~13s, 探针本身最慢一次跑到 45s

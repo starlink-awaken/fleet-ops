@@ -5757,3 +5757,52 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 裁决①的**限定条件**查清 | 「PR 先合」只在对方 rebase 时成立 ⇒ ⇒ 已用两条 CI 契约把它变成机器保证 |
 | ✅ cron 侧归属检查补上 | `cron-entries` 检查项 ⇒ ⇒ §0.37 那类事故的另一半也纳入了机检 |
 | ⇒ ⇒ 下一节(§0.45) | ① 24h 观测数据到位后的第三层口径裁决 ② bwg2 机器恢复后的远端账号安装与验收 ③ 对方 rebase 后的 CI 结果核验 ④ B1/B2 与 NAS `chmod 700` 的老裁决 |
+
+---
+
+## 0.45 2026-12-10 13:50-14:00 ✅ §0.43 / §0.44 的**下发实测**(PR #13 已合入 `origin/main` = `93d265b`)
+
+> 本节只记**下发后的实测结果** ⇒ ⇒ §0.43 / §0.44 的设计与结论不变。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、✅ 合入与下发
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ CI 先过 | run `48479858283` | **success** ⇒ ⇒ 合入前是绿的 |
+| ✅ 合入 | `gh pr merge 13 --rebase` | `origin/main` = `93d265b` ⇒ ⇒ 仍然**线性**(仓库无 merge commit) |
+| ✅ 下发中枢 | 中枢 `git pull --ff-only origin main` | HEAD → `93d265b`; 工作区 **21 项**(其中新增的 `config/tailscale-service-registry.toml` 是**并发会话**的, 不是我的)⇒ ⇒ 我的改动**零工作区污染** |
+| ⚠ 顺带 | 中枢 crontab 备份 | `~/Library/Logs/fleet-ops/crontab.bak-20261210-133149` ⇒ ⇒ 第 7 条(站网关观测)可一键回滚 |
+
+### 二、✅ bwg2: 走**钉死指纹的直连**路径了(且不是拒收)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 采集路径已切换 | 中枢 `state.json` 的 `bwg2` 条目 | `observation_source = {collector: unit-mac-03, transport: **ssh**, probe: **fleet-vps-probe-v1**}` ⇒ ⇒ **不再走**依赖代理/IPv6 的通用 alias 通道 ⇒ ⇒ 改走**直连公网 IP + 钉死指纹**的固定观察者路径 |
+| ✅ 本地材料被采集器接受 | 中枢上跑 `collect._load_fixed_observer_profile(...)` | **校验通过** ⇒ ⇒ 不会 `profile_invalid` ⇒ ⇒ 这正是「先建材料再补表」顺序的意义(否则会自己造一条 crit) |
+| ⚠ 失败形态**诚实** | 同上 | `state=down` / `observation_result=timeout` / reason「VPS 固定 SSH 连接超时」/ `fails=1363` ⇒ ⇒ 机器确实不可达 ⇒ ⇒ 报的是**连接超时**, 不是含糊的 noaccess、也不是契约拒收 ⇒ ⇒ 与 §0.43 §五的实测结论一致 |
+| ⚠ 仍差最后一步 | 中枢上生成的公钥 | 远端 `fleet-vps-observer` 账号的 authorized_keys **仍待 bwg2 恢复后再装**(机器不可达 ⇒ ⇒ 装不了)⇒ ⇒ 材料已就位, 机器一回来就能用 |
+
+### 三、✅ 站网关观测: 24h 计时**已开始**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ cron 第 7 条已装 | 中枢 `crontab -l` | `*/5 * * * * … station-gateway-observer.sh >> …/station-gateway.log` ⇒ ⇒ 与另外 6 条观测作业并列 ⇒ ⇒ 原 6 条**一条没动** |
+| ✅ 样本在落 | 中枢 `~/.local/state/fleet-ops/station-gateway.jsonl` | 两个样本: `13:31:49` 与 `13:35:01`(间隔 5 分钟 ✓)⇒ ⇒ 两条都是 `icmp: ok` / `tcp443: ok` / `tcp80: ok` / **`alert: false`** ⇒ ⇒ 只记不报 ✓ |
+| ⭐ 观测立刻见到了**抖动** | 同上 | ICMP RTT: **68.234ms** → **1.074ms** ⇒ ⇒ 首个样本是冷启动 ⇒ ⇒ 这正是「口径要拿数据选」的实证: 单看一个样本会以为网关时延很高, 看两个才发现是**冷启动抖动** ⇒ ⇒ ⇒ ⇒ **24h 的样本量是必要的** |
+| ⭐ 顺带: 两地时延差了一个量级 | MBP 同脚本实测 | MBP `icmp_ms=0.655` vs 中枢 `1.074`(冷样本 68.2)⇒ ⇒ 同一个网关, 不同 vantage 的时延基线不同 ⇒ ⇒ 将来定判据时**不能拿 MBP 的基线套中枢** |
+
+### 四、✅ 新增的 `cron-entries` 检查项: 在中枢上**实测是活的**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 健康态零 finding | 中枢 `tools/drift_check.py --json` | 共 6 条 finding(missing / tailnet-name-unknown / generated / 3 条 swap-residue)⇒ ⇒ **无 `cron-entries`**、**无 `observer-refusal`** ⇒ ⇒ 新检查项在健康态不制造噪声 |
+| ✅ 负例当场被抓 | 中枢上喂一条**合成**的坏 crontab | 2 条 crit: ① `com.fleetops.nobody-owns-me` 不在作业表/豁免表 ⇒ ⇒「没人管它」② 引用了**不存在的**仓内脚本 ⇒ ⇒「这条 cron 每次都失败 ⇒ ⇒ 静默无效」⇒ ⇒ 检查项**确实在工作**, 不是空转 |
+| ✅ 正例不误报 | 中枢上喂一条**正常**条目 | 作业表 6 条 + 豁免表 6 条解析正常 ⇒ ⇒ 正常条目 **0 finding** |
+
+### 五、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ §0.43 的落地全部实测通过 | PR #13 合入 + 下发 + bwg2 走钉死路径 + 24h 计时开跑 + cron 检查项在中枢上是活的 |
+| ⇒ ⇒ 下一节(§0.46) | ① **24h 后**用 `station-gateway.jsonl` 的实测命中率与抖动选判据(再挂 drift_check, 再升告警面)② bwg2 恢复后的远端账号安装与验收 ③ 并发会话 rebase 后的 CI 结果核验(两条契约会替他拦住删检查项)④ 清单同步门禁的调用点(等 `tools/sync-fleet-inventory.sh` 进 `origin/main`)⑤ B1 / B2 与 NAS `chmod 700` 的老裁决 |

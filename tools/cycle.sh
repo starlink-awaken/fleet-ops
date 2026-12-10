@@ -58,10 +58,13 @@ fi
 
 # 中枢自愈(2026-12-09): Serve 配置存于 tailscaled 运行时状态, 重启/升级后会丢失,
 # 导致中枢在 tailnet 内失联。本步每个周期校验并在缺失时幂等重建。
-# 仅中枢节点(unit-mac-03)承担, 其余节点脚本自动跳过(无 brew tailscaled)。
-if [ -x "$HOME/Project/fleet-ops/tools/serve_guard.py" ] || [ -f "$HOME/Project/fleet-ops/tools/serve_guard.py" ]; then
+# 仅中枢节点(unit-mac-03)承担, 其余节点脚本自动跳过(本机无 serve 期望即 PASS)。
+if [ -f "$HOME/Project/fleet-ops/tools/serve_guard.py" ]; then
   echo "$(stamp) == serve_guard"
-  step serve_guard /opt/homebrew/bin/python3 "$HOME/Project/fleet-ops/tools/serve_guard.py" || \
+  # 2026-12-10: 必须用 3.11+ 解释器。serve_guard 要读 TOML 注册表派生期望,
+  # 而 /opt/homebrew/bin/python3 在本机是 3.9(无 tomllib/tomli) ⇒ 会以 rc=2 明确报
+  # UNUSABLE(不静默放行)。与 collect 一致改用 python3.13。
+  step serve_guard /opt/homebrew/bin/python3.13 -B "$HOME/Project/fleet-ops/tools/serve_guard.py" || \
     echo "$(stamp) serve_guard rc=$? (中枢 Serve 配置重建失败, 需人工介入)"
 fi
 

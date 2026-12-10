@@ -6823,7 +6823,7 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠⚠⚥ 重启**后**仍然全零 | 同上(20:09:39 起连读) | **还是** `rsrp=0` / 无运营商 / `waninfo` 空 ⇒⇒ 证明**不是「设备卡死 / 假死」** ⇒⇒ 是调制解调器**驻不上网** ⇒⇒ 继续往下逐级排除 |
 | ⚠ 排除一: 强制拨号 | `POST /php/index.php` body `datacall=false`(UI 的「拨号」动作) | `dl_bandwidth` 由 `100` 变 `0` ⇒⇒ 动作**生效**了 ⇒⇒ 但仍无小区 ⇒⇒ 不是「忘了拨号」 |
 | ⚠ 排除二: 切 LTE(强制重扫) | `POST /php/index.php` body `standard=3` | 90 秒内连读 6 次 ⇒⇒ **仍无小区** ⇒⇒ **不是频段问题** ⇒⇒ 随后已恢复 `standard=0`(AUTO) |
-| ⚠ 排除三: 换卡(顺带把 SIM 切到 `esim1` CMCC) | `POST /php/index.php` body `sim_slot=1&esim_password=` | 返回 **`error`** ⇒⇒ 切卡**需要 eSIM 口令** ⇒⇒ 设备回落到 `esim2`(CUCC)⇒⇒ 这条路被口令挡住(不是配置错) |
+| ⚠ 排除三: 换卡(把 SIM 切到 `esim1` CMCC) | `POST /php/index.php` body `sim_slot=1&esim_password=` | 返回 **`error`** ⇒⇒ 切卡**需要 eSIM 口令** ⇒⇒ 21:0x 复读时曾**短暂**看到 `modeminfo.iccid` 变成 CMCC 那张(`898604600126D0003461`), 随后又回落成 `esim2`(CUCC `89860626570000067949`)⇒⇒ 即「配置被拒后回滚」⇒⇒ **没有真正换到 CMCC 上跑过** ⇒⇒ 这条路仍卡在 eSIM 口令上(不是配置错) |
 | ⇒ ⇒ **结论** | 上面四条 | 设备侧**能做的都做完了** ⇒⇒ 只剩两类: **运营商侧**(订阅/停机/流量/基站侧)与**硬件侧**(模组/天线/供电)⇒⇒ 「重启一下」这个动作**已经被排除为解法** ⇒⇒ 台账里那条「⚠⚠⚥ 现场重启 5G 路由器」**必须改写**: 它不是待办, 而是**已被证伪的假设** |
 
 ### 三、⚠⚠⚥ 顺带核正: 站点是**整机**没出网, 且 WAN 的唯一出口就是这台 CPE

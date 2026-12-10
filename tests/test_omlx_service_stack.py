@@ -382,6 +382,106 @@ class DaemonHygieneTests(unittest.TestCase):
         self.assertIn("BrokenPipeError", src)
         self.assertIn("_safe_proxy", src)
 
+
+def _extract_shell_function(src: str, name: str) -> str:
+    """从 shell 脚本里取出**一个函数定义**(到顶格 '}' 为止) —— 用来真跑它。"""
+    out, capturing = [], False
+    for line in src.splitlines():
+        if line.startswith(f"{name}() {{"):
+            capturing = True
+        if capturing:
+            out.append(line)
+            if line == "}":
+                break
+    if not out:
+        raise AssertionError(f"脚本里找不到函数 {name}")
+    return "\n".join(out)
+
+
+class ResidentExitCodeContractTests(unittest.TestCase):
+    """⚠ 常驻守护的**退出码**就是 launchd 的「还要不要拉我」的信号(台账 §0.58)。
+
+    作业的 KeepAlive 是 **KeepAlive{SuccessfulExit=false}** ⇒⇒
+    **退出码 0 = 「正常结束」⇒⇒ launchd 从此不再拉起它**; 非 0 ⇒⇒ 会退避后继续拉。
+
+    ⚠⚠⚥ 2026-12-10 18:0x 实测踩过的坑: 重启守护时, 新实例撞上**还没退场的旧实例**
+      ⇒⇒ 旧分支以 0 退出 ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉**;
+      旧实例随后自己退场 ⇒⇒ 结果**一个守护都没在跑**, 只能靠人工 kickstart 救回。
+    ⇒⇒ 所以「**我不是那个在跑的守护**」的分支一律必须退**非 0**;
+      唯一保留退 0 的是「卷没挂载」—— 那是**刻意**等 WatchPaths 再触发的正常退出。
+
+    本测试**真跑**脚本(不是文本断言)⇒⇒ 退出码是实测的, 不是推断的。
+    """
+
+    SCRIPT = LAUNCHD_DIR / "run-resident.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = cls.SCRIPT.read_text(encoding="utf-8")
+
+    def _run_function(self, func: str, lock_dir: str, timeout: int = 20):
+        """把某个函数单独喂给 sh 跑一遍 ⇒⇒ 返回 (rc, stdout)。"""
+        body = _extract_shell_function(self.src, func)
+        script = f"{body}\nLOCK_DIR={lock_dir}\n{func}\n"
+        proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                              timeout=timeout)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_lock_held_by_a_live_pid_exits_non_zero(self):
+        """锁被**活着的** pid 占着 ⇒⇒ 我不是那个守护 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            lock = os.path.join(td, "lock.d")
+            os.mkdir(lock)
+            # 本测试进程自己的 pid 一定是"活着的" ⇒ 走「已有实例在跑」那条分支
+            with open(os.path.join(lock, "pid"), "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+            rc, out = self._run_function("acquire_single_instance", lock)
+        self.assertNotEqual(rc, 0,
+                            f"锁被占着却退 0 ⇒⇒ launchd 会认为「正常结束」⇒⇒ "
+                            f"守护永久变暗; 输出={out!r}")
+        self.assertIn("已有实例在跑", out)
+
+    def test_lock_acquisition_failure_exits_non_zero(self):
+        """锁取不到(mkdir 一直失败)⇒⇒ 我不是那个守护 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            # LOCK_DIR 指向一个**普通文件** ⇒ mkdir 必然失败(ENOTDIR)⇒⇒
+            # 走到「取锁失败」那条分支(与 root 无关, 不靠权限制造失败)。
+            lock = os.path.join(td, "not-a-dir")
+            with open(lock, "w", encoding="utf-8") as f:
+                f.write("x")
+            rc, out = self._run_function("acquire_single_instance", lock)
+        self.assertNotEqual(rc, 0,
+                            f"取锁失败却退 0 ⇒⇒ 同上, launchd 会永久放弃这个作业; 输出={out!r}")
+        self.assertIn("取锁失败", out)
+
+    def test_volume_not_mounted_still_exits_zero(self):
+        """「卷没挂载」是**刻意**的正常退出 ⇒⇒ 必须**保持退 0**。
+
+        这条是本组用例的另一半: 把所有分支都改成非 0 是过度修正 ——
+        卷没挂载时 launchd 不该反复拉(该由 WatchPaths 在盘回来时再触发)。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["OMLX_ROOT"] = os.path.join(td, "no-such-volume")
+            env["OMLX_LOAD_BUDGET_GB"] = "42"
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        self.assertEqual(proc.returncode, 0,
+                         f"卷没挂载应当退 0(等 WatchPaths 再触发); 实际 {proc.returncode}; "
+                         f"输出={(proc.stdout + proc.stderr)[:400]!r}")
+
+    def test_plist_keepalive_is_the_contract_this_rests_on(self):
+        """把 launchd 那一侧的契约也钉住: SuccessfulExit=false ⇒⇒ 退出码 0 = 不再拉。
+
+        ⚠ 若哪天有人把 KeepAlive 改成 true(或删掉 SuccessfulExit),
+          「退出码 = 还要不要拉我」这个前提就变了 ⇒⇒ 本组用例的语义要跟着重写。
+        """
+        plist = (DAEMON_DIR / "com.omlx.resident.plist").read_bytes()
+        parsed = plistlib.loads(plist)
+        self.assertEqual(parsed["KeepAlive"], {"SuccessfulExit": False},
+                         "作业的 KeepAlive 契约变了 ⇒⇒ 退出码语义要重新对齐")
+
+
     def test_proxy_keeps_streaming_semantics(self):
         """别把断连处理改成"吞掉真正的错误"。"""
         src = (OMLX_DIR / "bin" / "omlx-autostart").read_text(encoding="utf-8")

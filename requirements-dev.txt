@@ -1,0 +1,25 @@
+# fleet-ops 开发/测试依赖声明 —— 仓内**唯一**依赖声明处
+#
+# 背景：本文件建立之前，仓里没有任何依赖声明（无 requirements-dev.txt /
+# pyproject.toml / uv.lock），CI 直接跑
+#   `uv run --python 3.12 python -m unittest discover -s tests -v`
+# ⇒ 仓内 pytest 风格的测试模块在**收集阶段**就炸：
+#   ModuleNotFoundError: No module named 'pytest'
+#   （unittest.loader._FailedTest ⇒ 记成 test_world_observatory_agy /
+#     test_federated_config_projection 两条 loader 红灯，掩盖真实原因）
+#
+# 规矩：CI（.github/workflows/ci.yml）与本地 `make test` 都从这里取依赖。
+# 不要在别处再写一份版本清单 —— 那是本条修复要消灭的东西。
+
+# pytest：仓内 tests/test_world_observatory_agy.py、tests/test_federated_config_projection.py
+# 是 pytest 风格（纯函数 + tmp_path/monkeypatch fixture + pytest.raises）。
+# 下限 7.4：pytest 7.4.0 起才官方支持 Python 3.12（CI 固定 3.12），
+# 更早版本在 3.12 上属未支持组合。不锁小版本 —— 新特性无需求。
+pytest>=7.4
+
+# PyYAML：world_observatory/collectors.py 顶层 `import yaml`，而 world_observatory
+# 正是 tests/test_world_observatory_agy.py 的被测对象 ⇒ 缺它照样 ImportError（已实测）。
+# 下限 6.0.1：PyYAML 6.0 在 Python 3.12 上构建失败（Cython 3 报
+# `AttributeError: 'build_ext' object has no attribute 'cython_sources'`），
+# 6.0.1 才修复并提供 3.12 wheel。
+PyYAML>=6.0.1

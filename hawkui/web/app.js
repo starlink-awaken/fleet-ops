@@ -1509,7 +1509,9 @@ createApp({
       const pos = radialLayout(t.nodes, t.observer || t.hub);
       const tierSize = { T0: 32, T1: 24, T2: 17, "?": 15 };
       topoLinkCount.value = t.links?.length || 0;
-      topoPeerCount.value = t.tailnet_peers || 0;
+      // tailnet 不可用时后端给 null(读不到 ≠ 没有)⇒ 显示"不可用", 不许折成 0 peer
+      topoPeerCount.value = (t.tailnet_peers === null || t.tailnet_peers === undefined)
+        ? '不可用' : t.tailnet_peers;
       const linkData = t.links.map(l => {
         const a = pos.get(l.source), b = pos.get(l.target);
         if (!a || !b) return null;

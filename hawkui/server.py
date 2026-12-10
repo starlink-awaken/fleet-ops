@@ -482,6 +482,10 @@ async def build_topology() -> dict:
     if _topo_cache["data"] is not None and now - _topo_cache["at"] < 60:
         return _topo_cache["data"]
     peers, self_info = {}, {}
+    # tailnet 事实的可信度: 真的 `tailscale status --json` 一定带 Self。
+    # 拿不到自机信息 = 这份输出不可用 —— "读不到 ≠ 没有" ⇒ peer 数必须显式 unknown,
+    # 不许折成 0(0 peer 会被读成"tailnet 上没人", 与事实相反)。
+    tailnet_state, tailnet_reason = "unavailable", ""
     try:
         proc = await asyncio.create_subprocess_exec(
             "tailscale", "status", "--json",
@@ -489,10 +493,14 @@ async def build_topology() -> dict:
         )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
         data = json.loads(out.decode() or "{}")
-        peers = data.get("Peer", {})
-        self_info = data.get("Self", {}) or {}
-    except (OSError, json.JSONDecodeError, asyncio.TimeoutError):
-        pass
+        peers = data.get("Peer") or {}
+        self_info = data.get("Self") or {}
+        if self_info:
+            tailnet_state = "ok"
+        else:
+            tailnet_reason = "tailscale 未返回自机信息(本机不在 tailnet 上或输出不完整)"
+    except (OSError, json.JSONDecodeError, asyncio.TimeoutError) as exc:
+        tailnet_reason = "tailscale 不可用(%s)" % type(exc).__name__
 
     # fleet 机器 → tailnet peer 匹配(tailnet_name / tailnet_ip / 直接从 state.json 读)
     def match_peer(inv: dict) -> dict | None:
@@ -512,9 +520,14 @@ async def build_topology() -> dict:
 
     state = read_state()
     nodes, links, matched = [], [], set()
+    self_dns = (self_info.get("DNSName") or "").rstrip(".")
+    self_host = self_info.get("HostName") or ""
+    # 为什么两边都要非空才比: tailscale 不可用时 self_info 是空的, 旧实现拿 "" == ""
+    # 去比 tailnet_name ⇒ 清单里第一个"没有 tailnet 名"的主机被误判成 hub
+    # (实测曾把 hub 认成 nas)。没有自机证据 ⇒ 不猜, 回退到约定的 control-01。
     self_id = next((hid for hid, inv in INVENTORY.items()
-                    if inv.get("tailnet_name", "").rstrip(".") == self_info.get("DNSName", "").rstrip(".")
-                    or self_info.get("HostName") in (inv.get("aliases") or [])), None)
+                    if (self_dns and (inv.get("tailnet_name") or "").rstrip(".") == self_dns)
+                    or (self_host and self_host in (inv.get("aliases") or []))), None)
     hub_id = self_id or "control-01"
 
     for hid, inv in INVENTORY.items():
@@ -552,7 +565,8 @@ async def build_topology() -> dict:
             links.append({"source": hub_id, "target": nid, "relay": p.get("Relay") or "direct"})
 
     topo = {"type": "topology", "hub": hub_id, "nodes": nodes, "links": links,
-            "tailnet_peers": len(peers), "ts": now}
+            "tailnet_peers": len(peers) if tailnet_state == "ok" else None,
+            "tailnet_state": tailnet_state, "reason": tailnet_reason, "ts": now}
     _topo_cache.update(at=now, data=topo)
     return topo
 

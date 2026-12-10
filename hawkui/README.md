@@ -176,11 +176,15 @@ Base URL: `http://localhost:3000` — 全部 JSON;WS 与 HTTP 并存。
 Tailscale 拓扑(fleet inventory × tailscale peers 融合,60s 服务端缓存)。
 ```jsonc
 { "type": "topology", "hub": "control-01", "tailnet_peers": 9,
+  "tailnet_state": "ok", "reason": "",
   "nodes": [ {"id": "control-01", "zone": "home", "tier": "T0", "role": "hub",
               "status": "up", "on_tailnet": true, "online": true,
               "peer_rx": 12345, "peer_tx": 6789} ... ],
   "links": [ {"source": "control-01", "target": "studio-01", "relay": "direct"} ... ] }
 ```
+`tailscale` 不可用(命令缺失/超时/输出不含自机信息)时:`tailnet_state="unavailable"`、
+`reason` 给出原因、`tailnet_peers=null`(**读不到 ≠ 没有**,不折成 0 peer),
+`hub` 回退到约定的 `control-01`。
 
 ### `GET /api/alerts-config` / `PUT /api/alerts-config`
 读/写阈值。PUT body: `{"thresholds": [...]}`;metric 限 `cpu_used_pct|mem_used_pct|disk_used_pct|load_per_core|swap_used_pct|net_rx_kbps|net_tx_kbps|probe_ms`,op 限 `>|<`。保存后立即重评估并 WS 广播。

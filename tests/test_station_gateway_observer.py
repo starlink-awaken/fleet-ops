@@ -116,6 +116,58 @@ class FailClosed(unittest.TestCase):
             json.loads(lines[0])
 
 
+class IcmpMsIsJsonNumber(unittest.TestCase):
+    """icmp_ms 必须是**裸数字**或 null(判据评估器要拿它算 p50/p95)。
+
+    ⚠ 2026-12-10 实测踩过的两个坑, 都在这里钉住:
+      ① icmp_ms 曾被写成**字符串** ⇒ ⇒ 统计静默变空;
+      ② 抽取口径曾取到 **min 而不是 avg** ⇒ ⇒ `-c N` 时会系统性偏低(掩盖抖动)。
+    """
+
+    @staticmethod
+    def _fake_ping(tmp: Path, stdout: str, rc: int = 0) -> str:
+        p = tmp / "fake-ping"
+        p.write_text(f"#!/bin/sh\nprintf '%s\\n' '{stdout}'\nexit {rc}\n", encoding="utf-8")
+        p.chmod(0o755)
+        return str(p)
+
+    def _run(self, ping_stdout: str, ping_rc: int = 0):
+        tmp = tempfile.mkdtemp()
+        try:
+            home = Path(tmp)
+            ping = self._fake_ping(home, ping_stdout, ping_rc)
+            env = {"HOME": str(home), "STATION_PING": ping, "STATION_NC": "/nonexistent/nc"}
+            out = run_script(env)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return json.loads(out.stdout.strip())
+        finally:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_rtt_is_bare_number(self):
+        sample = self._run("round-trip min/avg/max/stddev = 0.894/0.894/0.894/0.000 ms")
+        self.assertEqual(sample["icmp"], "ok")
+        self.assertIsInstance(sample["icmp_ms"], (int, float),
+                              f"icmp_ms 必须是数字, 实得 {sample['icmp_ms']!r}")
+        self.assertAlmostEqual(sample["icmp_ms"], 0.894, places=3)
+
+    def test_rtt_takes_avg_not_min(self):
+        """② 取 avg 那一格, 不是 min ⇒ ⇒ 防 `-c N` 时系统性偏低。"""
+        sample = self._run("round-trip min/avg/max/stddev = 0.111/0.222/0.333/0.444 ms")
+        self.assertAlmostEqual(sample["icmp_ms"], 0.222, places=3)
+
+    def test_malformed_rtt_is_null_not_dropped(self):
+        """③ RTT 抽不出来 ⇒ ⇒ 写 null, **绝不能写出非法 JSON 把整行样本丢掉**。"""
+        sample = self._run("round-trip min/avg/max/stddev = oops/0.222/0.333/0.444 ms")
+        self.assertEqual(sample["icmp"], "ok")
+        self.assertIsNone(sample["icmp_ms"])
+
+    def test_ping_failure_is_fail_not_ok(self):
+        sample = self._run("Request timeout for icmp_seq 0", ping_rc=1)
+        self.assertEqual(sample["icmp"], "fail")
+        self.assertIsNone(sample["icmp_ms"])
+
+
 class ShellHygiene(unittest.TestCase):
     """④ POSIX sh、无 tab、语法可过。"""
 

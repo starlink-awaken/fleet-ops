@@ -61,9 +61,15 @@ if command -v "$PING_BIN" >/dev/null 2>&1; then
     _rc=$?
     if [ "$_rc" -eq 0 ]; then
         icmp="ok"
-        # macOS: round-trip min/avg/max/stddev = 0.123/0.200/0.300/0.050 ms
-        _rtt=$(printf '%s\n' "$_out" | sed -n 's/.*avg[^0-9]*\([0-9.]*\).*/\1/p' | head -n 1)
-        [ -n "$_rtt" ] && icmp_ms="$_rtt"
+        # macOS: round-trip min/avg/max/stddev = 0.894/0.894/0.894/0.000 ms
+        # ⚠ 必须取 **avg 那一格**(第 2 段): 旧写法 `s/.*avg[^0-9]*\([0-9.]*\).*/\1/p` 里
+        #   `[^0-9]*` 会把 "/max/stddev = " 整段吃掉 ⇒ ⇒ 抽到的是 **min**(实测 0.123 ≠ 0.200)。
+        #   ⇒ ⇒ 当前 `-c 1` 时 min==avg ⇒ ⇒ **取值相同、不影响已采集样本**(可窗口中途修);
+        #   ⇒ ⇒ 但一旦有人改成 `-c N` 就会系统性偏低 ⇒ ⇒ 取 avg 才是对的。
+        _rtt_all=$(printf '%s\n' "$_out" | sed -n 's|.*=[[:space:]]*\([0-9.]*/[0-9.]*/[0-9.]*/[0-9.]*\)[[:space:]].*|\1|p' | head -n 1)
+        if [ -n "$_rtt_all" ]; then
+            icmp_ms=$(printf '%s' "$_rtt_all" | cut -d/ -f2)
+        fi
     else
         icmp="fail"
     fi
@@ -87,8 +93,20 @@ probe_tcp() {
 tcp443=$(probe_tcp 443)
 tcp80=$(probe_tcp 80)
 
-sample=$(printf '{"ts":"%s","gateway":"%s","icmp":"%s","icmp_ms":"%s","tcp443":"%s","tcp80":"%s","alert":false}' \
-    "$now_iso" "$GATEWAY" "$icmp" "$icmp_ms" "$tcp443" "$tcp80")
+# ⚠ icmp_ms 必须是**数字**而不是字符串: 判据评估器要拿它算 p50/p95
+#   ⇒ ⇒ 字符串会让统计静默变成空(实测踩过)⇒ ⇒ 这里校验并写成裸数字; 取不到 ⇒ ⇒ null。
+# ⚠ 校验必须**严格**: "1." / "1.2.3" / "007" / ".5" 都不是合法 JSON 数字 ⇒ ⇒
+#   写成裸数字会让**整行 JSON 解析失败** ⇒ ⇒ 该样本被静默丢弃(比写成字符串更糟)。
+#   ⇒ ⇒ 只放行「整数」或「小数」且无前导零, 其余一律 null。
+icmp_ms_json=$(printf '%s' "$icmp_ms" | awk '
+    /^[0-9]+([.][0-9]+)?$/ {
+        if ($0 !~ /^0[0-9]/) { print; exit }
+    }
+')
+[ -n "$icmp_ms_json" ] || icmp_ms_json=null
+
+sample=$(printf '{"ts":"%s","gateway":"%s","icmp":"%s","icmp_ms":%s,"tcp443":"%s","tcp80":"%s","alert":false}' \
+    "$now_iso" "$GATEWAY" "$icmp" "$icmp_ms_json" "$tcp443" "$tcp80")
 
 printf '%s\n' "$sample" >> "$STATE_FILE" 2>/dev/null || {
     echo "state-write-failed" >&2

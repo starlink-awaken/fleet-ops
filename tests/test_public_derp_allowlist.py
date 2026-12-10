@@ -21,6 +21,12 @@
   ④ 公共 DERP 走 **SOCKS 上行**那一条路径 ⇒ ⇒ 直连路径只认写死的主机名。
   ⑤ 精确主机名集合 `DEFAULT_ALLOW_HOSTS` **不许**被塞进公共 DERP
      ⇒ ⇒ 它们只能由正则放行 ⇒ ⇒ 名单与规则两者的职责不混。
+
+⚠⚠⚥ 2026-12-10 追加第三层「舰队自建 DERP」(台账 §0.60):
+  公共 DERP 只解决了「能不能连上某台公共中继」, 没解决「能不能连上**我们自己那台**中继」
+  ⇒⇒ 站点没有出网时只能落到公共 DERP(实测 sfo)⇒⇒ 与对端(bjc)不在同一台中继 ⇒⇒ 中继不通。
+  ⇒⇒ 新增第三层 `DEFAULT_ALLOW_FLEET_DERP_HOSTS`(只含我们自己的中继端点, 且必须是
+     直连名单的**子集**)⇒⇒ 暴露面口径不变, 但站点能用回自己的中国中继。
 """
 import re
 import sys
@@ -158,6 +164,69 @@ class PublicDerpRouting(unittest.TestCase):
                                                   allow_hosts=proxy.DEFAULT_DIRECT_HOSTS,
                                                   allow_ports=proxy.DEFAULT_DIRECT_PORTS,
                                                   allow_patterns=()))
+
+
+class FleetDerpUpstreamTier(unittest.TestCase):
+    """⚠⚠⚥ 舰队**自建 DERP** 那一层(2026-12-10 实测, 台账 §0.60)。
+
+    ⚠ 为什么必须有这一层(实测, 不是推断):
+      · 控制台 region 900(shanghai) 与 901(bjc)**都指向** derp.fshwjw.top,
+        节点形态 = HostName=derp.fshwjw.top / 无 IPv4 ⇒⇒ tailscaled 按**主机名**拨号、端口 8443。
+      · 这两个 region 原本只在**直连**名单里 ⇒⇒ 站点没有出网时直连必失败
+        ⇒⇒ 站点只能退到公共 DERP(实测中枢落到 sfo)⇒⇒ 与对端(bjc)**不在同一台中继**
+        ⇒⇒ 数据面中继不通(实测: 中枢 status 里 home-pc-01 显示 relay "bjc",
+           而 `tailscale ping 100.64.43.36` 超时)。
+      ⇒⇒ 把这几个端点放进**上行**层, 站点才能用回自己那台中国中继。
+
+    ⚠ 暴露面口径: 这一层**只能是「我们已经拥有的那几台中继」**
+      ⇒⇒ 上行放行的端点集必须是直连名单的**子集** ⇒⇒ 不许借这一层放行任何新主机。
+    """
+
+    def test_fleet_derp_endpoints_are_allowed_on_the_upstream_tier(self):
+        """在役与倒备那几台 ⇒⇒ 上行(借道)也必须能到。"""
+        for host in ("derp.fshwjw.top", "43.142.115.242",
+                     "derp-bj2.fshwjw.top", "120.48.23.127"):
+            for port in (443, 8443):
+                with self.subTest(host=host, port=port):
+                    self.assertTrue(proxy.is_allowed(host, port),
+                                    f"舰队自建 DERP {host}:{port} 上行放行不了 ⇒⇒ "
+                                    f"站点只能用公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 中继不通")
+
+    def test_fleet_derp_ports_stay_minimal(self):
+        """⚠ 只放 443/8443 ⇒⇒ 别的端口一律拒(暴露面按最小)。"""
+        for port in (80, 22, 8080, 9000, 5432):
+            with self.subTest(port=port):
+                self.assertFalse(proxy.is_allowed("derp.fshwjw.top", port))
+
+    def test_fleet_tier_does_not_become_an_open_proxy(self):
+        """⚠⚠ 随便一个 IP / 域名都不许被这一层放行 ⇒⇒ 否则代理离「开放代理」只差一步。"""
+        for host in ("1.2.3.4", "8.8.8.8", "example.com", "tailscale.com",
+                     "derp.fshwjw.top.evil.com", "evil-derp.fshwjw.top"):
+            with self.subTest(host=host):
+                self.assertFalse(proxy.is_allowed(host, 443))
+
+    def test_fleet_tier_is_a_subset_of_the_direct_tier(self):
+        """⚠⚠⚥ 上行放行的端点必须**已经**在直连名单里 ⇒⇒ 这一层不扩大暴露面。"""
+        self.assertTrue(
+            set(proxy.DEFAULT_ALLOW_FLEET_DERP_HOSTS) <= set(proxy.DEFAULT_DIRECT_HOSTS),
+            "上行层出现了直连名单之外的端点 ⇒⇒ 暴露面被扩大了: "
+            f"{sorted(set(proxy.DEFAULT_ALLOW_FLEET_DERP_HOSTS) - set(proxy.DEFAULT_DIRECT_HOSTS))}")
+
+    def test_fleet_tier_is_independently_switchable(self):
+        """⚠ 那一层必须能**单独**关掉 ⇒⇒ 直连路径只认写死的主机名(职责不混)。"""
+        self.assertFalse(
+            proxy.is_allowed("derp.fshwjw.top", 8443,
+                             allow_hosts=(), allow_ports=(),
+                             allow_patterns=(), allow_pattern_ports=(),
+                             fleet_derp_hosts=(), fleet_derp_ports=()),
+            "舰队 DERP 那一层关掉后仍然放行 ⇒⇒ 层次没分开")
+
+    def test_retired_self_built_derp_stays_out_of_the_fleet_tier(self):
+        """⚠ 已退役的两条自建域名(derp-bj / derp-light)不许借这次改动进来。"""
+        for host in ("derp-bj.fshwjw.top", "derp-light.fshwjw.top"):
+            with self.subTest(host=host):
+                self.assertNotIn(host, proxy.DEFAULT_ALLOW_FLEET_DERP_HOSTS)
+                self.assertFalse(proxy.is_allowed(host, 8443))
 
 
 if __name__ == "__main__":

@@ -489,6 +489,101 @@ class ResidentExitCodeContractTests(unittest.TestCase):
         self.assertIn('f"http://{HOST}:{port}/{rest}"', src)
 
 
+class GatewayExitCodeContractTests(unittest.TestCase):
+    """⚠ 网关守护的**退出码**就是 launchd 的「还要不要拉我」的信号(台账 §0.58 / §0.60)。
+
+    作业 com.omlx.gateway 的 KeepAlive 是 **KeepAlive{SuccessfulExit=false}** ⇒⇒
+    → **退出码 0 = 「正常结束」⇒⇒ launchd 从此不再拉起它**; 非 0 ⇒⇒ 会退避后继续拉(30 s)。
+
+    ⚠⚠⚥ 为什么网关也必须守同一条契约(2026-12-10 实测与推演同源):
+      「我不是那个在跑的守护」/「我起不来」的分支退 0 ⇒⇒ 等于**骗 launchd 说「没事」**
+      ⇒⇒ 网关作业**永久变暗**, 而且 WatchPaths 只盯 conf/models.json、**不盯网关配置**
+      ⇒⇒ 没有第二次触发 ⇒⇒ 只能靠人工 kickstart 救回。
+    ⇒⇒ 唯一保留退 0 的是「卷没挂载」—— 那是**刻意**等 WatchPaths 再触发的正常退出。
+
+    本测试**真跑**脚本(不是文本断言)⇒⇒ 退出码是实测的。
+    ⚠ 为不碰真机: PATH 里塞 `lsof` 替身(不输出)⇒ 脚本就不会去 kill 真的 :4000 监听者;
+      `litellm` 用一个假二进制替身 ⇒ 不会真的起网关。
+    """
+
+    SCRIPT = LAUNCHD_DIR / "run-gateway.sh"
+
+    def _sandbox(self, td, *, with_config=True, ps_says_one=False):
+        """搭一个假的 OMLX_ROOT + PATH 替身 ⇒⇒ 返回 (env, 替身目录)。"""
+        root = pathlib.Path(td) / "volume"
+        (root / "gateway" / "venv" / "bin").mkdir(parents=True, exist_ok=True)
+        if with_config:
+            (root / "gateway" / "litellm-config.yaml").write_text("model_list: []\n",
+                                                                 encoding="utf-8")
+        fake_litellm = root / "gateway" / "venv" / "bin" / "litellm"
+        fake_litellm.write_text("#!/bin/sh\necho FAKE-LITELLM-STARTED\nexit 0\n",
+                                encoding="utf-8")
+        fake_litellm.chmod(0o755)
+        shim = pathlib.Path(td) / "shim"
+        shim.mkdir()
+        # ⚠ lsof 替身: 不输出 ⇒ 脚本认为没有残留 :4000 ⇒ 不会 kill 任何真进程
+        (shim / "lsof").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (shim / "lsof").chmod(0o755)
+        if ps_says_one:
+            # ⚠ ps 替身: 让脚本以为自己是孤儿(父进程=1)
+            (shim / "ps").write_text("#!/bin/sh\necho 1\n", encoding="utf-8")
+            (shim / "ps").chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{shim}:{env.get('PATH', '')}"
+        env["OMLX_ROOT"] = str(root)
+        return env, root
+
+    def test_orphan_branch_exits_non_zero(self):
+        """⚠⚠ 孤儿分支(父进程=1)⇒⇒ 我不是那个在跑的 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td, ps_says_one=True)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("孤儿", out, f"没走到孤儿分支; 输出={out!r}")
+        self.assertNotEqual(proc.returncode, 0,
+                            f"孤儿分支退 0 ⇒⇒ launchd 认定「正常结束」⇒⇒ 网关永久变暗; 输出={out!r}")
+
+    def test_missing_gateway_config_exits_non_zero(self):
+        """⚠⚠ 缺网关配置 ⇒⇒ 我起不来 ⇒⇒ 必须退**非 0**(WatchPaths 不盯它, 退 0 就是永久变暗)。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td, with_config=False)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("缺网关配置", out, f"输出里没看到缺配置的分支; 输出={out!r}")
+        self.assertNotEqual(proc.returncode, 0,
+                            f"缺配置却退 0 ⇒⇒ launchd 不再拉 ⇒⇒ 网关永久变暗; 输出={out!r}")
+
+    def test_volume_not_mounted_still_exits_zero(self):
+        """「卷没挂载」是**刻意**的正常退出 ⇒⇒ 必须**保持退 0**(等 WatchPaths 再触发)。"""
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["OMLX_ROOT"] = os.path.join(td, "no-such-volume")
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        self.assertEqual(proc.returncode, 0,
+                         f"卷没挂载应当退 0; 实际 {proc.returncode}; "
+                         f"输出={(proc.stdout + proc.stderr)[:400]!r}")
+
+    def test_normal_path_actually_starts_the_gateway(self):
+        """⚠ 正控: 正常路径必须真的把网关拉起来 ⇒⇒ 否则上面几条可能只是「提前退 0」。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("FAKE-LITELLM-STARTED", out,
+                      f"正常路径没有真的起网关(可能提前退了); 输出={out!r}")
+
+    def test_plist_keepalive_is_the_contract_this_rests_on(self):
+        """把 launchd 那一侧的契约也钉住: SuccessfulExit=false ⇒⇒ 退出码 0 = 不再拉。"""
+        plist = (DAEMON_DIR / "com.omlx.gateway.plist").read_bytes()
+        parsed = plistlib.loads(plist)
+        self.assertEqual(parsed["KeepAlive"], {"SuccessfulExit": False},
+                         "网关作业的 KeepAlive 契约变了 ⇒⇒ 退出码语义要重新对齐")
+
+
 class SyncScriptTests(unittest.TestCase):
     """部署脚本的不变量 —— 2026-12-06 那次"全灭"就漏在这里。"""
 

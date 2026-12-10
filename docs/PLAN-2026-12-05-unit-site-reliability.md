@@ -6741,3 +6741,20 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 采集面改善 | 中枢 `tools/collect.py` | `up=14 down=19` ⇒⇒ **`up=16 down=17`** ⇒⇒ 恢复的是 `control-01` 与 `infer-01` |
 | ⚠ 仍 down 的分两类 | 同上 `state.json` 的逐台理由 | ① **走公网 IP 的**(tencent-sh / hk-vm / bj-aly / aly / bd-bj / bwg2 / bwg3 / studio-01 …)= `VPS 固定 SSH 连接超时` ⇒⇒ 站点没 WAN ⇒⇒ **必然**超时 ⇒⇒ 随 WAN 恢复自愈; ② **走 tailnet 的** `unit-mac-04` = `超时` ⇒⇒ 它的 tailscaled 没有数据面 ⇒⇒ 等那次 root 动作 |
 | ⚠ 不是回归 | 与断网前基线对比 | 断网前是 `up=29 down=4` ⇒⇒ 当前 17 台 down 全部可归因于「站点无 WAN / 04 无 tailnet」⇒⇒ **本节改动零新增失败** |
+
+### 十一、⚠⚠⚥ 顺带查实并修掉: 中枢的 **ollama 一直是死的**(崩溃循环 61888 次)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 网关两条 ollama 路由的上游是死的 | 中枢 `lsof -nP -iTCP:11434 -sTCP:LISTEN` / `curl -m 6 http://127.0.0.1:11434/v1/models` | **无监听** / http=000 ⇒⇒ `mini-9b`(gpt-oss:20b)与 `embed-bge`(bge-m3)的上游**根本没起** |
+| ⚠⚠⚥ 死因: 监护器**把 tailnet IP 解析在循环外** | 中枢 `~/.local/bin/ollama-server-launch.sh` | `TS_IP="$(tailscale_ip)"` 写在 `while true` **之外** ⇒⇒ 节点重注册换址(`100.64.110.118` → `100.93.88.38`)后, 监护者仍去绑**旧地址** ⇒⇒ `bind: can't assign requested address` ⇒⇒ **每 7 秒崩一次** |
+| ⚠⚠⚥ 崩溃循环的实际次数 | 中枢 `~/Library/Logs/ollama-launchd.log` | 日志首行 = `2026-12-04 14:25:37` ⇒⇒ `can't assign requested address` 累计 **61888** 次 ⇒⇒ 从 12-04 起 ollama 就没起来过 |
+| ⚠⚠⚥ 为什么"看着还活着" | 中枢 `ps` | 监护者进程(pid 334)**一直活着**(它自己 `while true` + `wait`)⇒⇒ **进程在 = 服务在**这个直觉在这里是**假的** ⇒⇒ 监理器日志里全是重试, 没有一条"健康" |
+| ⚠ 正确的 IP 现在能取到 | 中枢 `~/.local/bin/tailscale ip -4` | **100.93.88.38** ⇒⇒ 也就是说**只要每轮重新解析**, 它自己就会跟上 ⇒⇒ 修法不需要新凭据、不需要改拓扑 |
+| ✅ 修法 | 中枢 `~/.local/bin/ollama-server-launch.sh`(机-local; 备份 `.bak-20261210-192643`) | ① tailnet IP **每轮循环重新解析**; ② 发现地址变了 ⇒⇒ 先 `pkill` 掉**绑在旧地址上**的残留 ollama(它会一直占着别人的地址) ⇒⇒ 再起新的 |
+| ✅ 重启后实测 | 中枢 `kill 334` ⇒ launchd(`KeepAlive{SuccessfulExit=false}`)按 10 s 节流重拉 | 新监护器 pid 10664 ⇒⇒ ollama pid 10726 **监听 `100.93.88.38:11434`** ⇒⇒ `GET /v1/models` **http=200**, 模型清单含 **`gpt-oss:20b`** 与 **`bge-m3:latest`** ⇒⇒ 崩溃循环结束 |
+| ⚠ 隔离设计保持不变 | 中枢 `lsof -nP -iTCP:11434 -sTCP:LISTEN` | 监听面**只有** `100.93.88.38:11434` ⇒⇒ **没有** LAN 地址、**没有**回环 ⇒⇒ 「只绑 tailnet」这条设计意图没被破 |
+| ⚠ 内存代价(已量) | 中枢 `vm_stat` / `sysctl vm.swapusage` | free 页 27452 → 17666 ⇒⇒ **-153 MB**; swap used **2802.62M 未变** ⇒⇒ 没有新增换出压力(⚠ 中枢本身余量本来就薄, 这是既有事实) |
+| ⚠⚠ **这个脚本没有仓内副本** | `grep -rl ollama-server-launch` 在 fleet-ops 与 local-ops 两仓 | **两仓都没有**(只有一份 plan 文档提到它) ⇒⇒ 机-local 脚本**没有真源** ⇒⇒ 本次只改了机-local + 留备份 + 落账; **要不要给它一个仓内真源, 属用户裁决**(⚠ 按既有纪律「留副本 = 第二份真源」, 在没定归属前**不**往 fleet-ops 里塞副本) |
+
+⇒ ⇒ **网关两条 ollama 路由的上游已复活**; 但 04 够不到它(它的 tailnet 仍黑)⇒⇒ 那两条路由仍要等那次 root 动作。

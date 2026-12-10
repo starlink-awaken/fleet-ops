@@ -66,6 +66,26 @@ for target in "" "unit-mac-04"; do
 done
 
 echo
-echo "完成。下一步：在 fleet-ops 运行"
-echo "  tools/apply_tailscale_services.py --apply    # 重新下发 serve"
-echo "  tools/apply_tailscale_services.py --check    # 按 MagicDNS 名实测"
+echo "=== 5) 校验 serve 是否真正加载 ==="
+# serve 的 handler 只在 tailscaled 启动时从 state 加载；运行时 POST 只写配置不注册 handler
+# （已用 unit-mac-03 新端口 9999 实测确认）。因此重启后配置才会生效。
+probe() {
+  local host="$1" name="$2" port="$3"
+  local code
+  if [ -n "$host" ]; then
+    code=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" \
+      "curl -s --max-time 8 -o /dev/null -w '%{http_code}' http://$name:$port/v1/models" 2>/dev/null || echo ERR)
+  else
+    code=$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' "http://$name:$port/v1/models" 2>/dev/null || echo ERR)
+  fi
+  printf '  %-24s %s\n' "$name:$port" "$code"
+}
+
+MBP_NAME="mobile-mac-01.starling-lungfish.ts.net"
+U4_NAME="unit-mac-04.starling-lungfish.ts.net"
+for p in 8000 1234 11434 18080; do probe "" "$MBP_NAME" "$p"; done
+probe "unit-mac-04" "$U4_NAME" 9000
+
+echo
+echo "期望：以上全部 200。若仍 404，请再运行本脚本一次（首轮重启时旧格式配置可能未被采纳）。"
+echo "后续：tools/apply_tailscale_services.py --check   # 按 MagicDNS 名全量实测"

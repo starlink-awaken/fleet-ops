@@ -973,6 +973,13 @@ def station_gateway_observer_findings(samples: list[dict] | None, max_age_min: i
     now = now or datetime.now(timezone.utc)
     age_min = round((now - parsed).total_seconds() / 60, 1)
     report["age_min"] = age_min
+    if age_min < 0:
+        # ⚠ 负数年龄 = 样本时间戳在**未来** ⇒ ⇒ 要么机器时钟错了, 要么这份读数不可信
+        #   ⇒ ⇒ 不能据此说它活着(与「读不到 ≠ 正常」同一条纪律: 不可信 ⇒ 不可判)。
+        report.update({"state": "undeterminable", "why": f"最后一条样本的时间戳在未来({age_min} 分钟)"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关最后一条样本的时间戳在**未来**({age_min} 分钟) ⇒ ⇒ 读数不可信"
+                         f" ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 绝不据此说它活着 {extra}")}], report
     if age_min > max_age_min:
         report.update({"state": "stale"})
         return [{"kind": "station-gateway", "key": "observer", "severity": sev,
@@ -983,7 +990,8 @@ def station_gateway_observer_findings(samples: list[dict] | None, max_age_min: i
     return [], report
 
 
-def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15) -> tuple[list[dict], dict]:
+def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15,
+                              now: datetime | None = None) -> tuple[list[dict], dict]:
     """从状态目录读判据凭据与样本, 跑第三层检查。
 
     ⚠ 样本**总是**读(哪怕凭据还没裁定)⇒ ⇒ 因为「观测器还活着吗」与「判据裁没裁」
@@ -1040,7 +1048,7 @@ def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15) ->
                                 "⇒ ⇒ 判不了站网关观测器是否还活着(不能确认就不判)"})
     else:
         obs_findings, obs_report = station_gateway_observer_findings(
-            samples, max_age_min, samples_err=samples_err, armed=armed)
+            samples, max_age_min, now=now, samples_err=samples_err, armed=armed)
         findings += obs_findings
 
     # ⚠ 「样本读不到」由**观测器那条**统一报(它说得更全: 既判不了观测器, 也判不了站网关)

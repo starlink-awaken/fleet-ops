@@ -47,6 +47,10 @@ def good_artifact(**over):
     return art
 
 
+# ⚠ 用例钉死的「现在」⇒ ⇒ 观测器新鲜度不依赖墙钟(§0.52)
+NOW = datetime(2026, 12, 11, 13, 40, 0, tzinfo=timezone(timedelta(hours=8)))
+
+
 def sample(icmp="ok", tcp443="ok", tcp80="ok", ts="2026-12-11T13:35:00+0800"):
     return {"ts": ts, "gateway": "192.168.77.1", "icmp": icmp, "tcp443": tcp443,
             "tcp80": tcp80, "alert": False}
@@ -211,8 +215,9 @@ class DiskPath(unittest.TestCase):
             (state / name).write_text(content, encoding="utf-8")
         old = os.environ.get("FLEET_OPS_STATE")
         os.environ["FLEET_OPS_STATE"] = str(state)
+        # ⚠ now 钉死 ⇒ ⇒ 观测器新鲜度不依赖墙钟 ⇒ ⇒ 用例 hermetic(§0.52)
         try:
-            return drift_check.station_gateway_from_disk(confirm=2)
+            return drift_check.station_gateway_from_disk(confirm=2, now=NOW)
         finally:
             if old is None:
                 os.environ.pop("FLEET_OPS_STATE", None)

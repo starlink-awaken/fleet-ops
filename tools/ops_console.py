@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""运维中枢 · 体系实时观察台（只读聚合层）。
+
+定位：把分散在各权威里的运行事实聚到**一个**页面看全貌。
+  - 设备：fleet-ops state.json（权威在 fleet-ops 采集器）
+  - SLO：slo-history.jsonl + config/ops-hub-slo.toml
+  - 作业：jobs.jsonl
+  - 告警：alerts.json
+  - 调度：crontab
+  - 网络：tailscale status
+  本服务**不持有任何权威**，不写任何状态（除自身日志），是纯读面。
+
+与其他面板的关系（不重复、不竞争）：
+  - HawkUI :3000     设备级明细（本页只取汇总）
+  - 世界观察台 :18633 战略级六视图（本页取其运行态摘要）
+  - 本页 :18634      运行态总览，10 秒刷新，专看"现在有没有事"
+
+用法：
+    python3 tools/ops_console.py --port 18634
+    python3 tools/ops_console.py --port 18634 --offline   # 不做上游 HTTP 探测（测试用）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parent.parent
+STATE = Path.home() / ".local/state/fleet-ops"
+TS_BIN = "/opt/homebrew/bin/tailscale"
+TS_SOCKET = "/var/run/tailscale.brew.sock"
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+# 上游服务：本机回环探测（不经代理，避免 Clash 对 *.ts.net 的 502 假阳性）
+UPSTREAM = {
+    "hawkui": "http://127.0.0.1:3000/api/overview",
+    "observatory": "http://127.0.0.1:18633/world.html",
+}
+
+_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _read_jsonl_tail(path: Path, n: int = 500) -> list[dict]:
+    if not path.exists():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-n:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def _probe(url: str, timeout: float = 4.0) -> dict:
+    t0 = time.time()
+    try:
+        with _NO_PROXY.open(url, timeout=timeout) as resp:
+            resp.read(2048)
+            return {"up": True, "http": resp.status, "latency_ms": round((time.time() - t0) * 1000, 1)}
+    except urllib.error.HTTPError as exc:
+        return {"up": exc.code == 200, "http": exc.code, "latency_ms": round((time.time() - t0) * 1000, 1)}
+    except Exception as exc:
+        return {"up": False, "http": 0, "latency_ms": round((time.time() - t0) * 1000, 1), "error": type(exc).__name__}
+
+
+def _tailscale() -> dict:
+    """读 tailscale 状态（不依赖 PATH，显式 socket）。"""
+    for cmd in (
+        [TS_BIN, f"--socket={TS_SOCKET}", "status", "--json"],
+        ["tailscale", "status", "--json"],
+    ):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if p.returncode != 0:
+                continue
+            d = json.loads(p.stdout or "{}")
+            peers = d.get("Peer") or {}
+            online = sum(1 for x in peers.values() if x.get("Online"))
+            self_info = d.get("Self") or {}
+            return {
+                "ok": True,
+                "self": self_info.get("HostName"),
+                "self_online": bool(self_info.get("Online")),
+                "peers": len(peers),
+                "peers_online": online,
+                "tags": self_info.get("Tags") or [],
+            }
+        except Exception:
+            continue
+    return {"ok": False, "error": "tailscale CLI/daemon 不可达"}
+
+
+def _cron() -> dict:
+    try:
+        p = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=8)
+        lines = [l for l in (p.stdout or "").splitlines() if l.strip() and not l.strip().startswith("#")]
+        jobs = [l for l in lines if not l.strip().startswith("PATH=")]
+        return {"ok": p.returncode == 0, "entries": len(jobs)}
+    except Exception:
+        return {"ok": False, "entries": 0}
+
+
+def _slo() -> dict:
+    cfg = None
+    try:
+        import tomllib  # noqa: F401
+        with (REPO / "config/ops-hub-slo.toml").open("rb") as fh:
+            cfg = tomllib.load(fh)
+    except Exception:
+        cfg = None
+    hist = _read_jsonl_tail(STATE / "slo-history.jsonl", 12)
+    last = hist[-1] if hist else None
+    # 从最近记录推导违约项：任一项 up=False 或 rate<目标
+    violations = []
+    if last:
+        for name, probe in (last.get("probes") or {}).items():
+            if not probe.get("up"):
+                violations.append(f"{name} 不可用")
+        for job, st in (last.get("jobs") or {}).items():
+            rate = st.get("rate")
+            if rate is not None and rate < 0.995:
+                violations.append(f"{job} 成功率 {rate:.2%}")
+    return {
+        "configured": cfg is not None,
+        "samples": len(hist),
+        "last_sample_age_s": None if not last else round(time.time() - last.get("ts", 0), 1),
+        "violations": violations,
+        "nature": (cfg or {}).get("meta", {}).get("assessment_nature", "UNKNOWN") if cfg else "UNKNOWN",
+    }
+
+
+def _jobs() -> dict:
+    rows = _read_jsonl_tail(STATE / "jobs.jsonl", 800)
+    cutoff = time.time() - 3600
+    recent = [r for r in rows if (r.get("ts") or 0) >= cutoff]
+    agg: dict[str, dict] = {}
+    for r in recent:
+        j = r.get("job") or "?"
+        a = agg.setdefault(j, {"ok": 0, "fail": 0, "last_ts": 0})
+        if r.get("status") == "ok":
+            a["ok"] += 1
+        else:
+            a["fail"] += 1
+        a["last_ts"] = max(a["last_ts"], r.get("ts") or 0)
+    out = {}
+    for j, a in agg.items():
+        tot = a["ok"] + a["fail"]
+        out[j] = {
+            "ok": a["ok"],
+            "fail": a["fail"],
+            "rate": round(a["ok"] / tot, 4) if tot else None,
+            "age_s": round(time.time() - a["last_ts"], 0) if a["last_ts"] else None,
+        }
+    return out
+
+
+def _alerts() -> dict:
+    d = _read_json(STATE / "alerts.json") or {}
+    if not isinstance(d, dict):
+        return {"total": 0}
+    total = len(d)
+    sev: dict[str, int] = {}
+    failed = 0
+    now = time.time()
+    recent_1h = 0
+    for v in d.values():
+        if not isinstance(v, dict):
+            continue
+        s = v.get("delivery_severity") or v.get("severity") or "?"
+        sev[s] = sev.get(s, 0) + 1
+        if v.get("delivery_status") and v.get("delivery_status") != "delivered":
+            failed += 1
+        if (v.get("last_attempt_ts") or 0) > now - 3600:
+            recent_1h += 1
+    return {"total": total, "by_severity": sev, "delivery_failed": failed, "recent_1h": recent_1h}
+
+
+def build_snapshot(offline: bool = False) -> dict:
+    now = time.time()
+    if not offline and _CACHE["data"] is not None and now - _CACHE["at"] < 5:
+        return _CACHE["data"]
+
+    st = _read_json(STATE / "state.json") or {}
+    hosts = st.get("hosts") or {}
+    up = sum(1 for h in hosts.values() if isinstance(h, dict) and h.get("state") == "up")
+    age = (now - st.get("ts", 0)) if st.get("ts") else None
+
+    # 采集异常分类：区分"真离线"与"采集通道故障"，避免把盲区误读成宕机。
+    anomalies: dict[str, list[str]] = {}
+    for hid, h in hosts.items():
+        if not isinstance(h, dict) or h.get("state") == "up":
+            continue
+        marker = h.get("observation_result") or h.get("state") or "unknown"
+        anomalies.setdefault(str(marker), []).append(hid)
+
+    services = {}
+    for name, url in UPSTREAM.items():
+        services[name] = {"up": None, "http": None, "latency_ms": None} if offline else _probe(url)
+
+    snap = {
+        "observed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "ts": now,
+        "device": {
+            "collector": st.get("collector"),
+            "total": len(hosts),
+            "up": up,
+            "down": len(hosts) - up,
+            "age_s": None if age is None else round(age, 1),
+            "stale": bool(st.get("stale")) if st else None,
+            "anomalies": {k: {"count": len(v), "hosts": sorted(v)[:8]} for k, v in anomalies.items()},
+        },
+        "services": services,
+        "slo": _slo(),
+        "jobs": {} if offline else _jobs(),
+        "alerts": _alerts(),
+        "schedule": _cron(),
+        "network": {"ok": False, "error": "offline"} if offline else _tailscale(),
+    }
+    if not offline:
+        _CACHE.update(at=now, data=snap)
+    return snap
+
+
+# ── 单页前端 ────────────────────────────────────────────────────────────
+PAGE = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>运维中枢 · 体系实时观察台</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--fg:#c9d1d9;--dim:#8b949e;
+--ok:#3fb950;--warn:#d29922;--crit:#f85149;--accent:#58a6ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"SF Mono",monospace}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+h1{font-size:15px;margin:0;font-weight:600}
+.pill{padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+.pill.ok{color:var(--ok);border-color:var(--ok)}
+.pill.warn{color:var(--warn);border-color:var(--warn)}
+.pill.crit{color:var(--crit);border-color:var(--crit)}
+.pill.dim{color:var(--dim)}
+.spacer{flex:1}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;padding:16px 20px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 10px}
+.row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed #21262d}
+.row:last-child{border-bottom:none}
+.k{color:var(--dim)}
+.v{font-variant-numeric:tabular-nums}
+.big{font-size:26px;font-weight:600}
+ul{margin:6px 0 0;padding-left:18px}
+li{margin:2px 0}
+.foot{padding:10px 20px;color:var(--dim);font-size:12px;border-top:1px solid var(--line)}
+</style></head><body>
+<header>
+  <h1>◉ 运维中枢 · 体系实时观察台</h1>
+  <span id="p-overall" class="pill dim">加载中</span>
+  <span class="spacer"></span>
+  <span id="p-age" class="pill dim">—</span>
+</header>
+<main>
+  <section><h2>设备（fleet-ops 采集）</h2><div id="dev"></div></section>
+  <section><h2>中枢服务</h2><div id="svc"></div></section>
+  <section><h2>SLO</h2><div id="slo"></div></section>
+  <section><h2>作业（近 1 小时）</h2><div id="jobs"></div></section>
+  <section><h2>告警</h2><div id="alerts"></div></section>
+  <section><h2>调度与网络</h2><div id="sched"></div></section>
+</main>
+<div class="foot">只读聚合 · 10 秒刷新 · 所有数据来自既有权威（fleet-ops / Tailscale / cron），本页不持有权威</div>
+<script>
+const $=id=>document.getElementById(id);
+const row=(k,v,cls='')=>`<div class="row"><span class="k">${k}</span><span class="v ${cls}">${v}</span></div>`;
+const esc=s=>String(s??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function setPill(el,txt,cls){el.className='pill '+cls;el.textContent=txt}
+async function tick(){
+  try{
+    const r=await fetch('/api/observe',{cache:'no-store'});
+    const d=await r.json();
+    // 设备
+    const dv=d.device||{};
+    $('dev').innerHTML=row('采集器',esc(dv.collector))+row('主机总数',esc(dv.total))
+      +row('在线',esc(dv.up),'ok')+row('离线',esc(dv.down),dv.down>0?'warn':'')
+      +row('数据新鲜度',(dv.age_s??'—')+' 秒',(dv.age_s>300)?'crit':'ok');
+    const an=dv.anomalies||{};
+    const anKeys=Object.keys(an);
+    if(anKeys.length){
+      let ah='<div style="margin-top:8px"><span class="k">采集异常分类：</span><ul>';
+      for(const k of anKeys){
+        const a=an[k];
+        ah+=`<li><b>${esc(k)}</b> ×${a.count} — ${esc((a.hosts||[]).join(', '))}${a.count>(a.hosts||[]).length?' …':''}</li>`;
+      }
+      $('dev').innerHTML+=ah+'</ul></div>';
+    }
+    // 服务
+    let svc='';
+    for(const [n,s] of Object.entries(d.services||{})){
+      const ok=s.up===true;
+      svc+=row(n,`${ok?'UP':'DOWN'} · ${s.latency_ms??'—'}ms`,ok?'ok':'crit');
+    }
+    $('svc').innerHTML=svc||'<div class="k">无数据</div>';
+    // SLO
+    const sl=d.slo||{};
+    const nv=(sl.violations||[]).length;
+    $('slo').innerHTML=row('评估性质',esc(sl.nature))+row('采样数',esc(sl.samples))
+      +row('最近采样',(sl.last_sample_age_s??'—')+' 秒前')
+      +row('违约项',nv,nv?'crit':'ok')
+      +(nv?`<ul>${sl.violations.map(v=>`<li>${esc(v)}</li>`).join('')}</ul>`:'');
+    // 作业
+    let jb='';
+    for(const [j,a] of Object.entries(d.jobs||{})){
+      const pct=a.rate==null?'—':(a.rate*100).toFixed(0)+'%';
+      jb+=row(j,`${pct} (${a.ok}/${a.ok+a.fail})`,a.rate!=null&&a.rate<0.99?'warn':'');
+    }
+    $('jobs').innerHTML=jb||'<div class="k">近 1 小时无记录</div>';
+    // 告警
+    const al=d.alerts||{};
+    let sev='';
+    for(const [s,c] of Object.entries(al.by_severity||{})) sev+=`${esc(s)}=${c} `;
+    $('alerts').innerHTML=row('总数',esc(al.total))+row('近 1h 投递',esc(al.recent_1h))
+      +row('投递失败',esc(al.delivery_failed),al.delivery_failed?'warn':'')
+      +row('按严重度',esc(sev||'—'));
+    // 调度与网络
+    const sc=d.schedule||{},nw=d.network||{};
+    $('sched').innerHTML=row('cron 作业',esc(sc.entries)+(sc.ok?'':' (读取失败)'))
+      +row('Tailnet peers',esc(nw.peers??'—'))
+      +row('peers 在线',esc(nw.peers_online??'—'))
+      +row('本机标签',esc((nw.tags||[]).join(',')||'—'));
+    // 总体
+    const svcDown=Object.values(d.services||{}).some(s=>s.up!==true);
+    const stale=(dv.age_s??0)>300;
+    if(svcDown) setPill($('p-overall'),'服务异常','crit');
+    else if(nv>0||stale) setPill($('p-overall'),'需关注','warn');
+    else setPill($('p-overall'),'运行正常','ok');
+    $('p-age').className='pill dim';
+    $('p-age').textContent=new Date().toLocaleTimeString();
+  }catch(e){
+    setPill($('p-overall'),'取数失败','crit');
+  }
+}
+tick();setInterval(tick,10000);
+</script></body></html>"""
+
+
+def make_handler(offline: bool = False):
+    class Handler(BaseHTTPRequestHandler):
+        def _send(self, status: int, body: bytes, media: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", media)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?")[0]
+            if path in ("/", "/index.html"):
+                self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+                return
+            if path == "/api/observe":
+                snap = build_snapshot(offline=offline)
+                self._send(200, json.dumps(snap, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                           "application/json; charset=utf-8")
+                return
+            self._send(404, b"Not Found\n", "text/plain; charset=utf-8")
+
+        def log_message(self, *_a) -> None:  # 静默
+            pass
+
+    return Handler
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="运维中枢体系实时观察台")
+    ap.add_argument("--port", type=int, default=18634)
+    ap.add_argument("--offline", action="store_true", help="不做上游探测（测试用）")
+    args = ap.parse_args()
+
+    with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(offline=args.offline)) as srv:
+        print(f"ops-console (read-only): http://127.0.0.1:{srv.server_port}/", flush=True)
+        srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

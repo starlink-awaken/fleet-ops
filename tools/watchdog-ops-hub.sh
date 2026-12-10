@@ -54,6 +54,10 @@ ensure hawkui 3000 "$REPO/hawkui" \
 ensure world-observatory 18633 "$REPO" \
   "export PYTHONPATH='$REPO'; exec ./.venv-obs/bin/python -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633'"
 
+# 体系实时观察台（只读聚合层，10 秒刷新）
+ensure ops-console 18634 "$REPO" \
+  "exec ./.venv-obs/bin/python tools/ops_console.py --port 18634"
+
 # 采集器：用 state.json 的 age 判断，超过 15 分钟视为停滞。
 python3 - "$STATE/state.json" <<'PYEOF' >> "$LOG" 2>&1
 import json, subprocess, sys, time

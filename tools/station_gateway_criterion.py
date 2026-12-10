@@ -23,12 +23,112 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 DEFAULT_STATE = Path.home() / ".local" / "state" / "fleet-ops" / "station-gateway.jsonl"
 CRITERIA = ("icmp", "tcp443", "tcp80")
 MIN_SAMPLES = 24  # 24 小时 @ 5 分钟一个样本 ⇒ 288; 取 24 作为「至少有数据」的底线
+MIN_WINDOW_HOURS = 24.0  # 判据裁定所需的最小观察窗口
 MAX_UNKNOWN_RATE = 5.0  # 不可判定率上限(%)⇒ ⇒ 超过 ⇒⇒ 判据的「失败侧」证据不完整
+DECISION_FILE = "station-gateway-criterion.json"  # 判据裁定凭据(落在状态目录)
+SINGLE_CRITERIA = ("icmp", "tcp443", "tcp80")
+
+
+def decision_artifact(result: dict, rehearsal: dict | None, source: str = "") -> dict:
+    """把「判据裁定」写成**机器可复核**的凭据。
+
+    ⚠ 这份凭据是第三层告警的**唯一**开关 ⇒ ⇒ 它必须自带证据, 而不是一句结论:
+      · 观察窗口小时数(≥ 24h)
+      · 样本数(≥ 24)
+      · 演练结论(必须 proven)与被证明的口径(必须覆盖所选口径)
+    ⇒ ⇒ 告警侧会**逐条复核**这些证据 ⇒ ⇒ 没有真证据就开不了告警 ⇒ ⇒ fail-closed。
+    """
+    chosen = result.get("chosen") or {}
+    reh = rehearsal if isinstance(rehearsal, dict) else {}
+    return {
+        "decided_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "criterion": chosen.get("name"),
+        "label": chosen.get("label"),
+        "criteria": list(chosen.get("criteria") or []),
+        "evidence": {
+            "window_hours": result.get("elapsed_hours"),
+            "samples": result.get("samples"),
+            "rehearsal_verdict": reh.get("verdict"),
+            "rehearsal_detects": list(reh.get("detects") or []),
+            "source": source,
+        },
+        "note": ("由 tools/station_gateway_criterion.py --decide 产出; "
+                 "证据不足时不会写出 ⇒ ⇒ 告警侧也会再复核一遍"),
+    }
+
+
+def validate_decision(artifact: object) -> tuple[bool, str]:
+    """复核一份判据凭据。返回 (是否有效, 理由)。**证据不足 ⇒ ⇒ 无效。**"""
+    if not isinstance(artifact, dict):
+        return False, "凭据不是对象"
+    name = artifact.get("criterion")
+    if name != "conjunction" and name not in SINGLE_CRITERIA:
+        return False, f"criterion={name!r} 不是已知口径"
+    criteria = artifact.get("criteria")
+    if not isinstance(criteria, list) or not criteria:
+        return False, "criteria 缺失或为空"
+    if any(c not in CRITERIA for c in criteria):
+        return False, f"criteria 含未知口径: {criteria}"
+    if name == "conjunction" and sorted(criteria) != sorted(CRITERIA):
+        return False, f"并集口径必须覆盖三条路, 实得 {criteria}"
+    if name != "conjunction" and criteria != [name]:
+        return False, f"单口径 {name} 的 criteria 应为 [{name}], 实得 {criteria}"
+    ev = artifact.get("evidence")
+    if not isinstance(ev, dict):
+        return False, "evidence 缺失"
+    hours = ev.get("window_hours")
+    if not isinstance(hours, (int, float)) or hours < MIN_WINDOW_HOURS:
+        return False, f"观察窗口 {hours}h < {MIN_WINDOW_HOURS}h ⇒ ⇒ 证据不足"
+    samples = ev.get("samples")
+    if not isinstance(samples, int) or samples < MIN_SAMPLES:
+        return False, f"样本数 {samples} < {MIN_SAMPLES} ⇒ ⇒ 证据不足"
+    if ev.get("rehearsal_verdict") != "proven":
+        return False, f"演练结论 {ev.get('rehearsal_verdict')!r} ≠ proven ⇒ ⇒ 漏报侧没验过"
+    detects = ev.get("rehearsal_detects")
+    if not isinstance(detects, list) or not set(criteria).issubset(set(detects)):
+        return False, f"演练没有证明所选口径能发现故障: detects={detects} criteria={criteria}"
+    return True, "证据齐全"
+
+
+def evaluate_criterion_state(samples: list[dict], criteria: list[str],
+                             confirm: int = 2) -> dict:
+    """按已裁定的口径判「站网关现在是不是不可达」。
+
+    ⚠ 要点:
+      · **连续** confirm 个样本都不可达才算不可达 ⇒ ⇒ 单次抖动不报(与 fleet 的
+        reach.confirm 同一口径)⇒ ⇒ 避免「一抖就喊」的老毛病(§0.32 同族)。
+      · 判不出来时(样本不够 / 口径不可判定)⇒ ⇒ 报「不可判定」⇒ ⇒ **绝不**报「可达」。
+    """
+    if not samples:
+        return {"state": "undeterminable", "why": "没有样本", "last": None}
+    if len(samples) < confirm:
+        return {"state": "undeterminable", "why": f"样本 {len(samples)} 个 < confirm {confirm}",
+                "last": samples[-1].get("ts")}
+    tail = samples[-confirm:]
+
+    def satisfied(sample: dict) -> bool:
+        # ⚠ 单口径与并集口径在这里是**同一条规则**: 被选中的口径全部报 fail 才算不可达。
+        #   并集口径的 criteria 就是三条路全选 ⇒ ⇒ 「三条路同时断」才算站网关不可达;
+        #   单口径就是那一条路断 ⇒ ⇒ 两种口径共用这一段, 不分叉。
+        return all(sample.get(c) == "fail" for c in criteria)
+
+    def unknown(sample: dict) -> bool:
+        return any(sample.get(c) == "unavailable" for c in criteria)
+
+    if any(unknown(s) for s in tail):
+        return {"state": "undeterminable", "why": "最近样本里有不可判定的口径 ⇒ ⇒ 说不准",
+                "last": tail[-1].get("ts")}
+    if all(satisfied(s) for s in tail):
+        return {"state": "unreachable", "why": f"连续 {confirm} 个样本都不可达",
+                "last": tail[-1].get("ts")}
+    return {"state": "reachable", "why": f"最近 {confirm} 个样本未全部不可达",
+            "last": tail[-1].get("ts")}
 
 
 def load_samples(path: Path) -> tuple[list[dict], str | None, int]:
@@ -235,6 +335,7 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
     ranked.sort(key=lambda r: (r["conflicts_with_others"], r["unknown_rate"], -(r["hit_rate"] or 0)))
 
     best = ranked[0]
+    chosen: dict | None = None
     if best["conflicts_with_others"] > 0:
         verdict = "undecidable"
         reason = (f"候选口径之间打架 {best['conflicts_with_others']} 次 ⇒ ⇒ 口径本身不一致 "
@@ -252,6 +353,7 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
         reason = (f"候选口径 = **{conj['criterion']}**: 窗口内抓到 {conj['all_fail']} 个"
                   f"「三条路同时断」的样本 ⇒ ⇒ 该口径确实能发现站网关不可达"
                   f"(无打架、不可判定率 {best['unknown_rate']}% ≤ {MAX_UNKNOWN_RATE}%)")
+        chosen = {"name": "conjunction", "label": conj["criterion"], "criteria": list(CRITERIA)}
         if skipped:
             reason += f" ⚠ 另有 {skipped} 行坏数据被跳过 ⇒ ⇒ 样本集不是 100% 干净"
     elif best["observed_failures"] == 0:
@@ -264,6 +366,7 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
                       f"负对照演练证明不可达时三条路**同时**报 fail ⇒ ⇒ 不漏报 "
                       f"⇒ ⇒ **两侧都验过** ⇒ ⇒ 判据成立"
                       f"(不可判定率 {best['unknown_rate']}% ≤ {MAX_UNKNOWN_RATE}%)")
+            chosen = {"name": "conjunction", "label": conj["criterion"], "criteria": list(CRITERIA)}
         else:
             verdict = "undecidable"
             reason = ("窗口内**一次都没失败过** ⇒ ⇒ 判据的「失败侧」无从检验 ⇒ ⇒ "
@@ -273,11 +376,13 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
         verdict = "candidate"
         reason = (f"候选口径 = {best['criterion']}(无打架、不可判定率 {best['unknown_rate']}% ≤ "
                   f"{MAX_UNKNOWN_RATE}%、且窗口内确实抓到过失败)")
+        chosen = {"name": best["criterion"], "label": best["criterion"],
+                  "criteria": [best["criterion"]]}
         if skipped:
             reason += f" ⚠ 另有 {skipped} 行坏数据被跳过 ⇒ ⇒ 样本集不是 100% 干净"
     return {"verdict": verdict, "reason": reason, "elapsed_hours": elapsed_hours,
             "samples": len(samples), "stats": stats, "disagreements": pairs,
-            "outages": outages, "ranked": ranked, "conjunction": conj,
+            "outages": outages, "ranked": ranked, "conjunction": conj, "chosen": chosen,
             "rehearsal": {"verdict": reh.get("verdict"), "detects": sorted(proved),
                           "note": reh_note},
             "skipped_lines": skipped}
@@ -291,6 +396,9 @@ def main() -> int:
     ap.add_argument("--rehearsal", type=Path,
                     help="演练结论 JSON(tools/station_gateway_rehearsal.py --state 产出)"
                          "⇒ ⇒ 证明「漏报侧」; 读不到或未证明 ⇒ ⇒ 当作没验过")
+    ap.add_argument("--decide", type=Path,
+                    help="把裁定写成**可复核的凭据**(第三层告警的唯一开关)"
+                         "⇒ ⇒ 只在结论为 candidate 且证据齐全时才写 ⇒ ⇒ 写不出就保持关闭")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
@@ -305,6 +413,24 @@ def main() -> int:
 
     samples, err, skipped = load_samples(a.state)
     result = analyze(samples, a.min_hours, err, skipped, rehearsal)
+
+    # ── 写判据凭据(第三层告警的唯一开关)⇒ ⇒ 写不出就保持关闭 ─────────────────
+    if a.decide:
+        if result.get("verdict") != "candidate":
+            print(f"[拒绝] 结论是 {result.get('verdict')} ⇒ ⇒ 不写凭据 ⇒ ⇒ 第三层告警保持关闭",
+                  file=sys.stderr)
+            print(f"        {result.get('reason')}", file=sys.stderr)
+            return 1
+        artifact = decision_artifact(result, rehearsal, str(a.state))
+        ok, why = validate_decision(artifact)
+        if not ok:
+            print(f"[拒绝] 凭据自检没过: {why} ⇒ ⇒ 不写 ⇒ ⇒ 第三层告警保持关闭", file=sys.stderr)
+            return 1
+        a.decide.parent.mkdir(parents=True, exist_ok=True)
+        a.decide.write_text(json.dumps(artifact, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[ok] 已写判据凭据: {a.decide}", file=sys.stderr)
+        print(f"     判据 = {artifact['label']} / 证据 = {artifact['evidence']}", file=sys.stderr)
+
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0

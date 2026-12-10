@@ -23,6 +23,10 @@
                 ⇒ ⇒ 必须 crit(只在中枢上查)
   cron-entries   crontab 里引用的 com.fleetops.* 必须有归属, 且引用的仓内脚本必须存在
                 ⇒ ⇒ 引用了不存在的脚本 = 这条 cron 每次都失败 = 静默无效(只在中枢上查)
+  station-gateway 站网关(第三层)不可达 ⇒ ⇒ **判据裁定凭据存在且证据齐全**才纳入告警面
+                ⇒ ⇒ 凭据不存在 = 有意未裁定 ⇒ ⇒ 不报 finding(零噪声), 但报告写明「未纳入告警面」
+                ⇒ ⇒ 连续 confirm 个样本都不可达才 crit; 判不了 ⇒ ⇒ warn, 绝不报「可达」
+                (只在中枢上查; 台账 §0.31 / §0.49 / §0.50)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -43,6 +47,23 @@ from pathlib import Path
 import notify
 from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_toml,
                      local_config_dir, local_host_id, state_dir)
+
+# 第三层(站网关)的判据逻辑住在判据评估器里 ⇒ ⇒ 这里**只取用**它, 不另写一套口径
+# ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT)。
+try:
+    from station_gateway_criterion import (DECISION_FILE, evaluate_criterion_state,
+                                           validate_decision)
+except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ 报「不可判」, 不报「正常」
+    DECISION_FILE = "station-gateway-criterion.json"
+    _STATION_IMPORT_ERROR = str(_exc)
+
+    def validate_decision(artifact):  # type: ignore[misc]
+        return False, f"判据模块导入失败: {_STATION_IMPORT_ERROR}"
+
+    def evaluate_criterion_state(samples, criteria, confirm=2):  # type: ignore[misc]
+        return {"state": "undeterminable", "why": f"判据模块导入失败: {_STATION_IMPORT_ERROR}"}
+else:
+    _STATION_IMPORT_ERROR = None
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -837,6 +858,101 @@ def obs_jobs_findings_from_disk() -> list[dict]:
     return obs_jobs_findings(installed, jobs, excluded)
 
 
+def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
+                              samples: list[dict] | None, samples_err: str | None,
+                              confirm: int = 2) -> tuple[list[dict], dict]:
+    """第三层: 「站网关不可达」(§0.31 / §0.49)。
+
+    ⚠ 这条检查项的**唯一开关**是「判据裁定凭据」(由 station_gateway_criterion.py --decide
+      产出)⇒ ⇒ 凭据**自带证据**(≥24h 窗口 / ≥24 样本 / 演练 proven 且覆盖所选口径)
+      ⇒ ⇒ 这里**逐条复核**证据 ⇒ ⇒ 没有真证据就开不了告警 ⇒ ⇒ fail-closed。
+    ⚠ 「凭据不存在」= 判据**尚未裁定**(有意为之)⇒ ⇒ **不报 finding**, 只在报告里说明
+      ⇒ ⇒ 免得每天多一条噪声; 但报告里会写明「站网关状态**未纳入**告警面」。
+    ⚠ 读不到 ≠ 没有: 凭据在但读不出来 / 证据不足 ⇒ ⇒ warn(明确说「没纳入告警面」);
+      凭据有效但样本读不到 ⇒ ⇒ warn(说「判不了」, 绝不报「可达」)。
+    """
+    findings: list[dict] = []
+    report: dict = {"state": "undecided", "criterion": None, "why": "",
+                    "in_alert_surface": False}
+
+    if artifact_err:
+        report.update({"state": "credential-unreadable", "why": artifact_err})
+        findings.append({"kind": "station-gateway", "key": "credential", "severity": "warn",
+                         "msg": f"站网关判据凭据读不出来 ⇒ ⇒ 第三层告警**未纳入**告警面: {artifact_err}"})
+        return findings, report
+    if artifact is None:
+        report.update({"state": "undecided",
+                       "why": "判据尚未裁定 ⇒ ⇒ 「站网关不可达」**未纳入**告警面(有意为之, §0.31/§0.49)"})
+        return findings, report
+
+    ok, why = validate_decision(artifact)
+    if not ok:
+        report.update({"state": "unproven", "criterion": artifact.get("criterion"), "why": why})
+        findings.append({"kind": "station-gateway", "key": "credential", "severity": "warn",
+                         "msg": (f"站网关判据凭据**证据不足** ⇒ ⇒ 第三层告警**未纳入**告警面: {why}"
+                                 f" ⇒ ⇒ 修好凭据(≥24h 窗口 + 演练 proven)后自动生效")})
+        return findings, report
+
+    criteria = list(artifact.get("criteria") or [])
+    report.update({"state": "decided", "criterion": artifact.get("criterion"),
+                   "label": artifact.get("label"), "criteria": criteria,
+                   "decided_at": artifact.get("decided_at"),
+                   "in_alert_surface": True})
+    if samples_err:
+        report.update({"state": "undeterminable", "why": samples_err})
+        findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
+                         "msg": f"站网关样本读不到 ⇒ ⇒ 判不了站网关是否不可达: {samples_err}"})
+        return findings, report
+
+    verdict = evaluate_criterion_state(samples or [], criteria, confirm)
+    report.update({"state": verdict["state"], "why": verdict.get("why"),
+                   "last_sample": verdict.get("last")})
+    if verdict["state"] == "unreachable":
+        findings.append({"kind": "station-gateway", "key": "gateway", "severity": "crit",
+                         "msg": (f"站网关不可达(判据: {artifact.get('label') or criteria} ⇒ ⇒ "
+                                 f"{verdict.get('why')}) ⇒ ⇒ 整站失联的根因候选 ⇒ ⇒ "
+                                 f"先查网关/交换机, 别先怀疑站里的机器")})
+    elif verdict["state"] == "undeterminable":
+        findings.append({"kind": "station-gateway", "key": "gateway", "severity": "warn",
+                         "msg": (f"站网关状态**判不了** ⇒ ⇒ 不能说它可达(读不到 ≠ 正常): "
+                                 f"{verdict.get('why')}")})
+    return findings, report
+
+
+def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
+    """从状态目录读判据凭据与样本, 跑第三层检查。"""
+    d = state_dir()
+    artifact_path = d / DECISION_FILE
+    artifact: dict | None = None
+    artifact_err: str | None = None
+    if artifact_path.exists():
+        try:
+            loaded = json.loads(artifact_path.read_text(encoding="utf-8"))
+            artifact = loaded if isinstance(loaded, dict) else None
+            if artifact is None:
+                artifact_err = "凭据不是 JSON 对象"
+        except (OSError, ValueError) as exc:
+            artifact_err = f"{exc.__class__.__name__}: {exc}"
+    samples: list[dict] = []
+    samples_err: str | None = None
+    sample_path = d / "station-gateway.jsonl"
+    if artifact is not None:
+        try:
+            for line in sample_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict):
+                    samples.append(row)
+        except OSError as exc:
+            samples_err = f"{exc.__class__.__name__}: {exc}"
+    return station_gateway_findings(artifact, artifact_err, samples, samples_err, confirm)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -872,6 +988,7 @@ def run(*, notify_on: bool = False) -> dict:
     # swap 残留判定(2026-12-10): swap 占用高位 ≠ 当前内存压力 ⇒ ⇒ 只报警不抑制。
     # 只有中枢的 state.json 里有全队指标 ⇒ ⇒ 这条只在中枢上查(同 collect-launch)。
     swap_cov: dict = {}
+    station_gateway: dict = {}
     if is_hub:
         thr, thr_err = _read_thresholds()
         if thr_err:
@@ -882,9 +999,23 @@ def run(*, notify_on: bool = False) -> dict:
             findings += swap_findings
         # 中枢专属: 采集器拒收的固定观察者机器 ⇒ ⇒ 本地配置问题, 永不自愈(§0.41)
         findings += observer_refusal_findings(state, state_err)
+        # 第三层: 「站网关不可达」(§0.31/§0.49)⇒ ⇒ **判据裁定凭据存在且证据齐全**
+        #   才纳入告警面 ⇒ ⇒ 阈值也读不到就不喊(不能确认就不喊)⇒ ⇒ fail-closed。
+        #   ⚠ 复用上面那一次 thresholds 读取 ⇒ ⇒ 免得同一份文件读两遍、两遍结论不一致。
+        sg_confirm = (thr.get("station_gateway") or {}).get("confirm")
+        if thr_err or not isinstance(sg_confirm, int) or sg_confirm < 1:
+            station_gateway = {"state": "no-threshold", "in_alert_surface": False,
+                               "why": thr_err or "thresholds.toml 缺 [station_gateway].confirm"}
+            findings.append({"kind": "station-gateway", "key": "threshold", "severity": "warn",
+                             "msg": "thresholds.toml 的 [station_gateway].confirm 读不到 ⇒ ⇒ "
+                                    "「站网关不可达」**未纳入**告警面(不能确认就不喊)"})
+        else:
+            sg_findings, station_gateway = station_gateway_from_disk(sg_confirm)
+            findings += sg_findings
     out = {"ts": time.time(), "findings": findings,
            "tailnet_names": tailnet_name_readings(peers, hosts),
-           "swap_residue": swap_cov}
+           "swap_residue": swap_cov,
+           "station_gateway": station_gateway}
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -905,6 +1036,25 @@ def run(*, notify_on: bool = False) -> dict:
     return out
 
 
+def render_lines(out: dict) -> list[str]:
+    """把一次巡检结果渲染成**人读**的几行(纯函数 ⇒ ⇒ 可单测)。
+
+    ⚠ 第三层「未纳入告警面」必须出现在这里 ⇒ ⇒ 免得「没有 finding」被误读成
+      「站网关正常」(读不到 ≠ 没有, 同 §0.31 的口径)。
+    """
+    lines: list[str] = []
+    findings = out.get("findings") or []
+    if not findings:
+        lines.append("清单与现实一致")
+    for f in findings:
+        lines.append(f"[{f['severity']}] {f['kind']}: {f['msg']}")
+    sg = out.get("station_gateway") or {}
+    if sg.get("in_alert_surface") is False:
+        lines.append(f"[info] 站网关(第三层): {sg.get('why') or sg.get('state')}"
+                     f" ⇒ ⇒ 「站网关不可达」**未纳入**告警面 ⇒ ⇒ 这**不等于**「站网关正常」")
+    return lines
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notify", action="store_true")
@@ -914,10 +1064,8 @@ def main() -> int:
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        if not out["findings"]:
-            print("清单与现实一致")
-        for f in out["findings"]:
-            print(f"[{f['severity']}] {f['kind']}: {f['msg']}")
+        for line in render_lines(out):
+            print(line)
     return 0
 
 

@@ -6462,3 +6462,95 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ⚠ 残留一: 家目录**内**几项仍是 777 | `.bash_history` / `Music` / `Photos` / `backup-mbp` / `.local` ⇒⇒ 但父目录已是 700 ⇒⇒ **他人已不可达** ⇒⇒ 本节**不顺手改**(超出实测出来的问题)⇒⇒ 留作可选项 |
 | ⚠ 残留二: UGOS 是否会把它改回去 | 未观察 ⇒⇒ 若被改回, `sshkey_perm` 会**重新 firing** ⇒⇒ 采集器自己会喊 ⇒⇒ 不用另建监控 |
 | ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7 其余三项(nvidia/glm 取舍 / F21 权重口径 / B6 独立出口)⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key
+
+---
+
+## 0.58 2026-12-10 17:30-18:05 ✅ W7-F21: 加载预算口径重标定(72 ⇒⇒ 42) + 机侧上限漂移哨兵 ⇒⇒ **两道闸门同一把尺子**
+
+> 本节记录 W7-F21 的**复测数据**、**查出的机侧漂移**、**裁决**、**仓内改造**与**下发实测**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 复测: 「权重 GB」与「整机占用 GB」不是一回事(占用比 **1.70**)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 在役槽位只有两个 | unit-mac-04 `models.json` + 监听端口 | coding(声明 **24 GB**, :8082) + reasoning(声明 **8 GB**, :8083) ⇒⇒ **32 GB 声明权重** |
+| ⚠⚠⚥ 实际占用是 **54.3 GB** | unit-mac-04 `footprint <pid> \| grep phys_footprint` | 24 + 30 + 0.27 + 0.015 GB ⇒⇒ **占用比 54.3 / 32 = 1.70** |
+| ✅ 与历史同向同量级 | 台账 §0.4 的 F25 | 68 GB 权重 ≈ 108 GB 实际 ⇒⇒ 占用比 **1.59** ⇒⇒ 两次独立采样落在 1.59~1.70 ⇒⇒ **换算系数可信** |
+| ⚠⚠⚥ **不能用 RSS 换算** | 同上 | RSS 只有 **12.0 GB** ⇒⇒ Metal 的 buffer 记在 **wired** 里 ⇒⇒ 谁拿 RSS 算总占用就会**低估一半** |
+| ⇒ ⇒ 于是旧预算 72 是**危险的** | 72 × 1.70 = 122 GB | 机器只有 128 GB ⇒⇒ 预测总占用**顶穿兜底线** ⇒⇒ 这正是 2026-12-04/05 那七次内核 panic 的形状 |
+
+### 二、⚠⚠⚥⚠ 查出一条**四天没人知道的漂移**: 机侧「兜底驱逐」一直是**关着的**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 仓里**到处**都写着 80 | `hosts/unit-mac-04/omlx/README.md` / `launchd/run-resident.sh` / `bin/omlx-autostart` | 三处都写「机侧 `memory_guard_custom_ceiling_gb=80`」⇒⇒ 读的人必然以为机侧兜底是开着的 |
+| ⚠⚠⚥ **线上实值是关着的** | unit-mac-04 `~/.omlx/settings.json` 的 `memory` 段 | `memory_guard_tier = "balanced"` / `memory_guard_custom_ceiling_gb = **0.0**` ⇒⇒ custom 那层**没生效** ⇒⇒ 兜底驱逐**没在跑** |
+| ⚠⚠⚥ 备份链证明它**曾经**是开的 | 同机 `ls -la ~/.omlx/settings.json.*` | `settings.json.pre-model-root-20261206T091429` = **custom / 80.0** ⇒⇒ `settings.json.pre-model-root-retry-20261206T091604`(**2.5 分钟后**) = **balanced / 0.0** ⇒⇒ **被改回默认了** |
+| ⇒ ⇒ 于是这四天里 | —— | 机侧兜底**关着** + 加载预算守卫口径**对不上**(权重 vs 总占用) ⇒⇒ **实际上只剩一道防线**, 而那道防线的尺子还是错的 |
+| ⚠ 根因**未坐实** | —— | 是 oMLX app 重启时回写, 还是别的写入者改的 ⇒⇒ **不猜** ⇒⇒ 但**后果已确认** ⇒⇒ 处置不依赖根因 |
+
+### 三、⇒ ⇒ 裁决: 两道闸门**同一把尺子**(总占用口径)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 尺子的定义 | 台账本节 §一 | 机侧硬上限 **80 GB**(总占用) − 余量 **8 GB**(KV cache / 激活 / 压缩页) ⇒⇒ 除以实测占用比 **1.70** ⇒⇒ **42 GB 声明权重** |
+| ✅ 唯一真源 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py` | `DEFAULT_BUDGET_GB = round((MACHINE_CEILING_GB - FOOTPRINT_MARGIN_GB) / OCCUPANCY_RATIO)` = **42** |
+| ✅ **去掉第二份预算** | `hosts/unit-mac-04/omlx/launchd/run-resident.sh` | 原来**写死 `72`** ⇒⇒ 与模块默认值成了两份 ⇒⇒ 现在**默认不传 `--budget-gb`** ⇒⇒ 只在显式设了 `OMLX_LOAD_BUDGET_GB` 时才覆盖 |
+| ✅ 告警线跟着收 | `config/thresholds.toml` 的 `[omlx_loaded_gb]` | warn 60 ⇒⇒ **35**(预算 83%) / crit 70 ⇒⇒ **41**(预算 97%) ⇒⇒ 否则守卫先拒、面板后响 |
+| ✅ 在役组合仍放行 | `tests/test_omlx_loadplan.py` | coding(24) + reasoning(8) = 32 ≤ 42 ⇒⇒ **放行** ⇒⇒ 收窄不得把正常态拒掉 |
+| ✅ 危险组合被拒 | 同上 | coding-fast(35) + coding(24) = 59 > 42 ⇒⇒ **拒绝** ⇒⇒ 这正是 2026-12-05 panic 的形状 |
+
+### 四、✅ 仓内改造(PR #28 ⇒⇒ `913c5b1`)
+
+| 事实 | 文件 | 结果 |
+|---|---|---|
+| ✅ 守卫侧 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py` | 新增 `MACHINE_CEILING_GB=80.0` / `OCCUPANCY_RATIO=1.70` / `FOOTPRINT_MARGIN_GB=8.0` / `DEFAULT_BUDGET_GB=42`; 新增 `machine_ceiling_gb()`(三态: 正数 / 0.0 / 读不到); `--report` 增一行 `omlx_machine_ceiling_gb`(**读不到整行不输出**) |
+| ✅ 阈值面 | `config/thresholds.toml` / `config/metrics.toml` | 新增 `[omlx_machine_ceiling_gb].expect = 80.0`; 注册新键(⚠ 没注册的键会被 `parse_probe` **静默丢弃**) |
+| ✅ 采集面哨兵 | `tools/collect.py` 的 `_omlx_ceiling_verdict()` | 实值 == 期望 ⇒⇒ 不报; 实值 0 ⇒⇒ warn「**兜底驱逐那层是关着的**」; 实值对不上 ⇒⇒ warn; **探针读不到 ⇒⇒ 不判**(读不到 ≠ 没有) |
+| ✅ 常驻脚本 | `hosts/unit-mac-04/omlx/launchd/run-resident.sh` | 去掉硬编码 72 ⇒⇒ 改为从模块派生 |
+| ✅ 文档与注释 | `hosts/unit-mac-04/omlx/README.md` / `bin/omlx-autostart` | 同步订正「为什么 72 是错的、为什么是 42」 |
+| ✅ 用例 | `tests/` | 新增 `test_collect_omlx_ceiling.py`(8 项) + `test_omlx_loadplan.py`(9 项) + `test_omlx_service_stack.py`(1 项) + `test_probes_omlx_load.py`(3 项) + `test_collect_check_coverage.py`(1 项) |
+| ⚠ 自审抓出 | `tests/test_probes_omlx_load.py` / `test_omlx_service_stack.py` / `test_omlx_loadplan.py` | 预算改成 42 之后, **测试里还写着 72** ⇒⇒ 当时仍绿(`crit=41 < 72` 也成立)但**已不约束任何东西** ⇒⇒ 一律改为**从模块派生** ⇒⇒ 预算字面量只剩一处 |
+
+### 五、✅ CI 门禁与合并(零新增失败)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 本轮 CI | run `48518804809`(commit `6b04d60`) | `Ran 1239 tests` / `failures=12, errors=28, skipped=11` |
+| ✅ main 基线 | main(`aa4a6db`)CI run `48515304785` | `Ran 1218 tests` / `failures=12, errors=28, skipped=9` ⇒⇒ 本轮 1239 − 1218 = **21** ⇒⇒ 正好等于本 PR 新增的 8+9+1+3 ⇒⇒ 用例数可对账 |
+| ✅ 差分 | 两边失败用例名集合 `comm` 双向差 | 19 个唯一失败名**双向差集为空** ⇒⇒ **零新增失败** ⇒⇒ 那些红灯**归属并发会话**(按唯一名归到文件: 14 `test_swiftbar.py` + 2 `test_hawkui_network.py` + 1 `test_hawkui_naming.py` + **2** 条模块级 `import pytest` 导入失败(`test_federated_config_projection` / `test_world_observatory_agy` ⇒⇒ 整个模块直接 ImportError ⇒⇒ 那两个文件的用例**一条都没跑**); 按次数是 40 项 = 28 ERROR + 12 FAIL) |
+| ✅ 本地复核(Darwin) | 本地 main 基线 1218 / 本轮 1239 | 两边 `failures=12, errors=28` ⇒⇒ 本地失败名集合与基线**逐项相同**(19 个) ⇒⇒ 无新增 |
+| ✅ 合并 | PR #28 ⇒⇒ `913c5b1` | 按用户裁决(「红 main 也可合, 条件 = 机器证据证明零新增失败」)合入 |
+
+### 六、✅ 下发与实测(unit-mac-04)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 卷同步 | `scripts/sync_omlx_volume.sh --check` ⇒⇒ `--push` | 漂移: `bin/omlx-autostart` / `bin/omlx_loadplan.py` ⇒⇒ push(备份 + 保留最近 3 份, 清理 14 份历史)⇒⇒ 再 `--check` **全 OK** |
+| ⭐ 机侧上限**不靠改文件** | oMLX 自带 admin API `POST /admin/api/global-settings` | 走 API ⇒⇒ **同时落盘 + 推给运行中的 ProcessMemoryEnforcer** ⇒⇒ **不用重启 oMLX** ⇒⇒ 不用丢掉在役 54 GB 常驻 ⇒⇒ 改前 `balanced/0.0` ⇒⇒ 改后 **custom/80.0**(admin 侧与文件侧**双向**确认) |
+| ⚠⚠⚥ 守护重启踩到**真竞态** | 杀 ssh 客户端(294)让 launchd 重拉 | 新实例已用 **42GB** 启动, 但撞上「单实例守卫」(老孤儿 434 还在)⇒⇒ **退出码 0** ⇒⇒ `KeepAlive{SuccessfulExit=false}` ⇒⇒ **launchd 从此不再拉它** ⇒⇒ 老孤儿 60 s 后自退 ⇒⇒ 靠 `launchctl kickstart system/com.omlx.resident`(**免 sudo**)救回 ⇒⇒ 日志实锤 **加载预算=42GB** |
+| ⚠ 代理也必须重启 | :9000 代理是 **`import`** loadplan 的 | `launchctl kickstart -k` 对**运行中**的系统域作业报 `Operation not permitted` ⇒⇒ 改杀 ssh 客户端(296)⇒⇒ launchd 重拉 ⇒⇒ 新 PID ⇒⇒ **否则它继续用内存里的旧 72** |
+| ⭐ 最终机侧读数 | `omlx_loadplan.py --report` | `omlx_loaded_gb=32` / `omlx_budget_gb=42` / `omlx_load_headroom_gb=10` / **`omlx_machine_ceiling_gb=80.0`** |
+| ✅ 在役槽位没被打断 | 探活 :8082 / :8083 | 两槽位**健康** ⇒⇒ `phys_footprint` 24 + 30 + 0.26 + 0.016 = **54.3 GB** ⇒⇒ **未重载**(重载会有 60~90 s 冷启动) |
+
+### 七、✅ 中枢侧闭环(采集面真的看得见)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 中枢仓快进 | unit-mac-03 `git pull --ff-only origin main` | `6042f20` ⇒⇒ `913c5b1` ⇒⇒ 并发会话那 7 处 WIP(5 个已改 + 2 个未跟踪)里的 **6 个有内容的文件 sha256 前后逐字相同**, 两个未跟踪项**拉后仍在 `git status` 里** ⇒⇒ 一个字都没被碰 |
+| ✅ 探针链路通 | unit-mac-03 `tools/collect.py` ⇒ `state.json` | `omlx_budget_gb=42.0` / **`omlx_machine_ceiling_gb=80.0`** ⇒⇒ 新键从机侧 loadplan 一路流到中枢 |
+| ✅ 哨兵**不误报** | 同上 `breaches/omlx_ceiling` | `null` ⇒⇒ **无 breach**(80.0 == 期望值)⇒⇒ 这是「已修好」的**正确**读数 |
+| ✅ 哨兵**会响**(负对照) | 中枢上直接调 `_omlx_ceiling_verdict()` | 实值 `0.0` ⇒⇒ **warn**; `64.0` ⇒⇒ **warn**; `None` / `"x"` ⇒⇒ **warn**; `80.0` ⇒⇒ 无 breach |
+| ✅ 漂移面干净 | unit-mac-03 `tools/drift_check.py` | **零 warn / crit** ⇒⇒ 拉新代码没带来新 finding |
+
+### 八、⚠ 已知遗留与本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已落地 | 加载预算 **72 ⇒⇒ 42**(与机侧上限同一把尺子)+ 机侧上限**已开到 custom/80** + 采集面哨兵**已接上** ⇒⇒ 两道闸门第一次真正对齐 |
+| ⚠⚠⚠ 遗留一: **launchd 会在守护「被别人顶掉」后永久放弃它** | `KeepAlive{SuccessfulExit=false}` + 守护此时**退出码 0** ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉起** ⇒⇒ 本次靠人工 `kickstart` 救回 ⇒⇒ 建议二选一: ① `KeepAlive` 改 `true` ② 守护在被顶掉时以**非 0** 退出 ⇒⇒ **这条不改, 下次重启还会再黑一次** |
+| ⚠⚠ 遗留二: 机侧上限**仍可能被重写回默认** | 2026-12-06 那次的**写入者未坐实** ⇒⇒ 处置不依赖根因: 现在采集面**盯着**它 ⇒⇒ 一漂移就 warn(实值 0 ⇒⇒ 「兜底那层是关着的」) |
+| ⚠ 遗留三: `tests/test_derp_map_check.py` 有一条**偶发**失败 | `test_valid_config_reaches_compare_stage` 本地全量跑时失败过一次 ⇒⇒ **同一份代码重跑即过** ⇒⇒ 单跑 30 次全过 ⇒⇒ 负载/顺序相关 ⇒⇒ **非本轮引入** ⇒⇒ 记为观察项, 未在本节处置 |
+| ⚠⚠ 遗留四: 公共 DERP 的**出口**仍是单点 | §0.55 已记: 三条 SOCKS 上行为何掐断 `derp*` **未坐实** ⇒⇒ 公共 DERP 实际走 exec-host-01 **直连**单出口 ⇒⇒ 属 W7-B6「独立出口」 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:31:49 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7-nvidia/glm 取舍 ⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key

@@ -6549,8 +6549,92 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | 项 | 状态 |
 |---|---|
 | ✅ 已落地 | 加载预算 **72 ⇒⇒ 42**(与机侧上限同一把尺子)+ 机侧上限**已开到 custom/80** + 采集面哨兵**已接上** ⇒⇒ 两道闸门第一次真正对齐 |
-| ⚠⚠⚠ 遗留一: **launchd 会在守护「被别人顶掉」后永久放弃它** | `KeepAlive{SuccessfulExit=false}` + 守护此时**退出码 0** ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉起** ⇒⇒ 本次靠人工 `kickstart` 救回 ⇒⇒ 建议二选一: ① `KeepAlive` 改 `true` ② 守护在被顶掉时以**非 0** 退出 ⇒⇒ **这条不改, 下次重启还会再黑一次** |
+| ✅ 遗留一(2026-12-10 19:0x **已消解**, 见 §0.59 第六节): **launchd 会在守护「被别人顶掉」后永久放弃它** | `KeepAlive{SuccessfulExit=false}` + 守护此时**退出码 0** ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉起** ⇒⇒ 本节写「建议二选一」⇒⇒ **已选并实施第 ② 条**(守护在被顶掉时退**非 0**, PR #30 ⇒⇒ `586626a`)⇒⇒ ⚠ **没改 `KeepAlive`**: 改 plist 会让「卷没挂载」也变成反复拉 ⇒⇒ 与「刻意等 WatchPaths 再触发」冲突 ⇒⇒ **真机验证自愈**: 重启后新实例退非 0 ⇒⇒ launchd 继续拉 ⇒⇒ t+75s 新实例上线, **零人工 kickstart** |
 | ⚠⚠ 遗留二: 机侧上限**仍可能被重写回默认** | 2026-12-06 那次的**写入者未坐实** ⇒⇒ 处置不依赖根因: 现在采集面**盯着**它 ⇒⇒ 一漂移就 warn(实值 0 ⇒⇒ 「兜底那层是关着的」) |
 | ⚠ 遗留三: `tests/test_derp_map_check.py` 有一条**偶发**失败 | `test_valid_config_reaches_compare_stage` 本地全量跑时失败过一次 ⇒⇒ **同一份代码重跑即过** ⇒⇒ 单跑 30 次全过 ⇒⇒ 负载/顺序相关 ⇒⇒ **非本轮引入** ⇒⇒ 记为观察项, 未在本节处置 |
 | ⚠⚠ 遗留四: 公共 DERP 的**出口**仍是单点 | §0.55 已记: 三条 SOCKS 上行为何掐断 `derp*` **未坐实** ⇒⇒ 公共 DERP 实际走 exec-host-01 **直连**单出口 ⇒⇒ 属 W7-B6「独立出口」 |
 | ⇒ ⇒ 其余待办不变 | ① 明日 13:31:49 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7-nvidia/glm 取舍 ⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key
+
+---
+
+## 0.59 2026-12-10 18:10-19:10 ⚠⚠⚥ **单位站点断网事故**: 5G CPE 掉线 ⇒⇒ 单位侧 tailnet 整片熄火 ⇒⇒ 借道救援 + 顺带修掉两个真缺陷
+
+> 本节记录一场**突发事故**的归案、处置与**未解决项** —— 不是优化项, 是线上故障。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 现象与时间线
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 18:0x 还正常 | 本轮 §0.58 部署 | 当时还在 unit-mac-04 上改 `settings.json`、重启常驻守护 ⇒⇒ **机器活着** |
+| ⚠⚠⚥ 18:1x unit-mac-04 掉出 tailnet | `tailscale status` | `unit-mac-04 … offline, last seen 2m ago` ⇒⇒ 而 `unit-mac-03` 显示 `active` 却 ssh 不通 ⇒⇒ **不是单机问题** |
+| ⚠⚠⚥ 中枢自述 | unit-mac-03 `tailscale status --json` | `Online: False` / `Active: False` |
+| ⚠⚠⚥ 中枢没有任何 DERP | unit-mac-03 `tailscale netcheck` | `UDP: false` / `IPv4: (no addr found)` / `Nearest DERP: unknown (no response to latency probes)` ⇒⇒ **数据面与控制面同时没有出口** |
+| ⚠⚠⚥ 受影响面 | MBP `tailscale ping` | unit-mac-03 / unit-mac-04 / unit-bot-01/02/03/05 全 `no reply`; 而 cloud-vps-01..08、home-mac-01、home-pc-01 **全通** ⇒⇒ **熄火的是「单位侧」这一片** |
+
+### 二、⚠⚠⚥ 根因逐层坐实(每一步都有反证)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **自建 DERP 中继是健康的** | unit-mac-04 `nc -z 43.142.115.242 8443` / `curl https://derp.fshwjw.top:8443/derp/regions` | `8443 OPEN` / `HTTP 200` ⇒⇒ **不是中继的问题** |
+| ⚠⚠⚥⚠ **我自己踩的坑: 测错了端口** | 同上 | 一开始测的是 **443** ⇒⇒ 80/443 全超时 ⇒⇒ **差点误判成「中继宕了」** ⇒⇒ 真值是 derper 监听 **:8443**(systemd 单元 `-a :8443`)⇒⇒ 仓内 `config/derp_map.toml` 的 `port = 8443` **早就写着** ⇒⇒ **测任何端口前先看真源** |
+| ⚠⚠⚥ 站点内**没有出网** | 中枢 / unit-mac-04 / exec-host-01 `ping 1.1.1.1`、`223.5.5.5` | 全 FAIL; exec-host-01 `ping -c 1 -W 1500 1.1.1.1` rc=**124**(超时) |
+| ⚠⚠⚥ 两台网关都**活着但不转发** | 中枢 `traceroute -n 1.1.1.1` | 第一跳 `192.168.77.1`, 之后全 `*` ⇒⇒ 网关可达、**不转发** |
+| ⚠⚠⚥ 与本机无关 | MBP `ping -S 192.168.77.2 1.1.1.1` / `ping -S 192.168.1.144 1.1.1.1` | **同样 FAIL** ⇒⇒ 排除「只是某台机器坏了」 |
+| ⭐ **根因** | MBP `curl http://192.168.1.1/` | 管理页标题 = **「5G后台管理系统」** ⇒⇒ 单位站点的出口是**一台 5G CPE** ⇒⇒ **它掉线了**(蜂窝侧) |
+| ✅ MBP 为什么还活着 | MBP `netstat -rn \| grep default` | 三条默认路由: `192.168.17.254/en11`(主, 1.6 ms 通)、`192.168.1.1/en0`、`192.168.77.1/en10` ⇒⇒ **MBP 有第三条独立上行** ⇒⇒ 单位站点整体断网时它没跟着断 |
+
+### 三、⚠⚠⚥ 为什么「一片」跟着熄火(依赖链, 代理自己的日志从内部证实)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 单位侧 tailscaled 的出口**只有一条** | 中枢 `launchctl print system/com.tailscale.tailscaled` | `http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy = http://192.168.77.10:17890` ⇒⇒ 全部指向 exec-host-01 的代理 |
+| ⚠⚠⚥ 代理的上行也要靠站点出网 | exec-host-01 `systemctl cat ts-controlplane-proxy` | 三条 SOCKS 隧道 `127.0.0.1:17893/17891/17892` + 直连降级 ⇒⇒ 隧道要靠站点出网 ⇒⇒ 站点没 WAN ⇒⇒ 隧道全断 |
+| ⚠⚠⚥ 代理日志**从内部**坐实这条链 | exec-host-01 `journalctl -u ts-controlplane-proxy` | `peer=192.168.77.22 target=derp21c.tailscale.com:443 err=socks5://…17893 -> ConnectionRefusedError ×3; direct -> TimeoutError` ⇒⇒ **单位节点正在要公共 DERP, 但代理的三条路全断** |
+| ⇒ ⇒ 于是 | —— | 代理没出网 ⇒⇒ tailscaled 既到不了控制面也到不了 DERP ⇒⇒ **单位侧整片离线** ⇒⇒ 采集/告警面同时失明 |
+
+### 四、✅ 处置: 借道(HTTP CONNECT 上行)—— 仓内新增能力
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 新增能力 | `tools/ts_controlplane_proxy.py` | 新增 `--http-upstream host:port`; 上行顺序 **HTTP → SOCKS5 → 直连** ⇒⇒ HTTP 排最前是刻意的: **站点自己没出网时它是唯一能用的路** |
+| ⭐ 为什么上游用**同一个白名单代理** | 同上 | 上游仍是本工具 ⇒⇒ **白名单仍在链路上守** ⇒⇒ 借道出去也只能到控制面与 DERP ⇒⇒ **暴露面不扩大**(不是开放代理) |
+| ✅ 部署 | MBP `192.168.77.2:17890` 跑同一个代理; exec-host-01 的代理指向它 | 新增 dropin `20-http-upstream-rescue.conf`; 旧文件已备份 `.bak-20261210-183622` |
+| ✅ 中枢回网 | 中枢 `tailscale status --json` | `Online: True` ⇒⇒ unit-bot-01 `pong via DERP(lax)`、unit-mac-03 `pong via DERP(sfo)` ⇒⇒ **单位侧重新有 tailnet** |
+| ✅ 链路实测 | 中枢 `curl -x http://192.168.77.10:17890 …` | 控制面 `302` / `derp21c` `200` / `derp3g` `200` ⇒⇒ **单位侧本来就指着的那个代理, 现在通了** |
+| ✅ 用例 | `tests/test_ts_proxy_http_upstream.py` | 5 项: 真穿过去 / HTTP 排 SOCKS 之前 / 上游 403 必须报错 / 上游不回状态行必须报错 / CLI 有这个开关 |
+
+### 五、⚠⚠⚥ **未解决**(需要人)
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器**(或等运营商恢复) ⇒⇒ 这是**真正的修法**, 本节的借道只是**止血** |
+| ⚠⚠⚥ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理**(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 里没有 EnvironmentVariables)⇒⇒ 它靠直连 ⇒⇒ 站点没 WAN 它就离线 ⇒⇒ 修法 = 用仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env —— **但那要改 root 属主的 plist, 本轮中枢与 unit-mac-04 都**没有 sudo 票据** ⇒⇒ **需要一次 root 动作** |
+| ⚠⚠ 中枢采集仍报 **19 台 down** | 逐台理由查过: ① ssh 别名指**公网 IP** 的(tencent-sh 43.142.115.242 / hk-vm 等)在站点没 WAN 时**必然**超时 ② 走 tailnet 的因改走**公共 DERP 跨区**而慢(ping 811 ms)⇒⇒ 撞上探针的紧超时 ⇒⇒ **这是断网的连带效应, 不是代码缺陷** ⇒⇒ 随 WAN 恢复自愈 |
+| ⚠ unit-mac-04 的 oMLX 对外不可达 | 模型进程只绑 `127.0.0.1:8082/8083` ⇒⇒ 对外靠 `tools/tailnet_forward.py` 绑 **tailnet IP** ⇒⇒ tailnet 黑 ⇒⇒ 对外不可达(机器本机 `127.0.0.1:8082` 健康)⇒⇒ 同样随 tailnet 恢复自愈 |
+
+### 六、✅ 顺带修掉的两个真缺陷(都是这轮逼出来的)
+
+| 事实 | 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **launchd 会在守护被别人顶掉后永久放弃它** | PR #30 ⇒⇒ `586626a` | 退出码契约改成「我不是那个在跑的守护 ⇒⇒ 退**非 0**」⇒⇒ **真机验证自愈**: 重启守护后新实例撞守卫退非 0 ⇒⇒ launchd 继续拉 ⇒⇒ 旧实例 t+45s 退场 ⇒⇒ **t+75s 新实例上线(80013/80018), 零人工 kickstart** ⇒⇒ 旧行为在这里必然变暗 |
+| ⚠⚠⚥ **sync 的 check 模式漏比对三个 runner** | PR #31 ⇒⇒ `scripts/sync_omlx_volume.sh` | 三个 runner 装在**家目录** ⇒⇒ 不在卷上 FILES 清单 ⇒⇒ **push 会写、check 从不查** ⇒⇒ 「写死 72」能潜伏四天的**机制缺口** ⇒⇒ 实测坐实: 改完仓内 runner 后 `--check` 仍报「无漂移」而机侧 sha 逐字不同 ⇒⇒ 现在 check 与 push **共用同一份 RUNNERS 清单** ⇒⇒ 实测改前报 `DRIFT launchd/run-resident.sh`、下发后「无漂移」 |
+
+### 七、⚠ 回滚路径(WAN 恢复后)
+
+| 对象 | 命令 |
+|---|---|
+| exec-host-01 代理 | `rm /etc/systemd/system/ts-controlplane-proxy.service.d/20-http-upstream-rescue.conf && systemctl daemon-reload && systemctl restart ts-controlplane-proxy` ⇒⇒ 回到 `10-direct-fallback.conf` 的形态(三条 SOCKS 隧道 + 直连降级) |
+| exec-host-01 代理代码 | `/usr/local/bin/ts_controlplane_proxy.py.bak-20261210-183622` |
+| MBP 上的代理 | `pkill -f ts_controlplane_proxy` ⇒⇒ 它只是**上游**, 删掉后单位侧立刻回到「无救援」状态(前提是 WAN 已恢复) |
+| ⚠ 顺序 | **先确认 5G CPE 恢复出网, 再撤救援** ⇒⇒ 否则单位侧会立刻再次熄火 |
+
+### 八、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 归案 | 根因 = **单位站点的 5G CPE 掉线**(物理/运营商侧)⇒⇒ 站点无 WAN ⇒⇒ exec-host-01 代理无出网 ⇒⇒ 单位侧 tailscaled 整片离线 ⇒⇒ **依赖链已逐段坐实, 不是推断** |
+| ✅ 止血 | 仓内新增 **HTTP CONNECT 上行**能力 ⇒⇒ 单位侧借道**有出网**的 MBP ⇒⇒ 中枢与 unit-bot-* 已回网 ⇒⇒ **白名单仍在链路上守** |
+| ⚠⚠⚥ 真修 | **需要现场重启 5G 路由器**(只有人能做)⇒⇒ 本节的借道是**止血**, 不是修复 |
+| ⚠⚠⚥ 待 root | unit-mac-04 注入代理 env(仓内脚本现成)⇒⇒ 需要一次 root 动作 |
+| ✅ 顺带 | 修掉两个真缺陷: ① launchd 退出码契约(真机自愈已验证)② sync check 漏比对 runner |

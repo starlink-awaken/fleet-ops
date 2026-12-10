@@ -233,6 +233,9 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             "port": s.get("local_port"),
             "expose": s.get("expose"),
             "tier": s.get("tier"),
+            # expected="stopped" 表示该服务按设计日常停服（如 T1 备用中枢）。
+            # 探测不到时标 STOPPED_DESIGN 而非 DOWN：这不是故障，不该进"需关注"。
+            "expected": s.get("expected"),
             "state": "UNKNOWN",
             "http": None,
             "latency_ms": None,
@@ -265,11 +268,20 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
             # 401/403 需认证；421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
             alive = exc.code in (401, 403, 421)
-            item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
-                        latency_ms=round((time.time()-t0)*1000, 1))
+            if not alive and s.get("expected") == "stopped":
+                item.update(state="STOPPED_DESIGN", http=exc.code,
+                            latency_ms=round((time.time()-t0)*1000, 1))
+            else:
+                item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
+                            latency_ms=round((time.time()-t0)*1000, 1))
         except Exception as exc:
-            item.update(state="DOWN", error=type(exc).__name__,
-                        latency_ms=round((time.time()-t0)*1000, 1))
+            if s.get("expected") == "stopped":
+                # 按设计停服：探测不到是预期状态，不是故障。
+                item.update(state="STOPPED_DESIGN",
+                            latency_ms=round((time.time()-t0)*1000, 1))
+            else:
+                item.update(state="DOWN", error=type(exc).__name__,
+                            latency_ms=round((time.time()-t0)*1000, 1))
         items.append(item)
     return {"configured": True, "items": items}
 
@@ -424,7 +436,9 @@ async function tick(){
       const items=sr.items||[];
       const up=items.filter(x=>x.state==='UP'||x.state==='UP_AUTH').length;
       const down=items.filter(x=>x.state==='DOWN').length;
+      const stopped=items.filter(x=>x.state==='STOPPED_DESIGN').length;
       let h=row('注册服务',items.length)+row('在线',up,'ok')+row('离线',down,down?'crit':'');
+      if(stopped) h+=row('设计停服',stopped+' 项（非故障）');
       const off=items.filter(x=>x.state==='DOWN'||x.state==='UP_AUTH');
       if(off.length){
         h+='<div style="margin-top:8px"><span class="k">需关注：</span><ul>';

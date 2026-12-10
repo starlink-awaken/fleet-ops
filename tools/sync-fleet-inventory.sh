@@ -9,6 +9,8 @@
 #   - 只同步 inventory/hosts.toml 与 generated/（清单及其派生工件），不动代码与配置。
 #   - 若中枢侧这两个路径存在未提交改动，静默跳过并在日志说明（不覆盖他人工作）。
 #   - MBP 不可达时静默退出。
+#   - ⚠ 同步前先过**清单同步门禁**（tools/inventory_sync_preflight.py）⇒ ⇒ 候选清单
+#     与本机采集器不合约 ⇒ ⇒ 拒绝同步（台账 §0.36 事故 / §0.42 §七 / §0.47）。
 
 set -u
 
@@ -45,6 +47,58 @@ if [ -n "$_cur" ] && [ -n "$_last" ] && [ "$_cur" != "$_last" ]; then
   echo "$(stamp) [skip] 中枢 hosts.toml 已被本地修改(hash 变化), 不同步以免覆盖" >> "$LOG"
   exit 0
 fi
+
+# ── 门禁(台账 §0.42 §七 / §0.47): 「清单先行、代码未到」不许同步 ─────────────────
+# 事故(§0.36): 清单同步把云区 VPS 的 reach 改成 tailnet ⇒ ⇒ 中枢采集器的固定观察者
+#   路径**直接拒收**它们 ⇒ ⇒ 7 台同时 noaccess ⇒ ⇒ 域级键却喊「网段断电/出口故障」
+#   ⇒ ⇒ 喊错方向 ⇒ ⇒ 现场靠人盯 up 计数才发现 ⇒ ⇒ 而这条同步路径**不经过 git/CI**。
+# ⇒ ⇒ 所以同步前先判: 这份**待同步的**候选清单配**本机现有的**采集器行不行
+#   ⇒ ⇒ 不行就**拒绝同步**(而不是同步完再在采集侧报一堆假故障)。
+# ⚠ --collector 必须指向**本机(目标机)那一份** collect.py ⇒ ⇒ 因为要判的是
+#   「这份清单配目标机**现有**的采集器行不行」⇒ ⇒ 目标机版本落后 ⇒ ⇒ 才判得出不合约。
+# ⚠ fail-closed: 门禁工具不在 / 解释器没有 tomllib / 候选清单取不到 ⇒ ⇒ 一律拒绝
+#   ⇒ ⇒ 「读不到 ≠ 没有」⇒ ⇒ 宁可清单暂时不更新, 也不把不合约的清单推上生产。
+PREFLIGHT="$DST_REPO/tools/inventory_sync_preflight.py"
+COLLECTOR="$DST_REPO/tools/collect.py"
+CANDIDATE="$LOG_DIR/.candidate-hosts.toml"
+
+if [ ! -f "$PREFLIGHT" ]; then
+  echo "$(stamp) [BLOCK] preflight 工具不在本机($PREFLIGHT) ⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝同步" >> "$LOG"
+  exit 1
+fi
+
+# 解释器必须带 tomllib(Python ≥ 3.11)⇒ ⇒ cron 的最小 PATH 里 /usr/bin/python3 是
+#   macOS 自带的 3.9 ⇒ ⇒ 会直接 ModuleNotFoundError ⇒ ⇒ 门禁会误判成「不可用」⇒ ⇒ 必须探。
+PY=""
+for _cand in "${FLEET_PYTHON:-}" /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.13 \
+             /opt/homebrew/bin/python3.12 /usr/local/bin/python3 python3; do
+  [ -n "$_cand" ] || continue
+  command -v "$_cand" >/dev/null 2>&1 || continue
+  if "$_cand" -c 'import tomllib' >/dev/null 2>&1; then PY="$_cand"; break; fi
+done
+if [ -z "$PY" ]; then
+  echo "$(stamp) [BLOCK] 找不到带 tomllib 的 python3(≥3.11)⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝同步" >> "$LOG"
+  exit 1
+fi
+
+# 候选清单(源机上的那一份)先取到本地 ⇒ ⇒ 门禁要判的必须是**待同步的那一份**。
+if ! ssh -o BatchMode=yes -o ConnectTimeout=6 "$SRC_HOST" "cat '$SRC_REPO/inventory/hosts.toml'" > "$CANDIDATE" 2>>"$LOG"; then
+  echo "$(stamp) [BLOCK] 取不到候选清单($SRC_HOST:$SRC_REPO/inventory/hosts.toml) ⇒ ⇒ 门禁不可判 ⇒ ⇒ 拒绝同步" >> "$LOG"
+  exit 1
+fi
+
+"$PY" -B "$PREFLIGHT" --inventory "$CANDIDATE" --collector "$COLLECTOR" >>"$LOG" 2>&1
+_rc=$?
+if [ "$_rc" -ne 0 ]; then
+  case "$_rc" in
+    1) _why="阻断: 候选清单与本机采集器不合约 ⇒ ⇒ 同步过去必然采不到" ;;
+    2) _why="不可判: 判据读不到 ⇒ ⇒ 交人工判断" ;;
+    *) _why="退出码 $_rc" ;;
+  esac
+  echo "$(stamp) [BLOCK] preflight $_why ⇒ ⇒ 拒绝同步" >> "$LOG"
+  exit 1
+fi
+echo "$(stamp) [ok] preflight 放行 ⇒ ⇒ 继续同步" >> "$LOG"
 
 fail=0
 rsync -az "$SRC_HOST:$SRC_REPO/inventory/hosts.toml" "$DST_REPO/inventory/hosts.toml" 2>>"$LOG" || fail=1

@@ -32,6 +32,13 @@ jobs:
         # 只有 `sh -n` 语法检查。片段都带 #!/bin/sh, shellcheck 据此推断 sh 方言;
         # 显式加 -s sh 也不改变结果(本地两种写法都是 0 告警)。
         run: shellcheck tools/watchdog.sh probes.d/*.sh
+      - name: 安装 ripgrep
+        # ubuntu-latest 镜像**不含** rg ⇒ 下面 hawkui 前端健康检查里的
+        # `if rg -n '^<<<<<<<'` 会因 "rg: command not found" 静默失效
+        # (if 条件里的命令失败不会中止脚本 ⇒ 冲突标记守卫被悄悄跳过),
+        # 要到下一行 `rg -c` 才以 127 炸掉整步。
+        # 这跟本 PR 同类: CI 用了没声明的依赖。显式装上 ⇒ 该检查才真在跑。
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
       - name: hawkui 前端健康
         # 2026-12-10 立: 当天 merge 冲突窗口期 unmerged 坏 app.js 上线导致页面白屏,
         # 以及缓存旧版/选择器错三类假象——这一步全挡。

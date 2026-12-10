@@ -208,21 +208,84 @@ async def _dial_socks5(
         raise
 
 
+async def _dial_http_connect(
+    proxy_host: str,
+    proxy_port: int,
+    target_host: str,
+    target_port: int,
+    timeout: float,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """经 **HTTP CONNECT** 上行拨号目标(上游本身是 CONNECT 代理)。
+
+    ⚠ 为什么要这一条(2026-12-10 单位站断网事故, 台账 §0.59):
+      单位站点的出口(5G CPE)掉线 ⇒⇒ 站点内所有机器没有出网 ⇒⇒
+      exec-host-01 上的这个代理(单位侧 tailscaled 的唯一出口)也随之没有出网 ⇒⇒
+      单位侧整片 tailnet 熄火。
+      ⇒⇒ 而**有出网**的机器(例如 MBP)上跑着**同一个**代理 ⇒⇒
+      把本代理的「上行」指向那台 ⇒⇒ 单位侧重新有出网。
+    ⚠ 为什么上游用**同一个白名单代理**而不是随手一个开放代理:
+      上游仍是本工具 ⇒⇒ **白名单仍然在链路上守** ⇒⇒ 单位侧借道出去也只能到
+      控制面与 DERP ⇒⇒ 暴露面不扩大。
+    """
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(proxy_host, proxy_port), timeout=timeout
+    )
+    try:
+        authority = f"{target_host}:{target_port}"
+        request = (
+            f"CONNECT {authority} HTTP/1.1\r\n"
+            f"Host: {authority}\r\n"
+            "User-Agent: ts-controlplane-proxy\r\n"
+            "Proxy-Connection: keep-alive\r\n\r\n"
+        )
+        writer.write(request.encode("latin-1"))
+        await asyncio.wait_for(writer.drain(), timeout=timeout)
+        status_line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+        if not status_line:
+            raise OSError("HTTP 上行未回状态行")
+        parts = status_line.decode("latin-1", "replace").split()
+        if len(parts) < 2 or not parts[1].isdigit():
+            raise OSError(f"HTTP 上行状态行异常: {status_line[:80]!r}")
+        if int(parts[1]) != 200:
+            raise OSError(f"HTTP 上行拒绝 CONNECT: {status_line[:80]!r}")
+        # ⚠ 必须把响应**头**读完 —— 剩下的字节才是隧道数据, 混在流里会坏包。
+        while True:
+            line = await asyncio.wait_for(reader.readline(), timeout=timeout)
+            if not line or line in (b"\r\n", b"\n"):
+                break
+        return reader, writer
+    except Exception:
+        await _close_writer(writer)
+        raise
+
+
 async def open_upstream(
     host: str,
     port: int,
     upstreams: Sequence[tuple[str, int, float]],
     *,
+    http_upstreams: Sequence[tuple[str, int, float]] = (),
     direct_fallback: bool = True,
     direct_timeout: float = 4.5,
     retry_delay: float = 1.2,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-    """按顺序尝试多路 SOCKS5 上行; 若禁用直连降级则短等待后重试一次吃掉隧道重启空窗。"""
+    """按顺序尝试多路上行: **HTTP 上行 → SOCKS5 上行 → 直连降级**。
+
+    ⚠ 顺序是刻意的(2026-12-10 单位站断网事故): HTTP 上行排在最前, 因为它是
+      「借道**有出网**的那台机器上的白名单代理」⇒⇒ 站点自己没出网时它是唯一能用的路。
+    ⚠ SOCKS5 上行保留在后面: 站点自己有出网时, 走 SOCKS 隧道仍是首选(不改既有行为)。
+    """
     errors: list[str] = []
     attempts = 2 if (upstreams and not direct_fallback and retry_delay > 0) else 1
     for attempt in range(attempts):
         if attempt > 0:
             await asyncio.sleep(retry_delay)
+        for h_host, h_port, timeout in http_upstreams:
+            try:
+                reader, writer = await _dial_http_connect(h_host, h_port, host, port, timeout)
+                return reader, writer, f"http://{h_host}:{h_port}"
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
+                errors.append(f"http://{h_host}:{h_port} -> {type(exc).__name__}: {exc}")
         for u_host, u_port, timeout in upstreams:
             try:
                 reader, writer = await _dial_socks5(u_host, u_port, host, port, timeout)
@@ -307,6 +370,7 @@ async def handle_client(
     client_writer: asyncio.StreamWriter,
     *,
     upstreams: Sequence[tuple[str, int, float]],
+    http_upstreams: Sequence[tuple[str, int, float]] = (),
     allow_hosts: Iterable[str] = DEFAULT_ALLOW_HOSTS,
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
     allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
@@ -376,6 +440,7 @@ async def handle_client(
                     host,
                     port,
                     upstreams,
+                    http_upstreams=http_upstreams,
                     direct_fallback=direct_fallback,
                     direct_timeout=direct_timeout,
                 )
@@ -413,6 +478,7 @@ async def run_server(
     port: int,
     upstreams: Sequence[tuple[str, int, float]],
     *,
+    http_upstreams: Sequence[tuple[str, int, float]] = (),
     allow_hosts: Iterable[str] = DEFAULT_ALLOW_HOSTS,
     allow_ports: Iterable[int] = DEFAULT_ALLOW_PORTS,
     allow_patterns: Iterable[re.Pattern[str]] = DEFAULT_ALLOW_HOST_PATTERNS,
@@ -432,6 +498,7 @@ async def run_server(
                 r,
                 w,
                 upstreams=upstreams,
+                http_upstreams=http_upstreams,
                 allow_hosts=allow_hosts,
                 allow_ports=allow_ports,
                 allow_patterns=allow_patterns,
@@ -481,6 +548,10 @@ def main() -> int:
     ap.add_argument("--bind", action="append", default=None, help="监听 IP (可多次指定, 默认 192.168.77.10 与 127.0.0.1)")
     ap.add_argument("--port", type=int, default=17890, help="监听端口 (默认 17890)")
     ap.add_argument("--upstream", action="append", default=None, help="SOCKS5 上行 host:port (按顺序容灾, 默认 127.0.0.1:17891, 127.0.0.1:17892)")
+    ap.add_argument("--http-upstream", action="append", default=None,
+                    help="HTTP CONNECT 上行 host:port (可多次指定)。"
+                         "用于「本机没有出网、但同网段另一台有出网」时借道 —— "
+                         "上游应当也是**本工具**, 这样白名单仍在链路上守(台账 §0.59)")
     ap.add_argument("--no-direct-fallback", action="store_true", help="禁用双 SOCKS5 均不可达时的直连降级")
     args = ap.parse_args()
 
@@ -496,6 +567,11 @@ def main() -> int:
         parse_upstream_spec(spec, 3.5 if idx == 0 else 4.5)
         for idx, spec in enumerate(upstream_specs)
     ]
+    # ⚠ HTTP 上行**排最前**(见 open_upstream 的顺序说明)⇒⇒ 站点自己没出网时它是唯一能用的路。
+    http_upstreams = [
+        parse_upstream_spec(spec, 4.5)
+        for spec in (args.http_upstream or [])
+    ]
 
     async def _serve() -> None:
         active_tasks: set[asyncio.Task[object]] = set()
@@ -503,6 +579,7 @@ def main() -> int:
             binds,
             args.port,
             upstreams,
+            http_upstreams=http_upstreams,
             direct_fallback=not args.no_direct_fallback,
             active_tasks=active_tasks,
         )

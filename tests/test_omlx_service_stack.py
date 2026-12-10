@@ -496,6 +496,25 @@ class SyncScriptTests(unittest.TestCase):
     def setUpClass(cls):
         cls.src = SYNC.read_text(encoding="utf-8")
 
+    def test_check_mode_also_compares_the_home_runner_scripts(self):
+        """⚠⚠⚥ check 模式必须**也比对**那三个 runner(2026-12-10 补)。
+
+        为什么: 三个 runner 装在**家目录**(launchd 能读 home, 但读不了外接卷)
+        ⇒⇒ 它们不在卷上的 FILES 清单里 ⇒⇒ 以前 push 会写、**check 从不查**
+        ⇒⇒ 结果「run-resident.sh 里写死了 72」这个漂移能**潜伏四天没人知道**。
+        ⇒⇒ **只写不查 = 假的声明化** ⇒⇒ check 与 push 必须是同一份清单。
+        """
+        for runner in ("run-autostart.sh", "run-gateway.sh", "run-resident.sh"):
+            self.assertIn(runner, self.src, runner)
+        # 清单必须被 check 与 push **共用**(同一个 RUNNERS 数组), 不能各写一份
+        self.assertIn("RUNNERS=(", self.src)
+        self.assertIn('for r in "${RUNNERS[@]}"', self.src)
+        # check 模式里也要出现它 ⇒⇒ 断言它在 check 分支内
+        check_branch = self.src.split('if [ "$MODE" = "check" ]; then', 1)[-1].split(
+            "\nfi\n", 1)[0]
+        self.assertIn('${RUNNERS[@]}', check_branch,
+                      "runner 的漂移比对必须落在 check 分支里")
+
     def test_sync_fixes_log_dir_ownership(self):
         """日志目录属主必须被设成作业的 UserName。
 

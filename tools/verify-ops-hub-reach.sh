@@ -17,13 +17,26 @@
 set -uo pipefail
 
 HUB_HOST="${HUB_HOST:-unit-mac-03.starling-lungfish.ts.net}"
-HUB_PORTS=(3000 18633)
+HUB_PORTS=(3000 18633)  # 跨洲 DERP 节点 RTT 可能 200ms+，超时统一放宽到 15s
 HTTP_TARGETS=(
   "http://${HUB_HOST}:3000/?group=zone&range=48|HawkUI-Fleet 面板"
   "http://${HUB_HOST}:3000/api/overview|HawkUI-Fleet API"
   "http://${HUB_HOST}:18633/world.html|世界观察台页面"
   "http://${HUB_HOST}:18633/api/observatory/topology|世界观察台 API"
 )
+
+# 端口探测：优先 nc；无 nc 的精简系统（如 Alpine）降级用 bash /dev/tcp；
+# 两者都不可用时返回 unknown（而不是谎报 CLOSED）。
+port_open() {
+  local host="$1" port="$2"
+  if command -v nc >/dev/null 2>&1; then
+    nc -z -w 15 "$host" "$port" >/dev/null 2>&1 && return 0 || return 1
+  fi
+  if command -v bash >/dev/null 2>&1; then
+    timeout 15 bash -c "exec 3<>/dev/tcp/$host/$port" >/dev/null 2>&1 && return 0 || return 1
+  fi
+  return 2   # 无法判定
+}
 
 probe_local() {
   echo "== 探针节点: $(hostname 2>/dev/null || echo 本机) =="
@@ -48,21 +61,22 @@ probe_local() {
   echo "-- TCP 端口可达性 --"
   local tcp_fail=0
   for p in "${HUB_PORTS[@]}"; do
-    if nc -z -w 5 "$resolved" "$p" 2>/dev/null; then
-      echo "  [ok] :$p OPEN"
-    else
-      echo "  [FAIL] :$p CLOSED (可能被 Tailscale ACL 拒绝)"
-      tcp_fail=1
-    fi
+    port_open "$resolved" "$p"
+    case $? in
+      0) echo "  [ok] :$p OPEN" ;;
+      1) echo "  [FAIL] :$p CLOSED (可能被 Tailscale ACL 拒绝)"; tcp_fail=1 ;;
+      *) echo "  [unknown] :$p 无 nc/bash 探测手段，以 HTTP 结果为准" ;;
+    esac
   done
 
   # SSH 端口作为对照: 若 22 通而服务端口不通, 基本可判定为 ACL 按端口拒绝,
   # 而非网络/DNS/服务本身故障。
-  if nc -z -w 5 "$resolved" 22 2>/dev/null; then
-    echo "  [info] :22 OPEN (对照) —— 若服务端口不通, 则为 ACL 按端口拒绝"
-  else
-    echo "  [info] :22 CLOSED (对照)"
-  fi
+  port_open "$resolved" 22
+  case $? in
+    0) echo "  [info] :22 OPEN (对照) —— 若服务端口不通, 则为 ACL 按端口拒绝" ;;
+    1) echo "  [info] :22 CLOSED (对照)" ;;
+    *) echo "  [info] :22 无探测手段，跳过对照" ;;
+  esac
 
   echo "-- HTTP 端到端 --"
   local http_fail=0

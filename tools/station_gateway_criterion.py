@@ -143,9 +143,36 @@ def outage_windows(samples: list[dict], key: str) -> list[dict]:
     return windows
 
 
+def conjunction_stats(samples: list[dict]) -> dict:
+    """**并集口径**的统计: 三条路**同时**断才算「站网关不可达」。
+
+    ⚠ 为什么站级键必须用并集(2026-12-10, 台账 §0.49):
+      · 站真的断了 ⇒ ⇒ 三条路都断;
+      · 而**只断一条**(比如只封了 ICMP、或者只剩 TCP 通)⇒ ⇒ 站并没有断
+        ⇒ ⇒ 单口径报 down 是**误报** ⇒ ⇒ 域级键用它就会喊错方向。
+    ⇒ ⇒ 所以并集口径才是站级键该用的判据, 单口径只作为它的分项证据。
+    """
+    total = len(samples)
+    all_fail = 0
+    partial = 0
+    for s in samples:
+        vals = [s.get(k) for k in CRITERIA]
+        if all(v == "fail" for v in vals):
+            all_fail += 1
+        elif any(v == "fail" for v in vals):
+            partial += 1
+    return {"samples": total, "all_fail": all_fail, "partial_fail": partial,
+            "criterion": "并集(icmp∧tcp443∧tcp80 全一致)"}
+
+
 def analyze(samples: list[dict], min_hours: float, err: str | None = None,
-            skipped: int = 0) -> dict:
-    """分析样本 ⇒ ⇒ 返回统计 + 结论。**样本不足 ⇒ ⇒ 结论是「不可判定」。**"""
+            skipped: int = 0, rehearsal: dict | None = None) -> dict:
+    """分析样本 ⇒ ⇒ 返回统计 + 结论。**样本不足 ⇒ ⇒ 结论是「不可判定」。**
+
+    `rehearsal` = 演练结论(tools/station_gateway_rehearsal.py 的 JSON)⇒ ⇒ 证明「这几个口径
+    真的能发现不可达」⇒ ⇒ 与窗口的「零误报」合并成**两侧都验过**的判据。
+    ⚠ 演练结论缺失/不成立 ⇒ ⇒ 一律当作「没验过」⇒ ⇒ 结论退回「不可判定」。
+    """
     if err:
         return {"verdict": "undecidable", "reason": f"样本读不到: {err}", "stats": {},
                 "disagreements": {}, "outages": {}, "skipped_lines": skipped}
@@ -168,6 +195,12 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
     stats = criterion_stats(samples)
     pairs = disagreements(samples)
     outages = {key: outage_windows(samples, key) for key in CRITERIA}
+    conj = conjunction_stats(samples)
+    # 演练结论: 只有「已证明」才算数 ⇒ ⇒ 其余(缺失/不成立/读不到)一律当作没验过。
+    reh = rehearsal if isinstance(rehearsal, dict) else {}
+    proved = set(reh.get("detects") or []) if reh.get("verdict") == "proven" else set()
+    reh_note = ("演练已证明能发现不可达: " + ", ".join(sorted(proved))) if proved else \
+               ("演练未提供或未证明 ⇒ ⇒ 漏报侧**没有证据**")
 
     if elapsed_hours is None or elapsed_hours < min_hours or len(samples) < MIN_SAMPLES:
         return {"verdict": "undecidable",
@@ -175,7 +208,7 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
                            f"(要求 ≥{MIN_SAMPLES} 个且 ≥{min_hours}h)⇒ ⇒ 不拿半截数据定判据"),
                 "elapsed_hours": elapsed_hours, "samples": len(samples),
                 "stats": stats, "disagreements": pairs, "outages": outages,
-                "skipped_lines": skipped}
+                "conjunction": conj, "skipped_lines": skipped}
 
     # 口径选择: ① 不打架 ② 没有「不可判定」 ③ 有命中断言的失败证据(否则判据无从检验)
     def pair_conflicts(a: str, b: str) -> int:
@@ -212,10 +245,30 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
         verdict = "undecidable"
         reason = (f"最佳候选 {best['criterion']} 的不可判定率 {best['unknown_rate']}% "
                   f"> {MAX_UNKNOWN_RATE}% ⇒ ⇒ 判据的「失败侧」证据不完整 ⇒ ⇒ 先查探针可靠性")
+    elif conj["all_fail"] > 0:
+        # 站级键用**并集口径**: 站真断了 ⇒ ⇒ 三条路都断; 只断一条 ⇒ ⇒ 站没断
+        # ⇒ ⇒ 单口径报 down 是误报 ⇒ ⇒ 域级键用它就会喊错方向(§0.49)。
+        verdict = "candidate"
+        reason = (f"候选口径 = **{conj['criterion']}**: 窗口内抓到 {conj['all_fail']} 个"
+                  f"「三条路同时断」的样本 ⇒ ⇒ 该口径确实能发现站网关不可达"
+                  f"(无打架、不可判定率 {best['unknown_rate']}% ≤ {MAX_UNKNOWN_RATE}%)")
+        if skipped:
+            reason += f" ⚠ 另有 {skipped} 行坏数据被跳过 ⇒ ⇒ 样本集不是 100% 干净"
     elif best["observed_failures"] == 0:
-        verdict = "undecidable"
-        reason = ("窗口内**一次都没失败过** ⇒ ⇒ 判据的「失败侧」无从检验 ⇒ ⇒ "
-                  "只能证明它没误报, 不能证明它不漏报")
+        # ⚠ 2026-12-10 实测踩过(§0.49): 健康的网络**天然没有失败** ⇒ ⇒ 窗口跑满 24h
+        #   也只会得到「不可判定」⇒ ⇒ 第三层会**永远卡住** ⇒ ⇒ 漏报侧改由**负对照演练**
+        #   来证(tools/station_gateway_rehearsal.py)⇒ ⇒ 两侧合起来才是完整判据。
+        if proved:
+            verdict = "candidate"
+            reason = (f"候选口径 = **{conj['criterion']}**: 窗口内零失败 ⇒ ⇒ 无误报; "
+                      f"负对照演练证明不可达时三条路**同时**报 fail ⇒ ⇒ 不漏报 "
+                      f"⇒ ⇒ **两侧都验过** ⇒ ⇒ 判据成立"
+                      f"(不可判定率 {best['unknown_rate']}% ≤ {MAX_UNKNOWN_RATE}%)")
+        else:
+            verdict = "undecidable"
+            reason = ("窗口内**一次都没失败过** ⇒ ⇒ 判据的「失败侧」无从检验 ⇒ ⇒ "
+                      "只能证明它没误报, 不能证明它不漏报 ⇒ ⇒ 需要一次**负对照演练**"
+                      "(tools/station_gateway_rehearsal.py)")
     else:
         verdict = "candidate"
         reason = (f"候选口径 = {best['criterion']}(无打架、不可判定率 {best['unknown_rate']}% ≤ "
@@ -224,7 +277,10 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
             reason += f" ⚠ 另有 {skipped} 行坏数据被跳过 ⇒ ⇒ 样本集不是 100% 干净"
     return {"verdict": verdict, "reason": reason, "elapsed_hours": elapsed_hours,
             "samples": len(samples), "stats": stats, "disagreements": pairs,
-            "outages": outages, "ranked": ranked, "skipped_lines": skipped}
+            "outages": outages, "ranked": ranked, "conjunction": conj,
+            "rehearsal": {"verdict": reh.get("verdict"), "detects": sorted(proved),
+                          "note": reh_note},
+            "skipped_lines": skipped}
 
 
 def main() -> int:
@@ -232,11 +288,23 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--state", type=Path, default=DEFAULT_STATE)
     ap.add_argument("--min-hours", type=float, default=24.0)
+    ap.add_argument("--rehearsal", type=Path,
+                    help="演练结论 JSON(tools/station_gateway_rehearsal.py --state 产出)"
+                         "⇒ ⇒ 证明「漏报侧」; 读不到或未证明 ⇒ ⇒ 当作没验过")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
 
+    rehearsal = None
+    if a.rehearsal:
+        try:
+            rehearsal = json.loads(a.rehearsal.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            # ⚠ fail-closed: 演练结论读不到 ⇒ ⇒ 不得当成「没验过就默认验过了」
+            print(f"[不可判] 演练结论读不到: {exc}", file=sys.stderr)
+            rehearsal = None
+
     samples, err, skipped = load_samples(a.state)
-    result = analyze(samples, a.min_hours, err, skipped)
+    result = analyze(samples, a.min_hours, err, skipped, rehearsal)
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
@@ -253,6 +321,15 @@ def main() -> int:
     print("== 口径之间是否打架 ==")
     for pair, d in (result.get("disagreements") or {}).items():
         print(f"   {pair:16s} 打架 {d['disagree']} 次(含不可判定 {d['unknown_involved']})")
+    print()
+    conj = result.get("conjunction") or {}
+    if conj:
+        print("== 并集口径(站级键该用的那个) ==")
+        print(f"   {conj.get('criterion')}: 全断 {conj.get('all_fail')} 次 / "
+              f"只断一条 {conj.get('partial_fail')} 次")
+    reh = result.get("rehearsal") or {}
+    if reh:
+        print(f"== 演练(漏报侧) == {reh.get('note')}")
     print()
     print("== 失败区间(站网关真断过的证据) ==")
     for key, wins in (result.get("outages") or {}).items():

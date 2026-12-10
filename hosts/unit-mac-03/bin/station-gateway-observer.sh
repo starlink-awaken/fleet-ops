@@ -28,13 +28,18 @@
 # ⚠ fail-closed: 探针工具缺失或执行异常 ⇒ ⇒ 记 "unavailable"/"error",
 #   **绝不记成 "ok"**(读不到 ≠ 正常)。
 #
+# ⚠ STATION_STATE_FILE: 演练(§0.49)要把样本写到**隔离**文件 ⇒ ⇒ 绝不能污染生产
+#   样本流 ⇒ ⇒ 允许覆盖; 生产默认仍是 ~/.local/state/fleet-ops/station-gateway.jsonl。
+#   ⚠ 同时 STATION_GATEWAY 可覆盖目标地址 ⇒ ⇒ 演练用**保留的不可达地址**做负对照,
+#   **不碰**真实网关 ⇒ ⇒ 不会造成真告警、不会影响生产。
+#
 # 用法:
 #   station-gateway-observer.sh            # 采一个样本并追加一行 JSON
 #   station-gateway-observer.sh --state    # 只打印最后一次样本(不采集)
 set -u
 
-STATE_DIR="${HOME}/.local/state/fleet-ops"
-STATE_FILE="${STATE_DIR}/station-gateway.jsonl"
+STATE_FILE="${STATION_STATE_FILE:-${HOME}/.local/state/fleet-ops/station-gateway.jsonl}"
+STATE_DIR=$(dirname "$STATE_FILE")
 GATEWAY="${STATION_GATEWAY:-192.168.77.1}"
 MAX_LINES=2000
 # 探针工具是**显式依赖**: 可用环境变量替换 ⇒ ⇒ 一是 fail-closed 的行为可被单测覆盖

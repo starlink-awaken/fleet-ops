@@ -62,6 +62,17 @@ class WatchdogContract(unittest.TestCase):
     def test_log_rotation_present(self):
         self.assertIn("tail -n", WATCHDOG.read_text())
 
+    def test_alerts_when_recovery_fails(self):
+        """看门狗自身恢复失败必须告警——否则中枢静默失效无人知晓。"""
+        text = WATCHDOG.read_text()
+        self.assertIn("notify.py", text)
+        self.assertIn("--severity crit", text)
+        self.assertIn("ops-hub:", text)
+
+    def test_clears_alert_on_recovery(self):
+        """恢复成功应清除历史告警, 避免长期误报。"""
+        self.assertIn("recover", WATCHDOG.read_text())
+
 
 class SyncContract(unittest.TestCase):
     def test_syncs_observatory_data_subsets(self):

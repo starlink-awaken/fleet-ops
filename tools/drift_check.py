@@ -872,8 +872,11 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
       凭据有效但样本读不到 ⇒ ⇒ warn(说「判不了」, 绝不报「可达」)。
     """
     findings: list[dict] = []
+    # ⚠ 「是否纳入告警面」是**独立字段** ⇒ ⇒ 不要把它塞进 why 里 ⇒ ⇒
+    #   否则人读输出里会出现「未纳入告警面」重复两遍(改过一次, 记在这里)。
     report: dict = {"state": "undecided", "criterion": None, "why": "",
-                    "in_alert_surface": False}
+                    "in_alert_surface": False,
+                    "alert_surface_note": "「站网关不可达」**未纳入**告警面"}
 
     if artifact_err:
         report.update({"state": "credential-unreadable", "why": artifact_err})
@@ -882,7 +885,7 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
         return findings, report
     if artifact is None:
         report.update({"state": "undecided",
-                       "why": "判据尚未裁定 ⇒ ⇒ 「站网关不可达」**未纳入**告警面(有意为之, §0.31/§0.49)"})
+                       "why": "判据尚未裁定(有意为之, §0.31/§0.49)"})
         return findings, report
 
     ok, why = validate_decision(artifact)
@@ -897,7 +900,9 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
     report.update({"state": "decided", "criterion": artifact.get("criterion"),
                    "label": artifact.get("label"), "criteria": criteria,
                    "decided_at": artifact.get("decided_at"),
-                   "in_alert_surface": True})
+                   "in_alert_surface": True,
+                   "alert_surface_note": (f"「站网关不可达」**已纳入**告警面"
+                                          f"(判据: {artifact.get('label') or criteria})")})
     if samples_err:
         report.update({"state": "undeterminable", "why": samples_err})
         findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
@@ -1005,6 +1010,7 @@ def run(*, notify_on: bool = False) -> dict:
         sg_confirm = (thr.get("station_gateway") or {}).get("confirm")
         if thr_err or not isinstance(sg_confirm, int) or sg_confirm < 1:
             station_gateway = {"state": "no-threshold", "in_alert_surface": False,
+                               "alert_surface_note": "「站网关不可达」**未纳入**告警面",
                                "why": thr_err or "thresholds.toml 缺 [station_gateway].confirm"}
             findings.append({"kind": "station-gateway", "key": "threshold", "severity": "warn",
                              "msg": "thresholds.toml 的 [station_gateway].confirm 读不到 ⇒ ⇒ "
@@ -1050,8 +1056,9 @@ def render_lines(out: dict) -> list[str]:
         lines.append(f"[{f['severity']}] {f['kind']}: {f['msg']}")
     sg = out.get("station_gateway") or {}
     if sg.get("in_alert_surface") is False:
-        lines.append(f"[info] 站网关(第三层): {sg.get('why') or sg.get('state')}"
-                     f" ⇒ ⇒ 「站网关不可达」**未纳入**告警面 ⇒ ⇒ 这**不等于**「站网关正常」")
+        lines.append(f"[info] 站网关(第三层): {sg.get('alert_surface_note') or '未纳入告警面'}"
+                     f" ⇒ ⇒ {sg.get('why') or sg.get('state')}"
+                     f" ⇒ ⇒ 这**不等于**「站网关正常」")
     return lines
 
 

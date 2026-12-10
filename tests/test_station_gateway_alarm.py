@@ -149,7 +149,9 @@ class AlarmSurface(unittest.TestCase):
         findings, report = drift_check.station_gateway_findings(None, None, [], None)
         self.assertEqual(findings, [], "未裁定时不该有 finding ⇒ ⇒ 每天多一条噪声")
         self.assertEqual(report["state"], "undecided")
-        self.assertIn("未纳入", report["why"])
+        self.assertIn("未纳入", report["alert_surface_note"],
+                      "报告里必须写明「未纳入告警面」⇒ ⇒ 不让人误以为站网关正常")
+        self.assertIs(report["in_alert_surface"], False)
 
     def test_unproven_credential_warns(self):
         art = good_artifact(evidence={"window_hours": 1.0, "samples": 288,
@@ -290,11 +292,24 @@ class AlertSurfaceVisibility(unittest.TestCase):
         lines = drift_check.render_lines({
             "findings": [],
             "station_gateway": {"state": "undecided", "in_alert_surface": False,
-                                "why": "判据尚未裁定 ⇒ ⇒ 「站网关不可达」**未纳入**告警面"},
+                                "alert_surface_note": "「站网关不可达」**未纳入**告警面",
+                                "why": "判据尚未裁定(有意为之, §0.31/§0.49)"},
         })
         joined = "\n".join(lines)
         self.assertIn("未纳入", joined)
         self.assertIn("不等于", joined, "必须写明这不等于「站网关正常」⇒ ⇒ 免得被误读")
+        self.assertEqual(joined.count("未纳入"), 1,
+                         "「未纳入告警面」只该说一遍 ⇒ ⇒ 重复就是没想清楚就往模板里塞")
+
+    def test_human_output_reason_is_kept(self):
+        """理由不能被模板吃掉 ⇒ ⇒ 让人知道**为什么**没纳入告警面。"""
+        lines = drift_check.render_lines({
+            "findings": [],
+            "station_gateway": {"state": "undecided", "in_alert_surface": False,
+                                "alert_surface_note": "「站网关不可达」**未纳入**告警面",
+                                "why": "判据尚未裁定(有意为之, §0.31/§0.49)"},
+        })
+        self.assertIn("判据尚未裁定", "\n".join(lines))
 
     def test_human_output_silent_when_in_alert_surface(self):
         """凭据有效且判出「可达」⇒ ⇒ 没有 finding, 也不该再喊「未纳入」⇒ ⇒ 零噪声。"""

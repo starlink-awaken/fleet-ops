@@ -162,6 +162,25 @@ class IcmpMsIsJsonNumber(unittest.TestCase):
         self.assertEqual(sample["icmp"], "ok")
         self.assertIsNone(sample["icmp_ms"])
 
+    def test_nan_stddev_still_yields_rtt(self):
+        """④ ⚠⚠⚥ 2026-12-10 15:45 **生产实测**: `-c 1` 时 macOS 的 stddev 槽位会打 `nan`。
+
+        旧写法要求**四个**分量全数字 ⇒ ⇒ 整行抽不出 ⇒ ⇒ `icmp_ms` 记成 null
+        ⇒ ⇒ 中枢 27 个样本里 6 个丢 RTT(22%)。
+        ⇒ ⇒ 判据不受影响(只看 ok/fail/unavailable)⇒ ⇒ 但 §0.46「RTT 数值化」的口径
+        必须在生产里真的兑现 ⇒ ⇒ 这里把 `nan` 形态钉住。
+        """
+        sample = self._run("round-trip min/avg/max/stddev = 0.829/0.829/0.829/nan ms")
+        self.assertEqual(sample["icmp"], "ok")
+        self.assertIsInstance(sample["icmp_ms"], (int, float),
+                              f"icmp_ms 必须是数字, 实得 {sample['icmp_ms']!r}")
+        self.assertAlmostEqual(sample["icmp_ms"], 0.829, places=3)
+
+    def test_three_component_rtt_is_accepted(self):
+        """⑤ 只有三个分量(没有 stddev)⇒ ⇒ 也照样抽得出 ⇒ ⇒ 别把口径写死。"""
+        sample = self._run("round-trip min/avg/max = 0.111/0.222/0.333 ms")
+        self.assertAlmostEqual(sample["icmp_ms"], 0.222, places=3)
+
     def test_ping_failure_is_fail_not_ok(self):
         sample = self._run("Request timeout for icmp_seq 0", ping_rc=1)
         self.assertEqual(sample["icmp"], "fail")

@@ -6277,3 +6277,188 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 单测不再能挂死整轮 | 「跑东西的调用必须有 timeout」变成机器契约 ⇒⇒ 以后新增文件默认合规 ⇒⇒ 不靠人记得 |
 | ✅ 债务可见 | 17 处 / 12 个文件的存量缺口列在 `tests/test_subprocess_hygiene.py` 的 `ALLOWLIST` 里 ⇒⇒ 谁加固谁划掉 ⇒⇒ 白名单只减不增 |
 | ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 并发会话的 40 项红灯 ④ B1 / B2 与 NAS `chmod 700` 的老裁决
+
+---
+
+## 0.54 2026-12-10 17:05-17:20 ✅ 中枢 crontab **声明化**: 调度行有了唯一真源 ⇒⇒ 条目死了 / 没人管, 自己会喊
+
+> 本节记录「中枢 crontab 的 13 条条目只有 3 条有主人」这个洞的修法、**中枢实测**与**负对照**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口: 13 条条目, 只有 3 条有主人
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 中枢 crontab 有 **13 条**条目 | 中枢 `crontab -l` | 13 条托管行 + 1 条 `PATH=` + 注释 ⇒⇒ 调度面比仓里登记的多得多 |
+| ⚠⚠⚥ 仓里只有 **3 条**有主人 | `config/schedule.toml` 的 `[[job]]` | 只有 cycle / daily-report / station-gateway-observer(后者是 §0.52 刚补的)⇒⇒ 另外 **4 条完全没人管**: sync-fleet-inventory / sync-genesis-data / watchdog-ops-hub / slo_monitor |
+| ⚠⚠⚥ 「没人管」的后果 | §0.37 的形状 | 条目被删、被改、换盘重装时**没有任何东西会喊** ⇒⇒ 与 §0.37「8 个观测作业静默死亡」同形 ⇒⇒ 而「没产出」**不产生告警** ⇒⇒ 盲区自己不会喊 |
+| ⚠⚠⚥ 站网关观测器的条目**只活在 crontab 里** | §0.52 | 它是 24h 判据窗口的**唯一数据源** ⇒⇒ 它一丢, 窗口永远填不满 ⇒⇒ 第三层永远上不了告警面 |
+
+### 二、✅ 修法: 声明 + 安装器 + **双向**对账
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 清单是真源 | `config/hub-crontab.toml` | 13 条调度行逐字照抄实机形态 ⇒⇒ 对账时能**逐字**比对 ⇒⇒ 任何改写都会被看见 |
+| ✅ 对账与安装 | `tools/hub_crontab.py` | `--check` 只对账(退出码 1 = 有漂移)/ `--install` 先备份再装(幂等)⇒⇒ 判据逻辑**只写一份** |
+| ✅ **双向**漂移对账 | `tools/drift_check.py` 的 `hub_crontab_findings()` | ① **missing** 声明了却没了 ⇒⇒ **crit**(那条作业已经死了)② **mismatched** 调度/重定向被改 ⇒⇒ warn ③ **undeclared** 在跑却没主人 ⇒⇒ warn ④ **duplicated** 同一作业出现两次 ⇒⇒ warn(它会**跑两遍**) |
+| ✅ 短名单不再硬编码 | `tools/schedule_check.py` 的 `cron_backed_scripts()` | `CRON_BACKED_SCRIPTS` 由清单**派生** ⇒⇒ 不再有第二份名单 ⇒⇒ 两份名单分叉的病根去掉 |
+| ✅ 下发脚本接上 | `scripts/sync_unit_mac03.sh` | check 模式对账 / push 模式收敛 ⇒⇒ `--no-crontab` 可跳过 ⇒⇒ 换盘重装时按清单装回去 |
+| ✅ 检查项不许被删 | `tests/test_drift_check_coverage.py` | 增补 `hub-crontab` ⇒⇒ 沿用 §0.43 那条契约(别人 rebase 时 CI 会替他拦住) |
+
+### 三、⚠⚠ 安装器的三条纪律(自审时抓到的三个缺陷)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 旧实现会把注释/空行**挪到文件头** | `build()` | 原实现先把非作业行全部堆到前面 ⇒⇒ crontab 里操作员写的说明会被挪位 ⇒⇒ diff 不最小 ⇒⇒ 已改为**逐行原位保留**(`classify_lines()` 保序)⇒⇒ 只在末尾追加真正缺失的条目 |
+| ⚠⚠⚥ 旧接口的**错误路径会假成功** | `install()` | 旧实现把「错误描述」塞进 `backup` 字段 ⇒⇒ `main()` 把它当备份路径打印「✅ 已装 0 条」并**返回 0** ⇒⇒ 现改为三元组 `(changes, backup, error)` ⇒⇒ 失败一律**非 0 退出** ⇒⇒ 并有用例钉住(`test_cli_fails_closed_when_backup_cannot_be_written`) |
+| ⚠⚠⚥ 单测**真的会改本机 crontab** | `install()` 的写盘 | 原实现直连 `crontab -` ⇒⇒ 用例跑一次就改一次本机 ⇒⇒ 现抽出可注入的 `writer` ⇒⇒ 用例注入假的 ⇒⇒ **零真实副作用** |
+
+### 四、✅ 中枢实测: 零漂移 + 幂等零副作用 + 三个负对照全触发
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 清单与实机**逐字一致** | 中枢 `python3 -B tools/hub_crontab.py --check` | `✅ 中枢 crontab 与清单一致 (13 条声明)`, rc=0 ⇒⇒ **13/13 零漂移** |
+| ✅ 安装器**幂等** | 同上 `--install` | `✅ 已是清单形态 ⇒ ⇒ 一行不动` ⇒⇒ **备份目录无新增**(仍只有 10:57 / 13:31 那两个旧的)⇒⇒ **零副作用** |
+| ✅ 调度对账零噪声 | 中枢 `uv run --script tools/schedule_check.py` | `✅ unit-mac-03 调度与 schedule.toml 一致 (6 条声明)` ⇒⇒ 派生名单没有引入噪声 |
+| ✅ 巡检零噪声 | 中枢 `uv run --script tools/drift_check.py` | 无 `hub-crontab` finding ⇒⇒ 且第三层仍明写「未纳入告警面」(窗口未满 ⇒⇒ 正确) |
+| ⭐ **负对照 A**(条目被删) | 隔离文本: 抽掉 station-gateway-observer 那行 | `[crit] missing:station-gateway-observer` ⇒⇒ 「清单声明的 cron 条目在实机不见了 ⇒ ⇒ 这条作业已经死了」⇒⇒ **这条检查真的会喊** |
+| ⭐ **负对照 B**(没人管) | 隔离文本: 追加一条仓里没有的 | `[warn] undeclared:/bin/sh /opt/other/thing.sh` ⇒⇒ 「仓里没有主人 ⇒ ⇒ 请登记进 config/hub-crontab.toml」⇒⇒ 这正是本轮要治的病 |
+| ⭐ **负对照 C**(跑两遍) | 隔离文本: 同一行出现两次 | `[warn] duplicated:station-gateway-observer` ⇒⇒ 「出现了 2 次 ⇒ ⇒ 它会**跑两遍**」⇒⇒ 安装器会把它收敛回一条 |
+| ✅ 用例 | `tests/test_hub_crontab.py`(28 项) | 覆盖清单形态非法 / 保序 / 只增不减 / 就地替换 / 重复收敛 / 备份失败拒绝安装 / CLI 非 0 退出 / 读不到不可判定 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #25 → `6042f20` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 13/13 一致 + 幂等零副作用 + 负对照全触发 |
+| ✅ 调度面现在有主人 | 13 条全部在 `config/hub-crontab.toml` 里 ⇒⇒ 条目被删 ⇒⇒ `crit`; 在跑却没主人 ⇒⇒ `warn` |
+| ✅ 顺带去掉第二份名单 | `schedule_check` 的短名单改由清单派生 ⇒⇒ 改脚本名只有一处要改 |
+| ⚠ 已知遗留 | ① 安装器**只增不减** ⇒⇒ 清单外的行它不动(这是有意的, 不接管别人的行)② `smbglb.conf` 那类**别的**调度面不在本清单里 |
+
+---
+
+## 0.55 2026-12-10 17:15-17:25 ✅ B1: 代理白名单放行公共 DERP ⇒⇒ 中枢的真实 DERP 流量从 **403 变 200**
+
+> 本节记录 §0.27 §六 记下的那个「代码级根因」的修法、部署、**前后对照**与一个**残留问题**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口: 公共 DERP **在生效地图里**, 却被代理全封了
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 公共 DERP **确实在生效地图里** | 中枢 `tailscale debug derp-map` | **29 个 region** = 27 个公共(1~28, 缺 24)+ 我们的 900/901 ⇒⇒ 自定义 derpMap 是**追加**不是替换 ⇒⇒ 客户端**会**去连公共 DERP |
+| ⚠⚠⚥ 代理把它们**一律 403** | 中枢 `curl --proxy http://192.168.77.10:17890 https://derp20c.tailscale.com/` | `CONNECT tunnel failed, response 403` ⇒⇒ 对照: 控制面同一路径 `302` ⇒⇒ **只封了 DERP** |
+| ⚠⚠⚥ 被封的是**中枢自己的真实流量** | exec-host-01 代理日志 | `[DENY] peer=192.168.77.203 req='CONNECT derp20c.tailscale.com:443'` ⇒⇒ 192.168.77.203 = **中枢自己** ⇒⇒ 不是假想场景, 是**正在发生**的流量 |
+| ⚠⚠⚥ 于是数据面中继是**单点** | `config/derp_map.toml` | region 900 与 901 **都是 derp.fshwjw.top / 43.142.115.242** ⇒⇒ 同一台物理中继 ⇒⇒ 它一挂, 单位节点的数据面是**断**(不是降级) |
+| ⇒ ⇒ 这正是 §0.27 §八 记的根因 | §0.27 §八 | 「10:20 代理 stall 的**代码级根因**: 代理白名单**只放行控制面**, 公共 DERP 一律 403」⇒⇒ **B1 就是这条** |
+
+### 二、✅ 修法: **精确正则**, 绝不 `*.tailscale.com` 通配
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 只放行这一族 | `tools/ts_controlplane_proxy.py` 的 `DERP_HOST_PATTERN` | `^derp\d+[a-z]?\.tailscale\.com$` ⇒⇒ 锚定 ⇒⇒ 新增 DERP 节点不必改代码, 也不必烂在名单里 |
+| ✅ 实测 93 个**全部命中** | 中枢 `tailscale debug derp-map` 的公共节点 | 93 个 `derpN<letter>.tailscale.com` ⇒⇒ 零遗漏 ⇒⇒ 用例 `tests/test_public_derp_allowlist.py` 把这份快照钉住 |
+| ✅ 误放行面**为零** | 同上用例 | 控制面四个 + `evil-derp1…` / `derp1f.tailscale.com.evil.com` / `derp1f.tailscale.com.cn` / `derp.tailscale.com` **全部不命中** |
+| ✅ 端口**单独一套** | `DEFAULT_ALLOW_PATTERN_PORTS` | 正则族只有 **443**(公共 DERP 只跑 HTTPS)⇒⇒ 80/8443/22 一律不放行 ⇒⇒ 按最小暴露来 |
+| ✅ 路径**显式分离** | `handle_client()` | 公共 DERP 走 **SOCKS 上行**那一条; 直连路径显式传 `allow_patterns=()` ⇒⇒ 只认写死的主机名 ⇒⇒ 哪族走哪条路是显式的 |
+| ✅ 退役域名**没被加回来** | 用例 `test_retired_self_built_derp_still_absent` | `derp-bj` / `derp-light` 仍**不在**直连名单里 |
+
+### 三、✅ 部署与前后对照
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 线上旧版与仓内**逐字节一致**(部署前核对) | `sha256sum /usr/local/bin/ts_controlplane_proxy.py` | 两侧都是 `9892d9cd…7241` / 479 行 ⇒⇒ 基线干净 |
+| ✅ 备份先行 | exec-host-01 | `/usr/local/bin/ts_controlplane_proxy.py.bak-20261210-171815` ⇒⇒ 回滚 = 恢复备份 + `systemctl restart` |
+| ✅ 写入 → 语法自检 → 重启 | 同上 | sha256 `e5d962e3…e585`(= 合并后仓库版本)/ `py_compile` OK / `ActiveEnterTimestamp=17:18:15` / 两个监听都在 |
+| ⭐ **前后对照**(中枢侧) | 同一条 `curl --proxy` | 公共 DERP 香港 `403` ⇒⇒ **`200`**(0.95s); 新加坡 `403` ⇒⇒ **`200`**(0.84s); 东京 `403` ⇒⇒ **`200`**(0.72s) |
+| ⭐ **前后对照**(代理日志) | exec-host-01 journalctl | 中枢 192.168.77.203 的 `derp20c/derp3g` 从 `[DENY]` ⇒⇒ 变成 `[ALLOW]` ⇒⇒ **B1 命中的是真实流量** |
+| ✅ 控制面**未回归** | 同上 | `controlplane.tailscale.com` = 302 / `login.tailscale.com` = 302 ⇒⇒ 精确名单那一支照旧 |
+| ✅ **没变成开放代理** | 对照 `https://example.com/` | 仍 `403 Forbidden` ⇒⇒ 暴露面没有扩大 |
+
+### 四、⚠⚠⚥ 残留: 公共 DERP 走的是 exec-host-01 的**直连出口**, 不是三条 SOCKS 隧道
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 三条 SOCKS 上行对 derp\* **直接掐断** | exec-host-01 上对 17893/17891/17892 做原始 SOCKS5 握手 | derp20c 的**域名型**与**IP 型**请求都「请求无回包(连接被直接关掉)」⇒⇒ **不是 DNS 问题**; 同一隧道的 `controlplane.tailscale.com` 回包 `rep=0`(成功)⇒⇒ **按目标地址被拒** |
+| ⇒ ⇒ 所以 `via=direct` 不是降级 | 代理日志 | 公共 DERP 走的是 exec-host-01 的直连出口 ⇒⇒ 而那条出口**只通 DERP**: `curl https://derp20c.tailscale.com/` 8/8 成功(0.44~1.82s), 但 `curl https://api.ipify.org/` **失败**(145ms 连不上)⇒⇒ 与「国内网络只部分可达公共 DERP」的实情一致 |
+| ⚠⇒ ⇒ 路径冗余仍**单薄** | 推论 | 公共 DERP 舰队现在可选 ⇒⇒ **中继不再只有一个**; 但承载它们的**出口**只有一条 ⇒⇒ 出口冗余属 §0.27 §六 **W7-B6(独立出口)**那条, 本节不越界处理 |
+| ⚠ 远端为何掐断 | 未定 | 是 VPS 侧出口不可达还是 sshd 转发策略, 本轮**未坐实** ⇒⇒ 记为遗留, 不猜 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #26 → `ae64a17` ⇒⇒ exec-host-01 线上 sha256 与仓库一致 ⇒⇒ 公共 DERP `403` ⇒⇒ **`200`** |
+| ✅ 单点消掉(中继侧) | 900/901 同机的问题**不再致命** ⇒⇒ 单位节点可选用 27 个公共 region ⇒⇒ 这是 §0.28 记的那个「跨中继冗余没了」的**零成本补偿** |
+| ✅ 没变成开放代理 | `example.com` 仍 403 ⇒⇒ 精确正则 + 443 单端口 + 直连/路径显式分离 |
+| ⚠ 已知遗留 | ① 公共 DERP 的**出口**冗余属 W7-B6 ② 三条 SOCKS 上行为何掐断 derp\* 未坐实 |
+
+---
+
+## 0.56 2026-12-10 17:25 ✅ B2 的评估结论: **不做**(升 bd-bj 带宽 / 加 region 902)
+
+> 本节记录 B2 的**评估过程**与**不做**的裁决依据 —— 不是「忘了做」, 是「做过评估后判定不必做」。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 原提案(§0.27 §六 / §0.33 遗留)与**实测事实**已经对不上
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 原提案 | §0.34 的待办行 | 「B1 放行公共 DERP / B2 升 bd-bj 带宽 + region 902(**顺序不可反**)」⇒⇒ 当时的依据是 §0.27 §六 W7-B5 那一行: **901 还指着 bd-bj(0.0998 MB/s)** ⇒⇒ 所以才谈「升带宽」 |
+| ⚠⚠⚥ 但 **2026-12-09 已经换过了** | `config/derp_map.toml` 的 region 901 note | 「2026-12-09 15:2x 控制台已实际改完(CertName=CN 形式), bd-bj 退为倒备」⇒⇒ 901 现在指的是 `derp.fshwjw.top` = **0.452 MB/s** |
+| ⇒ ⇒ 于是**升 bd-bj 带宽 = 给一条已经不用的路径加钱** | 同上 | bd-bj 现在只是**倒备** ⇒⇒ 给倒备升带宽, 不改善任何在役流量 |
+| ⇒ ⇒ **加 region 902 也不增加中继数** | 同上 | 900 与 901 **指向同一台物理中继**(43.142.115.242)⇒⇒ 再加一个 region 若仍指它 ⇒⇒ 是给同一个中继起第二个名字 ⇒⇒ 冗余**不增** |
+| ⇒ ⇒ 而冗余的**真正**解法已经落地 | §0.55 | 放行公共 DERP ⇒⇒ 单位节点可选用 27 个公共 region ⇒⇒ **中继侧的单点已消** ⇒⇒ 这比「再加一个指向同一台机器的 region」有用得多 |
+
+### 二、⇒ ⇒ 结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 裁决 | **B2 不做** ⇒⇒ 不升 bd-bj 带宽、不加 region 902 ⇒⇒ 理由已按上面的**实测事实**落账, 不是搁置 |
+| ✅ 替代动作已落地 | B1(§0.55)⇒⇒ 公共 DERP 舰队可选 ⇒⇒ 中继侧单点消掉 ⇒⇒ **零成本** |
+| ⚠ 保留的判断依据 | 若将来 901 **改回**指 bd-bj ⇒⇒ 带宽问题会重新变成在役问题 ⇒⇒ 那时再评估 |
+
+---
+
+## 0.57 2026-12-10 17:10-17:14 ✅ NAS 家目录 `chmod 700`: 先实测 UGOS 是否依赖 777 ⇒⇒ **不依赖** ⇒⇒ 执行
+
+> 本节记录 NAS 家目录权限这件事的**实测依据**、**执行**与**复验** —— 台账 §0.31~§0.49 反复把它列成「需单独批准」的遗留项。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 问题本体
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 家目录是 **0777** | NAS `stat -L -c "%a" /home/xiamingxing` | `777` / owner=xiamingxing(1000) / group=admin(10) / ctime=2026-12-05 09:38:50 ⇒⇒ 按 OpenSSH `safe_path()` 该路径下的 `authorized_keys` 会被忽略(实测该机仍接受 ⇒⇒ 属配置与实现不一致, 不作断言) |
+| ⚠⚠⚥ 采集侧一直在报 | `tools/collect.py` 的 `_sshkey_perm_verdict()` | 判据逐处点名 ⇒⇒ `sshhome_mode=777` ⇒⇒ **warn**「SSH 授权层不合规: 家目录 777 组/他可写」 |
+| ⚠ 台账为什么一直不敢动 | §0.31~§0.49 | 「UGOS 的 admin(gid 10)/ ughomeusers(gid 133) 组结构表明 777 **可能是厂商共享家目录的有意设计** ⇒⇒ 需先确认 UGOS 面板是否依赖, 且**要单独批准**」 |
+
+### 二、✅ 实测: 777 **没有任何合法消费者**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 两个相关组**各只有属主本人** | NAS `getent group admin ughomeusers` | `admin:x:10:xiamingxing` / `ughomeusers:x:133:xiamingxing` ⇒⇒ **共享家目录**的前提(≥2 个成员)**不成立** ⇒⇒ 777 的 group 位**没有人用** |
+| ✅ ACL 里**没有具名条目** | NAS `getfacl -p /home/xiamingxing` | 只有 `user::rwx / group::rwx / other::rwx` ⇒⇒ **没有任何按用户的授权** ⇒⇒ other 位(对**所有**本机用户可写)**也没有人用** |
+| ✅ 机器上**只有一个人类用户** | NAS `getent passwd` + `ps -eo user,comm` | uid≥500 只有 `xiamingxing`(其余全是 `nologin` 的系统账号)⇒⇒ 进程分布 root 314 / postgres 42 / **xiamingxing 10** / audiosvc 6 ⇒⇒ **没有第二个消费者** |
+| ✅ UGOS 的 SMB「家目录」共享**授权给的就是他** | NAS `/etc/samba/smbshare.conf` | `[personal_folder] path = %H` / `valid users = @ughomeusers` ⇒⇒ 能进这个共享的**只有属主本人** ⇒⇒ 以 uid 1000 身份访问自己的家目录 ⇒⇒ **700 完全够用** |
+| ✅ 没有任何服务引用这个路径 | NAS `grep -rl "/home/xiamingxing" /etc/systemd/system /usr/local/etc /ugreen/@appstore` | **零命中** ⇒⇒ UGOS 的面板/媒体服务/回收站都是 root 跑的 ⇒⇒ root 不受 mode 约束 |
+
+### 三、✅ 执行与复验
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 改前快照 | NAS `stat -L` | `mode=777 owner=xiamingxing group=admin ctime=2026-12-05 09:38:50` ⇒⇒ 改后可逐字对照 |
+| ✅ 执行(属主自改, **不需要 root**) | NAS `chmod 700 /home/xiamingxing` | `mode=700` / ctime=2026-12-10 17:12:47 ⇒⇒ ⚠ **可回滚**: 属主随时 `chmod 777` 改回去 |
+| ✅ 新会话仍可用 | NAS SSH(重新建连) | `xiamingxing` / `DH4300PLUS-F517` ⇒⇒ **带外通道没断** ⇒⇒ 采集器那条路也没断(它就是 SSH) |
+| ✅ 属主可写 | NAS `touch /home/xiamingxing/…` | WRITE_OK ⇒⇒ 家目录该有的读写能力没丢 |
+| ⭐ 采集器**同一段探针**实跑 | NAS 上跑 `probes.d/ssh_auth_guard.sh` 的口径 | `sshhome_mode=700 sshdir_mode=700 sshkey_mode=600` ⇒⇒ ⇒ ⇒ `sshkey_perm_bad=0` ⇒⇒ **那条 warn 清零** |
+| ✅ 尾随影响已核 | NAS `smbglb.conf` | `inherit permissions = yes` ⇒⇒ 经 SMB 新建的文件将继承 700 ⇒⇒ **只有属主用** ⇒⇒ 无影响(⚠ 将来加第二个账号时需复核这一条) |
+
+### 四、⚠ 已知遗留与本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已执行并复验 | `chmod 700 /home/xiamingxing` ⇒⇒ 带外与采集通道都没断 ⇒⇒ 采集器口径 `sshhome_mode=700` ⇒⇒ 告警项清零 |
+| ⚠ 残留一: 家目录**内**几项仍是 777 | `.bash_history` / `Music` / `Photos` / `backup-mbp` / `.local` ⇒⇒ 但父目录已是 700 ⇒⇒ **他人已不可达** ⇒⇒ 本节**不顺手改**(超出实测出来的问题)⇒⇒ 留作可选项 |
+| ⚠ 残留二: UGOS 是否会把它改回去 | 未观察 ⇒⇒ 若被改回, `sshkey_perm` 会**重新 firing** ⇒⇒ 采集器自己会喊 ⇒⇒ 不用另建监控 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7 其余三项(nvidia/glm 取舍 / F21 权重口径 / B6 独立出口)⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key

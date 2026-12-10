@@ -97,11 +97,23 @@ now() { date +%s; }
 #   两道闸:
 #     ① 孤儿自检 —— 父进程变成 1 ⇒ 已无归属 ⇒ 退出;
 #     ② 单实例锁 —— mkdir 原子取锁; 锁在且 pid 活着 ⇒ 已有实例 ⇒ 本次退出。
+#
+# ⚠⚠⚥ 退出码的约定(2026-12-10 实测事故, 台账 §0.58):
+#   作业的 KeepAlive 是 **KeepAlive{SuccessfulExit=false}** ⇒⇒
+#   **退出码 0 = 「正常结束」⇒⇒ launchd 从此不再拉起它**;
+#   退出码非 0 ⇒⇒ launchd 会按 ThrottleInterval 退避后继续拉。
+#   ⇒⇒ 因此凡是「**我不是那个在跑的守护**」的分支, 一律退**非 0**:
+#     退 0 等于**骗 launchd 说「没事」**, 而守护其实已经没了 ⇒⇒ 作业**永久变暗**。
+#   ⇒⇒ 实测踩过的坑(2026-12-10 18:0x): 重启守护时新实例撞上还没退场的旧实例
+#     ⇒⇒ 旧分支退 0 ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉**;
+#     旧实例随后自己退场 ⇒⇒ 结果**没有任何守护在跑**, 只能靠人工 kickstart 救回。
+#   ⇒⇒ 唯一保留退 0 的是「卷没挂载」—— 那是**刻意**等 WatchPaths 再触发的正常退出。
 orphan_check() {
   ppid="$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')"
   if [ "$ppid" = "1" ]; then
+    # ⚠ 退**非 0**: 消息本来就写着「让 launchd 重拉」⇒⇒ 退 0 才是自相矛盾。
     echo "[run-resident] 已是孤儿(父进程=1, ssh 会话已断) —— 退出, 让 launchd 重拉"
-    exit 0
+    exit 1
   fi
 }
 
@@ -113,8 +125,10 @@ acquire_single_instance() {
   fi
   old="$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -d '[:space:]')"
   if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
-    echo "[run-resident] 已有实例在跑 (pid=$old) —— 本次退出(单实例守卫)"
-    exit 0
+    # ⚠ 退**非 0**(见上): 锁被别人占着 ⇒⇒ **我**没在跑 ⇒⇒ 不能报成功。
+    #   launchd 会退避后再拉 ⇒⇒ 等占锁的那个退场(它的 EXIT trap 会清锁)⇒⇒ 自愈。
+    echo "[run-resident] 已有实例在跑 (pid=$old) —— 本次退出(单实例守卫, 退非 0 让 launchd 继续拉)"
+    exit 1
   fi
   # 陈旧锁(前一个实例被杀、锁没清) ⇒ 清掉重取
   rm -f "$LOCK_DIR/pid" 2>/dev/null || true
@@ -123,8 +137,8 @@ acquire_single_instance() {
     echo $$ > "$LOCK_DIR/pid"
     return 0
   fi
-  echo "[run-resident] 取锁失败($LOCK_DIR) —— 本次退出"
-  exit 0
+  echo "[run-resident] 取锁失败($LOCK_DIR) —— 本次退出(退非 0 让 launchd 继续拉)"
+  exit 1
 }
 
 orphan_check

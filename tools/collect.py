@@ -278,6 +278,102 @@ def parse_probe(text: str) -> dict:
     return m
 
 
+def _mode_group_or_other_writable(mode) -> bool:
+    """八进制权限位判「组/他可写」(组位或他位落在 2/3/6/7)。
+
+    ⚠ 口径与 probes.d/ssh_auth_guard.sh 的 awk **完全一致**: 探针输出的是 '777' 这样的
+      **数字串**, 而 config/metrics.toml 把它按 int 收 ⇒ ⇒ int('777') == 777(十进制)
+      ⇒ ⇒ 这里必须取十进制表示的**末两位字符**当八进制数字来判, 不能 format(mode, 'o')
+      (那会把 777 变成 '1411' ⇒ 判错)。
+    """
+    if isinstance(mode, bool) or not isinstance(mode, int):
+        return False
+    digits = str(int(mode))
+    if len(digits) < 2:
+        return False
+    return digits[-2] in "2367" or digits[-1] in "2367"
+
+
+def _sshkey_perm_verdict(metrics: dict) -> tuple[str, str] | None:
+    """SSH 授权层不合规的判定与文案(台账 §0.34 的订正)。
+
+    ⚠ 此前文案写死「~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys
+      (带外与采集通道将断)」⇒ ⇒ 两处不准: ① 实测不合规的是**家目录**(0777),
+      `~/.ssh` 与公钥文件都合规 ⇒ ⇒ 指错了对象; ② 「通道将断」被实测证伪
+      (两条独立路径的公钥认证都通)⇒ ⇒ 不能这么断言。
+    ⇒ ⇒ 现在: 逐处点名 + 按后果分级 ——
+      · `~/.ssh` 或 `authorized_keys` 不合规 ⇒ ⇒ crit(那才是 sshd 一定会忽略的那一处);
+      · 仅**家目录**不合规 ⇒ ⇒ warn(按 OpenSSH 上游 safe_path() 会忽略, 但实测该机
+        仍接受公钥 ⇒ ⇒ 属配置与实现不一致, 不作断言)。
+    ⇒ ⇒ 判据本身不动(与上游一致, 放松等于放松全舰队的 ssh 授权层安全检查)。
+    """
+    if metrics.get("sshkey_perm_bad") != 1:
+        return None
+    home = metrics.get("sshhome_mode")
+    sdir = metrics.get("sshdir_mode")
+    key = metrics.get("sshkey_mode")
+    bad = []
+    if home is not None and _mode_group_or_other_writable(home):
+        bad.append(f"家目录 {home:03d}")
+    if sdir is not None and _mode_group_or_other_writable(sdir):
+        bad.append(f"~/.ssh {sdir:03d}")
+    if key is not None and _mode_group_or_other_writable(key):
+        bad.append(f"authorized_keys {key:03d}")
+    where = "、".join(bad) if bad else "家目录 / ~/.ssh / authorized_keys 之一"
+    crit = any(part.startswith("~/.ssh") or part.startswith("authorized_keys") for part in bad)
+    if crit:
+        return "crit", (f"SSH 授权层不合规: {where} 组/他可写 ⇒ ⇒ sshd 会静默忽略 "
+                        f"authorized_keys ⇒ ⇒ 带外与采集通道会断(建议 chmod 700 / 600)")
+    return "warn", (f"SSH 授权层不合规: {where} 组/他可写 ⇒ ⇒ 按 OpenSSH StrictModes "
+                    f"该路径下的 authorized_keys 会被忽略(建议 chmod 700); "
+                    f"⚠ 实测该机仍接受公钥 ⇒ ⇒ 属配置与实现不一致, 不作断言")
+
+
+def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] | None:
+    """swap 告警的判定与文案(台账 §0.35 的判据侧改造)。
+
+    为什么不能再只看百分比: macOS 的 `vm.swapusage` used 测的是**已换出页的总量** ——
+    没有新压力时那些页不会被换回来 ⇒ ⇒ 百分比会长期停在高位 ⇒ ⇒ 实测中枢 4 条 swap
+    firing 里 3 条是「历史换出残留」而不是当前内存压力。
+
+    ⇒ ⇒ 判据是**三条件合取**: swap 高位 **且** 当前 RAM 宽裕 **且** swap 还有余量。
+    ⚠ 第三条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前 swap 95.4% 而
+      RAM 只用了 38%(swap 余量仅 47MB) ⇒ ⇒ 只看 RAM 会把这个**已知真阳性**错判成残留
+      ⇒ ⇒ 余量不足 ⇒ ⇒ 一律当真风险。
+
+    ⇒ ⇒ 处置是**降级不是抑制**: 成立 ⇒ ⇒ severity 降为 info(键还在、问题消失才 resolve;
+      info 不进 SwiftBar 告警位、不推手机)⇒ ⇒ 不成立 ⇒ ⇒ 保持 warn/crit 原样。
+    ⇒ ⇒ 判据组: config/thresholds.toml 的 [swap_residue](与 drift_check 的同名检查共用
+      **同一组** ⇒ ⇒ 检测侧与判定侧永远同口径)。
+    """
+    sev = None
+    if threshold_crossed(value, THRESHOLD_OP, t["crit"]):
+        sev = "crit"
+    elif threshold_crossed(value, THRESHOLD_OP, t["warn"]):
+        sev = "warn"
+    if sev is None:
+        return None
+    crossed = t["crit"] if sev == "crit" else t["warn"]
+    mem = metrics.get("mem_used_pct")
+    free = metrics.get("swap_free_mb")
+    ctx = []
+    if isinstance(mem, (int, float)) and not isinstance(mem, bool):
+        ctx.append(f"当前内存 {mem:g}%")
+    if isinstance(free, (int, float)) and not isinstance(free, bool):
+        ctx.append(f"swap 余量 {free:g} MB")
+    res = thr.get("swap_residue") or {}
+    p_pct = res.get("pressure_pct")
+    min_head = res.get("min_headroom_mb")
+    residue = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
+               and isinstance(mem, (int, float)) and isinstance(free, (int, float))
+               and mem < p_pct and free >= min_head)
+    if residue:
+        return "info", (f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}) —— 历史换出残留, "
+                        f"当前无内存压力({' | '.join(ctx)}) ⇒ ⇒ 紧迫度低(不抑制, 键仍在)")
+    tail = f" | {' | '.join(ctx)}" if ctx else ""
+    return sev, f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}){tail}"
+
+
 def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None = None) -> dict[str, tuple[str, str] | None]:
     """check -> (severity, 说明) 或 None(正常)。只评估探针里拿得到的指标。
 
@@ -297,7 +393,6 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
     for check, key, unit in (("disk", "disk_used_pct", "%"), ("mem", "mem_used_pct", "%"),
                              ("load", "load_per_core", "x"),
                              ("cpu", "cpu_used_pct", "%"), ("temp", "temp_c", "°C"),
-                             ("swap", "swap_used_pct", "%"),
                              ("sshbrute", "sshbrute_10m", "次"),
                              ("panic", "panic_count_24h", "次"),
                              ("omlx_load", "omlx_loaded_gb", "GB"),
@@ -319,6 +414,10 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
             out[check] = ("warn", f"{key}={v}{unit} ({THRESHOLD_OP} {t['warn']})")
         else:
             out[check] = None
+    # swap 单独判(2026-12-10, 台账 §0.35): 纯百分比会把「历史换出残留」当成当前内存压力
+    # ⇒ ⇒ 判据是三条件合取, 成立则**降级**为 info(不抑制)。
+    if "swap_used_pct" in metrics and thr.get("swap_used_pct"):
+        out["swap"] = _swap_verdict(metrics["swap_used_pct"], metrics, thr, thr["swap_used_pct"])
     # 安全角 text/开关型(2026-11-04: 之前只采集不告警, hk-vm fail2ban 崩 22 分钟无人知)
     if "f2b" in metrics:
         out["f2b"] = ("warn", "fail2ban 不在运行(暴破封禁失效)") if metrics["f2b"] == "down" else None
@@ -326,9 +425,10 @@ def breaches(metrics: dict, thr: dict, role: str | None = None, host: str | None
         out["pwauth"] = ("crit", "sshd 密码认证仍开启(加固回退?)") if metrics["pwauth"] == 1 else None
     # SSH 授权层(2026-12-05): sshd 会**静默忽略**权限/属主不合规的 authorized_keys,
     # 现场只有一句 "Permission denied" ⇒ 把这个前提本身变成可判定的指标。
+    # ⚠ 2026-12-10 订正(台账 §0.34): 文案与分级都改了 —— 指名**实际不合规的那一处**
+    # (实测坏的是家目录, 不是 ~/.ssh), 且「通道将断」这个后果在实测里被证伪 ⇒ ⇒ 不再断言。
     if "sshkey_perm_bad" in metrics:
-        out["sshkey_perm"] = None if metrics["sshkey_perm_bad"] == 0 else (
-            "crit", "~/.ssh 权限/属主不合规 —— sshd 会静默忽略 authorized_keys(带外与采集通道将断)")
+        out["sshkey_perm"] = _sshkey_perm_verdict(metrics)
     # Tailscale 运行形态隐患: 只对 thresholds.toml 里点名的机器告警(见 [ts_gui_only].alert_hosts)
     # 文案只陈述【我们观察到的事实】(只有应用进程、没有 tailscaled 守护进程)+ 处置建议,
     # 不断言装的是哪个商店包(探针分辨不了)—— 见评审 I-2。
@@ -1955,16 +2055,66 @@ def isolate_fixed_derp_counters(observation: dict) -> None:
         observation["legacy_derp_tcp"] = {"scope": "fixed-addresses", "failure_counts": values}
 
 
-def zone_outages(hosts: list[dict], results: list[dict]) -> dict[str, int]:
-    """群体失联检测(2026-11-05): 同 zone 的 active 机器全灭是网段断电/出口故障级事件,
-    单机 reach 告警(T2 被 tier 策略降级不推送)会集体漏报。返回 {zone: 灭机数};
-    部分灭不报(单机事件), active <3 台的 zone 无统计意义。"""
-    by_zone: dict[str, list] = {}
+def zone_outages(hosts: list[dict], results: list[dict], thr: dict | None = None) -> dict[str, dict]:
+    """群体失联检测(2026-11-05 建立; 2026-12-10 放宽, 台账 §0.31 第一层)。
+
+    旧口径: 同 zone 的 active 机器**全灭**才报 ⇒ ⇒ 「大面积失联但没全灭」这种
+    真正的域级事件反而报不出来(2026-12-10 实测: 7 台 VPS 集体 noaccess 时域级键才
+    升起, 而那还是半迁移态导致的)。
+
+    新口径: **失联数 ≥ min_down 且 失联率 ≥ min_ratio** 才报。
+    ⚠ 为什么是「且」而不是设计稿写的「或」: 「或」会把「3 台真的坏了」也升成域级
+      crit ⇒ ⇒ 域级键是 crit 级 ⇒ ⇒ **宁可漏报也不误报** ⇒ ⇒ 「且」正好补上旧口径
+      漏掉的那一类: **大面积但没全灭**。
+    ⚠ active < 3 台的 zone 无统计意义(旧口径), 保留。
+    ⚠ 判据缺失(阈值组没配)⇒ ⇒ 用保守缺省(不报)⇒ ⇒ 绝不因为配置缺失就乱报域级事件。
+
+    返回 {zone: {down, total, ratio, hosts[]}}。ratio 是百分比(0~100)。
+    """
+    cfg = (thr or {}).get("zone_outage")
+    strict = not isinstance(cfg, dict) or not cfg
+    min_down, min_ratio = 3, 60.0
+    if not strict:
+        try:
+            min_down = int(cfg.get("min_down", 3))
+            min_ratio = float(cfg.get("min_ratio", 60))
+        except (TypeError, ValueError):
+            strict = True
+    out: dict[str, dict] = {}
+    by_zone: dict[str, list[tuple[str, str]]] = {}
     for h, r in zip(hosts, results):
         if h["status"] == "active":
-            by_zone.setdefault(h["zone"], []).append(r["state"])
-    return {z: len(states) for z, states in by_zone.items()
-            if len(states) >= 3 and all(s in ("down", "noaccess") for s in states)}
+            by_zone.setdefault(h["zone"], []).append((h["id"], r["state"]))
+    for zone, items in by_zone.items():
+        total = len(items)
+        if total < 3:
+            continue
+        lost = [(hid, st) for hid, st in items if st in ("down", "noaccess")]
+        down = len(lost)
+        if down == 0:
+            continue
+        ratio = round(100 * down / total, 1)
+        if strict:
+            # 阈值组缺失 ⇒ ⇒ 退回**旧口径**(全灭才报)⇒ ⇒ 绝不因为配置缺失就放宽判据
+            if down != total:
+                continue
+        elif down < min_down or ratio < min_ratio:
+            continue
+        out[zone] = {"down": down, "total": total, "ratio": ratio,
+                     "hosts": sorted(hid for hid, _ in lost)}
+    return out
+
+
+def zone_outage_message(zone: str, row: dict) -> str:
+    """域级键的文案: 全灭 ⇒ ⇒ 「网段断电/出口故障」; 部分失联 ⇒ ⇒ 报台数与比例 + 清单。"""
+    if row.get("down") == row.get("total"):
+        return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器全员失联"
+                f"(网段断电/出口故障?)")
+    hosts = row.get("hosts") or []
+    names = ", ".join(hosts[:8])
+    more = " …" if len(hosts) > 8 else ""
+    return (f"{zone} 区 {row['down']}/{row['total']} 台 active 机器失联"
+            f"({row.get('ratio', 0):.0f}%): {names}{more}")
 
 
 def main() -> int:
@@ -2067,25 +2217,50 @@ def main() -> int:
             res["breaches"] = {k: v[0] if v else None for k, v in breaches(res, thr, h['role'], h['id']).items()}
         state["hosts"][h["id"]] = res
 
-        if not a.notify:
-            continue
-        if res["state"] in ("down", "noaccess"):
-            if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
-                sev = reach_severity(h, res["state"], thr)
-                what = "不可达" if res["state"] == "down" else "无法采集(对端有响应)"
-                notify.send(h["id"], "reach", sev, f"{what}(连续 {res['fails']} 次): {res['reason']}")
-        elif res["state"] == "up":
-            notify.resolve(h["id"], "reach")
-            for check, br in breaches(res, thr, h['role'], h['id']).items():
-                if br:
-                    notify.send(h["id"], check, br[0], br[1])
-                else:
-                    notify.resolve(h["id"], check)
-        elif res["state"] == "skipped":
-            # 按契约不采集 ⇒ 可达性不再是断言对象, 旧告警必须解除。
-            # (2026-12-03: nas、mbp-5-rex 因清单未声明 SSH 入口而 skipped,
-            #  旧实现漏掉这一支, 两台的 reach 告警永久 firing。)
-            notify.resolve(h["id"], "reach")
+    # ── 告警下发(2026-12-10: 从采集循环里挪出来, 因为域级判定需要**全量**结果) ──
+    # 为什么挪: 域级键与单机键要**互斥**(台账 §0.31 第二层)⇒ ⇒ 必须先算完整域的
+    # 失联情况, 才知道哪些单机 reach 键该降级 ⇒ ⇒ 逐台发通知的老结构做不到。
+    if a.notify:
+        outages = zone_outages(probed, results, thr)
+        # 域级键先发: 单机键的降级文案要引用它
+        for zone in sorted({h["zone"] for h in probed}):
+            row = outages.get(zone)
+            if row:
+                # host 用 zone 名(不在清单 → tier_of 返回 None → 不降级, crit 直达 push 通道)
+                notify.send(f"{zone}-zone", "outage", "crit", zone_outage_message(zone, row))
+            else:
+                notify.resolve(f"{zone}-zone", "outage")
+        for h, res in zip(probed, results):
+            zone_out = res["zone"] in outages
+            if res["state"] in ("down", "noaccess"):
+                if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
+                    sev = reach_severity(h, res["state"], thr)
+                    what = "不可达" if res["state"] == "down" else "无法采集(对端有响应)"
+                    msg = f"{what}(连续 {res['fails']} 次): {res['reason']}"
+                    if zone_out:
+                        # ★ 第二层: 域级已触发 ⇒ ⇒ 单机键**降级为 info**, 不删不改键。
+                        #   为什么不抑制: 抑制要额外持久化抑制态, 域级恢复时还得重新评估
+                        #   (设计稿 §三 第二层的要求)⇒ ⇒ 而**降级是无状态的** ⇒ ⇒
+                        #   域级恢复后的下一轮, 本键自动升回原严重度(notify 的升级判定
+                        #   会重新投递)⇒ ⇒ 不会留永久空洞, 也不会漏掉恢复。
+                        #   info 不进 SwiftBar 告警位、不推手机(config/routes.toml)
+                        #   ⇒ ⇒ 告警面降噪, 观察不减(state.json 仍逐台记录)。
+                        sev = "info"
+                        msg += (f" ⇒ ⇒ {res['zone']} 区已升起域级键({res['zone']}-zone/outage)"
+                                f", 本条降级为 info")
+                    notify.send(h["id"], "reach", sev, msg)
+            elif res["state"] == "up":
+                notify.resolve(h["id"], "reach")
+                for check, br in breaches(res, thr, h['role'], h['id']).items():
+                    if br:
+                        notify.send(h["id"], check, br[0], br[1])
+                    else:
+                        notify.resolve(h["id"], check)
+            elif res["state"] == "skipped":
+                # 按契约不采集 ⇒ 可达性不再是断言对象, 旧告警必须解除。
+                # (2026-12-03: nas、mbp-5-rex 因清单未声明 SSH 入口而 skipped,
+                #  旧实现漏掉这一支, 两台的 reach 告警永久 firing。)
+                notify.resolve(h["id"], "reach")
 
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
@@ -2137,15 +2312,6 @@ def main() -> int:
     up = sum(r["state"] == "up" for r in results)
     down = [h["id"] for h, r in zip(probed, results) if r["state"] == "down"]
     skipped = sum(r["state"] == "skipped" for r in results)
-    # host 用 zone 名(不在清单 → tier_of 返回 None → 不降级, crit 直达 push 通道)
-    if a.notify:
-        outages = zone_outages(probed, results)
-        for zone in sorted({h["zone"] for h in probed}):
-            if zone in outages:
-                notify.send(f"{zone}-zone", "outage", "crit",
-                            f"{zone} 区 {outages[zone]} 台 active 机器全员失联(网段断电/出口故障?)")
-            else:
-                notify.resolve(f"{zone}-zone", "outage")
     print(f"采集完成: up={up} down={down or 0} skipped={skipped}  -> {d / 'state.json'}")
     return 0
 

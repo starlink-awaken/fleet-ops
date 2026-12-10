@@ -11,15 +11,20 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import select
 import shlex
 import shutil
+import signal
+import subprocess
 import sys
 import time
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
+from datetime import datetime
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from urllib.request import urlopen
@@ -53,6 +58,24 @@ CENTERS = (
     ("exec-host-01", "数据中枢 · UM870"),
 )
 HEALTH_RESPONSE_LIMIT = 64 * 1024
+
+# ---- 远程摘要(remote-summary 模式)契约 --------------------------------------
+# 这个模式是显式开启的:配置目录里的 swiftbar-mode 内容必须精确等于 remote-summary。
+REMOTE_SUMMARY_MODE = "remote-summary"
+REMOTE_SUMMARY_TIMEOUT_S = 38        # 摘要命令最长等待(秒)
+REMOTE_SUMMARY_MAX_BYTES = 8192      # 摘要载荷上限;超了立刻拒收(不等 EOF)
+REMOTE_SUMMARY_CHUNK_BYTES = 8192    # 读块大小(与 hawkui/service_health 同口径)
+REMOTE_SUMMARY_MAX_AGE_S = 120       # 摘要观测时刻的最长时间窗(秒)
+REMOTE_SUMMARY_VERDICTS = ("PASS", "PENDING", "BLOCKED", "INVALID")
+# 允许的访问路径:只有这几条是「已知通路」,其余(含 b-office-lan-https)一律拒收
+REMOTE_SUMMARY_PATHS = ("a-https", "a-ssh", "b-https", "m4-ssh")
+# 只有这几条通路带「采样合同」(采样台数 / 活跃告警 / 观测时刻);m4 只有四字段合同
+REMOTE_SUMMARY_SAMPLING_PATHS = ("a-https", "a-ssh", "b-https")
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+REMOTE_SUMMARY_SOURCE_RE = re.compile(_HOST_LABEL + r"(?:\." + _HOST_LABEL + r")*")
+# 与 tools/discovery_summary.py 同口径的 UTC 时间戳格式(认 Z,py3.9 不认)
+UTC_TIMESTAMP_RE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:\+00:00|Z)")
 
 # 旧 state 无 _metrics 投影时的内置兜底(与 config/metrics.toml 保持一致)
 DEFAULT_METRICS = {
@@ -372,7 +395,357 @@ def node_type_names(meta: dict, taxonomy: object) -> list[str]:
     return labels
 
 
+def _finite_number(value) -> bool:
+    """是不是有限数字(bool 不算数字:Python 里 bool 是 int 的子类)。"""
+    if type(value) is int:
+        return True
+    return type(value) is float and math.isfinite(value)
+
+
+def _parse_utc_timestamp(value):
+    """ISO-8601 UTC 时间戳 → epoch 秒;格式不对返回 None(读不到 ≠ 0)。"""
+    if not isinstance(value, str) or not UTC_TIMESTAMP_RE.fullmatch(value):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    return parsed.timestamp()
+
+
+def _reap_remote_summary(process) -> None:
+    """回收摘要子进程:杀进程组 + 收管道 + wait,不留僵尸、不占着 SwiftBar 刷新。
+
+    ⚠ 只在还没 wait 过时杀:wait 之后 pid 可能被系统复用,乱 killpg 会伤到无关进程组。
+    """
+    if process.returncode is None:
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        if process.stdout is not None:
+            process.stdout.close()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def capture_remote_summary(command, timeout: float) -> bytes:
+    """跑远端摘要命令并取回标准输出(有上限)。
+
+    契约:
+    - 超时 ⇒ 抛 subprocess.TimeoutExpired,并回收子进程与管道;
+    - 输出超上限 ⇒ 立刻停(不等 EOF),抛 ValueError;
+    - 非零退出码 ⇒ 连同输出一起拒收,抛 ValueError(输出不外泄)。
+
+    读法与 hawkui/service_health.py 的 fetch_ssh_json 同口径:8192 一块,总量超上限即拒。
+    """
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        fd = process.stdout.fileno()
+        deadline = time.monotonic() + timeout
+        chunks = []
+        total = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout)
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                raise subprocess.TimeoutExpired(command, timeout)
+            chunk = os.read(fd, REMOTE_SUMMARY_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > REMOTE_SUMMARY_MAX_BYTES:
+                # ⚠ 超限就停:继续读只会拖到 EOF,远端可以无限灌
+                raise ValueError("remote summary payload exceeds limit")
+            chunks.append(chunk)
+        if process.wait(timeout=max(0.0, deadline - time.monotonic())) != 0:
+            # 非零退出码的输出一律连同内容一起拒收,不许半信半疑地渲染
+            raise ValueError("remote summary command failed")
+        return b"".join(chunks)
+    finally:
+        _reap_remote_summary(process)
+
+
+def parse_remote_summary(payload, now: float) -> dict:
+    """校验远端摘要载荷;不合契约一律抛 ValueError(调用方只报「不可用」,不外泄原文)。
+
+    契约:
+    - 载荷是 UTF-8 的 JSON 对象,且不超过 REMOTE_SUMMARY_MAX_BYTES;
+    - source 是合法主机名,access_path 在已知通路集合里;
+    - inventory_hosts 是正整数,且等于维护分类台数之和(远端自己的清单要自洽);
+    - 采样通路(a-*/b-*)还要 sampled_hosts / active_alerts / observed_at 三件套:
+      采样台数不得大于清单台数,观测时刻必须有限且落在时间窗内。
+    """
+    if not isinstance(payload, (bytes, bytearray)):
+        raise ValueError("remote summary payload must be bytes")
+    if len(payload) > REMOTE_SUMMARY_MAX_BYTES:
+        raise ValueError("remote summary payload too large")
+    try:
+        text = bytes(payload).decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("remote summary payload is not utf-8")
+    try:
+        report = json.loads(text)
+    except ValueError:
+        raise ValueError("remote summary payload is not json")
+    if not isinstance(report, dict):
+        raise ValueError("remote summary payload is not an object")
+
+    source = report.get("source")
+    if not isinstance(source, str) or not REMOTE_SUMMARY_SOURCE_RE.fullmatch(source):
+        raise ValueError("remote summary source is not a hostname")
+    access_path = report.get("access_path")
+    if access_path not in REMOTE_SUMMARY_PATHS:
+        raise ValueError("remote summary access path is unknown")
+
+    inventory_hosts = report.get("inventory_hosts")
+    if type(inventory_hosts) is not int or inventory_hosts <= 0:
+        raise ValueError("remote summary inventory size is invalid")
+    maintenance = report.get("maintenance")
+    if not isinstance(maintenance, dict) or set(maintenance) != set(REMOTE_SUMMARY_VERDICTS):
+        raise ValueError("remote summary maintenance is invalid")
+    counts = {}
+    for verdict in REMOTE_SUMMARY_VERDICTS:
+        value = maintenance[verdict]
+        if type(value) is not int or value < 0:
+            raise ValueError("remote summary maintenance count is invalid")
+        counts[verdict] = value
+    # 维护分类必须把整份清单覆盖完:台数对不上 ⇒ 摘要与清单不是同一份 ⇒ 拒收
+    if sum(counts.values()) != inventory_hosts:
+        raise ValueError("remote summary inventory size does not match maintenance")
+
+    sampled = active = observed = age = None
+    if access_path in REMOTE_SUMMARY_SAMPLING_PATHS:
+        sampled = report.get("sampled_hosts")
+        active = report.get("active_alerts")
+        observed = report.get("observed_at")
+        if type(sampled) is not int or sampled < 0 or sampled > inventory_hosts:
+            raise ValueError("remote summary sampled hosts is invalid")
+        if type(active) is not int or active < 0:
+            raise ValueError("remote summary active alerts is invalid")
+        if not _finite_number(observed):
+            raise ValueError("remote summary observed_at is invalid")
+        age = now - observed
+        if age < 0 or age > REMOTE_SUMMARY_MAX_AGE_S:
+            raise ValueError("remote summary sample is stale or in the future")
+
+    return {
+        "source": source,
+        "access_path": access_path,
+        "inventory_hosts": inventory_hosts,
+        "maintenance": counts,
+        "sampled_hosts": sampled,
+        "active_alerts": active,
+        "age_s": age,
+    }
+
+
+def print_remote_summary(report: dict) -> None:
+    """渲染远端摘要。按通路能力分档:m4 只有四字段合同,其余带采样合同。"""
+    maintenance = report["maintenance"]
+    print(f"📡 {report['source']} · {report['access_path']} | font=Menlo size=12")
+    print(f"--资产 {report['inventory_hosts']} · 通过 {maintenance['PASS']} | size=11")
+    if report["access_path"] in REMOTE_SUMMARY_SAMPLING_PATHS:
+        print(f"--采样 {report['sampled_hosts']}/{report['inventory_hosts']}"
+              f" · 样本 {fmt_age(report['age_s'])}前 | size=11")
+        print(f"--活跃告警 {report['active_alerts']} · 待验 {maintenance['PENDING']}"
+              f" · 受阻 {maintenance['BLOCKED']} · 无效 {maintenance['INVALID']} | size=11")
+
+
+def render_remote_summary() -> None:
+    """远程摘要模式:只认远端摘要,不读本地 state、不出动作菜单(出错也不回落本地)。
+
+    失败一律只报「远程摘要不可用」:错误详情可能含远端原文,不外泄。
+    """
+    print("🖥 远程摘要 | font=Menlo size=12")
+    print("---")
+    try:
+        payload = capture_remote_summary([str(Path.home() / ".local/bin/fleet-ops-summary")],
+                                         REMOTE_SUMMARY_TIMEOUT_S)
+        report = parse_remote_summary(payload, time.time())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("--⚠️ 远程摘要不可用（采集或校验失败） | size=11 color=orange")
+        return
+    except Exception:
+        # ⚠ 兜底:菜单栏不许被摘要异常炸掉
+        print("--⚠️ 远程摘要不可用（采集或校验失败） | size=11 color=orange")
+        return
+    print_remote_summary(report)
+
+
+def _v6_open_hits(exp: dict) -> list:
+    """收集所有「端口开放」证据(结果段 + 覆盖段),只收安全标识。"""
+    hits = set()
+    for section, rows in (("results", exp.get("results")), ("coverage", exp.get("coverage"))):
+        if not isinstance(rows, dict):
+            continue
+        for hid, row in rows.items():
+            token = _safe_token(hid)
+            if not token or not isinstance(row, dict):
+                continue
+            vantages = row.get("vantages") if section == "coverage" else None
+            if isinstance(vantages, dict):
+                entries = [entry for entry in vantages.values() if isinstance(entry, dict)]
+            else:
+                entries = [row]
+            for entry in entries:
+                for port, state in entry.items():
+                    if state != "open":
+                        continue
+                    port_token = _safe_token(str(port))
+                    if port_token:
+                        hits.add(f"{token}:{port_token}")
+    return sorted(hits)
+
+
+def _v6_coverage(exp: dict) -> tuple:
+    """覆盖是否完整一致 + 已探测台数 + 每台端口数。
+
+    缺 coverage / 缺 vantage / 结果与 status 不一致 ⇒ 判为不完整(不许判「关闭」)。
+    """
+    coverage = exp.get("coverage")
+    if not isinstance(coverage, dict) or not coverage:
+        return False, 0, 0
+    required = exp.get("required_vantages")
+    seen = exp.get("vantages")
+    if not isinstance(required, list) or not isinstance(seen, list):
+        return False, 0, 0
+    required_set = {name for name in required if isinstance(name, str)}
+    if not required_set or not required_set.issubset({name for name in seen if isinstance(name, str)}):
+        return False, 0, 0
+    hosts = 0
+    ports = None
+    for hid, row in coverage.items():
+        if not isinstance(hid, str) or not isinstance(row, dict):
+            return False, 0, 0
+        status = row.get("status")
+        if status not in ("CLOSED", "EXPOSED"):
+            return False, 0, 0
+        if row.get("complete") is not True:
+            return False, 0, 0
+        expected, observed = row.get("expected"), row.get("observed")
+        if type(expected) is not int or type(observed) is not int or expected != observed:
+            return False, 0, 0
+        row_vantages = row.get("vantages")
+        if not isinstance(row_vantages, dict) or not required_set.issubset(set(row_vantages)):
+            return False, 0, 0
+        row_ports = set()
+        for name in required_set:
+            entry = row_vantages.get(name)
+            if not isinstance(entry, dict):
+                return False, 0, 0
+            for port, state in entry.items():
+                # 每个 vantage 的每个端口都必须与 summary 状态一致,否则无从判「关闭」
+                if status == "CLOSED" and state != "closed":
+                    return False, 0, 0
+                if status == "EXPOSED" and state != "open":
+                    return False, 0, 0
+                row_ports.add(port)
+        if ports is None:
+            ports = len(row_ports)
+        elif ports != len(row_ports):
+            return False, 0, 0
+        hosts += 1
+    declared = exp.get("ports")
+    if isinstance(declared, list) and declared:
+        ports = len(declared)
+    if not ports:
+        return False, 0, 0
+    return True, hosts, ports
+
+
+def v6_exposure_lines(exp, now: float) -> list:
+    """外部探测的入站结论。
+
+    纪律:证据不足 ⇒ 报「未知」,不许折成「已关闭」;陈旧样本不许看起来是当前值。
+    """
+    if not isinstance(exp, dict):
+        return ["--❓ 入站状态未知（快照不可读） | size=11"]
+    ts = exp.get("ts")
+    if not _finite_number(ts):
+        return ["--❓ 入站状态未知（快照时间不可信） | size=11"]
+    age = now - ts
+    if age < 0:
+        return ["--❓ 入站状态未知（快照时间在未来） | size=11"]
+    when = fmt_age(age)
+    open_hits = _v6_open_hits(exp)
+    covered, hosts, ports = _v6_coverage(exp)
+    if open_hits:
+        # 开放是硬事实:覆盖不全或样本过期也要露出来,只是要标成「上次」
+        if age > STALE_AFTER_S:
+            return [f"--🟠 上次入站暴露: {' · '.join(open_hits)}（{when}前,样本已过期） | size=11 color=orange"]
+        return [f"--🔴 入站暴露: {' · '.join(open_hits)}（{when}前） | size=11 color=red"]
+    if not covered:
+        return ["--❓ 入站状态未知（覆盖不足,不能判为关闭） | size=11"]
+    if age > STALE_AFTER_S:
+        return [f"--⏳ 入站样本已过期（{when}前,不作为当前结论） | size=11"]
+    return [f"--🛡 入站样本关闭（已探测 {hosts} 台 · 每台 {ports} 个端口 · {when}前） | size=11"]
+
+
+def discovery_status(record: dict, now: float) -> tuple:
+    """Tailnet 设备发现的状态标签 + 是否可以报数。
+
+    只有「最近一次成功样本且仍在有效期内」才报数;读取失败/过期/未取得 ⇒ 不报数
+    (没有新鲜成功样本就没有计数可言,读不到 ≠ 没有)。
+    """
+    status = record.get("status")
+    if status == "ok":
+        fresh_until = _parse_utc_timestamp(record.get("fresh_until"))
+        if fresh_until is None or fresh_until <= now:
+            return "样本已过期", False
+        return "样本有效", isinstance(record.get("counts"), dict)
+    if status == "error":
+        return "读取失败", False
+    if status == "unavailable":
+        return "暂未取得样本", False
+    if status == "invalid":
+        return "样本无效", False
+    if status == "stale":
+        return "样本已过期", False
+    return "状态未知", False
+
+
+def print_discovery(hosts: dict, now: float) -> None:
+    """Tailnet 设备发现:只报最近一次成功样本的计数,过期/失败就不报数。"""
+    rows = [(hid, host["tailnet_device_discovery"]) for hid, host in sorted(hosts.items())
+            if isinstance(host, dict) and isinstance(host.get("tailnet_device_discovery"), dict)]
+    if not rows:
+        return
+    print("Tailnet 设备发现 | size=11 color=gray")
+    for hid, record in rows:
+        label, show_counts = discovery_status(record, now)
+        success_at = _parse_utc_timestamp(record.get("last_success_at"))
+        age = now - success_at if success_at is not None else None
+        suffix = f"（{fmt_age(age)}前）" if age is not None and age >= 0 else ""
+        print(f"--{label} · 最近有效样本{suffix} | size=11")
+        if not show_counts:
+            continue
+        counts = record.get("counts") or {}
+        present = counts.get("present")
+        clue = counts.get("inventory_clue")
+        mobile = counts.get("mobile_endpoint")
+        if not all(type(value) is int and value >= 0 for value in (present, clue, mobile)):
+            continue
+        print(f"--发现 {present} 台 · 清单匹配 {clue} 台 · 移动终端 {mobile} 台 | size=11")
+        conflict = counts.get("identity_conflict")
+        if type(conflict) is int and conflict > 0:
+            print(f"--身份冲突 {conflict} 台 | size=11 color=orange")
+    print("---")
+
+
 def main() -> None:
+    # 远程摘要模式是显式的:配置内容必须精确等于 remote-summary,写错就当没开(回本地菜单)
+    if _read("swiftbar-mode").strip() == REMOTE_SUMMARY_MODE:
+        render_remote_summary()
+        return
     WOL = wol_table()
     state = load(STATE / "state.json")
     # info 级只进日报,不进菜单栏
@@ -420,6 +793,7 @@ def main() -> None:
         print("---")
 
     print_centers(hosts, state, now, stale)
+    print_discovery(hosts, now)
 
     if live or silenced:
         print(f"告警 ({len(live)}) | size=11 color=gray")
@@ -541,13 +915,8 @@ def main() -> None:
         for hid, h in sorted(v6_rows):
             print(f"--{'✅' if h['v6_egress'] else '➖'} {hid} 出站 {'可用' if h['v6_egress'] else '不可用'} | size=11")
         if exp:
-            opened = {hid: [p for p, s in r.items() if s == "open"] for hid, r in exp.get("results", {}).items()}
-            bad = {k: v for k, v in opened.items() if v}
-            when = fmt_age(now - exp["ts"]) if exp.get("ts") else "?"
-            if bad:
-                print(f"--🔴 入站暴露: {bad} ({when}前) | color=red size=11")
-            else:
-                print(f"--🛡 外部探测入站全部关闭 ({when}前) | size=11")
+            for line in v6_exposure_lines(exp, now):
+                print(line)
         print("---")
 
     # 任务事件:每个 (机器, 任务) 最近一次若是失败(24 小时内)就列出来

@@ -1,0 +1,253 @@
+# 运维中枢 · Tailscale 服务注册表
+#
+# 定位：记录"哪些服务通过 Tailnet 暴露、怎么暴露、怎么验活"。
+# 权威分布不变：端口事实仍以 inventory/hosts.toml 为准；本文件只登记"暴露策略"。
+#
+# 分类：
+#   expose = "serve"  该服务只绑回环，需要 `tailscale serve` 才能跨机访问
+#   expose = "native" 该服务已绑 tailnet IP，直接可达，只需登记不 serve
+#   expose = "none"   内部/敏感，不对外暴露（如本地代理端口）
+#
+# 使用：
+#   tools/apply-tailscale-service-registry.sh --check    # 只比对
+#   tools/apply-tailscale-service-registry.sh --apply    # 下发 serve
+#
+# 关联：DEC-20261210-04（L4 评估授权）
+
+schema = 1
+updated_at = "2026-12-10T12:00:00+08:00"
+
+# ── 中枢面板（T0，已有 serve）─────────────────────────────────────────
+[[service]]
+name = "hawkui-fleet"
+host = "unit-mac-03"
+address = "100.93.88.38"
+local_port = 3000
+expose = "serve"
+protocol = "http"
+health_path = "/api/overview"
+tier = "T0"
+note = "多机运维面板；unit-mac-03 是采集中枢，面板与采集同源"
+
+[[service]]
+name = "world-observatory"
+host = "unit-mac-03"
+address = "100.93.88.38"
+local_port = 18633
+expose = "serve"
+protocol = "http"
+health_path = "/world.html"
+tier = "T0"
+note = "只读战略驾驶舱；Host 白名单仅回环 + 自身 MagicDNS 名"
+
+[[service]]
+name = "ops-console"
+host = "unit-mac-03"
+address = "100.93.88.38"
+local_port = 18634
+expose = "serve"
+protocol = "http"
+health_path = "/api/observe"
+tier = "T0"
+note = "体系实时观察台；10 秒刷新、采集异常分类"
+
+[[service]]
+name = "hawkui-fleet-standby"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 3000
+expose = "serve"
+protocol = "http"
+health_path = "/api/overview"
+tier = "T1"
+note = "备用中枢；接管演练已验证，日常停服保留部署"
+
+# ── 模型服务（T1，只绑回环 ⇒ 需 serve）──────────────────────────────
+[[service]]
+name = "omlx"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 8000
+expose = "serve"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "oMLX 本地推理；绑定 127.0.0.1，跨机访问需 serve"
+
+[[service]]
+name = "omlx-smart-gateway"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 18080
+expose = "serve"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "oMLX 智能网关；绑定 127.0.0.1"
+
+[[service]]
+name = "lm-studio"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 1234
+expose = "serve"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "LM Studio 原生 API；绑定 127.0.0.1（control-01 的同名服务已绑 *，见下方 native）"
+
+[[service]]
+name = "ollama"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 11434
+expose = "serve"
+protocol = "http"
+health_path = "/api/tags"
+tier = "T1"
+note = "Ollama 本地模型；绑定 127.0.0.1"
+
+[[service]]
+name = "decision-svc"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 8890
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "2026-12-10 实测：:8890 无监听，服务未运行 ⇒ 不 serve"
+
+[[service]]
+name = "code-server"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 3000
+expose = "none"
+protocol = "http"
+health_path = "/healthz"
+tier = "T2"
+note = "2026-12-10 实测：MBP 的 :3000 已被本地 HawkUI 实例(PID 82182)占用，code-server 不再监听 ⇒ 不 serve（原登记陈旧）"
+
+[[service]]
+name = "omlx-router"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 9000
+expose = "serve"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "oMLX 路由；绑定 127.0.0.1"
+
+# ── 已绑 tailnet，直接可达（只登记，不 serve）────────────────────────
+[[service]]
+name = "omlx-unit-studio-01"
+host = "unit-studio-01"
+address = "100.124.50.75"
+local_port = 8001
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "Splash active-moe；已绑 100.124.50.75"
+
+[[service]]
+name = "splash-dense-unit-studio-01"
+host = "unit-studio-01"
+address = "100.124.50.75"
+local_port = 8002
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "Splash active-dense；已绑 100.124.50.75"
+
+[[service]]
+name = "omlx-studio-01"
+host = "studio-01"
+address = "100.85.78.34"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "oMLX；已绑 tailnet"
+
+[[service]]
+name = "llm-gateway-infer-01"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 9290
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "LLM Gateway；已绑 tailnet"
+
+[[service]]
+name = "aetherforge-infer-01"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 4000
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T1"
+note = "Aetherforge Gateway；已绑 tailnet"
+
+[[service]]
+name = "magpie-control-01"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 3425
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "Magpie 网关；已绑 *"
+
+[[service]]
+name = "ops-https"
+host = "infra-net-01"
+address = "100.127.82.84"
+local_port = 9443
+expose = "native"
+protocol = "https"
+health_path = "/healthz"
+tier = "T0"
+note = "235H 私有运维入口；已绑 *"
+
+[[service]]
+name = "pve-web-ui"
+host = "exec-host-01"
+address = "100.100.39.106"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI；已绑 *"
+
+# ── 明确不暴露（安全/内部）──────────────────────────────────────────
+[[service]]
+name = "clash-meta-mixed"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 7890
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "本机代理端口；跨机暴露会扩大代理滥用面，不 serve"
+
+[[service]]
+name = "clash-meta-api"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 9090
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "代理控制面；含 secret，不 serve"

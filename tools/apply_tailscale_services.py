@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""把 Tailscale 服务注册表下发到各节点（node-scoped serve）。
+
+职责：
+  按 config/tailscale-service-registry.toml 的 expose 字段分支处理：
+    serve  → SSH 到目标主机执行 `tailscale serve --bg --http=<port> <target>`
+    native → 只验证该端口在 tailnet 上可达（不 serve）
+    none   → 跳过（安全边界，不扩散攻击面）
+
+设计约束：
+  - 幂等：已存在的 serve 配置不重复下发（先读 serve status 比对）。
+  - 自适应：各机 tailscale 安装方式不同（brew 走自定义 socket，Linux 走默认），
+    脚本在远端探测可用调用方式，不硬编码路径。
+  - 只读优先：--check 只比对不下发，供巡检/CI 使用。
+  - 不改任何权威：端口事实仍以 inventory/hosts.toml 为准，本脚本只应用暴露策略。
+
+用法：
+    python3 tools/apply_tailscale_services.py --check
+    python3 tools/apply_tailscale_services.py --apply
+    python3 tools/apply_tailscale_services.py --apply --only hawkui-fleet
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+REGISTRY = REPO / "config/tailscale-service-registry.toml"
+INVENTORY = REPO / "inventory/hosts.toml"
+
+
+def load_hosts() -> dict[str, dict]:
+    """host id -> 清单条目（含 ssh_alias / access_name / aliases / tailnet_ip 等）。"""
+    data = tomllib.loads(INVENTORY.read_text(encoding="utf-8"))
+    return {h["id"]: h for h in data.get("host", []) if h.get("id")}
+
+
+def local_ips() -> set[str]:
+    """本机 tailnet/回环地址集合，用于判断"目标就是本机"（免 SSH）。"""
+    ips = {"127.0.0.1", "::1"}
+    for cmd in (["tailscale", "ip", "-4"], ["/opt/homebrew/bin/tailscale", "ip", "-4"]):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+            if p.returncode == 0:
+                ips.update(p.stdout.split())
+                break
+        except Exception:
+            continue
+    return {i for i in ips if i}
+
+
+_TARGET_CACHE: dict[str, str | None] = {}
+LOCAL_IPS: set[str] = set()
+
+
+def resolve_target(hid: str, host_entry: dict, address: str | None) -> str | None:
+    """解析可用的执行目标：本机返回 ("local")，否则返回可连通的 SSH 别名。
+
+    清单里的 ssh_alias 有一部分已过期（如 mbp-ts/studio-ts 在 ~/.ssh/config 中不存在），
+    因此依次实测 ssh_alias → access_name → id → aliases，取第一个连得上的。
+    """
+    if hid in _TARGET_CACHE:
+        return _TARGET_CACHE[hid]
+
+    if address and address in LOCAL_IPS:
+        _TARGET_CACHE[hid] = "local"
+        return "local"
+
+    candidates = []
+    for key in ("ssh_alias", "access_name"):
+        if host_entry.get(key):
+            candidates.append(host_entry[key])
+    candidates.append(hid)
+    candidates.extend(host_entry.get("aliases") or [])
+
+    seen = set()
+    for cand in candidates:
+        if not cand or cand in seen:
+            continue
+        seen.add(cand)
+        rc, _ = ssh(cand, "true", timeout=12)
+        if rc == 0:
+            _TARGET_CACHE[hid] = cand
+            return cand
+    _TARGET_CACHE[hid] = None
+    return None
+
+
+def ssh(host: str, command: str, timeout: int = 40) -> tuple[int, str]:
+    """在目标上执行命令；host == "local" 时用本机 shell（免 SSH）。"""
+    if host == "local":
+        p = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    p = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
+        capture_output=True, text=True, timeout=timeout,
+    )
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+# 探测远端可用的 tailscale 调用方式。逐个显式尝试（不用 for 循环变量：
+# 远端 macOS 是 zsh，$c 不做 word splitting，会把整个字符串当命令名）。
+TS_DETECT = r"""
+if /opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock status --json >/dev/null 2>&1; then
+  echo "/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock"; exit 0
+fi
+if /opt/homebrew/bin/tailscale status --json >/dev/null 2>&1; then
+  echo "/opt/homebrew/bin/tailscale"; exit 0
+fi
+if tailscale status --json >/dev/null 2>&1; then
+  echo "tailscale"; exit 0
+fi
+exit 1
+"""
+
+
+def detect_ts(host: str) -> str | None:
+    rc, out = ssh(host, TS_DETECT, timeout=60)
+    return out.strip().splitlines()[-1] if rc == 0 and out.strip() else None
+
+
+def current_serves(host: str, ts: str) -> dict[str, str]:
+    """返回 {端口: 代理目标} 的当前 serve 映射。"""
+    rc, out = ssh(host, f'{ts} serve status --json')
+    if rc != 0 or not out:
+        return {}
+    try:
+        data = json.loads(out[out.index("{"):])
+    except (ValueError, json.JSONDecodeError):
+        return {}
+    found = {}
+    for key, handlers in (data.get("Web") or {}).items():
+        if ":" not in key:
+            continue
+        try:
+            port = int(key.rsplit(":", 1)[1])
+        except ValueError:
+            continue
+        proxy = ((handlers.get("Handlers") or {}).get("/") or {}).get("Proxy")
+        if proxy:
+            found[port] = proxy
+    return found
+
+
+def http_ok(url: str, timeout: int = 12) -> bool:
+    """按 URL 实测是否返回 2xx/3xx/401（401 也代表服务活着只是要认证）。
+
+    必须绕过本机代理：Clash 对 *.ts.net 会返回 502/404，会掩盖真实结果。
+    """
+    p = subprocess.run(
+        ["/bin/sh", "-c", f"curl --noproxy '*' -s -o /dev/null -w '%{{http_code}}' --max-time {timeout} '{url}'"],
+        capture_output=True, text=True, timeout=timeout + 6,
+    )
+    code = (p.stdout or "000").strip()
+    return code.startswith(("2", "3")) or code == "401"
+
+
+def port_on_tailnet(address: str, port: int, timeout: int = 8) -> bool:
+    """从本机探测目标 tailnet 端口是否可达。"""
+    p = subprocess.run(
+        ["/bin/sh", "-c", f'nc -z -w {timeout} {address} {port}'],
+        capture_output=True, text=True, timeout=timeout + 6,
+    )
+    return p.returncode == 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="下发 Tailscale 服务注册表")
+    ap.add_argument("--apply", action="store_true", help="实际下发（否则只 check）")
+    ap.add_argument("--check", action="store_true", help="只比对不下发（默认行为，显式声明用）")
+    ap.add_argument("--only", help="只处理指定服务名")
+    args = ap.parse_args()
+
+    cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    services = cfg.get("service", [])
+    if args.only:
+        services = [s for s in services if s["name"] == args.only]
+        if not services:
+            print(f"[FAIL] 注册表中无服务 {args.only}", file=sys.stderr)
+            return 2
+
+    global LOCAL_IPS
+    LOCAL_IPS = local_ips()
+    hosts = load_hosts()
+    by_host: dict[str, list[dict]] = {}
+    for s in services:
+        hid = s["host"]
+        by_host.setdefault(hid, []).append(s)
+
+    results = []
+    for host, items in sorted(by_host.items()):
+        address = items[0].get("address")
+        ssh_target = resolve_target(host, hosts.get(host, {}), address)
+        print(f"\n======== {host} (ssh: {ssh_target or '不可达'}) ========")
+        if ssh_target is None:
+            for s in items:
+                print(f"  [skip] {s['name']}: 无可用的 SSH 目标（别名过期且本机不是它）")
+                results.append((s["name"], "SKIP", "无 SSH 目标"))
+            continue
+        ts = detect_ts(ssh_target)
+        if ts is None:
+            for s in items:
+                print(f"  [skip] {s['name']}: 无法连接 tailscale daemon")
+                results.append((s["name"], "SKIP", "daemon 不可达"))
+            continue
+        print(f"  tailscale 调用: {ts}")
+
+        serves = current_serves(ssh_target, ts)
+        for s in items:
+            name, port, expose = s["name"], s["local_port"], s["expose"]
+            proxy_target = f"http://127.0.0.1:{port}"
+
+            if expose == "none":
+                print(f"  [none] {name:<28} 按策略不暴露")
+                results.append((name, "NONE", "策略排除"))
+                continue
+
+            if expose == "native":
+                ok = port_on_tailnet(s["address"], port)
+                mark = "ok" if ok else "FAIL"
+                print(f"  [native] {name:<26} {s['address']}:{port} -> {'可达' if ok else '不可达'}")
+                results.append((name, "NATIVE_OK" if ok else "NATIVE_FAIL", ""))
+                continue
+
+            # expose == serve
+            if serves.get(port) == proxy_target:
+                print(f"  [ok]   {name:<28} :{port} 已 serve")
+                results.append((name, "OK", "已存在"))
+                continue
+
+            if not args.apply:
+                print(f"  [plan] {name:<28} :{port} 需下发 serve")
+                results.append((name, "PLAN", "待下发"))
+                continue
+
+            rc, out = ssh(ssh_target, f'{ts} serve --bg --http={port} {proxy_target}', timeout=60)
+            if rc != 0:
+                print(f"  [FAIL] {name:<28} :{port} 下发失败: {out[:120]}")
+                results.append((name, "FAIL", out[:80]))
+                continue
+            # 下发成功 ≠ 生效：从本机按 MagicDNS 名实测一次，避免虚报。
+            fqdn_host = f"{s.get('dns_name') or ''}"
+            if not fqdn_host:
+                # 用清单的 tailnet 名构造（hosts.toml 的 tailnet_name）
+                fqdn_host = hosts.get(host, {}).get("tailnet_name") or host
+            probe_url = f"http://{fqdn_host}.starling-lungfish.ts.net:{port}{s.get('health_path','/')}"
+            ok = http_ok(probe_url)
+            if ok:
+                print(f"  [ok]   {name:<28} :{port} 已下发且实测可达")
+                results.append((name, "APPLIED_OK", ""))
+            else:
+                print(f"  [warn] {name:<28} :{port} 已下发但实测不可达（可能需重启 tailscaled）")
+                results.append((name, "APPLIED_UNVERIFIED", "下发成功但访问失败"))
+
+    # 汇总
+    print("\n──────── 汇总 ────────")
+    from collections import Counter
+    c = Counter(r[1] for r in results)
+    for k, v in sorted(c.items()):
+        print(f"  {k:<14} {v}")
+    fails = sum(v for k, v in c.items() if "FAIL" in k)
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -128,12 +128,15 @@ def main() -> int:
     for p in ports:
         threading.Thread(target=serve_port, args=(bind_ip, p), daemon=True).start()
 
-    # 守护：tailscaled 重启后地址可能变化，若绑定地址消失则退出让 launchd 拉起
+    # 守护：tailscaled 重启后地址可能变化，若绑定地址消失则退出让 launchd 拉起。
+    # ⚠ 退出码必须是**非 0**：LaunchAgent 配的是 KeepAlive{SuccessfulExit:false}
+    #   （只在失败时重启）。2026-12-11 实测：return 0 导致 tailscaled 重启后
+    #   转发器再也没被拉起，9000 只剩 127.0.0.1 监听、tailnet 侧 000。
     while True:
         time.sleep(30)
         if not resolve_tailnet_ipv4():
-            print("[forward] tailnet IPv4 消失，退出等待重启", flush=True)
-            return 0
+            print("[forward] tailnet IPv4 消失，退出等待重启（rc=1 触发 launchd）", flush=True)
+            return 1
 
 
 if __name__ == "__main__":

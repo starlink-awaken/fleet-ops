@@ -13,6 +13,8 @@
      **探针路径上已经造不出来** ⇒ ⇒ 改由 update_alerts 的直接单测来锁死
      (告警按 host 聚合: 任一 region 失败即告警, 全部通过才恢复)。
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -532,6 +534,31 @@ class DerpEgressGuardTests(unittest.TestCase):
             m_conn.side_effect = None
             m_conn.return_value = mock.MagicMock()
             self.assertTrue(derp_tls_check.has_direct_egress(timeout=0.01))
+
+    def test_console_wording_says_skip_not_fail(self):
+        """日志措辞必须跟上: 「不适用」写 [SKIP], **不许**写 [FAIL]。
+
+        为什么: 守卫生效后告警键已经对了, 但日志行还写着 [FAIL] ⇒ ⇒ 读日志的人照样
+        以为中继坏了 ⇒⇒ 白噪声换个地方继续存在 ⇒⇒ 判据要落到**人能读到的那一行**。
+        """
+        out = {
+            "ts": 0.0, "ok_count": 0, "failed_count": 0, "skipped_count": 1, "total": 1,
+            "probe_count": 0, "egress": 0, "probe_applicable": False,
+            "endpoints": [{"label": "derp-sh", "hostname": "derp.fshwjw.top", "port": 8443,
+                           "ok": False, "skipped": True, "latency_ms": 0.0,
+                           "cert_days_left": None, "error": derp_tls_check.SKIP_NO_EGRESS,
+                           "phase": "SKIP", "http_status": None}],
+            "map_status": "OK", "missing_regions": [], "unsupported_regions": [],
+        }
+        buf = io.StringIO()
+        with mock.patch.object(derp_tls_check, "run", return_value=out), \
+             mock.patch.object(sys, "argv", ["derp_tls_check.py"]):
+            with contextlib.redirect_stdout(buf):
+                derp_tls_check.main()
+        text = buf.getvalue()
+        self.assertIn("[SKIP]", text, "不适用必须写 [SKIP]")
+        self.assertNotIn("[FAIL]", text, "不适用**不许**写 [FAIL]")
+        self.assertIn("不适用", text)
 
 
 if __name__ == "__main__":

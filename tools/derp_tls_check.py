@@ -600,6 +600,10 @@ def main() -> int:
                 days = item["cert_days_left"]
                 cert_desc = f"证书余 {days} 天" if days is not None else "证书余期未知"
                 print(f"[OK] {item['label']} ({item['hostname']}:{item['port']}) {item['latency_ms']}ms {cert_desc}")
+            elif item.get("skipped"):
+                # ⚠ 措辞必须跟上: 「不适用」**不是**失败 ⇒ ⇒ 日志里写 [SKIP],
+                #   不许写 [FAIL] —— 否则读日志的人还是会以为中继坏了(白噪声的源头)。
+                print(f"[SKIP] {item['label']} ({item['hostname']}:{item['port']}) {item['error']}")
             else:
                 print(f"[FAIL] {item['label']} ({item['hostname']}:{item['port']}) {item['latency_ms']}ms {item['error']}")
     return {"OK": 0, "UNAVAILABLE": 2, "DRIFT": 3}[out["map_status"]]

@@ -25,6 +25,7 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -32,7 +33,16 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 HARDEN = REPO / "scripts" / "harden_unit_mac04_authorized_keys.sh"
 GUARD = REPO / "hosts" / "unit-mac-04" / "ssh" / "collector-guard.sh"
 
-# 采集器(collect.py)与巡检(fleet_connectivity_check.py)真实下发的命令形状 —— 逐字节
+# 发送方模块: 用来「当场抓它真实下发的命令形状」⇒ 白名单不许与发送方各写各的。
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tools"))
+from hawkui.direct import REMOTE_PROBE_CMD  # noqa: E402
+import service_inventory  # noqa: E402
+
+# 采集器(collect.py)、面板直读(hawkui/direct.py)与巡检(fleet_connectivity_check.py)
+# 真实下发的命令形状 —— 逐字节。
+# ⚠ 这份清单**只用于和守卫脚本里的白名单比对**, 守卫脚本才是真源
+#   (GUARD_SHAPES 从脚本里解析出来)⇒ 两边不许各写各的。
 ALLOWED_SHAPES = [
     "sh -s --",
     "sh -s -- v6",
@@ -50,7 +60,36 @@ ALLOWED_SHAPES = [
     "LP=$(test -s /Volumes/Model/omlx/bin/omlx_loadplan.py && echo 1 || echo 0); "
     'SW=$(ls /System/Volumes/VM/ 2>/dev/null | grep -c "^swapfile"); '
     'echo "hc=$HC loadplan=$LP swapfiles=$SW"',
+    "mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
+    "if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
+    "mkdir -p ~/Project/fleet-ops/tools; fi; "
+    "cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
+    "if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
+    "P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json",
+    # 服务发现的第二种形状(采集器改成「scp 到 /tmp 再跑」时用):
+    # ⚠ 两条并存是有意的 —— 采集器用哪条都通 ⇒ 中途换实现不会把通道打成静默 down。
+    "P=$(command -v python3.13 || command -v python3) || exit 9; "
+    "$P /tmp/fleet-discover.py --json 2>&1",
 ]
+
+
+def guard_shapes() -> set:
+    """从守卫脚本里**解析**出白名单形状 —— 脚本是真源, 测试不许另抄一份。"""
+    shapes = set()
+    in_case = False
+    for line in GUARD.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith('case "$CMD" in'):
+            in_case = True
+            continue
+        if not in_case:
+            continue
+        if stripped.startswith("*)"):
+            break
+        if stripped.startswith("'"):
+            shapes.add(stripped.split("'", 2)[1])
+    return shapes
+
 
 DENIED_SHAPES = [
     "echo PWNED_MARKER",
@@ -135,6 +174,47 @@ class CollectorGuardTests(unittest.TestCase):
                 self.assertNotIn("拒绝未授权", proc.stderr,
                                  "白名单形状不该被拒: %r" % shape)
                 self.assertIn("result=allow", self._audit())
+
+    def test_test_list_and_guard_script_agree(self):
+        """守卫脚本是白名单的真源 ⇒ 测试里那份清单必须与它逐条一致(不许各写各的)。"""
+        self.assertEqual(sorted(guard_shapes()), sorted(ALLOWED_SHAPES),
+                         "守卫脚本的白名单与测试清单不一致 ⇒ 两边有一份是旧的")
+
+    def test_panel_direct_probe_shape_is_whitelisted(self):
+        """面板直读(hawkui/direct.py)下发的形状必须在白名单里。
+
+        ⚠ 2026-12-11 实测: 它原来发的是裸 `sh -s` ⇒ 被守卫拒(unit-mac-04 的 ssh-guard.log
+          累计 694 次 deny)⇒ 面板对 04 的直读静默失效(拿不到就整条没有, 面板不报错)。
+          ⇒ 这里锁住发送方用的形状, 防止它再漂回契约外。
+        """
+        shape = " ".join(REMOTE_PROBE_CMD)
+        self.assertIn(shape, guard_shapes(),
+                      "面板直读的形状 %r 不在守卫白名单里 ⇒ 该通道会静默变瞎" % shape)
+
+    def test_service_discovery_shape_is_whitelisted(self):
+        """服务发现的远端命令必须在白名单里 —— **当场抓发送方实际发的命令**来比对。
+
+        为什么当场抓: 那条命令是一长串内联字符串(解释器查找 + 路径判定)⇒ 人手抄会漂
+        ⇒ 抓发送方真实下发的字节才是唯一可靠的口径。
+        ⚠ 发送方改了形状 ⇒ 这条测试红 ⇒ 必须同改 hosts/unit-mac-04/ssh/collector-guard.sh
+          (否则那条通道会被守卫静默拒掉, 而面板不报错)。
+        """
+        captured = []
+
+        def fake_ssh_run(node, remote, *args, **kwargs):
+            captured.append(remote)
+            return (0, "", "")
+
+        original = service_inventory.ssh_run
+        service_inventory.ssh_run = fake_ssh_run
+        try:
+            service_inventory.discover_on("unit-mac-04")
+        finally:
+            service_inventory.ssh_run = original
+        self.assertEqual(1, len(captured), "应当正好抓到一条远端命令")
+        self.assertIn(captured[0], guard_shapes(),
+                      "服务发现实际下发的形状不在守卫白名单里 ⇒ 该通道会被静默拒绝: %r"
+                      % captured[0])
 
     def test_non_whitelist_commands_are_denied(self):
         for shape in DENIED_SHAPES:

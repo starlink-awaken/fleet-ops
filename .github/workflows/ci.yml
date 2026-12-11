@@ -43,7 +43,10 @@ jobs:
         # ⚠ 2026-12-11 增补(台账 §0.81): 节点侧仓同步器 tools/sync-fleet-repo.sh(POSIX sh)
         #   与它的收敛脚本 scripts/sync_control01.sh(bash)⇒ ⇒ 同样纳入 ⇒ ⇒ 闸不因「是新文件」
         #   就漏检(新脚本最容易带着 bashism 上线, 而目标机是 /bin/sh)。
-        run: shellcheck tools/watchdog.sh probes.d/*.sh tools/sync-fleet-repo.sh scripts/sync_control01.sh
+        # ⚠ 2026-12-11 增补(台账 §0.86): studio-01 的 Splash 引擎停/起/查工具
+        #   hosts/unit-mac-01/ssh/splash-ctl.sh(POSIX sh)⇒⇒ 目标机是 /bin/sh(不是 bash)
+        #   ⇒⇒ 同样纳入 ⇒⇒ 新脚本最容易带着 bashism 上线。
+        run: shellcheck tools/watchdog.sh probes.d/*.sh tools/sync-fleet-repo.sh scripts/sync_control01.sh hosts/unit-mac-01/ssh/splash-ctl.sh
       - name: 安装 ripgrep
         # ubuntu-latest 镜像**不含** rg ⇒ 下面 hawkui 前端健康检查里的
         # `if rg -n '^<<<<<<<'` 会因 "rg: command not found" 静默失效

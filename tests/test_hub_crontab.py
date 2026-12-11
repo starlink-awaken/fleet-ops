@@ -31,6 +31,11 @@ import hub_crontab as hc  # noqa: E402
 HOME = Path("/Users/tester")
 REPO_PATH = Path("/Users/tester/Project/fleet-ops")
 
+# ⚠ 中枢(unit-mac-03)与 MBP 上**同一个仓路径**(2026-12-11 实测)
+#   ⇒ ⇒ 声明清单里的 $REPO 展开后在两台机器上一致 ⇒ ⇒ 一份清单两处通用。
+HUB_REPO = Path("/Users/xiamingxing/Project/fleet-ops")
+HUB_HOME = Path("/Users/xiamingxing")
+
 LIVE = """PATH=/Users/tester/.local/bin:/opt/homebrew/bin:/usr/bin:/bin
 # 一条注释
 */5 * * * * /bin/sh /Users/tester/Project/fleet-ops/tools/cycle.sh >> /Users/tester/Library/Logs/fleet-ops/cycle.log 2>&1
@@ -51,10 +56,11 @@ class Manifest(unittest.TestCase):
 
     def test_real_manifest_loads(self):
         entries = hc.load_entries()
-        self.assertEqual(len(entries), 13, "中枢 crontab 的 13 条都必须在清单里")
+        self.assertEqual(len(entries), 15, "中枢 crontab 的 15 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
-                     "slo_monitor", "daily-report", "station-gateway-observer"):
+                     "slo_monitor", "daily-report", "station-gateway-observer",
+                     "service-inventory", "task-inventory"):
             self.assertIn(must, names, f"{must} 没有在清单里 ⇒ ⇒ 它的 cron 条目没人管")
 
     def test_missing_field_is_rejected(self):
@@ -231,6 +237,59 @@ class DiffAndBuild(unittest.TestCase):
         self.assertEqual(text.count("tools/cycle.sh"), 1,
                          "重复行必须被收掉 ⇒ ⇒ 否则这条作业会跑两遍")
         self.assertEqual([c["action"] for c in changes], ["removed-duplicate"])
+
+
+class NewDeclaredEntries(unittest.TestCase):
+    """2026-12-11 增补: 并发会话当天装到中枢 crontab 的两条对账作业。
+
+    ⚠ 为什么要有这组用例(实测, 不是推断):
+      这两条(service_inventory 每 30 分钟 / task_inventory 每 10 分钟)**在中枢 crontab 里
+      跑着**, 但仓里没有主人 ⇒ ⇒ 被 hub-crontab 双向对账报成 `undeclared`(warn)
+      ⇒ ⇒ 换盘重装时没人装回去、被人删掉也没人喊 ⇒ ⇒ 与 §0.54「4 条完全没人管」同病。
+      ⇒ ⇒ 现在登记进清单 ⇒ ⇒ 契约必须钉住「渲染结果与**实机那一行逐字相同**」
+      ⇒ ⇒ 否则对账会变成永远漂移(声明了却对不上), 那比不声明还糟。
+    """
+
+    # ⚠ 实机形态照抄中枢 crontab(2026-12-11 11:29 实测, 行 52 / 行 54)
+    LIVE_SERVICE = ("*/30 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
+                    "/opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8 "
+                    ">/dev/null 2>&1")
+    LIVE_TASK = ("*/10 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
+                 "/opt/homebrew/bin/python3.13 tools/task_inventory.py --write "
+                 ">/dev/null 2>&1")
+
+    def _entry(self, name):
+        entries = {e["name"]: e for e in hc.load_entries()}
+        self.assertIn(name, entries, f"{name} 没在清单里 ⇒ ⇒ 它的 cron 条目没人管")
+        return entries[name]
+
+    def test_service_inventory_renders_to_the_live_line(self):
+        e = self._entry("service-inventory")
+        self.assertEqual(hc.render(e, HUB_REPO, HUB_HOME), self.LIVE_SERVICE)
+
+    def test_task_inventory_renders_to_the_live_line(self):
+        e = self._entry("task-inventory")
+        self.assertEqual(hc.render(e, HUB_REPO, HUB_HOME), self.LIVE_TASK)
+
+    def test_declared_entries_reconcile_clean_against_live_lines(self):
+        entries = [self._entry("service-inventory"), self._entry("task-inventory")]
+        live = self.LIVE_SERVICE + "\n" + self.LIVE_TASK + "\n"
+        d = hc.diff(entries, live, HUB_REPO, HUB_HOME)
+        self.assertEqual(d["missing"], [])
+        self.assertEqual(d["mismatched"], [])
+        self.assertEqual(d["undeclared"], [])
+        self.assertEqual(len(d["ok"]), 2)
+
+    def test_dated_one_time_entry_is_still_not_declared(self):
+        """⚠ 带日期的一次性作业**刻意不声明**(台账 §0.78)。
+
+        它只会在 2026-12-11 13:36 跑一次 ⇒ ⇒ 声明进调度真源等于要求换机时装一条死作业。
+        ⇒ ⇒ 跑完直接删实机那行 ⇒ ⇒ `undeclared` 告警自愈。
+        """
+        names = {e["name"] for e in hc.load_entries()}
+        for forbidden in ("station-gateway-closeout", "closeout"):
+            self.assertNotIn(forbidden, names,
+                             "一次性作业不该进调度真源 ⇒ ⇒ 换机时装死作业")
 
 
 class ScriptNames(unittest.TestCase):

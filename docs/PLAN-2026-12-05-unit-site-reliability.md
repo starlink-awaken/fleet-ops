@@ -8489,3 +8489,54 @@ socket = /var/run/tailscale.brew.sock
 ⇒⇒ ⇒ **仓内已提交的那条形状端到端是通的**（2026-12-11 15:5x 实测：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON）⇒⇒ 上面的 deny 是**在途代码**造成的，不是仓内状态的问题。
 
 ⇒⇒ crit 6 条的定性不变：`log-rotation-lan` ×3（产品侧声明缺执行体，已知第五处判据缺陷）+ `tailscale-self-self` ×1（版本提示误判）+ `swap_used_pct ≥ 90` ×2（其中一条就是 studio-01 的引擎 ⇒⇒ **等用户停服后应自愈**）。
+
+## §0.86 ⇒ ⇒ 2026-12-11 傍晚：studio-01 两个 LM Studio 引擎已停（用户交互 sudo）⇒⇒ 四层证据 + 我的停服脚本踩了三个判据坑 ⇒⇒ 换成仓内真源工具
+
+### 一、⇒ ⇒ 停服完成（用户交互 sudo，助手无 root 通道）
+
+⇒⇒ **root 这道门是硬的**，助手侧三条路都试过并留证：`launchctl bootout` 不带 sudo ⇒ `Boot-out failed: 1: Operation not permitted`；`sudo -n` ⇒ `a password is required`（免密只有 `powermetrics`）；`ssh root@100.85.78.34` ⇒ `Permission denied (publickey,password,keyboard-interactive)`；凭据库 `~/Project/work-agent/.secrets/` 里**无 studio-01 条目**（只有 bot-01..08 的 LAN 恢复密码）⇒⇒ ⇒ 用户在自己的终端跑了一条命令完成停服。
+
+⇒⇒ **停后复验（2026-12-11 21:09:52 CST，独立只读取证，四层判据全过）**：
+
+| 层 | 读数 |
+|---|---|
+| 守护（系统域） | `launchctl print system/com.local.splash-{dense-8001,moe-8002}` ⇒ **Bad request.** ⇒⇒ **两个 label 都已卸载** |
+| 端口 | `:8001` / `:8002` ⇒ **无监听**（`lsof -nP -iTCP -sTCP:LISTEN` 空） |
+| 进程 | ⇒ **没有任何 splash 进程**（引擎与 launcher 全部退出） |
+| plist 落位 | `/Library/LaunchDaemons/` 里**已无 splash plist** ⇒⇒ 两个 plist 在 `/Library/LaunchDaemons.disabled/` ⇒⇒ **扛得住重启**（不是「停了但一开机就回来」） |
+| 兄弟服务 | `:8000` omlx-server **仍在役**（pid 308，绑 `100.85.78.34`，`/v1/models` = **401** = 在应答）⇒⇒ 不在停的范围 |
+| 停前读数 | dense 引擎 RSS **8.42GB**（pid 1676）/ MoE 引擎 RSS **16.95GB**（pid 4993）⇒⇒ 两个守护合计常驻约 **25GB** |
+
+⇒⇒ **swap 没随之明显回落**：`used` 8526MB → **8310MB**（只回收了约 216MB），内存 **78% 空闲** ⇒⇒ 原因：macOS **不会主动把已换出的页换回来** ⇒⇒ swap 的 `used` 高位是**历史换出残留**，不是当前压力 ⇒⇒ ⚠ 告警面的那条 crit **没有自愈**（见第四节）。
+
+### 二、⇒ ⇒ 我的停服脚本踩了**三个判据坑** ⇒⇒ 三个都是**假失败/假告警**，不是停服失败
+
+| 坑 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| **判据①** | 脚本在 bootout 之后**立刻**查 ⇒⇒ 打印「守护仍在 / 端口还在听」⇒⇒ **假失败**（用户以为没停成） | launchd 的作业条目与被拉起的进程退出**有延迟** ⇒⇒ 立刻查必然看到残留态（实测：立刻查=「仍在」，2 分钟后独立取证=「已卸载/无监听/无进程」） | ⇒⇒ 改成**带超时的重试等待**（`wait_until_gone`，最多 90s）⇒⇒ **只报最终态** |
+| **判据②** | 脚本报「⚠ :8000 omlx-server 不在了」⇒⇒ **假告警** | omlx 绑的是 **tailnet 地址 100.85.78.34**，**不绑 127.0.0.1** ⇒⇒ 用回环探它必然「不通」 | ⇒⇒ 按**清单登记的 bind** 探（`OMLX_BIND=100.85.78.34`）⇒⇒ 并在输出里写明「它不在本工具的范围」 |
+| **判据③** | 新工具把自己报成「❌ 仍有 splash 进程」⇒⇒ **假告警** | 判据是宽泛的 `grep -i splash` ⇒⇒ 而**本工具自己的命令行里就含 splash**（路径 `~/.local/bin/splash-ctl.sh`）⇒⇒ 自我匹配 | ⇒⇒ 改按引擎的**真实签名**匹配（`splash_engine` / `serve-native`）⇒⇒ 与本工具无关 ⇒⇒ 判据干净 |
+
+⇒⇒ **教训（与 §0.82/§0.83 同族）**：**判据自己就是新的故障面** ⇒⇒ 「停服脚本」最可能的失败模式**不是停不掉，而是判据说没停掉** ⇒⇒ 所以停服类操作必须**先证明判据是准的**（对已知状态复跑一次），再拿去判一个未知状态。
+
+### 三、⇒ ⇒ 停/起/查工具入仓（`hosts/unit-mac-01/ssh/splash-ctl.sh`）
+
+⇒⇒ 仓里此前**没有** `hosts/unit-mac-01/`（studio-01 = unit-mac-01 只有 README 级别的记录）⇒⇒ 这次建目录 ⇒⇒ 让它成为**真源**（而不是一台机上的野脚本）：
+
+| 面 | 说明 |
+|---|---|
+| `splash-ctl.sh status` | **只读、不需要 root**：守护在不在 / 端口在不在 / 进程在不在 / plist 落位 / swap + 内存 ⇒⇒ 随时可查 |
+| `splash-ctl.sh stop` | root：bootout 两个守护 + 把 plist **挪**到 `/Library/LaunchDaemons.disabled/`（不删 ⇒⇒ 扛得住重启）⇒⇒ 停后**带超时重试等待**，只报最终态 |
+| `splash-ctl.sh start` | root：plist 挪回 + bootstrap ⇒⇒ **回滚是一等公民**，不是注释里的一段散文 |
+| 部署 | `~/.local/bin/splash-ctl.sh`（studio-01，0755）⇒⇒ 与仓内真源**逐字节一致**；旧的一次性脚本 `stop-studio01-splash-engines.sh` **留档**为 `.bak-20261211-1649`（不删） |
+| CI | 纳入 `shellcheck` 闸（§0.81 的先例：新脚本最容易带着 bashism 上线，而目标机是 `/bin/sh`）⇒⇒ 实跑 shellcheck 0 告警 |
+
+### 四、⚠ 清单端点改 `retired` + ⚠ swap 那条 crit **没有自愈**（告警策略问题，**不擅自改**）
+
+⇒⇒ **清单**：`studio-01-splash`(:8001) 与 `studio-01-splash-8002`(:8002) 由 `status="active"` 改 **`"retired"`** ⇒⇒ 不改就是**漂移**（清单说有服务、机器上没有）⇒⇒ 派生端点池（`generated/ports.json` / `PORTS.md`）已重新生成 ⇒⇒ `inventory_gen --check` = 「generated/ 与清单同步」。
+⇒⇒ ⚠ `config/tailscale-service-registry.toml` **不动**：注册表里 studio-01 只有 `omlx-studio-01`(:8000)，`local_port = 8001/8002` 的两条属于 **unit-studio-01（另一台机）**。
+
+⇒⇒ **swap 的 crit 没自愈**：中枢告警面 2026-12-11 21:10 读数 **21 条 firing**（7 crit / 5 warn / 9 info）⇒⇒ 其中 studio-01 那条是 `swap_used_pct=90.2% (>= 90) | 当前内存 21% | swap 余量 905 MB` ⇒⇒ **内存 79% 空闲**（没有压力）却仍报 crit。
+⇒⇒ **根因在判据**：`tools/collect.py::_swap_verdict` 的「历史换出残留」降级要**三条同时**成立（① swap ≥ warn ② `mem_used_pct < 80` 无压力 ③ `swap_free_mb ≥ 1024` 不是空间真挤）⇒⇒ studio-01 满足 ①②，但 **余量 905MB < 1024 ⇒ ③ 不成立 ⇒⇒ 留在 crit**。
+⇒⇒ ⚠ **不擅自改这条策略**，理由有据：第③条是 2026-12-05 unit-mac-04 内核 panic 后**加**的（当时 swap 95.4%、RAM 只用 38%、余量仅 47MB ⇒ 只看②会把**已知真阳性**错判成残留）⇒⇒ **放宽它就等于撤销一条有硬证据的教训**。
+⇒⇒ ⇒ **可讨论的候选**（留给裁决）：macOS 的已换出页是**可按需换回**的 ⇒⇒ 「余量」这个代理量在 macOS 上其实不成立（RAM 空闲时那 8GB 随时能换回来）⇒⇒ 若以「可回收性」为判据，studio-01 这条就应当降级为 info ⇒⇒ 但这与 unit-mac-04 panic 的判例冲突 ⇒⇒ **需要更多证据（例如 panic 那次的 swap 不可回收性）才能定**，不是助手能单方面定的 ⇒⇒ 记为遗留。

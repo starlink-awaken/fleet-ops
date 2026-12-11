@@ -7913,6 +7913,46 @@ socket = /var/run/tailscale.brew.sock
 
 ⇒⇒ 这条**不是**结论（已自愈），是**证据**：新对账面在部署后第一次跑就捞出了一个真实的静默故障窗口 ⇒⇒ 工具有效。
 
+### 七之三、⚠⚠⚥ 「down」是**采集面结论**，不是**机器状态** ⇒⇒ 4 台机器 4 种真相
+
+起因：§0.78 的遗留里列着「`unit-hv-04` / `unit-node-04` 是否还该纳管（API lastSeen 12-08 / 12-06、SSH 超时、不在清单）」⇒⇒
+本轮**实测复核**发现：它们**都在清单里**（`unit-hv-04` = id `285h-02`；`unit-node-04` = id `compute-i9-01`），
+且 notes 里都写着 **2026-12-04 14:2x 用户指令临时关机** ⇒⇒ 真正要查的是「**为什么还是 down**」。
+
+| 机器 | LAN(中枢本地实测) | tailnet | 采集面 | 真相 | ⇒ ⇒ 处置 |
+|---|---|---|---|---|---|
+| `285h-01` (unit-hv-01) | `.33:22` **OPEN**、ping 通 | `100.101.117.120` **OPEN** | up | ✅ **已复机**（12-04 的关机记录已成历史） | notes 追加复机事实 |
+| `285h-03` (unit-hv-03) | `.35:22` **OPEN**、ping 通 | `100.115.136.50` **OPEN** | up | ✅ **已复机** | notes 追加复机事实 |
+| `285h-02` (unit-hv-04) | `.34:22` **OPEN**、ping 通 | `100.110.196.119` **CLOSED**、ping 无回 | **down + reach=crit（已推手机 646 次）** | ⚠⚠⚥ **通电但 tailnet 不通 ⇒ 真故障** | ⇒⇒ **已修**（见下） |
+| `compute-i9-01` (unit-node-04) | `.215:22` **CLOSED**、ping 不通 | `100.99.19.109` 无响应 | down + reach=warn（1077 轮） | ✅ **确实关机**（用户 12-04 指令，7 天未复机） | ⇒⇒ 补 `expected_offline = true` 止噪 |
+
+#### ⇒ ⇒ `285h-02` 的真根因：2026-12-10 那轮「僵尸代理退役」**漏改了这一台**
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 它**刚开机** | `uptime 23 min`（11:0x 实测）⇒⇒ 有人 10:3x 把它开了 ⇒⇒ 一开机就登不上 tailnet | ⇒⇒ 不是「一直没开」，是**开机后起不来** |
+| tailscaled 日志（逐条） | `Received error: fetch control key: ... proxyconnect tcp: dial tcp 192.168.77.31:17890: connect: connection refused` | ⇒⇒ 它拨控制面走的**代理**拒连 |
+| 代理配置来源 | `/etc/systemd/system/tailscaled.service.d/10-controlplane-proxy.conf` ⇒ `HTTP_PROXY/HTTPS_PROXY = http://192.168.77.31:17890` | ⇒⇒ **`.31` 是 2026-12-10 22:06 已退役的僵尸代理**（§0.59/§0.66） |
+| ⭐ **兄弟实现当判据** | `285h-01`(.33) 与 `unit-hv-03`(.35) 的同一 drop-in 都指向 **`.10:17890`**（现役），且 `.35` 还留着 `.bak-20261210-220647`（旧值 `.31`）⇒⇒ **那一轮改写漏了 `285h-02`**（它当时关着机 ⇒⇒ 漏改被藏了 7 天） | ⇒⇒ 一台机器被漏改 ⇒⇒ 因为它**关着机**，没人看见 |
+| 可达性对照（该机实测） | `.31:17890` = **CLOSED**（僵尸）/ `.10:17890` = **OPEN**（现役） | ⇒⇒ 代理本身没坏，是**指向错了** |
+| ⚠ 直连能不能兜底 | `curl -4` = **200**（直连可用）但 `curl -6` = **000**（无 IPv6） | ⇒⇒ **这正是 unit-mac-04 那个坑**：tailscaled 优先拨 v6 控制面就会超时 ⇒⇒ 所以「去掉代理直连」在别的机器上可行，在本机**不行** ⇒⇒ 正解是走代理（IPv4 上行） |
+| ✅ 修法（备份 + 可回滚） | 备份 `10-controlplane-proxy.conf.bak-20261211-025914` ⇒ 只把 `.31` 改成 `.10` ⇒ `systemctl daemon-reload` + `restart tailscaled` | ⇒⇒ 只动**那一行**、只动**那一台** |
+| ✅ 修后实测 | `BackendState=Running` / `Health=(无告警)` / `Online=True` / **tailnet IP 保持 `100.110.196.119`**（身份没丢）⇒⇒ MBP 侧 `pong from unit-hv-04 (100.110.196.119) via 192.168.46.191:32016 in 3ms` + tcp22 **OPEN** | ⇒⇒ 真修好了，不是「看起来好了」 |
+
+#### ⇒ ⇒ `compute-i9-01`：用户指令关机 ⇒⇒ 按仓内既有机制止噪
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 仓内机制 | `tools/collect.py::reach_severity`：`expected_offline` = 【**临时**不可达(人工临时关机)】⇒ 不可达只记 `info`，不按宕机叫醒；`optional` = 【**长期**】不在线 | ⇒⇒ 这台是**人工临时关机**，语义上就是 `expected_offline` |
+| 既有先例 | `bwg2`（云主机欠费）/`home-nas-01`（家庭 NAS）/`home-mac-02`（家人办公机）三处都是「`status` + `expected_offline`」 | ⇒⇒ 不新造机制，照抄先例 |
+| 处置 | 清单补 `expected_offline = true`（**不改** `status = active`：它仍是资产，只是暂时关机；且 down 台数**口径不变**——它确实 down） | ⇒⇒ 1077 轮 warn 噪音收口，`bwg2` 那把「留档止噪」的口径一致 |
+
+⇒⇒ **方法论（本轮最值钱的一条）**：采集面的 `down` 只说明「**采集器这一轮没拿到数**」，
+它**不区分**「关机 / 通电但 tailnet 断了 / 代理指错 / 主机欠费 / 采不到但机器活着」⇒⇒
+必须**交叉验证**才能定性：① 中枢本地 LAN 实测（`.215:22` CLOSED vs `.34:22` OPEN）② tailnet 侧
+（`tailscale ping` + `nc`）③ 机器 `uptime`（回答「刚开还是一直没开」）④ 告警**严重度**
+（crit=真在叫醒 / warn=次级 / info=已知预期）⇒⇒ **四者一致才能下结论**。
+
 ### 八、⇒ ⇒ 用户五条输入的逐条结论
 
 | 用户输入 | 结论 | 依据 |
@@ -7939,7 +7979,7 @@ socket = /var/run/tailscale.brew.sock
 | ⚠⚠⚥ **并发会话仍在提交** | 本轮结束时其 `main` 仍 ahead **16**（又新增了任务对账那批）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重，已验证干净）再推**，否则会再次分叉 ⇒⇒ 助手不替它改写本地分支（那是它的工作区） |
 | ⚠⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复，CPE 设备在线 1.9ms）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 用另一台 5G 终端插同一张卡复测 |
 | ⚠ 中枢 **2 个仓库外文件** | `tools/discover_services.py` / `tools/service_inventory.py` / `tools/task_inventory.py` 原先是并发会话先落在中枢的 untracked(与仓内版本**逐字节一致**)⇒⇒ 本轮合并后它们**已进版本库**(内容一字未改) ⇒⇒ 另两个 `tools/oc.py`(sha256 `abaf15b464d5`, 与 93cc027 的 `tools/ops_console.py` **逐字相同** ⇒ 是**改名前的旧副本**) 与 `tools/tailscale-service-registry.toml`(`cffad0255873`)**只在中枢存在、仓里没有** ⇒⇒ 部署前后 sha256 **一字未变** ⇒⇒ 归属待其主人决定, 助手不擅自删 |
-| ⚠ `unit-hv-04` / `unit-node-04` | API lastSeen 12-08 / 12-06、SSH 超时、不在 `inventory/hosts.toml` ⇒⇒ 需确认是否还该纳管 |
+| ✅ `unit-hv-04` / `unit-node-04` 的定性（2026-12-11 实测） | 二者**都在清单里**（`unit-hv-04` = id `285h-02`、`unit-node-04` = id `compute-i9-01`）⇒⇒ 原遗留「不在清单」是**误记** ⇒⇒ 真相已分清：`285h-02` = 通电但 tailnet 断 ⇒⇒ **真故障，已修**（代理指向漏改，见七之三）；`compute-i9-01` = 用户 12-04 指令关机、7 天未复机 ⇒⇒ 已补 `expected_offline` 止噪 ⇒⇒ **唯一剩下的用户决策**：这台 i9 要不要开机（要开 ⇒ 删 `expected_offline` + 复核 tailscale Online） |
 | ⚠ 服务对账的 `UNREGISTERED 66` | 第一批量化的「在跑但未登记」缺口 ⇒⇒ **补登记是人工决策**（脚本只判定不写配置）⇒⇒ 下一轮可逐台收敛 |
 | ⚠ **SwiftBar 面板文案：阻塞已解除，但要等 rebase 才自动生效** | MBP 插件 `~/.config/swiftbar-plugins/fleet.1m.py` 是软链 ⇒⇒ 指向 `/Users/xiamingxing/Project/fleet-ops/swiftbar/fleet.1m.py`（并发会话的工作区）⇒⇒ 该文件当前 sha256 `384c0d91c3d9`（**缺 remote-summary 契约块**），而 `origin/main` 那份是 `4a6d74bffda9` ⇒⇒ §0.76 记的「面板文案要等那条 main 被和解后才会生效」**阻塞已解除**（main 已有新文案）⇒⇒ 但工作区文件要等并发会话 rebase 后才更新 ⇒⇒ **不手工改软链指向别处**（那会破坏「仓 = 真源」的设计）⇒⇒ 顺带修正上文的描述：仓库里的 `swiftbar/fleet.1m.py` 一直就是新文案，**从没被分叉卡住过**；卡住的只是工作区那份文件 |
 | ⚠ `unit-mac-04` 的 IPv6 | 审计脚本现在能判出「v4 通 / v6 不通」这一档（中枢也在这一档，但 tailscaled 正常）⇒⇒ 若将来某台 tailscaled 真被登出，第一嫌疑就是它 |

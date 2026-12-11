@@ -82,8 +82,9 @@ if [ "$MODE" = "check" ]; then
     say "  MISSING  仓副本不存在: $REMOTE_REPO"
     drift=1
   else
-    # ⚠ 用 ls-remote 取**远端真实** main 的 sha ⇒ ⇒ 不写远端的本地引用(只读口径)
-    remote_main="$(git ls-remote "ssh://x@$HOST/$(ssh_cmd "cd '$REMOTE_REPO' && git remote get-url origin" | tr -d '\n' | sed 's|^git@||; s|^ssh://||; s|^https://||')" refs/heads/main 2>/dev/null | cut -c1-40 || true)"
+    # ⚠ 取**远端真实** main 的 sha ⇒ ⇒ 只读口径(ls-remote 不写任何本地引用)⇒ ⇒
+    #   不依赖目标机上那个可能已经腐掉的 origin/main 引用。
+    remote_main="$(ssh_cmd "cd '$REMOTE_REPO' && git ls-remote origin refs/heads/main 2>/dev/null | cut -c1-40" | tr -d '\n')"
     if [ -z "$remote_main" ]; then
       # 拿不到就退回「远端仓里的 origin/main 引用」—— 仍比 HEAD 与引用是否一致
       remote_main="$(ssh_cmd "cd '$REMOTE_REPO' && git rev-parse origin/main 2>/dev/null" | tr -d '\n')"
@@ -99,10 +100,19 @@ if [ "$MODE" = "check" ]; then
       drift=1
     fi
     # ⚠ 派生工件与清单同源吗? ⇒ ⇒ 这正是「ssh 别名指向旧 IP」的判据。
-    if ssh_cmd "cd '$REMOTE_REPO' && python3 -B tools/inventory_gen.py --check >/dev/null 2>&1"; then
+    # ⚠⚠⚥ 必须用**带 tomllib 的解释器**: 目标机的 /usr/bin/python3 与裸 python3 都是 3.9
+    #   ⇒ ⇒ 没有 tomllib ⇒ ⇒ inventory_gen.py 直接 ModuleNotFoundError
+    #   ⇒ ⇒ 而那会被误读成「派生工件不同源」(实测 2026-12-11: 裸 python3 跑出来的正是假告警)。
+    # ⇒ ⇒ 所以先探解释器; 探不到 ⇒ ⇒ 报「不可判」(§0.31 口径: 读不到 ≠ 没有)⇒ ⇒ 仍算漂移
+    #   (巡检不许在「判不了」时假装没事 ⇒⇒ 不可判 ⇒⇒ 必须有人来看)。
+    remote_py="$(ssh_cmd "for c in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /usr/local/bin/python3 python3; do command -v \$c >/dev/null 2>&1 && \$c -c 'import tomllib' >/dev/null 2>&1 && echo \$c && break; done" | tr -d '\n')"
+    if [ -z "$remote_py" ]; then
+      say "  WARN     目标机上没有带 tomllib 的 python3 ⇒ ⇒ 判不了派生工件是否同源(不可判)"
+      drift=1
+    elif ssh_cmd "cd '$REMOTE_REPO' && '$remote_py' -B tools/inventory_gen.py --check >/dev/null 2>&1"; then
       say "  OK       派生工件与清单同源"
     else
-      say "  DRIFT    派生工件与清单不同源(或生成器不可用) ⇒ ⇒ ssh 别名可能指向旧地址"
+      say "  DRIFT    派生工件与清单不同源 ⇒ ⇒ ssh 别名可能指向旧地址"
       drift=1
     fi
   fi
@@ -131,7 +141,22 @@ hr
 if ssh_cmd "test -f '$REMOTE_REPO/$ENGINE_REL'"; then
   say "  同步器已在目标机 ⇒ 不覆盖(仓副本自己会更新它)"
 else
-  say "  同步器缺失 ⇒ 先补一份(只补这一份, 不动别的)"
+  # ⚠⚠⚠ 补的这一份必须与 **origin/main 逐字节一致** ⇒ ⇒ 否则同步器会把它判成
+  #   「未跟踪 + 内容与上游不同」⇒ ⇒ **真·在途** ⇒ ⇒ **阻断** ⇒ ⇒ 反而把自己堵死。
+  #   (实测形状: 补一份「比上游旧」的同步器 ⇒ ⇒ 第一次同步必然阻断。)
+  want_blob="$(git -C "$REPO_ROOT" rev-parse "origin/main:$ENGINE_REL" 2>/dev/null || echo '')"
+  if [ -z "$want_blob" ]; then
+    say "  !! 本地仓里没有 origin/main 的 $ENGINE_REL ⇒ ⇒ 先把本机仓同步到 origin/main 再重跑"
+    hr
+    exit 1
+  fi
+  local_blob="$(git -C "$REPO_ROOT" hash-object "$ENGINE_REL" 2>/dev/null || echo '')"
+  if [ "$want_blob" != "$local_blob" ]; then
+    say "  !! 本地工作区那份与 origin/main 不一致 ⇒ ⇒ 补下去会把自己堵死 ⇒ ⇒ 先把本机仓同步到 origin/main"
+    hr
+    exit 1
+  fi
+  say "  同步器缺失 ⇒ 先补一份(与 origin/main 逐字节一致; 只补这一份, 不动别的)"
   ssh_cmd "mkdir -p '$REMOTE_REPO/$(dirname "$ENGINE_REL")'"
   scp -q -o BatchMode=yes -o ConnectTimeout=20 "$REPO_ROOT/$ENGINE_REL" "$HOST:$REMOTE_REPO/$ENGINE_REL"
   ssh_cmd "chmod 755 '$REMOTE_REPO/$ENGINE_REL'"

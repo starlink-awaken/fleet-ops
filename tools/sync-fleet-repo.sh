@@ -188,6 +188,11 @@ git status --porcelain=v1 | while IFS= read -r _line; do
       _ub="$(upstream_blob "$_p")"
       if [ -n "$_ub" ] && [ "$_ub" = "$_lb" ]; then
         printf 'DROP_UNTRACKED@@%s@@(未跟踪但内容已在上游)\n' "$_p"
+      elif is_stale_upstream_version "$_p" "$_lb"; then
+        # ⚠ 未跟踪 + 内容 == 上游某个祖先版本 ⇒ ⇒ 也是「旧版本复活」⇒ ⇒ 可丢。
+        #   (实测 2026-12-11: control-01 的 tools/service_inventory.py 就是这种形状 ——
+        #    本地是未跟踪文件, 内容等于上游 41fedbe 时代的那一版 ⇒ ⇒ 丢掉不丢东西。)
+        printf 'DROP_UNTRACKED@@%s@@(未跟踪, 但只是上游旧版本复活)\n' "$_p"
       else
         printf 'KEEP@@%s@@(未跟踪, 上游无同路径或内容不同)\n' "$_p"
       fi

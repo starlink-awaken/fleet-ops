@@ -231,6 +231,31 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertFalse(git("ls-files", "--error-unmatch", "newfile.py",
                              cwd=self.work, check=False).returncode != 0)
 
+    def test_untracked_stale_upstream_version_is_moved_into_backup(self):
+        """未跟踪 + 内容 == 上游某个祖先版本 ⇒ ⇒ 也是「旧版本复活」⇒ ⇒ 可丢。
+
+        (实测形状: control-01 的 tools/service_inventory.py —— 本地是未跟踪文件,
+         内容等于上游 41fedbe 时代那一版 ⇒ ⇒ 若不认这条, 同步会永远卡住。)
+        """
+        # 上游先加 old.txt(v1) —— 此时节点仓的 HEAD 还**没有**这个文件
+        self._write(self.seed / "old.txt", "v1\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "add old.txt v1", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        # 节点仓里放一个**未跟踪**的 old.txt, 内容 == 上游 v1 那版
+        #   (这就是 control-01 的真实形状: 本机 HEAD 早于该文件进仓, 本地却有一份旧版)
+        self._write(self.work / "old.txt", "v1\n")
+        self.assertIn("?? old.txt", git("status", "--porcelain", cwd=self.work).stdout)
+        # 上游把 old.txt 改成 v2 ⇒ ⇒ 节点仓落后 2 个提交
+        self._write(self.seed / "old.txt", "v2\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "bump old.txt", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.work / "old.txt").read_text(), "v2\n",
+                         "旧版本应被丢弃, 上游版本应被带下来")
+
     # ── ⑨ 写前备份 ───────────────────────────────────────────────────────
     def test_backup_is_written_before_any_change(self):
         self.upstream_commit(text="v2\n")

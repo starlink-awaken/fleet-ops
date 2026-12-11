@@ -8033,7 +8033,8 @@ socket = /var/run/tailscale.brew.sock
 
 ### 五、⇒ ⇒ 告警面盘点（中枢 firing 逐条分类）
 
-> 盘点时点 **27 条 firing** ⇒⇒ 本轮三处修复收口后 **23 条**（`heartbeat:studio-pull-backup` / `compute-i9-01/reach` / 两条 `undeclared` 全部 resolved）⇒⇒ 下面这张表是**盘点时点**的分类，处置进展见第四~七节。
+> 盘点时点 **27 条 firing** ⇒⇒ 本节三处修复收口后 **23 条**（`heartbeat:studio-pull-backup` / `compute-i9-01/reach` / 两条 `undeclared` 全部 resolved）⇒⇒ 下午又收口 4 条孤儿告警 + 一次性作业行 ⇒⇒ **最终 18 条** ⇒⇒ 见 §0.80。
+> 下面这张表是**盘点时点**的分类，处置进展见第四~七节。
 
 | 类别 | 条数 | 明细 | 归属 |
 |---|---|---|---|
@@ -8078,3 +8079,59 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **中枢 2 个仓库外文件** | `tools/oc.py`（= 旧版 `ops_console.py` 副本，sha `abaf15b464d5`）与 `tools/tailscale-service-registry.toml`（`cffad0255873`）⇒⇒ 只在中枢存在、仓里没有 ⇒⇒ 归属待其主人决定，助手不擅自删 |
 | ⚠ **`compute-i9-01` 已复机 ⇒⇒ `expected_offline` 标记已撤**（2026-12-11 12:0x 实测） | 中枢连续 3 轮采集 `up=31 down=['embp2014','bwg2']`（本机**不在** down 列表）+ tailnet `pong from unit-node-04 (100.99.19.109) via 192.168.77.215:41641 in 1ms`（LAN 直连）+ `nc -z 100.99.19.109 22` = OPEN ⇒⇒ 三路一致 ⇒⇒ **已复机** ⇒⇒ 标记按其自身注释的约定删除 ⇒⇒ **必须删**：那标记的语义是「人工临时关机 ⇒⇒ 不可达只记 info」⇒⇒ 留着则本机下次真宕机也只记 info ⇒⇒ **真故障不会叫醒人** ⇒⇒ 与「down ≠ 关机」的判据纪律相反 ⇒⇒ 复机即撤 ⇒⇒ 遗留项「要不要开机」**已消解**（复机事实优先于裁决） |
 | ⚠ **Tailscale API key** | `tskey-api-kZHRYu1qmL11CNTRL-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.80 ⇒ ⇒ 2026-12-11 下午：一次性作业收口(第三层判据开成) + 告警面 27 → 18 + 六条残留的定性
+
+### 一、⇒ ⇒ 用户那一条指令的闭环（证据链）
+
+| 时点 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 11:23 核验 | `36 13 11 12 *` **未执行**：① 日志 `station-gateway-closeout.log` 不存在（cron 的 `>>` 首次运行必创建它）② 该行今天 **13:36** 才触发 ③ `station-gateway.jsonl` 末条 `11:20:00`（观测器仍在流）⇒⇒ 24h 满窗 = `13:31:49` | ⇒⇒ 按用户条件「已执行则移除」⇒ **条件不满足 ⇒⇒ 不移除** ⇒⇒ 只把核验**排程**到触发之后 |
+| 13:36:00 | 作业**真的跑了**：日志 2438 字节 / mtime `Dec 11 13:36` ⇒⇒ 负对照**成立**（`203.0.113.1` 三口径全 fail）**且** 正对照成立（`192.168.77.1` 三口径全 ok）⇒⇒ 判据评估落盘 `station-gateway-criterion.json`（587 字节 / 13:36:07）⇒⇒ 结论 **candidate**（窗口 24.05h / 290 样本 / 三口径命中率 100% / 打架 0 次 / 演练 `proven`） | ⇒⇒ **两侧都验过**（零误报 + 不漏报）⇒⇒ 判据成立 |
+| 13:40:13 | 守候进程（PID 22457）按证据门控执行移除：备份 `~/Library/Logs/fleet-ops/crontab.bak-20261211-134013` ⇒⇒ 目标行剩余 **0** 条 ⇒⇒ `diff` 备份 vs 现在 = **新增 0 行 / 删除 1 行**（其余逐字未变）⇒⇒ 有效条目 **17 → 16** | ⇒⇒ 回滚路径已留 ⇒⇒ 那一行是**带日期的一次性作业**，删掉是正确收尾（不是删掉一条周期作业） |
+
+### 二、⇒ ⇒ 能力级提升：§0.61 的第三层**开成了**
+
+| 项 | 事实 |
+|---|---|
+| 之前 | 第三层（「站网关本身不可达」）因缺判据凭据**永远开不了**，且「没结论」**不产生任何告警** ⇒⇒ 盲区自己不会喊 |
+| 现在（中枢 `drift.json` 实测） | `station_gateway = {"state": "reachable", "criterion": "conjunction", "in_alert_surface": true, "label": "并集(icmp∧tcp443∧tcp80 全一致)", "criteria": ["icmp","tcp443","tcp80"], "decided_at": "2026-12-11T13:36:07+08:00", "alert_surface_note": "「站网关不可达」**已纳入**告警面"}` ⇒⇒ **告警面自动生效**（不改任何代码）⇒⇒ 判据落盘即纳管 |
+| 口径 | 并集 = icmp ∧ tcp443 ∧ tcp80 **全一致** ⇒⇒ 站级键用这个（任一口可通就不算站断）⇒⇒ 避免「一条路不通就误报站断」 |
+| 收尾 | 那条带日期的 crontab 行已移除 ⇒⇒ `undeclared` 告警**自愈** ⇒⇒ **不再需要**把它改成无日期的周期作业 |
+
+### 三、⇒ ⇒ 告警面：27 → 18（crit 8 → 6，warn 8 → 4）
+
+| 动作 | 条数 | 依据 |
+|---|---|---|
+| `control-01/heartbeat:studio-pull-backup` → **resolved** | 1 | 根因已修（§0.79 四、六节）⇒⇒ 中枢 `events.jsonl` 有 `action=resolved` ⇒⇒ `alerts.json` status=resolved |
+| `compute-i9-01/reach` → **resolved** | 1 | 本机已复机 ⇒⇒ 撤 `expected_offline` ⇒⇒ 采集面 up=31 |
+| 两条 `drift-hub-crontab-undeclared`（service/task inventory）→ **resolved** | 2 | 已登记进 `config/hub-crontab.toml`（§0.79 三节）⇒⇒ 中枢对账 3 条漂移 → 1 条 |
+| 四条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` → **resolved** | 4 | ⚠ **不是「真缺主机键」**：这 4 台 `reach = alias`（云 VPS 走公网 IP 的手写别名）⇒⇒ 判据按规则跳过 alias ⇒⇒ 中枢按**公网 IP** 查 key：`47.253.89.56`(2 条) / `39.105.203.11`(3 条) / `176.122.177.208`(3 条) / `43.173.115.36`(3 条) ⇒⇒ 采集走别名路径**有键覆盖**（采集面 `aly=up` / `bj-aly=up`，`observer_transport=ssh`）⇒⇒ finding 早已过时 ⇒⇒ 孤儿告警收口 |
+| 带日期的一次性作业那条 `undeclared` → **自愈** | 1 | 13:40 移除实机行后自动消失 |
+
+### 四、⇒ ⇒ 剩余 18 条的定性（哪是「判据错」、哪是「真缺口」、哪在产品侧）
+
+| 条目 | 定性 | 依据 | 归属 |
+|---|---|---|---|
+| `studio-01/fleet:tailscale-self-self`（crit, 283 轮） | **判据错（假 crit）** | 巡检读 tailscale 的 `Health` 字段，而该机 Health = 「有 1.106.4 可更新」⇒⇒ **版本更新提示被当成健康告警** | ⚠ 判据在**主机侧 WorkAgent 巡检**（`fleet-connectivity-check/v1`，检查项 `tailscale_self`）⇒⇒ **不在** fleet-ops / work-agent / Workspace 任何仓 ⇒⇒ **产品侧修** |
+| 3 × `fleet:log-rotation-lan`（crit, 428/432/436 轮） | **真缺口，但当下无实际影响** | 缺 `/etc/work-agent/logrotate.json`；但 12-08 的取证写明**执行体在标准路径里没找到**（`named_runner_found_in_standard_paths=false` / `launchd_logrotate_label_found=false`）⇒⇒ **光建声明文件不解决任何事**；且实测 `tailscaled.log` = **84 字节**（无磁盘压力） | ⚠ 声明 schema 与执行体都在 **WorkAgent 产品侧** ⇒⇒ 不是助手能凭空补的东西 |
+| `studio-01/swap`（crit, 93.0%，内存 87%） | **真压力**，不是残留 | 64GB 机器、swap 剩 649MB；内存被**两个 LM Studio Splash/MoE 推理引擎**占掉 **16.80GB + 8.42GB** ⇒⇒ 磁盘 25% 无压力 | ⚠ `:8001 Dense` / `:8002 MoE` **在服务** ⇒⇒ 杀进程=断服务 ⇒⇒ **用户决策** |
+| `unit-mac-04/swap`（crit, 91.3%，内存 37%） | 疑似历史换出残留 | 内存 37% 无压力 | ⚠ 与 §0.79 那批 `swap-residue` 同族，按现有口径只做提示 |
+| `infer-01/swap`（crit, 94.1%） | **不可判定** | `swap_free_mb` 缺失 ⇒⇒ 「读不到 ≠ 没有」⇒⇒ 需补采集项 | ⚠ 采集器侧小洞，可补 |
+| `unit-mac-04/studio-omlx-ready`（warn, 769 轮） | **判读可疑**：服务其实活着 | 白名单通道实测 `curl 127.0.0.1:8000/v1/models` = **http=401 t=0.0039**（401 = 鉴权生效，**服务在**）⇒⇒ 但观察器报 `readiness=unavailable` ⇒⇒ 观察器侧把「不可用」判宽了 | ⚠ 观察器在主机侧 ⇒⇒ **产品侧**（⚠ 另注：macOS 的 `netstat` 在 bash 父进程下**静默返回空表**，不能拿它当「没监听」的证据） |
+| `infra-ops-01/svc:listener-registration`（warn, 1 轮） | **源端观察器从未发 RESOLVE** | 中枢 checkpoint `last_seq=307` = feed 的 `high_seq` ⇒⇒ **事件流已全量消费**（通道健康，12-08/12-09 的 rc=1 之后再无失败）⇒⇒ 但 feed 里 `infra-ops-01/listener_registration` 的**最后事件是 seq 235 的 OPEN**（此后无 RESOLVE）⇒⇒ 而中枢自己的健康快照该端点 `address/tcp/udp` **全 PASS** ⇒⇒ 观察器侧没做「已恢复 ⇒ 解除」这一跳 | ⚠ **源端观察器（infra-ops-01 侧）** ⇒⇒ 产品侧；中枢无病可修 |
+| 9 × info | 按设计/已止噪 | reach ×3（`expected_offline`）/ swap 残留 ×3 / `mbp-5-rex` MagicDNS 核不实 / `derp-probe-skip`（中枢无直连出口）/ `control-01/swap` | ⚠ 各有各的处置 |
+
+### 五、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话的仓同步缺口（结构性）** | **control-01 上没有任何把仓副本同步到最新的机制** ⇒⇒ 它停在 `41fedbe`（12-03）且 `origin/main` 引用停在 `b8b978f`（12-04）⇒⇒ 生成的 ssh 别名会随任何改址而过期 ⇒⇒ 本轮「Studio 配置归档空窗 6 天」就是它造成的 ⇒⇒ 建议给它一个与中枢对等的同步作业 |
+| ⚠⚠⚥ **并发会话仍在提交** | 其 `main` 仍 ahead **22**（最新 `7fd2e2e feat(services-api): …`）⇒⇒ **必须由那个会话自己 `git rebase origin/main` 再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉要删** | `~/.ssh/config` 里那段「2026-12-11 临时钉」⇒⇒ 等仓副本追上并重生成 `ssh_config.fleet` 后**必须删掉**（备份 `~/.ssh/config.bak-20261211-114505`） |
+| ⚠ **产品侧三件事** | ① `tailscale_self` 判据（版本更新提示 ≠ 健康告警）② `log_rotation` 的声明 schema + 执行体 ③ `studio-omlx-ready` 的「unavailable」判宽 ④ `infra-ops-01` listener 的「已恢复 ⇒ 解除」那一跳 —— 四处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **中枢仓库外文件归属** | `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 部署前后 sha256 **一字未变** ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

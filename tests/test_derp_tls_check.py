@@ -27,6 +27,11 @@ import derp_tls_check  # noqa: E402
 # 告警主机固定值: run() 默认取 local_host_id()/主机名, 随机器变 ⇒ 断言不可复现。
 MAP_HOST = "test-derp-host"
 
+# ⚠ 所有用例都必须注入 egress_fn: run() 默认会**实测本机有没有直连出口**
+#   (站点机走代理 ⇒ 没有 ⇒ 拨测会被判为「不适用」⇒ ⇒ 同一份测试在不同机器上
+#   给出不同结果)⇒ ⇒ 断言不许依赖「这台机器恰好装了什么」⇒ ⇒ 一律注入固定值。
+
+
 # 生效 DERP 地图的仓内夹具: 形状对齐 tools/derp_tls_check.py 的 node_matches()。
 # 为什么不用真机地图: run() 默认 map_reader=read_effective_map 会去调本机 tailscale CLI ——
 # 装了 tailscale 的机器上 map_status=OK, 没装的机器(CI/容器)上 map_status=UNAVAILABLE,
@@ -123,7 +128,7 @@ class DerpTlsCheckTests(unittest.TestCase):
             sd = Path(td)
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=sd,
+                out = derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=fake_probe, state_dir=sd,
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
             self.assertEqual(out["ok_count"], 2)
@@ -161,7 +166,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
+                out = derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
             self.assertEqual(out["failed_count"], 2)
@@ -218,7 +223,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                derp_tls_check.run(notify_on=True, probe_fn=fake_probe, state_dir=Path(td), cert_warn_days=14.0,
+                derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=fake_probe, state_dir=Path(td), cert_warn_days=14.0,
                                    map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
@@ -264,7 +269,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(
+                out = derp_tls_check.run(egress_fn=lambda: True, 
                     notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
                     map_reader=lambda: drift_map, map_alert_host=MAP_HOST,
                 )
@@ -323,7 +328,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(
+                out = derp_tls_check.run(egress_fn=lambda: True, 
                     notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
                     map_reader=lambda: ignored_map, map_alert_host=MAP_HOST,
                 )
@@ -365,7 +370,7 @@ class DerpTlsCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
                  mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
-                out = derp_tls_check.run(
+                out = derp_tls_check.run(egress_fn=lambda: True, 
                     notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
                     map_reader=lambda: pinned_map, map_alert_host=MAP_HOST,
                 )
@@ -446,6 +451,87 @@ class DerpEndpointDerivationTests(unittest.TestCase):
             empty = self._write(td, "# 没有 [[region]]\n")
             with self.assertRaises(derp_tls_check.EndpointConfigError):
                 derp_tls_check.load_endpoints(empty)
+
+
+class DerpEgressGuardTests(unittest.TestCase):
+    """本机**没有直连出口**时, 直连拨测在本机不适用 ⇒ ⇒ 不许报"拨测失败"(§0.77)。
+
+    背景(2026-12-11 实测): 中枢 unit-mac-03 走救援代理, 没有直连出口 ⇒ tailscaled
+    是经代理到 DERP 的 ⇒ 尾网与中继全部正常 ⇒ 但直连拨测每轮都超时 ⇒ ⇒ 报成
+    "DERP 拨测失败" = **构造性假阴性** ⇒ 实测中枢 cycle.log 里连续 1857 次 FAIL。
+    ⇒ ⇒ 判据与同仓兄弟 probes.d/derp_tcp.sh 的 FLEET_EGRESS **同一条**(不另立标准)。
+    """
+
+    def test_no_direct_egress_skips_probe_instead_of_failing(self):
+        calls: list[str] = []
+
+        def fake_probe(host, port, timeout, *, cert_sha256=None):
+            calls.append(host)
+            return {"ok": True, "latency_ms": 1.0, "cert_days_left": 60.0, "error": None}
+
+        with tempfile.TemporaryDirectory() as td:
+            sd = Path(td)
+            with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+                 mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
+                out = derp_tls_check.run(egress_fn=lambda: False, notify_on=True,
+                                         probe_fn=fake_probe, state_dir=sd,
+                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
+            saved = json.loads((sd / "derp_tls.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(calls, [], "没有直连出口时**不许**去打 DERP(打了也测不到)")
+        self.assertFalse(out["probe_applicable"])
+        self.assertEqual(out["egress"], 0)
+        self.assertEqual(out["skipped_count"], out["total"])
+        self.assertEqual(out["failed_count"], 0, "不适用 ≠ 失败")
+        self.assertEqual(out["ok_count"], 0)
+
+        sent = {(c.args[0], c.args[1]): c.args[2] for c in m_send.call_args_list}
+        self.assertNotIn(("tencent-sh", "derp-tls"), sent,
+                         "拨测不适用时**不许**发 derp-tls 失败告警")
+        self.assertEqual(sent.get(("tencent-sh", "derp-probe-skip")), "info",
+                         "不适用要有自己独立的键 + info 级(只进日志, 不进菜单栏)")
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertIn(("tencent-sh", "derp-tls"), resolved, "旧的成功告警要解掉")
+        self.assertIn(("tencent-sh", "derp-cert"), resolved)
+
+        self.assertFalse(saved["probe_applicable"])
+        self.assertEqual(saved["skipped_count"], saved["total"])
+        for item in saved["endpoints"]:
+            self.assertTrue(item.get("skipped"))
+            self.assertEqual(item["phase"], "SKIP")
+            self.assertIn("不适用", item["error"])
+
+    def test_egress_criterion_matches_the_probe_script_sibling(self):
+        """判据不许另立标准 ⇒ 必须与 probes.d/derp_tcp.sh 的 FLEET_EGRESS 同源。
+
+        ⚠ 兄弟实现是**两半**: FLEET_EGRESS 由 tools/collect.py 的 PROBE 段算出
+          (=1 有直连出口 / =0 没有), probes.d/derp_tcp.sh 消费它决定"要不要直连拨测"。
+          ⇒ ⇒ 两半都要对齐, 少看一半就会漏掉"判据其实在别处"。
+        """
+        repo = Path(__file__).resolve().parent.parent
+        probe_script = (repo / "probes.d" / "derp_tcp.sh").read_text(encoding="utf-8")
+        self.assertIn("FLEET_EGRESS", probe_script, "兄弟实现必须仍在消费 FLEET_EGRESS")
+        self.assertIn('SKIP_DERP', probe_script, "兄弟实现必须仍在用它跳过直连拨测")
+        collector = (repo / "tools" / "collect.py").read_text(encoding="utf-8")
+        self.assertIn("223.5.5.5 53", collector,
+                      "FLEET_EGRESS 的判据是 TCP 连国内公共 DNS 的 53 端口")
+        self.assertIn(('223.5.5.5', 53), derp_tls_check.EGRESS_PROBE_TARGETS,
+                      "hub 侧工具必须与兄弟实现同判据")
+
+    def test_egress_probe_uses_tcp_to_public_dns(self):
+        """has_direct_egress 必须是**真的 TCP 连接**(不依赖 DNS 解析, 也不依赖 ICMP)。"""
+        self.assertTrue(callable(derp_tls_check.has_direct_egress))
+        with mock.patch.object(derp_tls_check.socket, "create_connection") as m_conn:
+            m_conn.side_effect = OSError("no route")
+            self.assertFalse(derp_tls_check.has_direct_egress(timeout=0.01))
+            self.assertTrue(m_conn.called, "必须真的去连一次, 不能凭空判定")
+            host, port = m_conn.call_args[0][0]
+            self.assertEqual((host, port), ("223.5.5.5", 53))
+
+            m_conn.reset_mock()
+            m_conn.side_effect = None
+            m_conn.return_value = mock.MagicMock()
+            self.assertTrue(derp_tls_check.has_direct_egress(timeout=0.01))
 
 
 if __name__ == "__main__":

@@ -264,7 +264,7 @@ expose = "native"
 protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
-note = "unit-mac-02 oMLX；实测中枢可达 401(需认证)；由覆盖对账补登记"
+note = "unit-mac-02 oMLX；实测 401(需认证)；VIP svc:omlx-studio-01=100.83.24.16, 2026-12-11 VIP 化收编孤儿ACL(serve 后端必须指回环——指本机 tailnet IP 自环死锁, 实测)"
 
 # ── Genesis 可观测（2026-12-11 VIP 落地，四步法首个完整闭环）────────
 [[service]]
@@ -402,7 +402,7 @@ expose = "native"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {status:ok}"
+note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {status:ok}；VIP svc:aetherforge=100.83.100.1, aetherforge.starling-lungfish.ts.net, 2026-12-11 VIP 化"
 
 [[service]]
 name = "aetherforge-openai-proxy-9290"
@@ -413,7 +413,7 @@ expose = "native"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "AetherForge OpenAI 兼容代理第二实例；审计实测 200 {status:ok}"
+note = "AetherForge OpenAI 兼容代理第二实例；审计实测 200 {status:ok}；未单独 VIP 化(主实例 4000 已有 svc:aetherforge)"
 
 [[service]]
 name = "lm-studio-home"
@@ -424,7 +424,7 @@ expose = "native"
 protocol = "http"
 health_path = "/api/v0/models"
 tier = "T2"
-note = "LM Studio server API(家庭中枢)；审计实测 /api/v0/models 200 带模型表；y7000p:1234 502 未登交采集批次"
+note = "LM Studio server API(家庭中枢)；审计实测 /api/v0/models 200 带模型表；y7000p:1234 502 未登交采集批次；VIP svc:lm-studio=100.86.15.225, 2026-12-11 VIP 化"
 
 [[service]]
 name = "magpie-studio-01"
@@ -435,7 +435,7 @@ expose = "native"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "Magpie 网关(工作室机)；审计实测 401(明确鉴权响应视为活)；magpie-control-01 同构"
+note = "Magpie 网关(工作室机)；审计实测 401(明确鉴权响应视为活)；magpie-control-01 同构；主力实例另有 VIP svc:magpie=100.100.193.96(control-01:3425), 2026-12-11"
 
 [[service]]
 name = "rclone-home-mac-01"
@@ -457,4 +457,4 @@ expose = "native"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200"
+note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200；VIP svc:omlx-gateway=100.89.210.72, 2026-12-11 VIP 化"

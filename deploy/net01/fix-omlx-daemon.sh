@@ -45,9 +45,19 @@ echo "== 2/5 停手动进程（可回滚）"
 MANUAL_CMD=""
 [ -n "$OLD" ] && MANUAL_CMD=$(ps -p "$OLD" -o command= 2>/dev/null)
 if [ -n "$OLD" ]; then
-    kill "$OLD" 2>/dev/null
+    # 先温和 TERM；不响应就 KILL。实测 omlx-server 可能不处理 SIGTERM，
+    # 上一版没有 KILL 兜底，会在"进程未退出"处直接放弃 —— 这正是本轮退出的位置。
+    kill -TERM "$OLD" 2>/dev/null
     for _ in $(seq 1 20); do [ -z "$(listening_pid)" ] && break; sleep 0.5; done
-    [ -n "$(listening_pid)" ] && { echo "   进程未退出，回滚并退出" >&2; exit 4; }
+    if [ -n "$(listening_pid)" ]; then
+        say "SIGTERM 未生效，改用 SIGKILL"
+        kill -KILL "$OLD" 2>/dev/null
+        for _ in $(seq 1 20); do [ -z "$(listening_pid)" ] && break; sleep 0.5; done
+    fi
+    if [ -n "$(listening_pid)" ]; then
+        echo "   [FAIL] pid=$OLD 仍占用 :$PORT（KILL 后亦然），放弃并保持现状" >&2
+        exit 4
+    fi
     say "已停止 pid=$OLD"
 fi
 

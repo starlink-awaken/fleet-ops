@@ -52,7 +52,7 @@ ensure hawkui 3000 "$REPO/hawkui" \
   "exec ./.venv/bin/python -B server.py"
 
 ensure world-observatory 18633 "$REPO" \
-  "export PYTHONPATH='$REPO'; exec ./.venv-obs/bin/python -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633'"
+  "export PYTHONPATH='$REPO'; exec ./.venv-obs/bin/python -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633' --allow-host 'unit-mac-03.starling-lungfish.ts.net' --allow-host 'world-observatory.starling-lungfish.ts.net'"
 
 # 体系实时观察台（只读聚合层，10 秒刷新）
 ensure ops-console 18634 "$REPO" \

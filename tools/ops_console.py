@@ -346,6 +346,27 @@ def _service_inventory() -> dict:
     }
 
 
+def _task_inventory() -> dict:
+    """读取任务对账结果（cron/LaunchAgent × jobs.jsonl），由 cron 定期产出。"""
+    p = STATE / "task-inventory.json"
+    if not p.exists():
+        return {"available": False, "note": "尚未生成；运行 tools/task_inventory.py --write"}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"available": False, "note": f"读取失败: {exc}"}
+    return {
+        "available": True,
+        "generated_at": d.get("generated_at"),
+        "jobs_total": d.get("jobs_total"),
+        "counts": d.get("counts") or {},
+        "stalled": d.get("stalled") or [],
+        "failing": d.get("failing") or [],
+        "degraded": d.get("degraded") or [],
+        "undeclared": d.get("undeclared") or [],
+    }
+
+
 def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
     """按注册表探测每个服务的健康。
 
@@ -461,6 +482,7 @@ def build_snapshot(offline: bool = False) -> dict:
         "network": {"ok": False, "error": "offline"} if offline else _tailscale(),
         "services_registry": _services_health(offline=offline),
         "inventory": _service_inventory(),
+        "task_inventory": _task_inventory(),
         "access": _access_summary(),
     }
     if not offline:
@@ -508,6 +530,7 @@ li{margin:2px 0}
   <section><h2>中枢服务</h2><div id="svc"></div></section>
   <section><h2>服务注册（Tailscale）</h2><div id="svcreg"></div></section>
   <section><h2>服务发现对账（事实 × 登记）</h2><div id="inv"></div></section>
+  <section><h2>任务对账（预期 × 实际执行）</h2><div id="tasks"></div></section>
   <section><h2>SLO</h2><div id="slo"></div></section>
   <section><h2>作业（近 1 小时）</h2><div id="jobs"></div></section>
   <section><h2>告警</h2><div id="alerts"></div></section>
@@ -613,7 +636,29 @@ async function tick(){
     } else {
       $('inv').innerHTML='<div class="k">'+esc(inv.note||'未生成对账结果')+'</div>';
     }
-    // 调度与网络
+    // 任务对账（预期 × 实际执行）
+    const ti=d.task_inventory||{};
+    if(ti.available){
+      const c=ti.counts||{};
+      let th=row('作业总数',ti.jobs_total??0)
+        +row('正常',c.OK??0,'ok')
+        +row('停滞 STALLED',c.STALLED??0,(c.STALLED?'crit':''))
+        +row('现在失败 FAILING',c.FAILING??0,(c.FAILING?'crit':''))
+        +row('抖动 DEGRADED',c.DEGRADED??0,(c.DEGRADED?'warn':''))
+        +row('生成于',esc((ti.generated_at||'').replace('T',' ').replace('Z',' UTC')));
+      if((ti.stalled||[]).length){
+        th+='<div style="margin-top:8px"><span class="k crit">停滞（预期在跑但没动静）：</span><ul>'
+          +ti.stalled.map(x=>`<li>${esc(x.job)} · runs=${esc(x.runs)}</li>`).join('')+'</ul></div>';
+      }
+      if((ti.failing||[]).length){
+        th+='<div style="margin-top:8px"><span class="k crit">持续失败：</span><ul>'
+          +ti.failing.map(x=>`<li>${esc(x.job)} · ${esc(x.fails)}/${esc(x.runs)} = ${Math.round((x.fail_rate||0)*100)}%</li>`).join('')+'</ul></div>';
+      }
+      $('tasks').innerHTML=th;
+    } else {
+      $('tasks').innerHTML='<div class="k">'+esc(ti.note||'未生成对账结果')+'</div>';
+    }
+    // 访问量
     const ac=d.access||{};
     if(ac.days_recorded!==undefined){
       $('access').innerHTML=row('今日访问',(ac.today_total??0)+' 次')

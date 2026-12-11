@@ -141,7 +141,22 @@ hr
 if ssh_cmd "test -f '$REMOTE_REPO/$ENGINE_REL'"; then
   say "  同步器已在目标机 ⇒ 不覆盖(仓副本自己会更新它)"
 else
-  say "  同步器缺失 ⇒ 先补一份(只补这一份, 不动别的)"
+  # ⚠⚠⚠ 补的这一份必须与 **origin/main 逐字节一致** ⇒ ⇒ 否则同步器会把它判成
+  #   「未跟踪 + 内容与上游不同」⇒ ⇒ **真·在途** ⇒ ⇒ **阻断** ⇒ ⇒ 反而把自己堵死。
+  #   (实测形状: 补一份「比上游旧」的同步器 ⇒ ⇒ 第一次同步必然阻断。)
+  want_blob="$(git -C "$REPO_ROOT" rev-parse "origin/main:$ENGINE_REL" 2>/dev/null || echo '')"
+  if [ -z "$want_blob" ]; then
+    say "  !! 本地仓里没有 origin/main 的 $ENGINE_REL ⇒ ⇒ 先把本机仓同步到 origin/main 再重跑"
+    hr
+    exit 1
+  fi
+  local_blob="$(git -C "$REPO_ROOT" hash-object "$ENGINE_REL" 2>/dev/null || echo '')"
+  if [ "$want_blob" != "$local_blob" ]; then
+    say "  !! 本地工作区那份与 origin/main 不一致 ⇒ ⇒ 补下去会把自己堵死 ⇒ ⇒ 先把本机仓同步到 origin/main"
+    hr
+    exit 1
+  fi
+  say "  同步器缺失 ⇒ 先补一份(与 origin/main 逐字节一致; 只补这一份, 不动别的)"
   ssh_cmd "mkdir -p '$REMOTE_REPO/$(dirname "$ENGINE_REL")'"
   scp -q -o BatchMode=yes -o ConnectTimeout=20 "$REPO_ROOT/$ENGINE_REL" "$HOST:$REMOTE_REPO/$ENGINE_REL"
   ssh_cmd "chmod 755 '$REMOTE_REPO/$ENGINE_REL'"

@@ -8540,3 +8540,96 @@ socket = /var/run/tailscale.brew.sock
 ⇒⇒ **根因在判据**：`tools/collect.py::_swap_verdict` 的「历史换出残留」降级要**三条同时**成立（① swap ≥ warn ② `mem_used_pct < 80` 无压力 ③ `swap_free_mb ≥ 1024` 不是空间真挤）⇒⇒ studio-01 满足 ①②，但 **余量 905MB < 1024 ⇒ ③ 不成立 ⇒⇒ 留在 crit**。
 ⇒⇒ ⚠ **不擅自改这条策略**，理由有据：第③条是 2026-12-05 unit-mac-04 内核 panic 后**加**的（当时 swap 95.4%、RAM 只用 38%、余量仅 47MB ⇒ 只看②会把**已知真阳性**错判成残留）⇒⇒ **放宽它就等于撤销一条有硬证据的教训**。
 ⇒⇒ ⇒ **可讨论的候选**（留给裁决）：macOS 的已换出页是**可按需换回**的 ⇒⇒ 「余量」这个代理量在 macOS 上其实不成立（RAM 空闲时那 8GB 随时能换回来）⇒⇒ 若以「可回收性」为判据，studio-01 这条就应当降级为 info ⇒⇒ 但这与 unit-mac-04 panic 的判例冲突 ⇒⇒ **需要更多证据（例如 panic 那次的 swap 不可回收性）才能定**，不是助手能单方面定的 ⇒⇒ 记为遗留。
+
+## §0.87 ⇒ ⇒ 2026-12-11 夜：swap 残留判据重锚到「崩溃现场」⇒⇒ 顺带挖出「探针 CPU 采集吃光 40s 预算 ⇒⇒ infer-01 的 crit 停在陈旧读数上」
+
+⇒⇒ **触发**：§0.86 留下的遗留——studio-01 停服后 swap 那条 crit **没有自愈**（`swap_used_pct=90.2% | 当前内存 21% | swap 余量 905 MB` ⇒ 内存 79% 空闲却仍 crit）。§0.86 记的是「不擅自改，留给裁决」⇒⇒ 本节是**裁决前的取证**：先把「到底哪一条判据在说话」查清楚。
+
+### 一、⇒ ⇒ 取证一：panic 现场的两个百分比**是可实测的** ⇒⇒ 判据终于有了证据锚点
+
+⇒⇒ **旧判据的第三条**（`swap_free_mb ≥ 1024MB`）是 2026-12-05 崩过之后加的，锚点是那次崩溃的余量 **47MB** ⇒⇒ 但阈值取的是 **1024MB**，⇒⇒ **47MB↔1024MB 这整片区间被一并判成「空间真挤」，而那片区间一个证据都没有**（崩溃样本只有 1 个）。
+
+⇒⇒ 关键突破：**panic 日志把崩溃现场写成了两个百分比，而它们恰好能被现场读数复现**——
+
+| panic 日志原文（2026-12-05 unit-mac-04） | 对应的现场 sysctl |
+|---|---|
+| `21% of compressed pages limit (OK)` | `vm.compressor.pages_compressed / vm.compressor.pages_compressed_limit` |
+| `100% of segments limit (BAD)` | `vm.compressor.segment.total / vm.compressor.segment.limit` |
+| `100 swapfiles and LOW swap space` | `vm.compressor.swapper.swapfile_limit = 100`（现场实测就是这个数） |
+
+⇒⇒ ⇒ 「崩溃现场」从此**不再是一个回忆**，而是两个可以随时采的数 ⇒⇒ 判据可以锚在它上面，而不是锚在拍脑袋的字节数上。
+
+⇒⇒ **2026-12-11 21:3x 机队实测（全部现场读数）**：
+
+| 机器 | swap_used | swap 余量 | mem_used | **segments %** | **compressed %** | 相对崩溃现场 |
+|---|---|---|---|---|---|---|
+| studio-01 | 90.1% | 913 MB | 21% | 17.01 | 4.47 | segments 差 5.9 倍 / compressed 差 4.7 倍 |
+| unit-mac-04（崩过那台） | 91.3% | 533 MB | 36% | 30.29 | 7.86 | segments 差 3.3 倍 / compressed 差 2.7 倍 |
+| infer-01（MBP） | 93.9% | 1428 MB | 10% | 16.94 | 8.63 | 差 5.9 倍 / 2.4 倍 |
+| unit-mac-03 | 74.5% | 1043 MB | 35% | 4.32 | 1.06 | 差 23 倍 / 20 倍 |
+| control-01 | 66.1% | 1737 MB | 53% | 18.90 | 8.96 | 差 5.3 倍 / 2.3 倍 |
+| **崩溃现场（2026-12-05）** | 95.4% | **47 MB** | 38% | **100** | **21–25** | —— |
+
+⇒⇒ **结论：现网没有任何一台机器接近崩溃现场** ⇒⇒ 那几条 crit 是「历史换出残留」，不是当前内存压力。
+
+⇒⇒ ⚠ **另一条硬证据（studio-01 侧）**：`memory_pressure` 读数 = **Pages free 2,475,664（37.8 GB，占 59%）**、`Pages used by compressor 571,632（8.7 GB）`、`vm.compressor.swapper.wakeups.thrashing_detected = 0` ⇒⇒ 引擎停掉之后这台机**一点压力都没有**。
+
+### 一之二、⇒ ⇒ **订正 §0.86**：studio-01 的 swap 在 21:40 被**物理回收**了 ⇒⇒ 那条 crit 已经自己消失
+
+⇒⇒ §0.86 第四节记的是「swap 没回落 ⇒⇒ 那条 crit 没有自愈」⇒⇒ **那是 21:10–21:30 的读数** ⇒⇒ **21:40 起已经不成立**（追加式订正 ⇒⇒ 不改 §0.86 正文）：
+
+⇒⇒ **21:48 现场实测 studio-01**：`vm.swapusage: total = 0.00M used = 0.00M free = 0.00M`、`/private/var/vm/` 里 **0 个 swapfile**、`memory_pressure` 空闲 **93%**、`vm.compressor.segment.total = 0`、`vm.compressor.pages_compressed = 0` ⇒⇒ **那 8.3 GB swap 被全部换回内存并释放掉了**。
+⇒⇒ **中枢告警面同步印证**：`studio-01/swap` 键的 `status = resolved`（last_ts 2026-12-11 21:40:49）⇒⇒ 整队 firing 从 21 条降到 **20 条（6 crit / 5 warn / 9 info）** ⇒⇒ 掉的那条 crit 就是它。
+⇒⇒ ⇒⇒ **不是判据放过了它，是物理原因**：两个 25 GB 引擎停掉后 ⇒⇒ macOS 把换出的页全部换回（压缩器归零）⇒⇒ 顺带释放了 swapfile ⇒⇒ **回收是在停服后约 20–30 分钟才完成的**（21:10 读数 8526 MB → 21:30 读数 8302 MB → 21:40 起归零）⇒⇒ ⇒ **§0.86 担心的那条「假 crit」其实自己好了**。
+⇒⇒ ⇒⇒ ⇒⇒ **所以本节（§0.87）的判据改动不是为了让 studio-01 这条消失**（它已经消失）⇒⇒ 它解决的是另外两件：① **infer-01 那条挂在陈旧读数上的 crit**（真缺陷，见第四节）；② 给判据补一道**锚在崩溃现场**的硬护栏（防将来）。
+
+### 二、⇒ ⇒ 取证二：**旧判据把机队切成两半，切口没有物理含义**
+
+⇒⇒ `swap_free_mb ≥ 1024` ⇒⇒ studio-01（913 MB）判真风险、unit-mac-03（1043 MB）判残留 ⇒⇒ **138 MB 的差别**把两台同样闲的机器分到了两侧。
+⇒⇒ ⚠ 更要紧的是**假阴性的入口**：`mem_used_pct` 取的是 `memory_pressure` 的「System-wide memory free percentage」（加权口径，含可回收页）⇒⇒ **原始空闲页只剩 0.77% 的机器，它也会报「内存 36% 用了、没有压力」**（unit-mac-04 现场：128 GB 机器，42.5 GB 在压缩器里，真正空闲页 1.3 GB）⇒⇒ 旧判据里**唯一**挡住它的是那个 1024 MB 的字节数 ⇒⇒ 字节数一旦被调，它就会静默漏判。
+⇒⇒ ⇒ **所以正确的修法不是「把 1024 调小」**（那会把 unit-mac-04 一起放过），**而是「在旧守卫之外再补一道锚在崩溃现场的守卫」**。
+⇒⇒ ⚠⇒⇒ **最终裁决：不调 1024。** 理由三条：① 崩溃样本只有 1 个（余量 47MB）⇒⇒ 47MB↔1024MB 这整片区间**没有证据**，调低它是用一个无证据的区间换另一个无证据的区间；② **代价不对称**——误判成「残留」的代价是**漏掉真阳性**（内核 panic），反过来只是留一条吵的 crit；③ unit-mac-04 那条 crit **按崩溃现场的百分比看其实还不够紧**（segments 30% vs 100%、compressed 7.9% vs 21–25%、余量 533MB vs 47MB），但它有**活的**装载风险（oMLX 68GB 权重，§0.4 F21 未裁决）⇒⇒ **宁可留一条吵的 crit，不许静默**。
+⇒⇒ ⇒⇒ 那个 913 vs 1043 的切口是**已知且刻意保留**的 ⇒⇒ 待 F21 裁决后、若确认它的风险另有专门告警在盯（`unit-mac-04/studio-omlx-ready` warn 现场就在 firing），再回来重锚这条下限 —— **证据齐了再动**。
+
+### 三、⇒ ⇒ 改动（判据只加护栏、不放门槛；且判定侧与检测侧共用同一份实现）
+
+⇒⇒ **判据本体搬到 `tools/fleetlib.py::swap_residue_assessment`** ⇒⇒ `collect.py`（告警面）与 `drift_check.py`（漂移面）都 import 它 ⇒⇒ 两边**不可能**对同一台机器给出不同结论（旧结构是两边各写一遍 ⇒⇒ 迟早分叉）。
+
+⇒⇒ **`config/thresholds.toml` 的 `[swap_residue]`**：
+
+| 键 | 旧值 | 新值 | 锚点 |
+|---|---|---|---|
+| `pressure_pct` | 80 | 80（不动） | —— |
+| `min_headroom_mb` | 1024 | **1024（刻意不动）** | 崩溃现场那次余量 **47MB**；47–1024MB 这片区间无证据 ⇒⇒ 宁可留一条吵的 crit |
+| `segments_alarm_pct` | —— | **80**（新） | panic 日志 `100% of segments limit (BAD)` ⇒⇒ 留 20 个百分点余量 |
+| `compressed_alarm_pct` | —— | **20**（新） | panic 日志 `21%/25% of compressed pages limit` ⇒⇒ 取其下界之下 |
+
+⇒⇒ **净效果是「判残留」需要的证据比旧版更多**（多两条硬护栏），**一条 alert 都不会被静默** ⇒⇒ 那条 2026-12-05 的教训不但没被撤销，反而**多了一道锚在崩溃现场的守卫**。
+⇒⇒ ⚠ **平台的适用性必须分清**：Linux 根本没有 compressor ⇒⇒ `panic_sig` 标记区分「**不适用**」（Linux，跳过护栏）与「**读不到**」（macOS 上 sysctl 读失败 ⇒⇒ 不可判定 ⇒⇒ **不判残留**）⇒⇒ 遵守「不适用 ≠ 失败」与「读不到 ≠ 没有」两条纪律。
+⇒⇒ **真风险仍然拦得住**（三条里任何一条成立 ⇒ crit）：① RAM 有压力（`mem_used_pct ≥ 80`）⇒ crit；② 余量 < 1024 MB ⇒ crit（**旧守卫原样保留**）；③ compressor 到了崩溃现场那个比值（**新增**）⇒ crit。⇒⇒ oMLX 那种「一装载就把内存吃穿」的场景会在 ① 上立刻翻回 crit（unit-mac-04 的 oMLX 风险另有 `studio-omlx-ready` warn 与预算守卫在盯，现场就在 firing）。
+
+### 四、⇒ ⇒ 顺带挖出并修掉的第二个缺陷：**探针的 CPU 采集吃光 40s 共享预算** ⇒⇒ infer-01 的 crit 停在**陈旧读数**上
+
+⇒⇒ **现象**：中枢 state.json 里 infer-01（= MBP 本机）的 `probe_partial = true`、`partial_streak = 41`（连续 41 轮）、`reason = "mbp-ts: 探针超时(已收 7 项指标, 未跑完)"`、`probe_ms = 40095` ⇒⇒ 而它的 `swap_used_pct` **整个缺失** ⇒⇒ 告警面那条 `swap_used_pct=95.1%` 是**上一轮成功采样时的旧值**，却以当前读数的面目挂在告警位上。
+
+⇒⇒ **根因（现场实测）**：`/usr/bin/top -l 2 -n 0 -s 1` 在 MBP 上要 **40.79 秒**（连 `top -l 1` 也一样 ⇒⇒ 不是采样间隔的问题，是 top 本身卡住）⇒⇒ 整段远端脚本只有 **40s 共享预算**（`tools/collect.py` 的 `timeout=40`）⇒⇒ **预算被 top 吃光 ⇒⇒ 后面的 swap/内存片段根本没跑到** ⇒⇒ 采集面把「读不到」折成「没有」。
+⇒⇒ ⚠ 而且这**一直违反** `probes.d/_template.sh` 的硬规矩：「任何可能阻塞在 I/O 上的外部命令必须封顶」—— **top 从来没封顶过**（片段封顶做得好，PROBE 主脚本里的 top 漏了）。
+
+⇒⇒ **修法**：CPU% 改用 **`iostat -c 2 -w 1`**（自带上界，实测 **1.01 秒**）当主源（取**最后一行**；cpu 三元组在末尾 6 列之前 ⇒⇒ 用倒数第 3 列定位，免得磁盘列数随机器变而错位；只认首列是数字的数据行 ⇒⇒ 表头不会被当成读数）⇒⇒ top 只作**封顶兜底**（≤5 秒，照 `vol_usage.sh` 的 bg+kill 范式）⇒⇒ **整段探针在 MBP 上从 40.79s 降到 2.4～4.2s**。
+
+⇒⇒ **回归钉死**：`tests/test_collect_probe_cpu.py`（5 条）—— iostat 必须是主源 / top 兜底必须封顶 / 封顶秒数 ≤5s（`_template.sh` 的上限）/ **不许再有 `$(... top ...)` 这种拿不到就卡死的写法** / 整段探针必须**明显快于** 40s 预算的一半。
+
+### 五、⇒ ⇒ 验证
+
+⇒⇒ **新增用例**：`tests/test_swap_panic_signature.py`（17 条）—— ① 崩溃现场回放必须仍是 crit（且余量 47MB 这条老守卫单独也能挡住）；② 两条护栏的硬边界（含「刚好低于线仍判残留」）；③ 平台适用性三分（macOS 有标记 / Linux 不适用 / macOS 读不到 ⇒⇒ 不可判定 ⇒⇒ 不降级）；④ **机队真值回放**（上面那张表逐台回放 ⇒⇒ 断言 **infer-01 判残留**（探针修好后那条陈旧 crit 消失）**且 studio-01 / unit-mac-04 保留 crit**（字节下限刻意不动 ⇒⇒ 宁可留一条吵的 crit））；⑤ 判定侧与检测侧逐台一致；⑥ RAM 有压力时**必须**仍然 crit（新护栏不许吞掉真风险）。
+⇒⇒ **新增用例**：`tests/test_collect_probe_cpu.py`（5 条）—— iostat 必须当主源 / top 兜底必须封顶 / 封顶 ≤5s（`_template.sh` 的上限）/ 不许再有 `$(... top ...)` / 整段探针必须明显快于 40s 预算的一半。
+⇒⇒ **改写**：`tests/test_collect_swap_criteria.py`（阈值组断言跟契约走）、`tests/test_drift_swap_residue.py`（阈值组补全 + 新增「判据组不完整 ⇒ 报不可判定」用例）。
+⇒⇒ **探针**：`tests/test_probes_host_mem.py` 新增 4 条（`panic_sig` 标记恒有 / 两个百分比与现场 sysctl 读数一致 / 在 0..100 内 / Linux 上**不产出**这三个键）。
+⇒⇒ **实测**：新探针在本机跑出 `panic_sig=darwin`、`compressor_pages_pct=8.62`、`compressor_seg_pct=16.94`；整段 PROBE 耗时 **2.37～4.16s**（旧版 40.79s）。
+⇒⇒ **拿中枢现网的 state.json 回放新判据**（只读拉一份到本地跑）：`control-01` / `unit-mac-03` / `unit-mac-04` 三台 swap 高位 ⇒⇒ 判定侧与检测侧结论**逐台一致**，覆盖率 `swap_high=3 / judged=3 / residue=3 / tight=0 / unknown=0`。
+
+### 六、⚠ 遗留（**上线还差一步，且这一步不在助手权限内**）
+
+⇒⇒ ⚠⚠⚥ **中枢的仓同步仍被并发会话的在途文件阻塞**（§0.87 同日复核：中枢仓还停在 `8b54b20`，`git status --short` 11 项脏/未跟踪 ⇒⇒ `git merge --ff-only` 会被「untracked working tree files would be overwritten」拒绝）⇒⇒ ⇒ **本节的判据与探针改动要等中枢同步到含它的 revision 之后才对现网生效** ⇒⇒ 在此之前，live 的 crit 仍会挂着（这是**预期**，不是改动失效）。
+⇒⇒ ⚠ **中枢侧还有一条现在就能查出来的独立问题**：中枢 `fleet/drift-generated-generated`（warn，首现 2026-12-11 16:51）**不是**本节改动引起的 ⇒⇒ 它的真因是中枢**旧仓**里的半成品契约：中枢本地的 `inventory/hosts.toml` 用了 host 级 `status="retired"`（mbp-5-rex / embp2014），而中枢仓里的 `tools/fleetlib.py` 还没有 `retired` 枚举 ⇒⇒ 本地 `inventory_gen --check` 直接报 `status='retired' 不在 ('active','proposed','optional','unregistered')` ⇒⇒ **origin/main 早已修好（PR #71）**，中枢只是取不到 ⇒⇒ 同步后自愈。
+⇒⇒ ⚠ **待用户裁决（仍不擅自做）**：中枢仓同步涉及并发会话的在途文件 ⇒⇒ 代它处置会破坏别人的在途工作 ⇒⇒ 只交接不代做；同机上的 `hawkui/direct.py` 面板直读修复（PR #72）同样要等它同步 + 重启 hawkui 才生效。

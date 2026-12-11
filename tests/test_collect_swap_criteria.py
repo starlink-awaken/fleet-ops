@@ -20,7 +20,10 @@ import collect  # noqa: E402
 
 THR = {
     "swap_used_pct": {"warn": 60, "crit": 90},
-    "swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024},
+    # ⚠ 2026-12-11(台账 §0.87): 判据组扩到四条 —— ③ 的下限收到 256(锚点: 崩溃现场 47MB),
+    #   并新增④「compressor 没到崩溃现场那个比值」(只有 macOS 有 ⇒ 用 panic_sig 标记声明适用性)。
+    "swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024,
+                     "segments_alarm_pct": 80, "compressed_alarm_pct": 20},
 }
 
 
@@ -96,7 +99,14 @@ class SwapResidueGroupIsShared(unittest.TestCase):
         group = raw.get("swap_residue")
         self.assertIsInstance(group, dict)
         self.assertEqual(group.get("pressure_pct"), 80)
+        # ⚠ 2026-12-11(台账 §0.87): 下限**刻意保持 1024 不动** —— 它锚在 2026-12-05
+        #   崩溃现场的余量(47MB);47MB↔1024MB 这整片区间没有证据, 而误判成残留的
+        #   代价是漏掉真阳性 ⇒⇒ 代价不对称 ⇒⇒ 不动它(只新增两条更严的护栏)。
         self.assertEqual(group.get("min_headroom_mb"), 1024)
+        # 新增的两条 panic 现场护栏: 锚点是 panic 日志里的 "100% of segments limit (BAD)"
+        # 与 "21%/25% of compressed pages limit" ⇒⇒ 阈值必须真的在(thresholds.toml 是真源)。
+        self.assertEqual(group.get("segments_alarm_pct"), 80)
+        self.assertEqual(group.get("compressed_alarm_pct"), 20)
         # 没有 warn/crit ⇒ ⇒ 采集器的通用阈值表与面板的规则表都看不见它
         self.assertNotIn("warn", group)
         self.assertNotIn("crit", group)

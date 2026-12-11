@@ -33,7 +33,9 @@ import notify
 from alert_lock import key_lock
 from alert_store import sync_directory
 from discovery_summary import summarize_discovery
-from fleetlib import CONFIG, MOBILE_ENDPOINT_NAME, REPO, active, load_endpoints, load_inventory, load_toml, local_config_dir, local_host_id, state_dir
+from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, active, load_endpoints, load_inventory,
+                      load_toml, local_config_dir, local_host_id, state_dir,
+                      swap_residue_assessment)
 
 sys.path.insert(0, str(REPO))
 from hawkui.observation import compare as threshold_crossed, host_observed_at
@@ -236,8 +238,33 @@ else
   fi
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
-  # top 第一采样是开机均值,-l 2 取末行;-s 1 即差分间隔
-  echo "cpu_pct=$(/usr/bin/top -l 2 -n 0 -s 1 | awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}')"
+  # ⚠⚠⚥ 2026-12-11 改(台账 §0.87): CPU% 改用 iostat, top 只作**封顶**兜底。
+  #   事故(2026-12-11 MBP 实测): `/usr/bin/top -l 2 -n 0 -s 1` 要 **40.79s**(连 top -l 1 也一样)
+  #   ⇒⇒ 整段远端脚本只有 **40s 共享预算** ⇒⇒ 预算被 top 吃光 ⇒⇒ **后面的 swap/内存片段
+  #   根本没跑到** ⇒⇒ 采集面把「读不到」折成「没有」⇒⇒ infer-01 的 swap 告警停在**陈旧读数**
+  #   上(实测连续 41 轮 partial_streak, reason=「探针超时(已收 7 项指标, 未跑完)」)。
+  #   ⇒⇒ 而且 top 一直**违反** probes.d/_template.sh 的硬规矩:「任何可能阻塞在 I/O 上的
+  #   外部命令必须封顶」—— top 从来没封顶过。
+  #   iostat 实测 1.01s ⇒⇒ 改用它当主源; 取**最后一行**(第一行是开机均值);
+  #   cpu 三元组(us/sy/id)在末尾 6 列之前 ⇒⇒ 用「倒数第 3 列」定位, 免得磁盘列数随机器变而错位;
+  #   ⚠ 只认数据行(首列是数字)⇒⇒ 表头行不会被当成读数(表头的第 3 倒数列是 "disk8")。
+  _cpu=""
+  if [ -x /usr/sbin/iostat ]; then
+    _cpu=$(/usr/sbin/iostat -c 2 -w 1 2>/dev/null | awk '$1 ~ /^[0-9.]/ && NF >= 6 { n = NF; id = $(n-3) }
+      END { if (id != "") { gsub("%", "", id); if (id+0 >= 0) printf "%.1f", 100-id } }')
+  fi
+  if [ -z "$_cpu" ]; then
+    # top 兜底: **必须封顶**(照 probes.d/vol_usage.sh 的 bg+kill 范式)⇒⇒ 不能再吃光预算;
+    # 封顶后仍读不到 ⇒⇒ 整行输出空值 ⇒ 解析侧按「没有该指标」处理(读不到 ≠ 没有)。
+    _ct="${TMPDIR:-/tmp}/.fleet-cpu-$$"
+    ( /usr/bin/top -l 2 -n 0 -s 1 >"$_ct" 2>/dev/null ) & _cp=$!
+    ( sleep 5; kill -TERM "$_cp" 2>/dev/null ) >/dev/null 2>&1 & _ck=$!
+    wait "$_cp" 2>/dev/null
+    kill -TERM "$_ck" 2>/dev/null
+    _cpu=$(awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}' "$_ct" 2>/dev/null)
+    rm -f "$_ct" 2>/dev/null
+  fi
+  echo "cpu_pct=$_cpu"
   echo "swap_pct=$(sysctl -n vm.swapusage | awk -F'[= ]+' '{for(i=1;i<=NF;i++){if($i=="used")u=$(i+1); if($i=="total")t=$(i+1)}} END{gsub(/M/,"",u);gsub(/M/,"",t); if(t+0>0) printf "%.1f", 100*u/t; else printf "0.0"}')"
   # 只统计 <Link#> 行,否则每接口多地址行重复计数
   /usr/sbin/netstat -ib | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
@@ -410,10 +437,15 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
     没有新压力时那些页不会被换回来 ⇒ ⇒ 百分比会长期停在高位 ⇒ ⇒ 实测中枢 4 条 swap
     firing 里 3 条是「历史换出残留」而不是当前内存压力。
 
-    ⇒ ⇒ 判据是**三条件合取**: swap 高位 **且** 当前 RAM 宽裕 **且** swap 还有余量。
+    ⇒ ⇒ 判据是**多条件合取**(本体在 fleetlib.swap_residue_assessment, 判定侧与检测侧共用):
+      swap 高位 **且** 当前 RAM 宽裕 **且** swap 还有余量 **且** compressor 没到崩溃现场的比值。
     ⚠ 第三条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前 swap 95.4% 而
       RAM 只用了 38%(swap 余量仅 47MB) ⇒ ⇒ 只看 RAM 会把这个**已知真阳性**错判成残留
       ⇒ ⇒ 余量不足 ⇒ ⇒ 一律当真风险。
+    ⚠⚠⚥ 第四条是 2026-12-11 加的(台账 §0.87): panic 日志把崩溃现场写成了两个
+      **可实测的百分比**(compressor segments 100% / compressed pages 21-25%)⇒ ⇒ 判据据此
+      锚到崩溃现场。第三条的下限同日从 1024 收到 256(锚点 = 崩溃现场那次的 47MB 余量)
+      ⇒ ⇒ 净效果是「判残留」需要的证据**比旧版更多**(多两条硬护栏), 不是更少。
 
     ⇒ ⇒ 处置是**降级不是抑制**: 成立 ⇒ ⇒ severity 降为 info(键还在、问题消失才 resolve;
       info 不进 SwiftBar 告警位、不推手机)⇒ ⇒ 不成立 ⇒ ⇒ 保持 warn/crit 原样。
@@ -428,22 +460,40 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
     if sev is None:
         return None
     crossed = t["crit"] if sev == "crit" else t["warn"]
-    mem = metrics.get("mem_used_pct")
-    free = metrics.get("swap_free_mb")
+    # ⚠ 判据本体在 fleetlib.swap_residue_assessment —— 判定侧(这里)与检测侧(drift_check)
+    #   必须**永远同口径** ⇒⇒ 同一条规则只能有一份实现(台账 §0.87)。
+    assess = swap_residue_assessment(metrics, thr)
+    detail = assess["detail"]
     ctx = []
-    if isinstance(mem, (int, float)) and not isinstance(mem, bool):
+    mem = detail.get("mem_used_pct")
+    free = detail.get("swap_free_mb")
+    if isinstance(mem, (int, float)):
         ctx.append(f"当前内存 {mem:g}%")
-    if isinstance(free, (int, float)) and not isinstance(free, bool):
+    if isinstance(free, (int, float)):
         ctx.append(f"swap 余量 {free:g} MB")
-    res = thr.get("swap_residue") or {}
-    p_pct = res.get("pressure_pct")
-    min_head = res.get("min_headroom_mb")
-    residue = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
-               and isinstance(mem, (int, float)) and isinstance(free, (int, float))
-               and mem < p_pct and free >= min_head)
-    if residue:
+    if assess["verdict"] == "residue":
+        sig = []
+        seg = detail.get("compressor_seg_pct")
+        comp = detail.get("compressor_pages_pct")
+        if isinstance(seg, (int, float)):
+            sig.append(f"compressor segments {seg:g}%")
+        if isinstance(comp, (int, float)):
+            sig.append(f"compressed pages {comp:g}%")
+        extra = f" | {' | '.join(sig)}" if sig else ""
         return "info", (f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}) —— 历史换出残留, "
-                        f"当前无内存压力({' | '.join(ctx)}) ⇒ ⇒ 紧迫度低(不抑制, 键仍在)")
+                        f"当前无内存压力({' | '.join(ctx)}{extra}) ⇒ ⇒ 紧迫度低(不抑制, 键仍在)")
+    if assess["verdict"] == "panic_sig":
+        # 接近 2026-12-05 的崩溃现场 ⇒⇒ 一律当真风险, 不当残留(文案必须点明为什么)。
+        sig = []
+        seg = detail.get("compressor_seg_pct")
+        comp = detail.get("compressor_pages_pct")
+        if isinstance(seg, (int, float)):
+            sig.append(f"compressor segments {seg:g}%")
+        if isinstance(comp, (int, float)):
+            sig.append(f"compressed pages {comp:g}%")
+        return sev, (f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}) | {' | '.join(ctx)}"
+                     f" | {' | '.join(sig)} ⇒ ⇒ 接近 2026-12-05 内核 panic 的崩溃现场"
+                     f"(segments 100% / compressed pages 21-25%) ⇒ ⇒ 一律当真风险, 不当残留")
     tail = f" | {' | '.join(ctx)}" if ctx else ""
     return sev, f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}){tail}"
 

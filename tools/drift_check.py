@@ -1203,17 +1203,29 @@ def run(*, notify_on: bool = False) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     prev_path = d / "drift.json"
     try:
-        prev = {(f["kind"], f["key"]) for f in json.loads(prev_path.read_text()).get("findings", [])}
+        prev_doc = json.loads(prev_path.read_text())
     except (OSError, ValueError):
-        prev = set()
+        prev_doc = {}
+    prev = {(f["kind"], f["key"]) for f in prev_doc.get("findings", [])}
+    # ⚠⚠⚥ 已**通知到告警面**的 finding 集合(单独记, 不靠 findings 推断)
+    #   为什么必须单独记: 「问题消失 ⇒ ⇒ 发 resolve」的集合原先取自**上一版 drift.json 的
+    #   findings** ⇒⇒ 而**不带 --notify 的只读跑也会覆写 drift.json** ⇒⇒ finding 在两次
+    #   通知之间消失时, 它的键就被只读跑抹掉了 ⇒⇒ 下一轮 --notify 永远等不到它
+    #   ⇒⇒ **告警永远不 resolved**(实测: 两条 hub-crontab undeclared 成了孤儿, firing 赖着不走)
+    #   ⇒⇒ 所以这里把「已通知集合」单独持久化, 只读跑**原样带过去**。
+    prev_notified = {(str(k[0]), str(k[1])) for k in prev_doc.get("notified", []) if len(k) == 2}
     now_set = {(f["kind"], f["key"]) for f in findings}
+    # ⇒⇒ 只读跑不动告警面 ⇒⇒ 「已通知集合」原样带过去(不许缩)
+    out["notified"] = sorted([list(t) for t in (now_set if notify_on else prev_notified)])
     tmp = d / "drift.tmp"
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2))
     tmp.replace(prev_path)
     if notify_on:
         for f in findings:
             notify.send("fleet", f"drift-{f['kind']}-{f['key']}", f["severity"], f["msg"])
-        for kind, key in prev - now_set:  # 问题消失 → 恢复
+        # ⇒⇒ 解除集合 = 「上一版 findings」∪「已通知集合」- 「这一版的 findings」
+        #   ⇒⇒ 两个来源都取 ⇒⇒ 只读跑抹掉的键也照样等得到 resolve
+        for kind, key in (prev | prev_notified) - now_set:  # 问题消失 → 恢复
             notify.resolve("fleet", f"drift-{kind}-{key}")
     return out
 

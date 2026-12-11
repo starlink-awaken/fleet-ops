@@ -8031,7 +8031,9 @@ socket = /var/run/tailscale.brew.sock
 | 实证 | `ssh -G studio` → `hostname 100.85.78.34` / `user xiamingxing` / `identityfile ~/.ssh/id_ed25519` / `stricthostkeychecking accept-new`；`ssh studio` → `SSH_OK` + `hostname = unit-mac-01`；手工跑取回 → `observed_at = 2026-12-11T03:45:40Z`、归档 **57 → 64**、`latest_archive = 20261210T191504.549150Z.tar.gz` | ⇒⇒ 备份链路**当场恢复**；守护明天 03:30 会用同一个别名 ⇒⇒ 自愈 |
 | **待收尾（不能忘）** | 临时钉是**权宜**：control-01 的仓副本一旦追上 `origin/main` 并重生成 `ssh_config.fleet`，**必须删掉那段临时钉**（否则它会盖住真源）⇒⇒ 与「control-01 要不要有个仓同步机制」一起裁决 | ⇒⇒ 这两条都要求先动 control-01 的工作区 ⇒⇒ **归到「需用户/并发会话」那一栏**，助手不擅自处理 |
 
-### 五、⇒ ⇒ 告警面盘点（中枢 27 条 firing 的分类）
+### 五、⇒ ⇒ 告警面盘点（中枢 firing 逐条分类）
+
+> 盘点时点 **27 条 firing** ⇒⇒ 本轮三处修复收口后 **23 条**（`heartbeat:studio-pull-backup` / `compute-i9-01/reach` / 两条 `undeclared` 全部 resolved）⇒⇒ 下面这张表是**盘点时点**的分类，处置进展见第四~七节。
 
 | 类别 | 条数 | 明细 | 归属 |
 |---|---|---|---|
@@ -8055,7 +8057,17 @@ socket = /var/run/tailscale.brew.sock
 | 实证 | 手动 resolve → 中枢回 **`resolved`**（rc=0）⇒⇒ 中枢 `events.jsonl` 新增 `{"key":"control-01/heartbeat:studio-pull-backup","severity":"info","action":"resolved"}` ⇒⇒ `alerts.json` 该键 **status = resolved** | ⇒⇒ **告警面真的自愈了**（不是「判据通过但告警赖着」） |
 | ⚠ 同族 | 中枢侧那 4 条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` 说的正是同一件事（「接入地址未登记主机键 ⇒⇒ 采集会 Host key verification failed」）⇒⇒ 本条是它的**反向版本**：键**登记了**但**登记在另一个名下** ⇒⇒ 两类都要按「双向抓键比对」处理，不能 TOFU scan | ⇒⇒ 建议把这条判据写进 `drift_check`：**逐个名字核对**（不只看地址） |
 
-### 七、⚠ 遗留（不藏）
+### 七、⇒ ⇒ `drift_check` 的「只读跑」会造出永不消失的假告警（本轮第三处修复）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | 两条 `undeclared` 的 finding 已从 `drift.json` **消失**（中枢重跑 `drift_check` 后 findings **7 → 3**），但 `alerts.json` 里那两条**仍 firing** ⇒⇒ 成了**孤儿告警** | ⇒⇒ 告警面只进不出 ⇒⇒ 与 §0.76 那批「假 down」的同族病：**判据过了，但告警赖着不走** |
+| 机制 | `drift_check.py` 的解除集合 = **上一版 `drift.json` 的 findings** − 这一版 findings ⇒⇒ 而**不带 `--notify` 的只读跑也会覆写 `drift.json`** ⇒⇒ finding 在两次通知之间消失时，它的键被只读跑**抹掉** ⇒⇒ 下一轮 `--notify` 永远等不到它 | ⇒⇒ **一次只读巡检就能造出一条永不消失的假告警** ⇒⇒ 而排障时**只读**跑 `drift_check`（`--json` / 无参）是常规动作 ⇒⇒ 这个洞天天会被踩 |
+| 修法 | ① 「**已通知到告警面**的 finding 集合」**单独持久化**在 `drift.json` 的 `notified` 字段 ⇒⇒ 只读跑**原样带过去**（不许缩小）② 解除集合 = (上一版 findings ∪ 已通知集合) − 这一版 findings ⇒⇒ 两个来源都取 | ⇒⇒ 只读跑不再有「副作用」，通知跑也不再漏解除 ⇒⇒ 孤儿不可能再产生 |
+| 契约 | `tests/test_drift_alert_transition.py` **4 条**：① 核心回归（只读跑夹在两次通知之间 ⇒⇒ 消失的 finding 照样拿到 resolve）② 只读跑不许缩小已通知集合 ③ 通知跑把已通知集合收缩到当前 findings ④ 读不到上一版文件不许炸也不许凭空 resolve | ⇒⇒ **红-绿已验**：旧实现下该文件 = **1 failures + 2 errors**，修复后 **4 OK** ⇒⇒ 真的咬得住，不是摆设 |
+| 现场收口 | 两条孤儿告警用**与 `drift_check` 完全同形**的 `notify.resolve --host fleet --check drift-hub-crontab-undeclared:…` 解除（回 `resolved`）⇒⇒ 中枢 firing **27 → 23** | ⇒⇒ 剩下的 1 条 `undeclared` 是**带日期的一次性作业**那一行 ⇒⇒ 13:40 那轮移除后自愈 |
+
+### 八、⚠ 遗留（不藏）
 
 | 项 | 说明 |
 |---|---|

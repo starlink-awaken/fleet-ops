@@ -8481,4 +8481,11 @@ socket = /var/run/tailscale.brew.sock
 | `服务检查 LISTENER_REVIEW`（其一） | ⇒⇒ 同上：新分类项第一次进入告警面 |
 
 ⇒⇒ ⇒ **判据纪律**：新增告警先判「谁引入的」⇒⇒ 归因到在途改动就**不背锅也不掩盖**（它自己收口时会处理）⇒⇒ 但**必须写明**，否则下一轮看到「告警变多」又要去查一遍。
+⇒⇒ ⚠ **顺手抓到一个「形状漂移」的活样本**（机制在按设计工作）：2026-12-11 16:1x 在中枢上跑一次 `tools/service_inventory.py --node unit-mac-04`（只读）⇒⇒ 守卫审计日志记下**第三种**发现命令形状：
+`P=$(command -v python3.13 || command -v python3 || command -v python) || exit 9; $P /tmp/fleet-discover.py --json 2>&1`
+⇒⇒ 与守卫白名单里的那一条差在**多了一个 `|| command -v python`** ⇒⇒ 被拒（deny）⇒⇒ 该机此轮扫描仍是 UNREACHABLE。
+⇒⇒ **来源**：中枢工作树里跑的是并发会话**未提交的在途** `tools/service_inventory.py`（解释器候选从 2 个变 3 个、脚本路径在 `/tmp` 与 `$HOME` 之间换过）⇒⇒ 形状还在动 ⇒⇒ **本轮不追**：追一个还在动的形状 = 下一分钟又漂。
+⇒⇒ ⇒ **这正是 §0.84 那条契约测试的用途**：`test_service_discovery_shape_is_whitelisted` 当场抓发送方真实下发的命令来比对 ⇒⇒ 并发会话的改动一旦**落进仓里**，那条测试必红 ⇒⇒ **必须同改守卫** ⇒⇒ 形状漂移从此不再能悄悄发生。
+⇒⇒ ⇒ **仓内已提交的那条形状端到端是通的**（2026-12-11 15:5x 实测：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON）⇒⇒ 上面的 deny 是**在途代码**造成的，不是仓内状态的问题。
+
 ⇒⇒ crit 6 条的定性不变：`log-rotation-lan` ×3（产品侧声明缺执行体，已知第五处判据缺陷）+ `tailscale-self-self` ×1（版本提示误判）+ `swap_used_pct ≥ 90` ×2（其中一条就是 studio-01 的引擎 ⇒⇒ **等用户停服后应自愈**）。

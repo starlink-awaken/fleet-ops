@@ -1,0 +1,10 @@
+[Unit]
+Description=fleet-gateway 配置校验并重载 nginx（校验失败则不动）
+Documentation=file:/home/ops/gateway/README.md
+After=nginx.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fleet-gateway-reload
+# 不设 Restart：失败时保持现状（旧配置继续服务），由日志与 status 暴露
+Nice=5

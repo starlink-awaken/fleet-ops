@@ -1,0 +1,12 @@
+[Unit]
+Description=每分钟检查 fleet-gateway.conf 变更（有人改了才校验+重载）
+Documentation=file:/home/ops/gateway/README.md
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=fleet-gateway-reload.service
+
+[Install]
+WantedBy=timers.target

@@ -353,6 +353,38 @@ def probe_region(endpoint: dict[str, object], timeout: float) -> dict[str, objec
     return probe_endpoint(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
 
 
+# 直连出口判据: 与同仓兄弟 probes.d/derp_tcp.sh 的 FLEET_EGRESS **同一判据**
+# (TCP 连国内公共 DNS 的 53 端口 —— 不依赖 DNS 解析, 也不依赖 ICMP)⇒ ⇒ 不另立标准。
+EGRESS_PROBE_TARGETS = (("223.5.5.5", 53),)
+
+# 拨测"不适用"时的统一措辞(状态文件与告警文案都用它 ⇒ 一眼能看出不是"中继坏了")。
+SKIP_NO_EGRESS = "本机无直连出口 ⇒ 直连拨测不适用(与 probes.d/derp_tcp.sh 的 FLEET_EGRESS 同判据)"
+
+
+def has_direct_egress(timeout: float = 3.0,
+                      targets: tuple[tuple[str, int], ...] = EGRESS_PROBE_TARGETS) -> bool:
+    """本机有没有**直连**公网出口。
+
+    为什么必须有它(2026-12-11 实测, 台账 §0.77):
+      站点机(中枢 unit-mac-03)走救援代理, **没有直连出口** ⇒ tailscaled 是经代理到
+      DERP 的, 尾网照常工作 ⇒ ⇒ 此时「直连 DERP 拨测」在本机**根本测不到 DERP**,
+      只会每轮都超时 ⇒ ⇒ 报「DERP 拨测失败」= **假告警**
+      (实测中枢 cycle.log 里 derp-sh 与 derp-bj 各 1857 次连续 FAIL, 同一时段尾网与
+       中继全部正常 —— 一条假告警连续响了半个多月)。
+      ⇒ ⇒ 与同仓兄弟 probes.d/derp_tcp.sh 的约定**同判据**: 本机没有直连出口时,
+        直连拨测**不适用** ⇒ ⇒ 不产出"在役中继断了"的结论
+        (不是 0, 也不是 1, 是"这条测法在本机不适用")
+        ⇒ ⇒ 状态文件里如实记 egress=0 / probe_applicable=false ⇒ 不制造假绿灯。
+    """
+    for host, port in targets:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def validate_child_probe_result(result: object) -> dict[str, object]:
     if not isinstance(result, dict) or result.keys() != {
         "ok", "latency_ms", "cert_days_left", "error", "phase", "http_status",
@@ -433,7 +465,11 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
     for item in results:
         by_host.setdefault(str(item["host_id"]), []).append(item)
     for hid, items in by_host.items():
-        failed = [item for item in items if not item["ok"]]
+        # ⚠ "不适用"**不算失败**(2026-12-11 §0.77): 本机没有直连出口时, 拨测压根
+        #   测不到中继 ⇒ ⇒ 把它算成失败 = 构造性假阴性 ⇒ ⇒ 这里把它排除在失败集之外,
+        #   并把 derp-tls / derp-cert 解掉(它们从未在本机成立过)。
+        failed = [item for item in items if not item["ok"] and not item.get("skipped")]
+        skipped = [item for item in items if item.get("skipped")]
         if failed:
             detail = "; ".join(
                 f"{item['label']} ({item['hostname']}:{int(item['port'])}) 拨测失败: {item['error']}"
@@ -445,10 +481,18 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
             )
         else:
             notify.resolve(hid, "derp-tls")
+        if skipped and not failed:
+            # 单独一个键 ⇒ ⇒ 不会把人引到"中继坏了"的方向(info 级: 只进日志, 不进菜单栏)
+            notify.send(
+                hid, "derp-probe-skip", "info",
+                "本机无直连出口 ⇒ 直连 DERP 拨测不适用(中继经代理可达, 尾网正常)",
+            )
         days_values = [
             float(item["cert_days_left"]) for item in items if item.get("cert_days_left") is not None
         ]
         if not days_values:
+            if skipped and not failed:
+                notify.resolve(hid, "derp-cert")
             continue
         days = min(days_values)
         if days < cert_warn_days:
@@ -468,6 +512,7 @@ def run(
     timeout: float = 5.0,
     map_reader: Callable[[], object] = read_effective_map,
     map_alert_host: str | None = None,
+    egress_fn: Callable[[], bool] | None = None,
 ) -> dict[str, object]:
     """筛出地图中可证明一致的端点，保留未确认端点的既有告警状态。"""
     try:
@@ -485,26 +530,41 @@ def run(
     #   ⚠ 注意: endpoints 里仍然是**按 region** 记的(状态文件要能看出哪个 region 由哪台
     #   中继承载)⇒ ⇒ ok_count/total 仍是"按 region 计"(两个 region 共用一台机时,
     #   那台机挂 ⇒ 0/2)⇒ ⇒ 告警文案说的是"几个 region 通了", 不是"探了几次"。
+    #
+    # ⚠⚠ 2026-12-11(台账 §0.77): 本机**没有直连出口**时(站点机走救援代理)⇒ ⇒
+    #   直连拨测在本机**测不到 DERP**(它只测得到"我连不出去")⇒ ⇒ 那样报"拨测失败"
+    #   是**构造性假阴性**(实测中枢 1857 次连续 FAIL)⇒ ⇒ 此时判为"这条测法在本机
+    #   不适用"⇒ ⇒ 不产出失败结论、不点亮失败告警, 状态文件如实记 egress=0。
+    egress = bool(egress_fn()) if egress_fn is not None else has_direct_egress()
     probed: dict[tuple[str, int, str | None], dict] = {}
-    for endpoint in endpoints:
-        pin = endpoint.get("cert_sha256")
-        key = (str(endpoint["hostname"]), int(endpoint["port"]),
-               str(pin) if pin else None)
-        if key not in probed:
-            if probe_fn is None:
-                probed[key] = run_probe_child(endpoint, timeout)
-            else:
-                kwargs = {"cert_sha256": str(pin)} if pin else {}
-                probed[key] = probe_fn(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
-        results.append({**endpoint, **probed[key]})
+    if not egress:
+        results = [{**endpoint, "ok": False, "skipped": True, "latency_ms": 0.0,
+                    "cert_days_left": None, "error": SKIP_NO_EGRESS, "phase": "SKIP",
+                    "http_status": None} for endpoint in endpoints]
+    else:
+        for endpoint in endpoints:
+            pin = endpoint.get("cert_sha256")
+            key = (str(endpoint["hostname"]), int(endpoint["port"]),
+                   str(pin) if pin else None)
+            if key not in probed:
+                if probe_fn is None:
+                    probed[key] = run_probe_child(endpoint, timeout)
+                else:
+                    kwargs = {"cert_sha256": str(pin)} if pin else {}
+                    probed[key] = probe_fn(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
+            results.append({**endpoint, **probed[key]})
     total = len(results)
+    skipped_count = sum(bool(item.get("skipped")) for item in results)
     ok_count = sum(bool(item["ok"]) for item in results)
     out = {
         "ts": time.time(),
         "ok_count": ok_count,
-        "failed_count": total - ok_count,
+        "failed_count": total - ok_count - skipped_count,
+        "skipped_count": skipped_count,
         "total": total,
         "probe_count": len(probed),
+        "egress": 1 if egress else 0,
+        "probe_applicable": bool(egress),
         "endpoints": results,
         "map_status": map_status,
         "missing_regions": missing_regions,

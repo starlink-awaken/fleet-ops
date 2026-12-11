@@ -7729,3 +7729,63 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **SwiftBar 面板还没换文案** | MBP 上的 SwiftBar 插件是**软链**到 `/Users/xiamingxing/Project/fleet-ops/swiftbar/fleet.1m.py` ⇒⇒ 而那条 `main` 正在**分叉**(§0.70 的根因)⇒⇒ ⇒ **面板文案要等那条 main 被和解后才会生效** ⇒⇒ 本轮不碰它(并发会话的 WIP)⇒⇒ 面板暂时仍显示「🔴 不可达」, 但**告警文案已经是新的** |
 | ⚠ `world-observatory` 未重启 | `collab_engine.is_dataless` 的修复只影响 **Linux**(macOS 上 `st_flags` 本来就有)⇒⇒ 中枢上行为不变 ⇒⇒ **刻意不重启**(避免无谓中断)⇒⇒ 观察台照常 |
 | ⚠ 采集面 down 台数**不变** | 刻意不改状态词表 ⇒⇒ 「down 台数」仍含这两台 ⇒⇒ 但单机键/域级键/SwiftBar 计数/HawkUI 状态都已区分 ⇒⇒ 若要彻底剔出 down 计数, 需另立状态并牵动 6 处口径 ⇒⇒ 记为遗留 |
+
+---
+
+## 0.77 2026-12-11 09:03-09:40 ✅⚠⚠⚥ **中继路径的真根因**: 不是「中国 DERP ↔ 欧美 DERP 互连」, 是**阿里云 ECS 的内网 DNS 被 Tailscale 的 tailnet 路由吞掉** ⇒⇒ 解析不了中枢 home DERP 的**名字** ⇒⇒ TCP 反向腿缺失 ⇒⇒ 两台云 VPS 采不到指标(已修好并复验)
+
+### 一、⚠⚠⚥ 先订正前两轮的三条错误归因(错了就是错了, 写下来免得再错一遍)
+
+| 前一轮的说法 | 实测 | ⇒ ⇒ |
+|---|---|---|
+| §0.69/§0.73: 「跨区 DERP 互连问题」(中国 DERP ↔ 欧美 DERP 连不上) | 中枢**走代理**时拨全部 DERP 区域: `derp27c(iad)`=200/0.80s、`derp26c(nue)`=200/0.43s、`derp20c(hkg)`=200/2.14s、`derp17c(lax)`/`derp2e(sfo)`=200 | ⇒⇒ **区域互连不是原因** ⇒⇒ 那个候选路径整体被否 |
+| 上一轮: 「`aly` 完全没有 `99-work-agent-vps-observer.conf` ⇒ ⇒ 观察者公钥没装」 | `aly` 的 `/etc/ssh/sshd_config:156` 写着「本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加」, `162-177` 行就是那 15 行 `Match User` 块 ⇒⇒ `sshd -T -C user=fleet-vps-observer,host=x,addr=100.93.88.38` 实测: `forcecommand=/usr/local/libexec/work-agent-fleet-vps-observer/fleet-vps-probe-v1`、`authorizedkeysfile=/etc/ssh/work-agent-vps-observer.keys`、`pubkeyauthentication=yes`、`passwordauthentication=no` | ⇒⇒ **aly 的观察者配置面完全正常** ⇒⇒ 它只是**另一种摆法**(不落 drop-in), 不是「缺失」⇒⇒ 两种摆法**行为等价** ⇒⇒ 判据应当是**生效配置**, 不是文件摆法 |
+| 上一轮: 「两台的 observer 公钥都没装」+「probe 脚本目录不存在(root 权限, 非 root ls 会误报)」 | `/etc/ssh/work-agent-vps-observer.keys`: `aly` 193B、`bj-aly` 196B, 内容与中枢私钥**逐字配对**(公钥 `AAAAC3NzaC1lZDI1NTE5AAAAIPIV3…` / `…IKoWrLysKibsFpZOw…`);`find /usr/local /opt -name 'fleet-vps-probe*'` ⇒ 三台**都有** | ⇒⇒ **公钥在、脚本在、配置面在** ⇒⇒ 「以 root 登录 ls 却报 No such file」是**非 root 读 root-only 父目录**的经典误报 ⇒⇒ 教训: **读不到 ≠ 没有**, 连 ls 报错了也要换个身份再读一遍 |
+
+### 二、⇒ ⇒ 真根因(逐层实测, 每一层都有读数)
+
+| 层 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 症状 | 中枢 `nc -z 100.103.168.72 22` = **FAIL**(超时), 而 `tailscale ping` = **pong** | ⇒⇒ **ping 通但 TCP 不通** ⇒⇒ 这个组合本身就是指纹 |
+| ⇒ 方向 | `tailscale ping` 只走**正向腿**(中枢 → 对端 home DERP);TCP 需要**反向腿**(对端 → 中枢 home DERP) | ⇒⇒ 缺的是反向腿 ⇒⇒ **对端连不上中枢的 home DERP** |
+| 中枢的 home DERP | 中枢 `status --json` ⇒ `Self.Relay = bjc` ⇒ region 901 = `derp.fshwjw.top` **DERPPort 8443** | ⇒⇒ 对端必须能解析并连上 `derp.fshwjw.top:8443` |
+| ⚠⚠⚥ 对端解析不了 | `aly`/`bj-aly`: `getent hosts derp.fshwjw.top` = **空**;`dig @223.5.5.5` / `@8.8.8.8` = **43.142.115.242**(公网 DNS 正常);`nc -z 43.142.115.242 8443` = **OK**(路径也通) | ⇒⇒ **纯粹是名字解析**, 不是网络路径 |
+| ⚠ 解析器为什么坏 | 机器 `/etc/resolv.conf` = `nameserver 100.100.100.100` + `fd7a:115c:a1e0::53`(MagicDNS);而 `ip route get 100.100.100.100` ⇒ **`dev tailscale0 table 52`**(元数据 `100.100.100.200` 因为有 /32 精确路由所以幸免走 eth0) | ⇒⇒ **阿里云内网 DNS 落在 100.64.0.0/10 里, 被 Tailscale 的 tailnet 路由整段吞掉** ⇒⇒ 那台机器**所有**公网域名都解析不了 ⇒⇒ 机器级根因 |
+| ⇒⇒ 一句话 | 阿里云 ECS 内网 DNS 被 tailnet 路由吞 ⇒ tailscaled 连不上中枢 home DERP ⇒ TCP 反向腿缺失 ⇒ SSH 探针超时 ⇒ 采集面报「中继路径不可达」 | ⇒⇒ **跟 DERP 抖动、跟机器宕机、跟跨境互连都无关** |
+| 旁证 | `bj-aly` 的 tailscaled 日志: `home DERP changing from derp-26 [149ms] to derp-901 [24ms]` ⇒⇒ 它的家就是从「够不着中枢」变成了「够得着」 | ⇒⇒ 与根因逐字吻合 |
+
+### 三、⇒ ⇒ 修法 + 单变量验证 + 生产复验
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ 单变量实验(只动一个东西) | 给 `aly` 的 `/etc/hosts` 加一行 `43.142.115.242 derp.fshwjw.top`(备份 `/etc/hosts.bak-20261211-091449`)⇒⇒ 30 秒后中枢侧 `nc -z 100.103.168.72 22` 由 **FAIL 翻 OK** | ⇒⇒ 根因**被实验证实**, 不是推理成立 |
+| ✅ 同法修 `bj-aly` | 备份 `/etc/hosts.bak-20261211-091621` ⇒⇒ 09:18:25 home DERP 切到 `derp-901(bjc)` ⇒⇒ 中枢侧 ping 由 **293ms → 55ms** | ⇒⇒ 两台都回血 |
+| ✅ 观察者通道端到端 | 中枢用**采集器的真实调用方式**(同 `HostKeyAlias` / 同钉死指纹 / 同 `UserKnownHostsFile`):`aly` 与 `bj-aly` 都吐出真实指标(`os=Linux` / `cores=2` / `mem_total_kb` / `disk_pct` / `v6_addr`) | ⇒⇒ 不只是 TCP 通了, **观察者通道整条通了** |
+| ✅ 生产复验(自然 cron) | 采集汇总逐轮推进: `up=27 down=[…,bj-aly,aly,…]` ⇒⇒ `up=28`(`aly` 退出 down 列表)⇒⇒ **`up=30 down=['285h-02','bwg2','compute-i9-01']`** ⇒⇒ `aly` 与 `bj-aly` **双双回到 up**(`skipped=2`, 不再有「节点在线/数据面不通」那两台) | ⇒⇒ **不是「看起来好了」, 是采集面真的收到数了** ⇒⇒ down 台数 6 → 3 |
+
+### 四、⇒ ⇒ 仓内化(防同一个坑再踩)
+
+| 落点 | 内容 |
+|---|---|
+| ✅ 新增 `scripts/sync_derp_dns_pin.sh` | 主机名**从 `config/derp_map.toml` 派生**(只取「按域名解析」的 region)⇒⇒ **不另抄一份名单**;IP 默认在**本机**用公网 DNS 解析(不写死)⇒⇒ DERP 换 IP 时钉子会漂移并被 `--check` 抓到;`--check` **只读**;`--apply` 备份 + 幂等 + 只动**那一行**;远端连不上 ⇒⇒ 判「**判不了**」⇒⇒ **不算漂移**(读不到 ≠ 没有) |
+| ✅ `tools/onboard-cloud-vps-tailscale.sh` | 新接入的云 VPS **当场**装钉 ⇒⇒ 不用等它第一次「看起来像中继坏了」再回头查 |
+| ✅ `tools/derp_tls_check.py` | 补**出口守卫**: 本机无直连出口时 ⇒⇒ 直连拨测**不适用**(不是 0, 也不是 1)⇒⇒ 不再报「拨测失败」;失败告警与「不适用」分成**两个键**(新键 `derp-probe-skip` = info, 只进日志不进菜单栏)⇒⇒ 状态文件如实记 `egress=0 / probe_applicable=false` ⇒⇒ **不制造假绿灯** |
+| ✅ 契约用例 | `tests/test_derp_dns_pin.py` **8 条**(hermetic: PATH 里放假 `ssh` 替身, 断言「问了什么、写了什么」;**不碰真机、不联网**);`tests/test_derp_tls_check.py` **16 条**(+3 条守卫用例)⇒⇒ 并给既有 6 处 `run()` 调用**注入固定 `egress_fn`** ⇒⇒ 断言不再依赖「这台机器恰好有没有外网」 |
+
+### 五、⚠⚠⚥ 顺带修掉的第二个缺陷: 中枢的 `derp_tls_check` 是**构造性假阴性**(连续响了半个多月)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 假告警 | 中枢 `cycle.log` 里 `derp-sh (derp.fshwjw.top:8443)` 与 `derp-bj` 各 **1857 次**连续 `[FAIL] … 5013ms TimeoutError` | ⇒⇒ 每 5 分钟响一次, 响了一个多月 |
+| 根因 | 中枢**没有直连出口**(`nc -z -G 4 223.5.5.5 53` = 4.0s 超时;`tailscale netcheck` ⇒ `IPv4: (no addr found)`、`UDP: false`)⇒⇒ 它的 tailscaled 是**经代理**到 DERP 的 | ⇒⇒ 直连拨测在本机**测不到 DERP**, 只会超时 ⇒⇒ 「拨测失败」是**测法不适用**被说成「中继坏了」 |
+| ⇒ ⇒ 判据来源 | 同仓兄弟 `probes.d/derp_tcp.sh` 早在 **2026-12-10** 就写了: 「本机**没有直连出口**时 ⇒⇒ 直连 DERP 拨测**没有意义** ⇒⇒ 此时整段**不输出** derp_* 指标」(判据 = `FLEET_EGRESS`, 由 `tools/collect.py` 的 PROBE 段算出) | ⇒⇒ hub 侧工具**漏了这一层** ⇒⇒ 现在按**同一判据**补上(不另立标准) |
+
+### 六、⚠ 遗留(不藏)
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠ **那两台机器的 DNS 依然是坏的** | 钉子只保证 tailscaled 能连上**这一个**主机名 ⇒⇒ 那台机器**其它**公网域名仍然解析不了(ECS 元数据面 `100.100.100.200` 实测也超时)⇒⇒ 真修要动路由/解析器(需持久化 + 影响面更大)⇒⇒ **本轮不做**, 记为遗留 |
+| ⚠ `bwg2` 判不了 | 它当前不可达 ⇒⇒ 脚本按「读不到 ≠ 没有」判为**判不了**, 不算漂移 ⇒⇒ 它恢复后需要补钉子 |
+| ⚠ **钉子同步没进周期作业** | `tools/cycle.sh` 是并发会话的 WIP(7 处之一)⇒⇒ **本轮不碰** ⇒⇒ 目前只能手动跑 / 由 onboarding 触发 ⇒⇒ 等那条 WIP 落地后再接进环 |
+| ⚠ 中枢的 `derp-tls` 覆盖变成「本机不适用」 | 中枢此后**不再**对自建 DERP 做直连拨测 ⇒⇒ 它的 DERP 健康度改由「在有直连出口的机器上拨测 + tailscaled 的 home DERP 日志」承担 ⇒⇒ 中枢侧的 DERP 可达性**失去一层独立监控**, 记为遗留 |
+| ⚠ 采集面 down 台数仍含这两台的状态口径 | 老遗留(§0.76 已记)⇒⇒ 本轮只修好「采不到」, 不动状态词表 |

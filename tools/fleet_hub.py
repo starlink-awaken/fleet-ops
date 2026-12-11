@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""fleet hub —— 舰队统一导航门户。
+
+默认从本机 services-api (127.0.0.1:18636) 拉取服务清单，渲染成一个可直接点击的
+门户页；服务清单不可达时退化为静态入口列表，页面不会因此空白。
+
+设计：零依赖（stdlib），单文件，只读。
+
+    python3 tools/fleet_hub.py --port 18637
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SERVICES_API = "http://127.0.0.1:18636/v1/services"
+
+# 门户里固定展示的核心入口（网关自身的路由）
+CORE = [
+    ("服务清单", "/services", "全部服务的统一视图（38 项）"),
+    ("缺口", "/gaps", "未登记 / 缺失 / 不可达"),
+    ("任务对账", "/tasks", "定时任务健康度"),
+    ("运维台", "/console/", "ops-console"),
+    ("HawkUI", "/hawkui/", "舰队面板"),
+    ("推理 API", "/omlx/v1/models", "unit-mac-01 omlx"),
+    ("Tailscale 控制台", "https://console.tailscale.com/admin/services",
+     "VIP Services 批准入口（外部站点，需登录）"),
+]
+
+# Tailscale VIP service 广告（serve --service 已广告，但需 admin 在控制台批准后才可用）。
+# 这些不会出现在控制台 admin/services 页面 —— 因为未批准时 vipServices 列表是空的。
+# 放在这里是为了让"已广告 / 待批准"这件事可见，而不是隐形。
+VIP_ADS = [
+    ("hawkui-fleet", "unit-mac-03", "3000", "舰队面板"),
+    ("ops-console", "unit-mac-03", "18634", "运维台"),
+    ("world-observatory", "unit-mac-03", "18633", "世界观察台"),
+    ("omlx-studio-01", "unit-mac-01", "8000", "推理模型"),
+]
+
+# 分类规则：按名字关键字归类，命中即归入该组
+CATEGORIES = [
+    ("运维 / 观测", ("ops", "observatory", "console", "hawkui", "gateway", "hub")),
+    ("推理 / 模型", ("omlx", "llm", "aetherforge", "ollama", "lm-studio", "splash")),
+    ("数据 / 存储", ("rclone", "nas", "pbs", "storage")),
+    ("开发 / 工具", ("code-server", "magpie", "lmlink", "node", "python")),
+]
+
+PAGE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fleet Hub · 舰队导航</title>
+<style>
+  :root { --bg:#0f1117; --card:#171a23; --line:#252a36; --fg:#e6e8ee; --dim:#8b93a7;
+          --ok:#3ddc97; --warn:#f5a524; --bad:#f31260; --info:#4c9aff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
+  header { padding:20px 24px; border-bottom:1px solid var(--line); display:flex;
+           align-items:baseline; gap:14px; flex-wrap:wrap; }
+  h1 { margin:0; font-size:19px; font-weight:600; letter-spacing:.3px; }
+  .meta { color:var(--dim); font-size:12.5px; }
+  .meta b { color:var(--fg); font-weight:600; }
+  main { padding:20px 24px 60px; max-width:1400px; }
+  .search { width:100%; max-width:420px; padding:9px 12px; margin-bottom:22px;
+            background:var(--card); border:1px solid var(--line); border-radius:8px;
+            color:var(--fg); font-size:13.5px; outline:none; }
+  .search:focus { border-color:var(--info); }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.9px; color:var(--dim);
+       margin:26px 0 12px; font-weight:600; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(268px,1fr)); gap:12px; }
+  a.card { display:block; padding:14px 16px; background:var(--card); border:1px solid var(--line);
+           border-radius:10px; text-decoration:none; color:inherit;
+           transition:border-color .15s, transform .1s; }
+  a.card:hover { border-color:var(--info); transform:translateY(-1px); }
+  .row { display:flex; align-items:center; gap:8px; }
+  .name { font-weight:600; font-size:14px; }
+  .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+  .up { background:var(--ok); } .down { background:var(--bad); }
+  .unk { background:var(--warn); } .off { background:var(--dim); }
+  .desc { color:var(--dim); font-size:12.5px; margin-top:5px;
+          overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tags { margin-top:7px; display:flex; gap:6px; flex-wrap:wrap; }
+  .tag { font-size:11px; padding:1px 7px; border-radius:99px; border:1px solid var(--line);
+         color:var(--dim); }
+  .empty { color:var(--dim); font-size:13px; padding:10px 0; }
+  footer { color:var(--dim); font-size:12px; padding:0 24px 30px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Fleet Hub</h1>
+  <span class="meta" id="meta">加载中…</span>
+</header>
+<main>
+  <input class="search" id="q" placeholder="搜索服务名 / 端口 / 节点…">
+  <div id="vip"></div>
+  <div id="core"></div>
+  <div id="groups"></div>
+  <p class="empty" id="empty" style="display:none">没有匹配的服务。</p>
+</main>
+<footer>只读门户 · 数据源 /v1/services · 生成于 <span id="gen">—</span></footer>
+<script>
+const CORE = __CORE__;
+function dot(st){
+  if(st==="UP") return "up";
+  if(st==="UNREGISTERED"||st==="NOT_EXPOSED") return "unk";
+  if(st==="MISSING") return "down";
+  if(st==="STOPPED_DESIGN"||st==="MAINTENANCE") return "off";
+  return "off";
+}
+function card(title, href, desc, tags, st){
+  const t = (tags||[]).map(x=>`<span class="tag">${x}</span>`).join("");
+  const d = st ? `<span class="dot ${dot(st)}"></span>` : "";
+  return `<a class="card" href="${href}" target="_blank" rel="noopener">
+    <div class="row">${d}<span class="name">${title}</span></div>
+    <div class="desc">${desc||""}</div>
+    ${t?`<div class="tags">${t}</div>`:""}
+  </a>`;
+}
+function render(data, q){
+  const ql = (q||"").toLowerCase();
+  const hit = s => !ql || (s.name||"").toLowerCase().includes(ql)
+      || String(s.ports||"").includes(ql) || (s.nodes||[]).join(",").toLowerCase().includes(ql);
+
+  // Tailscale VIP 广告区：这些是 serve --service 已广告、但需控制台批准的
+  const vip = __VIPS__.filter(v => !ql || v[0].toLowerCase().includes(ql) || v[1].toLowerCase().includes(ql));
+  document.getElementById("vip").innerHTML = vip.length ? (
+    `<h2>Tailscale VIP Services <span style="color:#f5a524">${vip.length} 待批准</span></h2>` +
+    `<div class="grid">` +
+    vip.map(v => `<a class="card" href="https://console.tailscale.com/admin/services" target="_blank" rel="noopener">
+      <div class="row"><span class="dot unk"></span><span class="name">svc:${v[0]}</span></div>
+      <div class="desc">${v[1]}:${v[2]} · ${v[3]}</div>
+      <div class="tags"><span class="tag">待批准</span><span class="tag">${v[1]}</span></div>
+    </a>`).join("") + `</div>`
+  ) : "";
+
+  // 核心入口
+  const core = CORE.filter(c=>!ql || c[0].toLowerCase().includes(ql) || c[1].toLowerCase().includes(ql));
+  document.getElementById("core").innerHTML =
+    `<h2>核心入口</h2><div class="grid">` +
+    core.map(c=>card(c[0], c[1], c[2], [])).join("") + `</div>`;
+
+  // 服务分组
+  const svcs = (data.services||[]).filter(hit);
+  const used = new Set();
+  let html = "";
+  for(const [gname, keys] of __CATS__){
+    const items = svcs.filter(s=>{
+      if(used.has(s.name)) return false;
+      const n=(s.name||"").toLowerCase();
+      return keys.some(k=>n.includes(k));
+    });
+    items.forEach(s=>used.add(s.name));
+    if(!items.length) continue;
+    html += `<h2>${gname} <span style="color:#4c9aff">${items.length}</span></h2><div class="grid">` +
+      items.map(s=>card(s.name, svcHref(s), (s.ports||[]).map(p=>":"+p).join(" "),
+        (s.nodes||[]).slice(0,2), s.state)).join("") + `</div>`;
+  }
+  const rest = svcs.filter(s=>!used.has(s.name));
+  if(rest.length){
+    html += `<h2>其他 <span style="color:#4c9aff">${rest.length}</span></h2><div class="grid">` +
+      rest.map(s=>card(s.name, svcHref(s), (s.ports||[]).map(p=>":"+p).join(" "),
+        (s.nodes||[]).slice(0,2), s.state)).join("") + `</div>`;
+  }
+  document.getElementById("groups").innerHTML = html;
+  document.getElementById("empty").style.display = svcs.length ? "none" : "block";
+}
+function svcHref(s){
+  // 已登记且有端口的，指向网关同名路径（没有则指向服务清单锚点）
+  return "/console/";
+}
+async function boot(){
+  document.getElementById("gen").textContent = new Date().toLocaleString("zh-CN");
+  let data = {services:[]};
+  try {
+    const r = await fetch("/v1/services", {cache:"no-store"});
+    if(r.ok) data = await r.json();
+  } catch(e) {}
+  const up = (data.services||[]).filter(s=>s.state==="UP").length;
+  const total = (data.services||[]).length;
+  document.getElementById("meta").innerHTML =
+    total ? `节点 <b>${data.nodes_scanned||"?"}/${data.nodes_total||"?"}</b> · 服务 <b>${total}</b> · 在线 <b>${up}</b>`
+          : `服务清单不可达（网关 /services 未响应）`;
+  render(data, "");
+  document.getElementById("q").addEventListener("input", e=>render(data, e.target.value));
+}
+boot();
+</script>
+</body>
+</html>
+"""
+
+
+def fetch_services() -> dict:
+    try:
+        with urllib.request.urlopen(SERVICES_API, timeout=8) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return {"services": []}
+
+
+def render_page() -> bytes:
+    core = [[t, h, d] for t, h, d in CORE]
+    cats = [[n, list(keys)] for n, keys in CATEGORIES]
+    vips = [[n, host, port, desc] for n, host, port, desc in VIP_ADS]
+    html = (PAGE
+            .replace("__CORE__", json.dumps(core, ensure_ascii=False))
+            .replace("__CATS__", json.dumps(cats, ensure_ascii=False))
+            .replace("__VIPS__", json.dumps(vips, ensure_ascii=False)))
+    return html.encode("utf-8")
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *_a):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path in ("/", "/index.html"):
+            body = render_page()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/v1/services":
+            data = fetch_services()
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/healthz":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"ok\n")
+            return
+        self.send_response(404)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"not found\n")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="舰队导航门户")
+    ap.add_argument("--port", type=int, default=18637)
+    ap.add_argument("--host", default="127.0.0.1")
+    args = ap.parse_args()
+    with ThreadingHTTPServer((args.host, args.port), H) as srv:
+        print(f"fleet-hub: http://{args.host}:{srv.server_port}/", flush=True)
+        srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

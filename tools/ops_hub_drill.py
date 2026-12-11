@@ -101,8 +101,13 @@ def drill_d2() -> dict:
     time.sleep(2)
     rc, after_reset = sh(f"{TS_BIN} --socket={TS_SOCKET} serve status")
     cleared = "proxy" not in after_reset
-    # 直接调用 serve_guard 模拟 cycle 到点
-    rc, guard_out = sh(f"python3 {Path.home()}/Project/fleet-ops/tools/serve_guard.py", timeout=120)
+    # 直接调用 serve_guard 模拟 cycle 到点。
+    # 2026-12-10: 必须用 3.11+ 解释器 —— serve_guard 要读 TOML 注册表派生期望，
+    # 本机 /opt/homebrew/bin/python3 是 3.9(无 tomllib) 会以 rc=2 报 UNUSABLE。
+    guard_py = "/opt/homebrew/bin/python3.13"
+    if not Path(guard_py).exists():
+        guard_py = f"{sys.executable}"
+    rc, guard_out = sh(f"{guard_py} {Path.home()}/Project/fleet-ops/tools/serve_guard.py", timeout=120)
     rc2, restored = sh(f"{TS_BIN} --socket={TS_SOCKET} serve status")
     ok = "proxy" in restored
     return {

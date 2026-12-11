@@ -57,6 +57,7 @@ host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 3000
 expose = "serve"
+expected = "stopped"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T1"
@@ -68,44 +69,44 @@ name = "omlx"
 host = "infer-01"
 address = "100.68.80.44"
 local_port = 8000
-expose = "serve"
+expose = "native"
 protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
-note = "oMLX 本地推理；绑定 127.0.0.1，跨机访问需 serve"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 
 [[service]]
 name = "omlx-smart-gateway"
 host = "infer-01"
 address = "100.68.80.44"
 local_port = 18080
-expose = "serve"
+expose = "native"
 protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
-note = "oMLX 智能网关；绑定 127.0.0.1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 
 [[service]]
 name = "lm-studio"
 host = "infer-01"
 address = "100.68.80.44"
 local_port = 1234
-expose = "serve"
+expose = "native"
 protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
-note = "LM Studio 原生 API；绑定 127.0.0.1（control-01 的同名服务已绑 *，见下方 native）"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 
 [[service]]
 name = "ollama"
 host = "infer-01"
 address = "100.68.80.44"
 local_port = 11434
-expose = "serve"
+expose = "native"
 protocol = "http"
 health_path = "/api/tags"
 tier = "T1"
-note = "Ollama 本地模型；绑定 127.0.0.1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 
 [[service]]
 name = "decision-svc"
@@ -134,11 +135,11 @@ name = "omlx-router"
 host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 9000
-expose = "serve"
+expose = "native"
 protocol = "http"
-health_path = "/v1/models"
+health_path = "/coding/v1/models"
 tier = "T1"
-note = "oMLX 路由；绑定 127.0.0.1"
+note = "oMLX 路由; URL 形如 /<模型key>/v1/...; 探活用 /coding/v1/models(catalog 不加载权重)"
 
 # ── 已绑 tailnet，直接可达（只登记，不 serve）────────────────────────
 [[service]]
@@ -251,3 +252,14 @@ protocol = "http"
 health_path = "/"
 tier = "T2"
 note = "代理控制面；含 secret，不 serve"
+
+[[service]]
+name = "unit-studio-01-omlx"
+host = "unit-studio-01"
+address = "100.124.50.75"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "unit-mac-02 oMLX；实测中枢可达 401(需认证)；由覆盖对账补登记"

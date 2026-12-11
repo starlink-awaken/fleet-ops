@@ -69,7 +69,7 @@
       "ssh_alias": "mbp-5-rex",
       "ssh_eligible": false,
       "ssh_target": null,
-      "status": "active",
+      "status": "retired",
       "zone": "mobile"
     },
     {

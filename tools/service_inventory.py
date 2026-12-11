@@ -112,7 +112,87 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
         return 1, "", str(exc)
 
 
-def discover_on(node: str, user: str | None = None) -> dict:
+def _discover_windows(node: str, user: str | None = None) -> dict:
+    """Windows 采集：PowerShell 原生枚举，不依赖 Python。
+
+    实测 win-y7000p-01：`python.exe` 是 Microsoft Store 存根、
+    `py -3` 报 "Unable to create process"，因此**不能**沿用 Linux 那套
+    "推脚本 + python 执行"。改用 `powershell -EncodedCommand`（base64/UTF-16LE），
+    彻底绕开 cmd.exe 的引号与管道解析差异。
+    输出结构与 discover_services.py 对齐，后续 reconcile 无需分支。
+    """
+    import base64
+    ps = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$out = @()
+foreach ($c in (Get-NetTCPConnection -State Listen)) {
+  $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+  $n = if ($p) { $p.ProcessName } else { '?' }
+  $out += [pscustomobject]@{ bind = [string]$c.LocalAddress; port = [int]$c.LocalPort;
+                             pid = [int]$c.OwningProcess; name = [string]$n }
+}
+$obj = [pscustomobject]@{ ok = $true; host = $env:COMPUTERNAME; scan_via = 'powershell';
+                          count = $out.Count; services = $out }
+$obj | ConvertTo-Json -Depth 4 -Compress
+"""
+    b64 = base64.b64encode(ps.encode("utf-16-le")).decode()
+    dest = f"{user}@{node}" if user else node
+    try:
+        p = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest,
+             "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", b64],
+            capture_output=True, text=True, timeout=120, errors="replace",
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "node": node, "error": "powershell timeout"}
+    except Exception as exc:
+        return {"ok": False, "node": node, "error": str(exc)}
+
+    raw = (p.stdout or "").strip()
+    if not raw.startswith("{"):
+        return {"ok": False, "node": node,
+                "error": f"powershell: {(p.stderr or raw).strip()[:160]}"}
+    try:
+        d = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"ok": False, "node": node, "error": "windows: invalid json"}
+
+    # 归一化到 discover_services.py 的条目结构（process/service/bind/port/bind_kind/pids/exposed_via）
+    tools_dir = str(Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    from discover_services import bind_kind, service_name  # noqa: PLC0415（复用同一套归一化）
+    items = d.get("services") or []
+    if isinstance(items, dict):  # 单条时 ConvertTo-Json 不返回数组
+        items = [items]
+    merged: dict[tuple[str, int, str], dict] = {}
+    for s in items:
+        name = str(s.get("name") or "?")
+        port = int(s.get("port") or 0)
+        # Windows 动态端口段 49152-65535 是系统临时端口（RPC 端点等）。
+        # 实测 20 个监听里 10 个属于此段且全是 svchost/lsass/wininit，
+        # 留着会把 :1234(LM Studio) 这类真服务淹没。
+        if 49152 <= port <= 65535:
+            continue
+        addr = f"{s.get('bind')}:{port}"
+        kind = bind_kind(addr)
+        key = (service_name(name), port, kind)
+        if key in merged:
+            merged[key]["pids"].append(s.get("pid"))
+        else:
+            merged[key] = {
+                "process": name, "service": service_name(name),
+                "bind": str(s.get("bind") or ""), "port": port,
+                "bind_kind": kind, "pids": [s.get("pid")], "exposed_via": None,
+            }
+    svcs = list(merged.values())
+    d["services"] = svcs
+    d["count"] = len(svcs)
+    d["node"] = node
+    return d
+
+
+def discover_on(node: str, user: str | None = None, os_hint: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。
 
     **脚本必须自己推**：discover_services.py 是纯 stdlib 单文件，但远端绝大多数
@@ -120,6 +200,8 @@ def discover_on(node: str, user: str | None = None) -> dict:
     原来只在远端找现成文件 ⇒ 28 台被误判成"服务不可达"，掩盖了真实覆盖。
     改为 scp 一份到 /tmp 再跑。
     """
+    if (os_hint or "").lower() == "windows":
+        return _discover_windows(node, user=user)
     dest = f"{user}@{node}" if user else node
     script = DISCOVER.read_text(encoding="utf-8")
     # 主路径：把脚本通过 stdin 管道写过去再执行（一次往返，不依赖 sftp）。
@@ -304,7 +386,7 @@ def reconcile(discoveries: list[dict], registry: dict,
     }
 
 
-def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tuple[str, str, str]]:
+def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tuple[str, str, str, str]]:
     """返回 [(ssh 目标, 规范 id, ssh 用户)]。
 
     ssh 目标优先用 **tailnet_ip**：access_name 可能解析不到（unit-studio-01 的
@@ -316,11 +398,11 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         for h in hosts_cfg.get("host", []):
             if only in (h.get("id"), h.get("tailnet_name"), h.get("access_name")):
                 target = h.get("tailnet_ip") or h.get("access_name") or only
-                return [(target, h.get("id") or only, h.get("ssh_user") or "")]
-        return [(only, only, "")]
+                return [(target, h.get("id") or only, h.get("ssh_user") or "", h.get("os") or "")]
+        return [(only, only, "", "")]
     reg_hosts = {s.get("host") for s in registry.get("service", []) if s.get("host")}
-    in_reg: list[tuple[str, str, str]] = []
-    others: list[tuple[str, str, str]] = []
+    in_reg: list[tuple[str, str, str, str]] = []
+    others: list[tuple[str, str, str, str]] = []
     for h in hosts_cfg.get("host", []):
         # retired: 创造者已裁决不再纳入运维（如 embp2014 旧机）——
         # 扫描它会持续产生 UNREACHABLE 噪声，掩盖真实缺口。
@@ -335,7 +417,7 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         if not h.get("tailnet_ip") and not h.get("tailnet_name"):
             continue
         target = h.get("tailnet_ip") or h.get("access_name") or cid
-        item = (target, cid, h.get("ssh_user") or "")
+        item = (target, cid, h.get("ssh_user") or "", h.get("os") or "")
         (in_reg if cid in reg_hosts else others).append(item)
     return in_reg + others
 
@@ -373,7 +455,7 @@ def main() -> int:
 
     disc = []
     local_ip = _local_tailnet_ip()
-    for target, cid, ssh_user in targets:
+    for target, cid, ssh_user, os_hint in targets:
         # 本机直接跑（用 tailnet IP 判定，MBP 的 hostname 与 id 不同）
         if target == local_ip or cid == alias.get(me):
             try:
@@ -385,7 +467,7 @@ def main() -> int:
             except Exception as exc:
                 disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
-        d = discover_on(target, user=ssh_user)
+        d = discover_on(target, user=ssh_user, os_hint=os_hint)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)
 

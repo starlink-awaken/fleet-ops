@@ -36,7 +36,7 @@
 | `unit-vm-02` / 单位浏览器虚拟机 02 | `vm-browser-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.105.210.103 (经 exec-host-01) | `root@vm-browser-01` |
 | `unit-vm-01` / 单位代码虚拟机 01 | `vm-code-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.112.151.95 (经 exec-host-01) | `root@vm-code-01` |
 | `mobile-mac-01` / 随身 MacBook Pro | `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | 算力、管理、应用 | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
-| `mobile-mac-02` / MBP 5 (rex) | `mbp-5-rex` | — | 随身 | workstation | 算力 | T2 | macos | 在役 | tailnet 直连 | 100.67.160.30 | `?@mbp-5-rex` |
+| `mobile-mac-02` / MBP 5 (rex) | `mbp-5-rex` | — | 随身 | workstation | 算力 | T2 | macos | retired | tailnet 直连 | 100.67.160.30 | `?@mbp-5-rex` |
 | `cloud-vps-05` / 云端 VPS 05 | `aly` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 100.103.168.72 | `root@aly` |
 | `cloud-vps-06` / 云端 VPS 06 | `bd-bj` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.72.90.8 | `root@bd-bj` |
 | `cloud-vps-04` / 云端 VPS 04 | `bj-aly` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.105.22.93 | `root@bj-aly` |
@@ -55,7 +55,8 @@
 | 家庭 | retired | 1 |
 | 单位/实验 | 在役 | 22 |
 | 单位/实验 | 设计中 | 2 |
-| 随身 | 在役 | 2 |
+| 随身 | 在役 | 1 |
+| 随身 | retired | 1 |
 | 云 | 在役 | 6 |
 | 云 | 可选/可离线 | 2 |
 

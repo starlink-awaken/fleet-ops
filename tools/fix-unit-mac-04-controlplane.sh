@@ -4,10 +4,16 @@
 # 根因（2026-12-11 实测）：
 #   tailscaled Health 报 "You are logged out. fetch control key: ...
 #   dial tcp [2606:b740:49::107]:443: connect: operation timed out"
-#   本机 DNS 解析 controlplane.tailscale.com 到 192.200.0.x（错误地址），
-#   外部 DNS(223.5.5.5/8.8.8.8) 全部超时 ⇒ 出网受限 ⇒ 连不上控制面 ⇒ 被登出。
+#   ⇒ 是 **IPv6 到控制面不可达**（无 IPv6 路由 / 被墙），tailscaled 优先拨 v6
+#     ⇒ 拨不到控制面 ⇒ 被登出 ⇒ BackendState=NoState。
+#   ⚠⚠⚥ 订正（2026-12-11 复核时发现）：本机 DNS 解析 controlplane.tailscale.com
+#     到 192.200.0.x 是**正确**的 —— Tailscale 控制面就在 192.200.0.0/16
+#     （实连 peer = 192.200.0.104；getent/dig @8.8.8.8 给 192.200.0.107/113/114，
+#     当时被判「正确 A 记录 ⇒ DNS 未被污染」）。把它当成「DNS 指向错误地址」是
+#     判据写错了 —— 真因是 IPv6 路径不通。
+#   代理 192.168.77.10:17890 实测：TCP OPEN，经它访问 controlplane 返回 200
+#   （代理走 IPv4 上行 ⇒ 绕开不可达的 IPv6）。
 #   对照：unit-mac-03 的 plist 配了 192.168.77.10:17890 控制面代理，故正常。
-#   该代理实测：TCP OPEN，经它访问 controlplane 返回 200。
 #
 # 本脚本做的事（全部可回滚）：
 #   1. 备份 plist

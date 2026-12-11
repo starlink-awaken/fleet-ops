@@ -125,8 +125,56 @@ def discover_on(node: str) -> dict:
         return {"ok": False, "node": node, "error": "invalid json"}
 
 
-def reconcile(discoveries: list[dict], registry: dict) -> dict:
+def _local_tailnet_ip() -> str | None:
+    """本机 tailnet IPv4（用于把"本机"从 ssh 目标里识别出来）。"""
+    ts = "/opt/homebrew/bin/tailscale"
+    if not os.path.exists(ts):
+        return None
+    for sock in (os.environ.get("TAILSCALE_SOCKET"),
+                 "/var/run/tailscale.brew.sock",
+                 "/var/run/tailscaled.socket",
+                 None):
+        if sock and not os.path.exists(sock):
+            continue
+        cmd = [ts] + ([f"--socket={sock}"] if sock else []) + ["ip", "-4"]
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        except Exception:
+            continue
+        if p.returncode == 0:
+            for line in p.stdout.splitlines():
+                if line.strip().startswith("100."):
+                    return line.strip()
+    return None
+
+
+def build_alias_map(hosts_cfg: dict) -> dict[str, str]:
+    """名字 -> 规范 id 的映射（四码合一：id / access_name / tailnet_name / OS hostname）。
+
+    **必须做这层归一化**：发现脚本报的是 OS hostname（unit-mac-02），而注册表用 id
+    （unit-studio-01）；不映射会导致对账静默失配——同一台机器被当成两台（2026-12-11 实测）。
+    """
+    m: dict[str, str] = {}
+    for h in hosts_cfg.get("host", []):
+        cid = h.get("id")
+        if not cid:
+            continue
+        for name in (h.get("id"), h.get("access_name"), h.get("tailnet_name")):
+            if name:
+                m[name] = cid
+    return m
+
+
+def norm_host(name: str | None, alias: dict[str, str]) -> str | None:
+    if not name:
+        return name
+    return alias.get(name, name)
+
+
+def reconcile(discoveries: list[dict], registry: dict,
+              alias: dict[str, str] | None = None) -> dict:
     """把发现结果与注册表对账。"""
+    alias = alias or {}
     # 注册表索引：host -> [(name, port, expose, expected)]
     reg_by_host: dict[str, list[dict]] = {}
     for s in registry.get("service", []):
@@ -134,7 +182,8 @@ def reconcile(discoveries: list[dict], registry: dict) -> dict:
 
     rows: list[dict] = []
     for disc in discoveries:
-        node = disc.get("node") or disc.get("host")
+        raw_node = disc.get("node") or disc.get("host")
+        node = norm_host(raw_node, alias)   # hostname -> 规范 id，避免与注册表失配
         if not disc.get("ok"):
             rows.append({"node": node, "status": "UNREACHABLE",
                          "detail": disc.get("error", "")})
@@ -155,6 +204,17 @@ def reconcile(discoveries: list[dict], registry: dict) -> dict:
                 })
             else:
                 expected = reg.get("expected")
+                # expose="none" 是"登记了端口事实但明确不对外"的条目。
+                # 它们可能由 TUN/userspace 方式提供（实测 Clash 的 7890/9090
+                # lsof 看不到但 nc 通），用 lsof 判 MISSING 会误报。
+                if reg.get("expose") == "none" and expected != "stopped":
+                    rows.append({
+                        "node": node, "port": port, "name": reg.get("name"),
+                        "status": "NOT_EXPOSED_UNSEEN",
+                        "expose": "none",
+                        "note": "不对外；lsof 不可见（可能 TUN/userspace），不判故障",
+                    })
+                    continue
                 rows.append({
                     "node": node, "port": port, "name": reg.get("name"),
                     "status": "MISSING",
@@ -194,24 +254,26 @@ def reconcile(discoveries: list[dict], registry: dict) -> dict:
     }
 
 
-def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[str]:
+def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tuple[str, str]]:
+    """返回 [(ssh 目标, 规范 id)]。
+
+    ssh 目标优先用 **tailnet_ip**：access_name 可能解析不到（unit-studio-01 的
+    hostname 解析失败，但 100.124.50.75 可连），用 IP 更稳。
+    """
     if only:
-        return [only]
-    # 优先级：注册表里出现过的主机必须先扫——否则 --max-nodes 会截断成
-    # "扫了 6 台 home-* 但注册表条目全在 unit-mac-*"，导致 OK 恒为 0（2026-12-11 实测）。
+        return [(only, only)]
     reg_hosts = {s.get("host") for s in registry.get("service", []) if s.get("host")}
-    in_reg: list[str] = []
-    others: list[str] = []
+    in_reg: list[tuple[str, str]] = []
+    others: list[tuple[str, str]] = []
     for h in hosts_cfg.get("host", []):
         if h.get("status") in ("unregistered", "proposed"):
             continue
-        name = h.get("access_name") or h.get("id")
-        if not name:
+        cid = h.get("id")
+        if not cid:
             continue
-        if h.get("id") in reg_hosts or name in reg_hosts:
-            in_reg.append(name)
-        else:
-            others.append(name)
+        target = h.get("tailnet_ip") or h.get("access_name") or cid
+        item = (target, cid)
+        (in_reg if cid in reg_hosts else others).append(item)
     return in_reg + others
 
 
@@ -229,27 +291,31 @@ def main() -> int:
         print(f"[FAIL] 无法读取 {HOSTS}", file=sys.stderr)
         return 2
 
+    alias = build_alias_map(hosts_cfg)
     me = os.uname().nodename.split(".")[0]
     targets = pick_targets(hosts_cfg, registry, args.node)
     if args.max_nodes:
         targets = targets[:args.max_nodes]
 
     disc = []
-    for t in targets:
-        # 本机直接跑，避免 ssh 自己
-        if t == me or t == os.uname().nodename:
+    local_ip = _local_tailnet_ip()
+    for target, cid in targets:
+        # 本机直接跑（用 tailnet IP 判定，MBP 的 hostname 与 id 不同）
+        if target == local_ip or cid == alias.get(me):
             try:
                 p = subprocess.run([sys.executable, str(DISCOVER), "--json"],
                                    capture_output=True, text=True, timeout=60)
                 obj = json.loads(p.stdout)
-                obj["node"] = t
+                obj["node"] = cid
                 disc.append(obj)
             except Exception as exc:
-                disc.append({"ok": False, "node": t, "error": f"local discover failed: {exc}"})
+                disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
-        disc.append(discover_on(t))
+        d = discover_on(target)
+        d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
+        disc.append(d)
 
-    res = reconcile(disc, registry)
+    res = reconcile(disc, registry, alias)
 
     if args.write:
         STATE.mkdir(parents=True, exist_ok=True)

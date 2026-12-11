@@ -192,6 +192,73 @@ $obj | ConvertTo-Json -Depth 4 -Compress
     return d
 
 
+
+def _compat36_source() -> str | None:
+    """把 discover_services.py 降级成 Python 3.6 可执行源码。
+
+    用途：CentOS 8 之类 EOL 主机只有 3.6.8（实测 aly），而脚本用了
+    `from __future__ import annotations`（3.7+）与现代注解（3.9/3.10+），
+    原样推送必然 SyntaxError。
+
+    **不改主文件**：主脚本保持现代写法，仅在对老主机时才临时降级。
+    做法是 AST 变换（去 __future__、去函数/变量注解），再用
+    `ast.parse(..., feature_version=(3, 6))` 预验证——避免"改了但跑不了"。
+    """
+    import ast as _ast
+    try:
+        src = DISCOVER.read_text(encoding="utf-8")
+        tree = _ast.parse(src)
+
+        class _Strip(_ast.NodeTransformer):
+            def visit_ImportFrom(self, n):
+                if n.module == "__future__":
+                    return None
+                return n
+
+            def visit_FunctionDef(self, n):
+                self.generic_visit(n)
+                n.returns = None
+                for a in (list(n.args.args) + list(n.args.kwonlyargs)
+                          + list(getattr(n.args, "posonlyargs", []))):
+                    a.annotation = None
+                if n.args.vararg:
+                    n.args.vararg.annotation = None
+                if n.args.kwarg:
+                    n.args.kwarg.annotation = None
+                return n
+
+            visit_AsyncFunctionDef = visit_FunctionDef
+
+            def visit_AnnAssign(self, n):
+                self.generic_visit(n)
+                if n.value is None:
+                    return None
+                return _ast.Assign(targets=[n.target], value=n.value, lineno=n.lineno)
+
+            def visit_Call(self, n):
+                # subprocess.run 的 capture_output / text 是 3.7+ 参数（3.6 没有）。
+                self.generic_visit(n)
+                if isinstance(n.func, _ast.Attribute) and n.func.attr == "run":
+                    kw_out = []
+                    for kw in n.keywords:
+                        if kw.arg == "capture_output":
+                            for name in ("stdout", "stderr"):
+                                kw_out.append(_ast.keyword(
+                                    arg=name,
+                                    value=_ast.parse("subprocess.PIPE", mode="eval").body))
+                        elif kw.arg == "text":
+                            kw_out.append(_ast.keyword(arg="universal_newlines", value=kw.value))
+                        else:
+                            kw_out.append(kw)
+                    n.keywords = kw_out
+                return n
+
+        out = _ast.unparse(_Strip().visit(tree))
+        _ast.parse(out, feature_version=(3, 6))   # 预验证：不通过则不用
+        return out
+    except Exception:
+        return None
+
 def discover_on(node: str, user: str | None = None, os_hint: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。
 
@@ -241,6 +308,25 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
     rc, out, err = ssh_run(node, remote, user=user)
     if rc != 0 or not out.strip().startswith("{"):
         detail = (err or out).strip()[:120] or f"rc={rc}"
+        # 老解释器（<3.7，如 CentOS 8 的 3.6.8）会因为现代注解 SyntaxError。
+        # 用 AST 降级版再试一次——只在失败后触发，正常主机零额外开销。
+        compat = _compat36_source()
+        if compat:
+            piped2 = piped  # 同样的"写文件再跑"
+            try:
+                p2 = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, piped2],
+                    input=compat, capture_output=True, text=True, timeout=90,
+                    errors="replace",
+                )
+                out2 = (p2.stdout or "").strip()
+                if out2.startswith("{"):
+                    d = json.loads(out2)
+                    d["node"] = node
+                    d["compat36"] = True
+                    return d
+            except Exception:
+                pass
         return {"ok": False, "node": node,
                 "error": f"pipe: {first_err} | scp: {detail}"[:200]}
     try:

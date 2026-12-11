@@ -391,3 +391,70 @@ protocol = "http"
 health_path = "/health"
 tier = "T2"
 note = "lab 网关 worker；审计实测 /health 200；bot-05:8080 后端死(502经宿主反代)未登记，交 lab owner 处置"
+
+# ── 家庭中枢/工作室应用面（2026-12-11 审计续批入册）──────────────────
+[[service]]
+name = "aetherforge-openai-proxy-4000"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 4000
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {status:ok}"
+
+[[service]]
+name = "aetherforge-openai-proxy-9290"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 9290
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "AetherForge OpenAI 兼容代理第二实例；审计实测 200 {status:ok}"
+
+[[service]]
+name = "lm-studio-home"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 1234
+expose = "native"
+protocol = "http"
+health_path = "/api/v0/models"
+tier = "T2"
+note = "LM Studio server API(家庭中枢)；审计实测 /api/v0/models 200 带模型表；y7000p:1234 502 未登交采集批次"
+
+[[service]]
+name = "magpie-studio-01"
+host = "studio-01"
+address = "100.85.78.34"
+local_port = 3425
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "Magpie 网关(工作室机)；审计实测 401(明确鉴权响应视为活)；magpie-control-01 同构"
+
+[[service]]
+name = "rclone-home-mac-01"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "rclone Web UI；审计实测 401(视为活)；工具面"
+
+[[service]]
+name = "omlx-gateway-mac04"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 4000
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200"

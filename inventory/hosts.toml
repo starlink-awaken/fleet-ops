@@ -126,7 +126,8 @@ node_types = ["app"]
 tier = "T2"
 zone = "home"
 os = "macos"
-status = "optional"
+# 2026-12-11 创造者裁决「embp2014 先不用管」: 标记 retired, 不再纳入服务扫描与告警
+status = "retired"
 expected_offline = true   # 2026-12-03: 家人办公机常离线(见 notes)⇒ 不可达属预期, 不作为故障呈现
 reach = "tailnet"
 tailnet_name = "home-mac-02"  # 2026-11-24 20:32 Tailscale 后台最终回读已核

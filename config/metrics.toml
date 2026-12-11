@@ -110,6 +110,30 @@ type = "float"
 render = ""
 history = false
 
+# compressor_seg_pct / compressor_pages_pct: 2026-12-05 unit-mac-04 内核 panic 日志里的
+# 两个百分比 —— panic 原文 "21% of compressed pages limit (OK) and 100% of segments limit
+# (BAD)" ⇒⇒ 它们是**可实测的**(vm.compressor.segment.total/.limit 与
+# vm.compressor.pages_compressed/.limit)⇒⇒ swap 残留判据据此锚在崩溃现场(台账 §0.87)。
+# ⚠ 只有 macOS 有 ⇒ 仅 Darwin 探针产出; Linux 上这两个指标不存在(不适用 ≠ 失败)。
+# ⚠ 它们**只进判据**, 不进告警面(render="")⇒⇒ 不会自己变成一条告警。
+[metrics.compressor_seg_pct]
+type = "float"
+render = ""
+history = false
+
+[metrics.compressor_pages_pct]
+type = "float"
+render = ""
+history = false
+
+# panic_sig: 平台适用性标记(值恒为 "darwin")⇒⇒ 判定侧靠它区分「这条护栏**不适用**」
+# (Linux 根本没有 compressor)与「**读不到**」(macOS 上 sysctl 读失败)⇒⇒ 两种情况
+# 的处置完全相反(前者跳过护栏, 后者不判残留)⇒⇒ 不许用「键缺了就当不适用」蒙过去。
+[metrics.panic_sig]
+type = "text"
+render = ""
+history = false
+
 [metrics.oom_kills_total]
 type = "int"
 render = ""

@@ -123,6 +123,28 @@ if [ "$MODE" = "check" ]; then
     say "  MISSING  $JOB 未加载"
     drift=1
   fi
+  # ⚠⚠⚥ ssh 生成段**是不是真的生效**(台账 §0.82 的教训):
+  #   Include 落在 Host 块内部 ⇒⇒ 它自己的 Host 段**整段静默失效** ⇒⇒ 不报错
+  #   ⇒⇒ 只看「ssh -G 有结果」会以为正常 ⇒⇒ 必须问 ssh 自己:
+  #   「解析出来的 hostname == 生成段声明的 HostName 吗?」
+  #   ⚠ 这个检查在**目标机上**跑(它要看目标机的 ~/.ssh/config 与 known_hosts)。
+  #   ⚠ 工具读不到 ⇒⇒ 不可判 ⇒⇒ 也算漂移(不许假装没事)。
+  if ssh_cmd "test -f '$REMOTE_REPO/tools/ssh_config_check.py'"; then
+    if ssh_cmd "cd '$REMOTE_REPO' && '$remote_py' -B tools/ssh_config_check.py --config '$REMOTE_HOME/.ssh/config' --fleet generated/ssh_config.fleet --known-hosts '$REMOTE_HOME/.ssh/known_hosts'"; then
+      say "  OK       ssh 生成段在本机真的生效(逐别名问过 ssh 自己)"
+    else
+      _rc=$?
+      if [ "$_rc" = "2" ]; then
+        say "  UNKNOWN  ssh 生成段检查**不可判**(目标机上读不到判据) ⇒⇒ 不许当没事"
+      else
+        say "  DRIFT    ssh 生成段在本机**没真正生效**(或 known_hosts 有适用缺口) ⇒⇒ 见上面的发现"
+      fi
+      drift=1
+    fi
+  else
+    say "  WARN     目标机的仓副本里没有 tools/ssh_config_check.py ⇒⇒ 判不了生成段是否生效"
+    drift=1
+  fi
   hr
   if [ "$drift" = 0 ]; then
     say "结论: 无漂移"

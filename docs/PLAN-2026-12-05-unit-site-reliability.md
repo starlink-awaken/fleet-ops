@@ -8364,3 +8364,83 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **5G CPE 欠费到 2026-12-23** | 两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **studio-01 的 Splash/MoE 引擎取舍** | 杀进程 = 断 `:8001/:8002` 服务 ⇒⇒ 用户决策 |
 | ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+## §0.84 ⇒ ⇒ 2026-12-11 傍晚：并发会话的分支代做 rebase（零冲突 + 无丢失证明） + 两次「半成品契约」把 CI 拉红 + unit-mac-04 访问控制面的一次未留痕回归
+
+> 承接 §0.83 的遗留：① 并发会话的分支要代做 rebase 并推上游 ② unit-mac-04 的访问控制面（授权 + 白名单形状）已获批准 ③ 5G CPE 到期提醒 ④ studio-01 两个引擎的取舍（两个都停）。
+
+### 一、⇒ ⇒ 并发会话的分支：隔离克隆代做 rebase ⇒⇒ 零冲突 + 无丢失证明
+
+| 环节 | 实证 |
+|---|---|
+| 取证 | MBP `main` 领先 `origin/main` 26 个提交 ⇒⇒ 隔离克隆（`git clone --no-hardlinks`）⇒⇒ **对并发会话的仓零写入**（克隆的 `origin` 改指 GitHub，首次 fetch 指向本地路径导致拿到 `f306ddb`，已纠正） |
+| rebase | `git rebase origin/main` ⇒⇒ **成功、零冲突**；14 条提交被 git 按 patch-id 判为「已在上游」自动跳过；12 条 replay ⇒⇒ 新 head `98310fd`（`ahead=12 behind=0`） |
+| **无丢失证明** | 会话原 **24 条有补丁的提交**，其 patch-id **全部**能在「rebase 后新历史 + origin/main 全历史」里找到等价补丁 ⇒⇒ `missing = 0` |
+| 产物齐全 | 会话侧 `tools/hub_crontab.py` / `tools/services_api.py` / `tools/ts_controlplane_proxy.py` / `tools/group_unregistered.py` / `config/tailscale-service-registry.toml` + 本轮侧 `tools/sync-fleet-repo.sh` / `tools/ssh_config_check.py` / `scripts/sync_control01.sh` / `hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist` ⇒⇒ **全部在新树里在位** |
+| 落地 | PR #71 ⇒⇒ CI 绿 ⇒⇒ 已合入 `origin/main`（`81a2265`）⇒⇒ 并发会话只需自跑 `git rebase origin/main`（git 会按 patch-id 跳过已上游的 13 条） |
+
+⇒⇒ **红线未破**：动手前基线留档（`HEAD=f306ddb`、脏状态指纹 `df49eb9abff0f3f4`）⇒⇒ 助手**未改写**并发会话的本地 `main` 与其工作区。
+
+### 二、⇒ ⇒ 并发会话的两处「半成品契约」把 CI 拉红（**不是助手引入的**）
+
+⇒⇒ PR #71 第一次 CI 红在**清单校验闸**（还没走到单测）：`embp2014: status='retired' 不在 ('active', 'proposed', 'optional', 'unregistered')`。
+
+| 破口 | 现象 | 处置 |
+|---|---|---|
+| **枚举没扩** | 并发会话把 embp2014 标成 host 级 `status = "retired"` ⇒⇒ 但 `tools/fleetlib.py` 的 `STATUSES` 没加 `retired` ⇒⇒ `inventory_gen --check` 直接判非法 ⇒⇒ 清单闸先炸 | ⇒⇒ `STATUSES += retired`，并写清它与 `unregistered` 的区别（**核实过的实物** vs **从未核实**）⇒⇒ `status_cn += 「已退役」` ⇒⇒ 派生工件重新生成（`INVENTORY.md` / `nodes.json` / `iterm2-fleet.json`，三处都是忠实投影） |
+| **断言没跟** | `service_inventory.pick_targets` 改成跳过 `retired`（且此前已从 `list[str]` 改成 `[(目标, 规范 id, ssh 用户)]`）⇒⇒ 但既有两条用例仍按旧的 `list[str]` 断言 ⇒⇒ 那些用例**现在就是红的** | ⇒⇒ 按「测试是合同、契约变更时测试跟着契约走」改写（断言落在规范 id 上，**不放宽**）⇒⇒ 另补一条锁 `ssh_user` 第三元组（不同节点用户不同 ⇒ 裸目标会退回当前用户名 ⇒ `Permission denied` 被误判成「服务不可达」） |
+
+⇒⇒ **顺带定了一个语义**：**退役 ≠ 抹掉实物** ⇒⇒ 退役主机**保留 SSH 入口**（break-glass 还要能连）⇒⇒ `generated/ssh_config.fleet` 不因退役而漂移 ⇒⇒ iterm2 投影里退役主机仍 `ssh_eligible` ⇒⇒ **不许让投影对「其实能连」的机器说 unavailable**（那会造出一个说假话的副事实源）。
+
+⇒⇒ **教训**：**契约变更必须成组落地** —— 枚举 + 投影 + 派生工件 + 断言，四处一起改 ⇒⇒ 少改一处不是「少做一点」，而是**把 CI 拉红**（或更糟：造出一个自相矛盾的契约）。
+
+### 三、⚠⚠⚥ unit-mac-04：今天 15:03 的一次**未留痕回归**，把中枢的采集通道打断了
+
+| 时刻 | `~/.ssh/authorized_keys` 的状态 |
+|---|---|
+| 14:46 | 备份 `~/.ssh/authorized_keys.bak`（**8 行**）：4 条 `omlx-localhost-*` + 个人 break-glass 钥匙 + `fleet-ops-M6`（**中枢/control-01 共用的机器钥匙** + `collector-guard` 强制命令）+ `work-agent-m4-studio-omlx-v1` |
+| 15:03 | 被改写成 **5 行**（826 字节）⇒⇒ **那两行没了**（台账 / 提交 / 裁决里**无任何撤销记录** ⇒⇒ 判为**未留痕的回归**，不是设计变更） |
+
+⇒⇒ **后果（当场实测）**：中枢 → unit-mac-04 ⇒⇒ `Permission denied (publickey,password,keyboard-interactive)` ⇒⇒ **采集通道断**；守卫审计日志停在 `14:45`（15:03 之后连门都进不去，守卫根本没被调用）⇒⇒ **unit-mac-04 在服务扫描面里变瞎**。
+⇒⇒ **恢复动作（只增不改 + CAS + 备份 + 原子写）**：写前重算 sha256 与取证快照比对 ⇒⇒ 不一致就**中止**（防并发写入）⇒⇒ 现有 5 行**逐字节保留** ⇒⇒ 只从备份里取回那两行并追加 ⇒⇒ 公钥**逐字节取自备份**（不手抄）⇒⇒ 只把 `from=` 加上 control-01 的 tailnet IP（`100.64.110.118`）⇒⇒ 备份 `~/.ssh/authorized_keys.bak-20261211-073651`。
+⇒⇒ **复验**：中枢 → 04 `printf ok` = `ok`；只读采集 `up=1 down=0`；守卫审计日志重新出现 `result=allow`。
+
+⇒⇒ **顺带查清一件旧账**：`fleet-ops-M6` 那行的公钥 = `AAAAC3…NWjs` = **control-01 与中枢共用的同一把 `id_ed25519`**（两机指纹同为 `SHA256:BFxp0lh/nFO9t9vbhxTaLnfE1LI9w5McTvxmiKeZM1s`）⇒⇒ 「给 control-01 授权」与「给中枢授权」**是同一行** ⇒⇒ §0.83 遗留里「control-01 的公钥不在 unit-mac-04 的 authorized_keys 里」的说法**不成立**（那行本来就在，15:03 才被删）。
+
+### 四、⇒ ⇒ 白名单与发送方「各写各的」：面板直读在 unit-mac-04 上静默失效了 694 次
+
+⇒⇒ 守卫审计日志（`~/.local/state/fleet-ops/ssh-guard.log`）逐形状统计：
+
+| 形状 | 次数 | 真相 |
+|---|---|---|
+| 裸 `sh -s` | **694**（节律 **202 秒**一轮） | 发送方是**面板直读** `hawkui/direct.py:244`（`argv += [alias, "sh", "-s"]`）⇒⇒ 节律 202s ≈ 该模块 180s 缓存 TTL + 开销 ⇒⇒ **面板对 04 的温度/风扇/卷用量直读一直是瞎的**（拿不到就整条没有 ⇒⇒ 面板**不报错**）⇒⇒ §0.82 同款「静默失效」 |
+| 服务发现命令 | 15 | ⇒⇒ 04 的服务面在扫描里是**瞎的** |
+
+⇒⇒ **处置：改发送方，不放宽守卫** ⇒⇒ `hawkui/direct.py` 改发 `sh -s --`（采集器的同一个形状）⇒⇒ `--` 只是「选项到此为止」的分隔符，后面不接参数 ⇒⇒ 与裸 `sh -s` 的能力**完全等价** ⇒⇒ **不新增任何能力**，只是回到契约内；裸 `sh -s` **仍然被拒**（`DENIED_SHAPES` 不动 ⇒⇒ 守卫没被放宽）。
+⇒⇒ **守卫白名单补上服务发现的两条形状**（仓里当前那条 + 「scp 到 /tmp 再跑」那条在途）⇒⇒ 采集器用哪条都通 ⇒⇒ 中途换实现不会把通道打成静默 down。
+
+⇒⇒ **机制补齐（比修 bug 更值钱）**：白名单与发送方的「一致」从此**有机器检查**：
+
+| 检查 | 做法 |
+|---|---|
+| 白名单真源 | 守卫脚本；测试从脚本里**解析**形状集合，**不再另抄一份** |
+| 面板直读的形状 | 直接读 `hawkui.direct.REMOTE_PROBE_CMD` ⇒⇒ 必须在白名单里 |
+| 服务发现的形状 | **当场抓发送方真实下发的命令**来比对（那条命令是 365 字符的内联字符串，人手抄必漂）⇒⇒ 发送方改形状 ⇒⇒ 那条测试红 ⇒⇒ 必须同改守卫脚本 |
+
+⇒⇒ **落地实证**：新守卫已下发 unit-mac-04（备份 `collector-guard.sh.bak-20261211-075207`，原子替换，sha256 `b79a337b…`）⇒⇒ **当场自检以审计日志为判据**（不是输出文本 —— 服务发现那类形状自己执行命令，输出里没有探针标记 ⇒⇒ 拿输出判会把「放行了但命令自己失败」误判成「拒绝了」⇒⇒ 假结论）⇒⇒ 6 条探针全对（4 allow / 2 deny，裸 `sh -s` 仍拒）⇒⇒ **端到端**：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON（`{"ok": true, "host": "unit-mac-04", …}`）。
+
+### 五、5G CPE 到期提醒（已挂进既有到期哨兵，不新造调度机制）
+
+⇒⇒ `config/expiry.toml` 新增 `[[event]] id="5g-cpe-arrears" type="date" date="2026-12-23" days_warn=3` ⇒⇒ `docs/OPERATIONS-CALENDAR.md` 同步一行 ⇒⇒ `expiry_calendar_findings` 漂移 = 0 ⇒⇒ 日报实测 12-20 推送「🔴 最后冲刺: 5G CPE 欠费到期(两张 ICCID) 剩 3 天 ……CMCC 898604600126D0003461 + CUCC 89860626570000067949…」。
+
+### 六、⚠ 遗留（更新）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **studio-01 的两个引擎：durable stop 需要用户交互 sudo** | `:8001` = pid 312「dense/Splash」（子进程 1676，RSS **8.42GB**）、`:8002` = pid 311「MoE」（子进程 4993，RSS **16.95GB**）—— 2026-12-11 15:5x 实读 ⇒⇒ 两者是 **KeepAlive=true + RunAtLoad=true 的系统 LaunchDaemon**（`/Library/LaunchDaemons/com.local.splash-dense-8001.plist` / `com.local.splash-moe-8002.plist`，ThrottleInterval=30）⇒⇒ **以用户身份 kill 只会触发 30 秒内重启风暴、没有效果** ⇒⇒ `sudo -n -l` 显示 sudo 需密码（仅 powermetrics 免密）⇒⇒ **必须 root `launchctl bootout`**；plist 留盘 ⇒⇒ 回滚 = `sudo launchctl bootstrap system /Library/LaunchDaemons/<label>.plist` ⇒⇒ swap 实测 `total=9216M used=8534.62M free=681.38M` ⇒⇒ ⚠ 连带：**只**要把清单里 studio-01 的两条端点 `studio-01-splash`(:8001) / `studio-01-splash-8002`(:8002) 由 `status="active"` 改 `retired`（否则采集器会报端点 down 假告警）；⇒⇒ ⚠⚠ **订正**: `config/tailscale-service-registry.toml` 里 `local_port = 8001` / `8002` 的两条**属于 unit-studio-01(另一台机, 100.124.50.75)**，studio-01 在注册表里只有 `omlx-studio-01`(:8000, 不在停的范围)⇒⇒ **停 studio-01 的引擎不需要动注册表** ⇒⇒ `:8000` 的 omlx-server 一律不动 |
+| ⚠⚠ **中枢的仓同步被并发会话的在途文件阻塞** | 中枢工作树有并发会话的在途/仓库外文件（`tools/fleet_hub.py` / `group_unregistered.py` / `oc.py` / `services_api.py` / `tailscale-service-registry.toml` + 被改的 `service_inventory.py` / `task_inventory.py`）⇒⇒ 这些文件在 `origin/main` 里**已被提交为已跟踪文件** ⇒⇒ `git merge --ff-only` 会因「untracked working tree files would be overwritten」而拒绝 ⇒⇒ **助手不代它处置** ⇒⇒ 等并发会话自己收尾后跑 ff-only 下发；⇒⇒ **面板直读修复（`hawkui/direct.py`）要等中枢同步后才生效**（守卫侧已就位 ⇒⇒ 中枢一同步即通） |
+| ⚠⚠ **并发会话仍需自跑 rebase** | 它的本地 `main` 仍在 `961d09d`（ahead 27）⇒⇒ 只需 `git rebase origin/main`（git 会按 patch-id 跳过已上游的 13 条）⇒⇒ 助手不改写它的工作区 |
+| ⚠ **MBP 的 ssh 生成段静默失效（103/108）待修** | 与 control-01 同款缺陷（`Include` 落在 `Host` 块内部）⇒⇒ 但 MBP 的手写段带刻意选择（`unit-mac-04` / `unit-nas-01` 的 `HostKeyAlias` / `StrictHostKeyChecking`）⇒⇒ 把 Include 提到顶部会**翻转**手写段与生成段的优先级 ⇒⇒ 必须逐别名判定「生成优先」还是「手写段优先」，**不能照搬 control-01 的做法** |
+| ⚠ **work-agent 采集器的两处陈旧（产品侧）** | ① 对 unit-mac-03 采集要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist`（中枢 12-09 已改 cron 驱动 ⇒⇒ 该 plist 不存在）② 对 unit-mac-04 硬编码死地址 `100.73.85.45` ⇒⇒ 采集脚本源码**不在 `~/Project/work-agent` 仓里** ⇒⇒ 落在部署产物里（内容寻址目录）⇒⇒ 需定位它的生成源才能改 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

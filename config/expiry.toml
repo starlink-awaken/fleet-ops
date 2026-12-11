@@ -46,3 +46,11 @@ date = "2027-09-22"
 days_warn = 30
 title = "tencent-sv / tencent-sh 实例到期"
 action = "续费或迁移。2026-11-09 用户控制台口报 2027-09-22(两台同批; 若控制台显示不同日请纠正)。sv 是四职机器(代理主力+跳板+看门狗+v6点), 到期前按 NETWORK-ARCHITECTURE §6 #5 预案分流。"
+
+[[event]]
+id = "5g-cpe-arrears"
+type = "date"
+date = "2026-12-23"
+days_warn = 3
+title = "5G CPE 欠费到期(两张 ICCID)"
+action = "到期当天两张 ICCID 一起查 10086(CMCC 898604600126D0003461 + CUCC 89860626570000067949)+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测。当前靠路由器改路顶住(中枢出口已恢复)⇒ ⇒ 欠费到 12-23 为止。⚠ 2026-12-11 15:5x 实测: studio-01 的两个 LM Studio 引擎(:8001 dense 8.42GB / :8002 MoE 16.95GB)是 KeepAlive 系统 LaunchDaemon ⇒ ⇒ 内存占用与该 CPE 无关, 别混为一谈。"

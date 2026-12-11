@@ -267,7 +267,9 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
     in_reg: list[tuple[str, str]] = []
     others: list[tuple[str, str]] = []
     for h in hosts_cfg.get("host", []):
-        if h.get("status") in ("unregistered", "proposed"):
+        # retired: 创造者已裁决不再纳入运维（如 embp2014 旧机）——
+        # 扫描它会持续产生 UNREACHABLE 噪声，掩盖真实缺口。
+        if h.get("status") in ("unregistered", "proposed", "retired"):
             continue
         cid = h.get("id")
         if not cid:

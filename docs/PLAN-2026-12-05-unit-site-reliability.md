@@ -8043,7 +8043,19 @@ socket = /var/run/tailscale.brew.sock
 | **已止噪的预期不可达** | 3 | `bwg2/reach` / `compute-i9-01/reach` / `embp2014/reach` ⇒⇒ 全部 `expected_offline` ⇒⇒ 只记 info | ✅ 已收 |
 | **按设计不适用 / 历史残留** | 4 | `tencent-sh/derp-probe-skip`（中枢无直连出口）/ `fleet/drift-swap-residue-*`×3 / `fleet/drift-tailnet-name-unknown-mbp-5-rex` | ⚠ 各有各的处置，见遗留 |
 
-### 六、⚠ 遗留（不藏）
+### 六、⇒ ⇒ control-01 的告警 resolve 通道也是断的（同一台机，第二个更隐蔽的洞）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 症状 | 修完备份后，control-01 侧判据已经 **OK**（`OK studio-pull-backup age=34s`，cycle 日志 `03:46:14Z`），**中枢却仍是 firing**，且中枢 `events.jsonl` 里**没有任何一条 `resolved`** | ⇒⇒ 说明「判据通过 ⇒⇒ 解除」这一步**根本没送达中枢** |
+| 机制 | `tools/heartbeat.py::notify_via_hub` = `ssh <hub> "… notify.py resolve --host … --check …"` ⇒⇒ **只有 rc=0 才算送达**；非 0 就**静默吞掉**（`returncode == 0` 才 True，调用方也不看返回值） | ⇒⇒ **告警只进不出**：一旦 firing 就永远 firing + 冷却重发（中枢 10 分钟一次 ⇒⇒ 那 1320 次「sent」全是**重发**，不是新判定） |
+| 直接原因 | control-01 → 中枢用的是**主机名** `unit-mac-03`；而 control-01 的 known_hosts 只按**地址**登记了中枢的键（`100.93.88.38` / `192.168.77.203`）⇒⇒ `checkhostip no` ⇒⇒ **只查连接时给的那个名字** ⇒⇒ `unit-mac-03` 没有登记 ⇒⇒ `Host key verification failed` ⇒⇒ rc≠0 | ⇒⇒ **同一个中枢，两种地址都登记了，却仍然连不上** —— 登记**名字**与登记**地址**不是一回事 |
+| 主机键取证（双向比对，不 TOFU） | MBP 的 known_hosts：`100.93.88.38` 与 `192.168.77.203` 两条路径的 ed25519 键**逐字节相同**；control-01 的 known_hosts：同样两条路径的键**逐字节相同**且**与 MBP 一致** = `AAAAC3NzaC1lZDI1NTE5AAAAIPwNHqhvEFyYIoaoJIWI5PrGR9I92hEHUl3MJKzTj4Qu` | ⇒⇒ 中枢身份已双向验证 ⇒⇒ 按**名字**补登记安全（备份 `~/.ssh/known_hosts.bak-20261211-115153`） |
+| 修法 | 按名字补登记 `unit-mac-03` 与 `unit-mac-03.starling-lungfish.ts.net` 两条 ⇒⇒ **不动** `~/.ssh/config`、**不动**仓 | ⇒⇒ 纯 known_hosts 增项 ⇒⇒ 可回滚 ⇒⇒ 不影响别的通道 |
+| 实证 | 手动 resolve → 中枢回 **`resolved`**（rc=0）⇒⇒ 中枢 `events.jsonl` 新增 `{"key":"control-01/heartbeat:studio-pull-backup","severity":"info","action":"resolved"}` ⇒⇒ `alerts.json` 该键 **status = resolved** | ⇒⇒ **告警面真的自愈了**（不是「判据通过但告警赖着」） |
+| ⚠ 同族 | 中枢侧那 4 条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` 说的正是同一件事（「接入地址未登记主机键 ⇒⇒ 采集会 Host key verification failed」）⇒⇒ 本条是它的**反向版本**：键**登记了**但**登记在另一个名下** ⇒⇒ 两类都要按「双向抓键比对」处理，不能 TOFU scan | ⇒⇒ 建议把这条判据写进 `drift_check`：**逐个名字核对**（不只看地址） |
+
+### 七、⚠ 遗留（不藏）
 
 | 项 | 说明 |
 |---|---|
@@ -8052,5 +8064,5 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **control-01 的临时钉要删** | `~/.ssh/config` 里那段「2026-12-11 临时钉」⇒⇒ 等仓副本追上并重生成 `ssh_config.fleet` 后**必须删掉**（备份在 `~/.ssh/config.bak-20261211-114505`） |
 | ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **中枢 2 个仓库外文件** | `tools/oc.py`（= 旧版 `ops_console.py` 副本，sha `abaf15b464d5`）与 `tools/tailscale-service-registry.toml`（`cffad0255873`）⇒⇒ 只在中枢存在、仓里没有 ⇒⇒ 归属待其主人决定，助手不擅自删 |
-| ⚠ **`compute-i9-01` 要不要开机** | 当前标 `expected_offline` ⇒⇒ 要开 ⇒ 删该标记 + 复核 tailscale Online ⇒⇒ 唯一剩下的用户决策 |
+| ⚠ **`compute-i9-01` 已复机 ⇒⇒ `expected_offline` 标记已撤**（2026-12-11 12:0x 实测） | 中枢连续 3 轮采集 `up=31 down=['embp2014','bwg2']`（本机**不在** down 列表）+ tailnet `pong from unit-node-04 (100.99.19.109) via 192.168.77.215:41641 in 1ms`（LAN 直连）+ `nc -z 100.99.19.109 22` = OPEN ⇒⇒ 三路一致 ⇒⇒ **已复机** ⇒⇒ 标记按其自身注释的约定删除 ⇒⇒ **必须删**：那标记的语义是「人工临时关机 ⇒⇒ 不可达只记 info」⇒⇒ 留着则本机下次真宕机也只记 info ⇒⇒ **真故障不会叫醒人** ⇒⇒ 与「down ≠ 关机」的判据纪律相反 ⇒⇒ 复机即撤 ⇒⇒ 遗留项「要不要开机」**已消解**（复机事实优先于裁决） |
 | ⚠ **Tailscale API key** | `tskey-api-kZHRYu1qmL11CNTRL-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

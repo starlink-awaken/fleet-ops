@@ -265,3 +265,129 @@ protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
 note = "unit-mac-02 oMLX；实测中枢可达 401(需认证)；由覆盖对账补登记"
+
+# ── Genesis 可观测（2026-12-11 VIP 落地，四步法首个完整闭环）────────
+[[service]]
+name = "alerts"
+host = "infra-net-01"
+address = "100.127.82.84"
+local_port = 9210
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T0"
+note = "Genesis 告警网关(OBS-SPEC phase1)；VIP svc:alerts=100.112.245.200, MagicDNS alerts.starling-lungfish.ts.net；mac04 watchdog 单一路出口，隧道已退役；manual nohup"
+
+# ── PVE 集群管理面（2026-12-11 服务审计补登记，实测 8006 全 200）────
+[[service]]
+name = "pve-web-ui-hv-01"
+host = "285h-01"
+address = "100.101.117.120"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-01)；exec-host-01:8006 先例同款；审计实测 200"
+
+[[service]]
+name = "pve-web-ui-hv-02"
+host = "285h-02"
+address = "100.110.196.119"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-04)；审计实测 200"
+
+[[service]]
+name = "pve-web-ui-hv-03"
+host = "285h-03"
+address = "100.115.136.50"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-03)；审计实测 200"
+
+# ── DERP 中继（derper_watchdog.sh 管运行，2026-12-11 审计补登记）────
+[[service]]
+name = "derp-tencent-sh"
+host = "tencent-sh"
+address = "100.84.129.26"
+local_port = 80
+expose = "native"
+protocol = "http"
+health_path = "/derp/probe"
+tier = "T1"
+note = "DERP 中继(上海腾讯云 cloud-vps-03)；实测 /derp/probe 302(derper 标准响应)；8443 监听在但 MBP 实测不通，未登记待 ACL 复核"
+
+[[service]]
+name = "derp-bd-bj"
+host = "bd-bj"
+address = "100.72.90.8"
+local_port = 8443
+expose = "native"
+protocol = "https"
+health_path = "/derp/probe"
+tier = "T1"
+note = "DERP 中继(北京百度云 cloud-vps-06)；实测 /derp/probe 200；derper_watchdog.sh 管运行"
+
+# ── lab 网关 lb-worker（2026-12-11 审计认脸：/opt/lb-worker/app.py，  ──
+#    bot-01 台账注"mini 经它跳全员"；/health 五台全 200；bot-05 后端死未登）
+[[service]]
+name = "lb-worker-bot-01"
+host = "bot-01"
+address = "100.99.63.14"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker(/opt/lb-worker)；审计实测 /health 200"
+
+[[service]]
+name = "lb-worker-bot-02"
+host = "bot-02"
+address = "100.82.35.75"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+name = "lb-worker-bot-03"
+host = "bot-03"
+address = "100.105.254.65"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+name = "lb-worker-bot-04"
+host = "bot-04"
+address = "100.107.14.44"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+name = "lb-worker-bot-06"
+host = "bot-06"
+address = "100.75.196.93"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200；bot-05:8080 后端死(502经宿主反代)未登记，交 lab owner 处置"

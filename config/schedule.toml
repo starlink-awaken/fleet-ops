@@ -42,6 +42,14 @@ cmd = "run --script tools/magpie_audit.py --notify"
 note = "magpie providers 变更审计"
 
 [[job]]
+host = "control-01"
+name = "sync-fleet-repo"
+domain = "user"
+kind = "interval:1800"
+cmd = "sh tools/sync-fleet-repo.sh"
+note = "仓同步(2026-12-11 落地, 台账 §0.81): control-01 的仓副本停在 41fedbe(落后 origin/main 343 个提交)⇒ ⇒ 它生成的 generated/ssh_config.fleet 里 studio-01 还指着改址前的旧 IP(100.74.244.58)⇒ ⇒ 「Studio 配置归档备份」连续 6 天空窗 ⇒ ⇒ 根因是这台机器的仓副本**根本没有同步机制**。⚠ 这条作业**绝不覆盖在途改动**: 同步器对每个脏路径做三方判定(已在上游 / 只是上游旧版本 / 派生产物 ⇒ 可丢; 其余 ⇒ ⇒ **真·在途** ⇒ ⇒ **阻断**, 文件逐字节留在原地)。⚠ 用户域(不需要 sudo)⇒ ⇒ 与 control-01 上那两条系统域作业不同。装法: scripts/sync_control01.sh; 真源: hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist。"
+
+[[job]]
 host = "infer-01"
 name = "sqlite-backup"
 kind = "minutes:0,30"   # 每小时 00/30 双触发(比 interval 稳, 漂移恢复对齐整点)

@@ -463,6 +463,7 @@ notes = "um870 上的 Debian 13 VM。local-brain browser worker(uvicorn:8080, /h
 
 [[host]]
 id = "tencent-sv"
+ssh_user = "root"
 access_name = "cloud-vps-01"
 display_name = "云端 VPS 01"
 aliases = []
@@ -480,6 +481,7 @@ notes = "IPv6 出站实测可用。外部看门狗(2026-10-24 选定,待推送�
 
 [[host]]
 id = "hk-vm"
+ssh_user = "root"
 access_name = "cloud-vps-02"
 display_name = "云端 VPS 02"
 aliases = []
@@ -497,6 +499,7 @@ notes = "Debian 12;IPv6 出站实测可用。外部看门狗候选。 ⚠⚠⚥ 
 
 [[host]]
 id = "tencent-sh"
+ssh_user = "root"
 access_name = "cloud-vps-03"
 display_name = "云端 VPS 03"
 aliases = []
@@ -514,6 +517,7 @@ notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/
 
 [[host]]
 id = "bj-aly"
+ssh_user = "root"
 access_name = "cloud-vps-04"
 display_name = "云端 VPS 04"
 aliases = []
@@ -531,6 +535,7 @@ notes = "无 v6 路由。2026-12-01 补写 acme.sh Le_ReloadCmd='systemctl resta
 
 [[host]]
 id = "aly"
+ssh_user = "root"
 access_name = "cloud-vps-05"
 display_name = "云端 VPS 05"
 aliases = []
@@ -548,6 +553,7 @@ ssh_alias = "aly"
 
 [[host]]
 id = "bd-bj"
+ssh_user = "root"
 access_name = "cloud-vps-06"
 display_name = "云端 VPS 06"
 aliases = []
@@ -585,6 +591,7 @@ notes = "2026-11-05: 家宽IP(111.193.6.110)被搬瓦工上游在SSH握手前掐
 
 [[host]]
 id = "bwg3"
+ssh_user = "root"
 access_name = "cloud-vps-08"
 display_name = "云端 VPS 08"
 aliases = []

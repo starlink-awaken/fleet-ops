@@ -101,7 +101,9 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
     try:
         p = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", dest, remote_cmd],
-            capture_output=True, text=True, timeout=timeout,
+            # errors="replace"：Windows(Fleet 里的 y7000p)远端输出含 GBK 字节，
+            # 严格 utf-8 解码会直接抛 UnicodeDecodeError 让整台机器的采集作废。
+            capture_output=True, text=True, timeout=timeout, errors="replace",
         )
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -111,16 +113,54 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
 
 
 def discover_on(node: str, user: str | None = None) -> dict:
-    """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
-    remote = (f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
-              f"if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
-              f"mkdir -p ~/Project/fleet-ops/tools; fi; "
-              f"cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
-              f"if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
-              f"P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json")
+    """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。
+
+    **脚本必须自己推**：discover_services.py 是纯 stdlib 单文件，但远端绝大多数
+    机器没有本仓 checkout（实测 35 台里只有 7 台有 ~/Project/fleet-ops）。
+    原来只在远端找现成文件 ⇒ 28 台被误判成"服务不可达"，掩盖了真实覆盖。
+    改为 scp 一份到 /tmp 再跑。
+    """
+    dest = f"{user}@{node}" if user else node
+    script = DISCOVER.read_text(encoding="utf-8")
+    # 主路径：把脚本通过 stdin 管道写过去再执行（一次往返，不依赖 sftp）。
+    # 实测 unit-nas-01(DSM) 的 sftp 被禁、/tmp 不可写，scp 会 Permission denied，
+    # 只能用 `ssh dest 'cat > file'` 这种纯流式方式。
+    piped = ("cat > \"$HOME/fleet-discover.py\" && "
+             "P=$(command -v python3.13 || command -v python3 || command -v python) && "
+             "exec \"$P\" \"$HOME/fleet-discover.py\" --json 2>&1")
+    try:
+        p = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, piped],
+            input=script, capture_output=True, text=True, timeout=90, errors="replace",
+        )
+        out = (p.stdout or "").strip()
+        if out.startswith("{"):
+            d = json.loads(out)
+            d["node"] = node
+            return d
+        first_err = (p.stderr or out).strip()[:160] or f"rc={p.returncode}"
+    except subprocess.TimeoutExpired:
+        first_err = "ssh timeout"
+    except Exception as exc:
+        first_err = str(exc)
+
+    # 回退：Windows(y7000p, cmd.exe) 没有 cat，用 scp 推送到 /tmp 再跑。
+    loc = "/tmp/fleet-discover.py"
+    try:
+        subprocess.run(
+            ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-q",
+             str(DISCOVER), f"{dest}:{loc}"],
+            capture_output=True, text=True, timeout=40,
+        )
+    except Exception:
+        pass
+    remote = (f"P=$(command -v python3.13 || command -v python3 || command -v python) || exit 9; "
+              f"$P {loc} --json 2>&1")
     rc, out, err = ssh_run(node, remote, user=user)
     if rc != 0 or not out.strip().startswith("{"):
-        return {"ok": False, "node": node, "error": (err or out).strip()[:160] or f"rc={rc}"}
+        detail = (err or out).strip()[:120] or f"rc={rc}"
+        return {"ok": False, "node": node,
+                "error": f"pipe: {first_err} | scp: {detail}"[:200]}
     try:
         d = json.loads(out)
         d["node"] = node
@@ -254,6 +294,12 @@ def reconcile(discoveries: list[dict], registry: dict,
         "nodes_scanned": sum(1 for d in discoveries if d.get("ok")),
         "nodes_total": len(discoveries),
         "counts": dict(sorted(counts.items(), key=lambda kv: -kv[1])),
+        # scan_errors: "哪台没扫到、为什么"。没有这段时，nodes_scanned 下降会被
+        # 误读成"服务挂了"，实际是采集失败——两者必须区分。
+        "scan_errors": [
+            {"node": d.get("node"), "error": (d.get("error") or "").strip()[:200]}
+            for d in discoveries if not d.get("ok")
+        ],
         "rows": rows,
     }
 
@@ -283,10 +329,26 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         cid = h.get("id")
         if not cid:
             continue
+        # 不在 tailnet 的节点（如 nas=home-nas-01 只有 lan_ip 在别的网段）从
+        # 中枢永远扫不到。把它们混进"采集失败"会长期污染扫描结果，故直接跳过，
+        # 由 off_tailnet() 单列。
+        if not h.get("tailnet_ip") and not h.get("tailnet_name"):
+            continue
         target = h.get("tailnet_ip") or h.get("access_name") or cid
         item = (target, cid, h.get("ssh_user") or "")
         (in_reg if cid in reg_hosts else others).append(item)
     return in_reg + others
+
+
+def off_tailnet(hosts_cfg: dict) -> list[dict]:
+    """声明了但没有 tailnet 地址的节点——不是故障，是覆盖边界。"""
+    out = []
+    for h in hosts_cfg.get("host", []):
+        if h.get("status") in ("unregistered", "proposed", "retired"):
+            continue
+        if not h.get("tailnet_ip") and not h.get("tailnet_name") and h.get("id"):
+            out.append({"node": h["id"], "reason": "未加入 tailnet（仅有 LAN 地址）"})
+    return out
 
 
 def main() -> int:
@@ -328,6 +390,7 @@ def main() -> int:
         disc.append(d)
 
     res = reconcile(disc, registry, alias)
+    res["off_tailnet"] = off_tailnet(hosts_cfg)
 
     if args.write:
         STATE.mkdir(parents=True, exist_ok=True)

@@ -95,10 +95,12 @@ def load_toml(path: Path) -> dict:
         return {}
 
 
-def ssh_run(node: str, remote_cmd: str, timeout: int = 25) -> tuple[int, str, str]:
+def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
+            user: str | None = None) -> tuple[int, str, str]:
+    dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", node, remote_cmd],
+            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", dest, remote_cmd],
             capture_output=True, text=True, timeout=timeout,
         )
         return p.returncode, p.stdout, p.stderr
@@ -108,14 +110,15 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25) -> tuple[int, str, st
         return 1, "", str(exc)
 
 
-def discover_on(node: str) -> dict:
+def discover_on(node: str, user: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
-    remote = (f"mkdir -p ~/Project/fleet-ops/tools && "
+    remote = (f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
               f"if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
-              f"echo MISSING_SCRIPT; exit 9; fi; "
-              f"cd ~/Project/fleet-ops && "
+              f"mkdir -p ~/Project/fleet-ops/tools; fi; "
+              f"cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
+              f"if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
               f"P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json")
-    rc, out, err = ssh_run(node, remote)
+    rc, out, err = ssh_run(node, remote, user=user)
     if rc != 0 or not out.strip().startswith("{"):
         return {"ok": False, "node": node, "error": (err or out).strip()[:160] or f"rc={rc}"}
     try:
@@ -255,17 +258,23 @@ def reconcile(discoveries: list[dict], registry: dict,
     }
 
 
-def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tuple[str, str]]:
-    """返回 [(ssh 目标, 规范 id)]。
+def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tuple[str, str, str]]:
+    """返回 [(ssh 目标, 规范 id, ssh 用户)]。
 
     ssh 目标优先用 **tailnet_ip**：access_name 可能解析不到（unit-studio-01 的
     hostname 解析失败，但 100.124.50.75 可连），用 IP 更稳。
+    **必须带 ssh_user**：不同节点用户不同（exec-host-01=root, unit-net-01=ops），
+    用裸目标会退回当前用户名，导致 Permission denied 被误判成"服务不可达"。
     """
     if only:
-        return [(only, only)]
+        for h in hosts_cfg.get("host", []):
+            if only in (h.get("id"), h.get("tailnet_name"), h.get("access_name")):
+                target = h.get("tailnet_ip") or h.get("access_name") or only
+                return [(target, h.get("id") or only, h.get("ssh_user") or "")]
+        return [(only, only, "")]
     reg_hosts = {s.get("host") for s in registry.get("service", []) if s.get("host")}
-    in_reg: list[tuple[str, str]] = []
-    others: list[tuple[str, str]] = []
+    in_reg: list[tuple[str, str, str]] = []
+    others: list[tuple[str, str, str]] = []
     for h in hosts_cfg.get("host", []):
         # retired: 创造者已裁决不再纳入运维（如 embp2014 旧机）——
         # 扫描它会持续产生 UNREACHABLE 噪声，掩盖真实缺口。
@@ -275,7 +284,7 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         if not cid:
             continue
         target = h.get("tailnet_ip") or h.get("access_name") or cid
-        item = (target, cid)
+        item = (target, cid, h.get("ssh_user") or "")
         (in_reg if cid in reg_hosts else others).append(item)
     return in_reg + others
 
@@ -302,7 +311,7 @@ def main() -> int:
 
     disc = []
     local_ip = _local_tailnet_ip()
-    for target, cid in targets:
+    for target, cid, ssh_user in targets:
         # 本机直接跑（用 tailnet IP 判定，MBP 的 hostname 与 id 不同）
         if target == local_ip or cid == alias.get(me):
             try:
@@ -314,7 +323,7 @@ def main() -> int:
             except Exception as exc:
                 disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
-        d = discover_on(target)
+        d = discover_on(target, user=ssh_user)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)
 

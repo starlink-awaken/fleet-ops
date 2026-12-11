@@ -33,6 +33,8 @@ def _load(name: str):
 
 discover = _load("discover_services")
 inventory = _load("service_inventory")
+tasks = _load("task_inventory")
+coverage = _load("audit-service-coverage")
 
 
 # lsof -F pcn 的真实输出片段（p<pid> / c<command> / n<name>）
@@ -195,6 +197,86 @@ class ServiceInventoryTests(unittest.TestCase):
         ]}
         targets = inventory.pick_targets(hosts_cfg, {"service": []}, None)
         self.assertEqual(targets, ["x-3"], "未注册/仅提案的节点不扫")
+
+
+class TaskInventoryTests(unittest.TestCase):
+    """任务对账的判定口径：停滞只对「预期每 300s 跑一次」的 cycle step 判。"""
+
+    NOW = 1_700_000_000.0
+
+    def _row(self, jobs):
+        return {r["job"]: r for r in tasks.analyze(jobs, self.NOW)["rows"]}
+
+    def test_cycle_step_too_old_is_stalled(self):
+        old = self.NOW - 5000
+        rows = self._row([{"job": "collect", "status": "ok", "ts": old}])
+        self.assertEqual(rows["collect"]["status"], "STALLED")
+
+    def test_occasional_job_not_stalled(self):
+        """偶发/手动任务（如 logrotate）长期没跑是正常的 ⇒ 不许判 STALLED（作者实测修过的误报）。"""
+        old = self.NOW - 100000  # 早于 2 小时窗口 ⇒ 窗口内无执行
+        rows = self._row([{"job": "logrotate", "status": "ok", "ts": old}])
+        self.assertEqual(rows["logrotate"]["status"], "IDLE")
+        self.assertNotEqual(rows["logrotate"]["status"], "STALLED")
+
+    def test_last_run_failed_is_failing(self):
+        jobs = [{"job": "collect", "status": "ok", "ts": self.NOW - 60},
+                {"job": "collect", "status": "fail", "ts": self.NOW - 10}]
+        rows = self._row(jobs)
+        self.assertEqual(rows["collect"]["status"], "FAILING",
+                         "最后一次就失败 = 现在就是坏的 ⇒ 必须 FAILING")
+
+    def test_flaky_but_last_ok_is_degraded(self):
+        jobs = ([{"job": "collect", "status": "fail", "ts": self.NOW - 100 - i} for i in range(6)]
+                + [{"job": "collect", "status": "ok", "ts": self.NOW - 10}])
+        rows = self._row(jobs)
+        self.assertEqual(rows["collect"]["status"], "DEGRADED")
+
+    def test_old_failures_do_not_poison_current_health(self):
+        """窗口外的老失败不许拉高当下失败率（否则历史故障会长期把任务说成坏的）。"""
+        jobs = ([{"job": "collect", "status": "fail", "ts": self.NOW - 100000 - i} for i in range(50)]
+                + [{"job": "collect", "status": "ok", "ts": self.NOW - 10}])
+        rows = self._row(jobs)
+        self.assertEqual(rows["collect"]["status"], "OK")
+        self.assertEqual(rows["collect"]["runs"], 1, "失败率样本只取最近窗口")
+
+    def test_norm_ts_accepts_common_fields(self):
+        self.assertEqual(tasks.norm_ts({"ts": 12.5}), 12.5)
+        self.assertEqual(tasks.norm_ts({"time": "13.5"}), 13.5)
+        self.assertIsNone(tasks.norm_ts({"ts": "not-a-number"}))
+        self.assertIsNone(tasks.norm_ts({}))
+
+
+class ServiceCoverageTests(unittest.TestCase):
+    """注册表覆盖对账的分类口径（只判定，不写配置）。"""
+
+    REG = {("unit-mac-03", 3000): "serve"}
+
+    def test_classify_registered(self):
+        cat, why = coverage.classify({"host": "unit-mac-03", "port": 3000, "status": "active"}, self.REG)
+        self.assertEqual(cat, "registered")
+        self.assertIn("serve", why)
+
+    def test_classify_native_unregistered_is_real_gap(self):
+        cat, _ = coverage.classify(
+            {"host": "unit-mac-03", "port": 1234, "status": "active", "bind": "100.93.88.38"}, self.REG)
+        self.assertEqual(cat, "native_unregistered")
+
+    def test_classify_loopback_and_wildcard_need_human(self):
+        cat, _ = coverage.classify(
+            {"host": "h", "port": 1, "status": "active", "bind": "127.0.0.1"}, self.REG)
+        self.assertEqual(cat, "loopback_unregistered")
+        cat, _ = coverage.classify(
+            {"host": "h", "port": 2, "status": "active", "bind": "0.0.0.0"}, self.REG)
+        self.assertEqual(cat, "wildcard_unregistered")
+        cat, _ = coverage.classify({"host": "h", "port": 3, "status": "active"}, self.REG)
+        self.assertEqual(cat, "wildcard_unregistered", "没声明 bind 也按监听所有地址处理")
+
+    def test_inactive_is_not_counted(self):
+        cat, why = coverage.classify(
+            {"host": "h", "port": 1, "status": "stopped", "bind": "100.1.2.3"}, self.REG)
+        self.assertEqual(cat, "inactive")
+        self.assertIn("active", why)
 
 
 if __name__ == "__main__":

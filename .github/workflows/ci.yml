@@ -40,7 +40,10 @@ jobs:
         # 2026-12-05 最终评审 M-11: 这里原先只查 tools/watchdog.sh, 新探针在 CI 上
         # 只有 `sh -n` 语法检查。片段都带 #!/bin/sh, shellcheck 据此推断 sh 方言;
         # 显式加 -s sh 也不改变结果(本地两种写法都是 0 告警)。
-        run: shellcheck tools/watchdog.sh probes.d/*.sh
+        # ⚠ 2026-12-11 增补(台账 §0.81): 节点侧仓同步器 tools/sync-fleet-repo.sh(POSIX sh)
+        #   与它的收敛脚本 scripts/sync_control01.sh(bash)⇒ ⇒ 同样纳入 ⇒ ⇒ 闸不因「是新文件」
+        #   就漏检(新脚本最容易带着 bashism 上线, 而目标机是 /bin/sh)。
+        run: shellcheck tools/watchdog.sh probes.d/*.sh tools/sync-fleet-repo.sh scripts/sync_control01.sh
       - name: 安装 ripgrep
         # ubuntu-latest 镜像**不含** rg ⇒ 下面 hawkui 前端健康检查里的
         # `if rg -n '^<<<<<<<'` 会因 "rg: command not found" 静默失效

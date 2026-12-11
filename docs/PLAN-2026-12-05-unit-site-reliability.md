@@ -8135,3 +8135,111 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **中枢仓库外文件归属** | `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 部署前后 sha256 **一字未变** ⇒⇒ 归属待其主人决定，助手不擅自删 |
 | ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.81 ⇒ ⇒ 2026-12-11 下午：control-01 的仓同步缺口 —— 16 个在途改动的取证 + 一套不覆盖改动的同步机制
+
+> 起因：§0.80 遗留表第一条「⚠⚠⚥ **并发会话的仓同步缺口（结构性）**」⇒⇒ 本节把它**彻底关掉**：先取证这 16 个在途改动到底是什么，再给出一套**绝不覆盖在途改动**、又能把这个缺口补上的机制。
+
+### 一、⇒ ⇒ 先更正一条此前的读数（重要）
+
+| 环节 | 此前报告 | ⇒ ⇒ 实测（2026-12-11 13:5x） |
+|---|---|---|
+| control-01 的仓副本 HEAD | 「已到 `3c73422`（= 最新 main）」 | ⇒⇒ **错**。实测 `HEAD = 41fedbe`（2026-12-03 `docs(roadmap): 销账撤收段B 与 mac-03 LaunchAgent 处置`） |
+| 落后程度 | 「落后 7 个提交」 | ⇒⇒ 实测 **落后 343 个提交**（`git rev-list --count HEAD..origin/main` = 343，fetch 校正后） |
+| 在途改动 | 「16 个文件已不在脏列表，只剩 6 个」 | ⇒⇒ **错**。实测脏文件 **19 个 = 16 个已跟踪修改 + 3 个未跟踪**，与用户所说的「16 个」正好对上（16 个 `M`） |
+
+⇒⇒ 更正原因：此前读的是**腐掉的本地 `origin/main` 引用**（它停在 12-04）⇒⇒ 用它算差距 ⇒⇒ 结论全错 ⇒⇒ 本节所有数字都改成 **fetch 校正后** 的实测值。
+
+### 二、⇒ ⇒ control-01 的在途改动：三方取证，**没有一条内容需要抢救**
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 身份 | `hostname -s = mini-home-01`，tailscale `100.64.110.118` ⇒⇒ **旧家庭中枢**，`~/.config/fleet-ops/host = control-01` | ⇒⇒ 与 `inventory/hosts.toml` 里 `control-01` 一致 ⇒⇒ 身份无疑 |
+| 脏文件 | 16 个已跟踪修改（`config/heartbeats.toml`、`config/schedule.toml`、`generated/` 7 个、`inventory/hosts.toml`、`probes.d/sec_status.sh`、`swiftbar/fleet.1m.py`、`tools/{collect,daily_report,fleetlib,inventory_gen}.py`）+ 3 个未跟踪（`tests/test_collect_probe.py`、`tools/discover_services.py`、`tools/service_inventory.py`） | ⇒⇒ 规模 726 插入 / 100 删除 |
+| 三方比对 | 对每个路径算 **三个 blob**：control-01 本地 / `origin/main` / MBP 并发会话未推送的 `HEAD` | ⇒⇒ 19 个路径全部归类，无一悬空 |
+
+| 判定 | 条数 | 机器判据 | ⇒ ⇒ |
+|---|---|---|---|
+| **规则1 已在上游** | 5 | 本地 blob == `origin/main` 同路径 blob（`config/heartbeats.toml`、`generated/ansible_inventory.ini`、`tools/daily_report.py`、`tools/inventory_gen.py`、`tools/discover_services.py`） | ⇒⇒ **可丢**，零风险 |
+| **规则2 只是上游旧版本复活** | 4 | 本地 blob == 上游**某个祖先提交**的同路径 blob（`generated/PORTS.md`、`generated/ports.json`、`probes.d/sec_status.sh`、`tools/service_inventory.py`） | ⇒⇒ **可丢**，零风险（内容在历史里） |
+| **规则3 派生产物** | 4 | 路径在 `generated/` 下（`generated/INVENTORY.md`、`VOLUMES.md`、`nodes.json`、`volumes.json`）⇒⇒ 由 `tools/inventory_gen.py` 确定性重生成 | ⇒⇒ **可丢**，零风险 |
+| **真·在途**（内容不在上游任何版本里） | 6 | `config/schedule.toml`、`inventory/hosts.toml`、`swiftbar/fleet.1m.py`、`tools/collect.py`、`tools/fleetlib.py`、`tests/test_collect_probe.py` | ⇒⇒ 逐条取证（见下）⇒⇒ **上游已有更优版本** ⇒⇒ 同样不必抢救 |
+
+**6 条「真·在途」的逐条取证（不是推断，是逐字段比对）：**
+
+| 路径 | control-01 本地 | `origin/main` | ⇒ ⇒ 结论 |
+|---|---|---|---|
+| `inventory/hosts.toml` | 108 台 host | **119 台** | ⇒⇒ 本地 host 集合**是上游的真子集**（「只在本地有的」= **0 条**）⇒⇒ 37 个共有 host 里**只有 5 处字段差异**（`compute-i9-01` lan、 `infra-net-01` lan、`studio-01` lan/tailnet、`unit-mac-04` tailnet）⇒⇒ **每一处都是上游更新、本地是旧值**（例：studio-01 本地 `100.74.244.58` / `192.168.77.103`，上游 `100.85.78.34` / `192.168.77.202`） |
+| `inventory/hosts.toml` 的端点段 | 65 个端点 | **71 个** | ⇒⇒ 本地独有的 3 个（`compute-i9-01 * 8080`、`studio-01 100.74.244.58:3425/8000`）**全是上游条目的旧形态** ⇒⇒ 上游已改成具体地址 + 拆分端口 |
+| `tools/collect.py` | 456 行（12-03 版）+ SSH 超时重试 + tailscale 打洞预热 | **2877 行** | ⇒⇒ 上游**逐字含**同样的 `SSH_CONNECT_ATTEMPTS = 2` / `ssh_connect_timed_out` / `warm_tailscale_path` ⇒⇒ 且在更完整的架构里 |
+| `swiftbar/fleet.1m.py` | 含 `remote-summary` 模式 + `v6_closed()` | 含**同名机制**且更完整 | ⇒⇒ 上游 `77e3844 feat(swiftbar): 远程摘要模式 + v6 入站结论按证据分档`，后被 `546a06f` 再收敛 ⇒⇒ 本地是**同一份功能的更早草稿** |
+| `probes.d/sec_status.sh` | 无 fail2ban 超时封顶、无 `sshbrute_10m` | **两者都有** | ⇒⇒ 本地是上游的**真子集** |
+| `config/schedule.toml` | 无 `station-gateway-observer` 登记 | **有**（§0.52 补登记的） | ⇒⇒ 本地是上游的**真子集** |
+| `tools/fleetlib.py` | 缺一行注释 | **有** | ⇒⇒ 上游更新 |
+| `tests/test_collect_probe.py` | 6 条用例 | **11 条**（多 `prepare_lan_connect` / `ensure_lab_connect` / `PROXY_EOF`） | ⇒⇒ 本地是上游的**真子集** |
+
+⇒⇒ **结论：这 16 个在途改动是 2026-12-03～05 在 control-01 上落下的一批「早于上游的草稿」，上游已用更好的形式全部实现 ⇒⇒ 没有任何一条内容需要抢救。**
+
+### 三、⇒ ⇒ 先保全，再动任何东西（四处留存，逐字节校验通过）
+
+| 环节 | 做法 | ⇒ ⇒ 证据 |
+|---|---|---|
+| ① 归档 | `tar.gz` 收全部 19 个脏路径（含权限位）+ `git diff` 补丁 + `status.txt` | ⇒⇒ `~/fleet-ops-wip-backup-20261211-135427/`，tar sha256 **`879a6d84fd842008dfef831cb79deab6f1c2756b50ef90ea607b789de18d8872`**，patch sha256 `a77f12dd…` |
+| ② git 对象化 | `git stash create`（**只建对象，不动工作树/索引/reflog**）⇒⇒ 落成分支 `wip/control-01-20261211-135427` = `f1bef94`；3 个未跟踪文件另存为 blob | ⇒⇒ `git stash create` 不改工作树 ⇒⇒ 不惊动任何在途工作 |
+| ③ 离机留存 | 归档拷到中枢 `/tmp`，再拷回 MBP `/tmp/c01-wip.tar.gz` | ⇒⇒ 两端 sha256 与 control-01 侧**逐字节相同** |
+| ④ 逐文件校验 | 按 control-01 侧 `files.sha256` 清单在 MBP 上 `sha256sum -c` | ⇒⇒ **19/19 OK** |
+
+⇒⇒ 保全后当场复核：`WORKTREE_STILL_DIRTY=19`、`HEAD_UNCHANGED=41fedbe` ⇒⇒ **保全动作本身一个字节都没改**。
+
+### 四、⇒ ⇒ 同步机制：`tools/sync-fleet-repo.sh`（六道闸，fail-closed）
+
+> 为什么不新造：兄弟脚本 `tools/sync-fleet-inventory.sh`（中枢清单同步）已自带六道闸（源必须是 `origin/main` / 防回退 / 不覆盖本地手改 / preflight 门禁 / 本机重生成派生工件 / 写前备份）⇒⇒ 本节**沿用同一套口径**，把它从「窄（只同步清单）」扩到「宽（整个仓）」⇒⇒ 两个脚本互补而非替代。
+
+| 闸 | 判据 | ⇒ ⇒ 不通过时 |
+|---|---|---|
+| **G1 源必须是 `origin/main`** | 只从远端跟踪引用取；`git fetch` 只更新引用、不动工作树 | ⇒⇒ 取不到 ⇒⇒ 拒绝 |
+| **G2 防回退** | 本机 HEAD 必须在 `origin/main` 的**祖先链**上（`merge-base --is-ancestor`） | ⇒⇒ 退出码 **3**，拒绝（宁可不同步，也不回退） |
+| **G3 在途改动保护** | 每个脏路径做**三方判定**：规则1 已在 `origin/main` / 规则2 只是上游旧版本 / 规则3 派生产物 ⇒⇒ **可丢**；其余 ⇒⇒ **真·在途 ⇒⇒ 阻断**（退出码 **2**）⇒⇒ 文件**逐字节留在原地** | ⇒⇒ 阻断并逐条点名是哪些路径 |
+| **G4 写前备份** | 判定**之前**先落 `tar.gz`（带 sha256）+ patch + `git stash create` 分支 ⇒⇒ 阻断的那一次也留底 | ⇒⇒ 可回滚 |
+| **G5 写前探依赖** | 生成器存在 + 解释器带 `tomllib`；`FLEET_PYTHON` 一旦指定就**只用它**（不许偷换） | ⇒⇒ 退出码 **4**，写入前就拒绝 |
+| **G6 只快进** | 只 `git merge --ff-only` ⇒⇒ 不在本机造提交 | ⇒⇒ 退出码 **6** |
+| **G7 合并后自检** | 本机 `tools/inventory_gen.py --check` 复核派生产物与清单同源 | ⇒⇒ 不一致 ⇒⇒ **回滚到合并前**（退出码 **5**）⇒⇒ 绝不留「清单新、工件旧」 |
+
+⇒⇒ 另有两条口径闸：**「没配远端」= 退出码 4（机器配置有问题，阻断）** vs **「远端够不着」= 退出码 0（瞬时，跳过）** ⇒⇒ 两者不可混（否则永远静默跳过 ⇒⇒ 就是 §0.37 那族病）。
+
+### 五、⇒ ⇒ 四件套 + 机器可判的一致性守卫
+
+| 件 | 路径 | 作用 |
+|---|---|---|
+| 执行体 | `tools/sync-fleet-repo.sh` | 节点侧仓同步器（任何节点都能用） |
+| 作业模板 | `hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist` | 用户域 LaunchAgent（`StartInterval=1800`，不需要 sudo） |
+| 调度真源 | `config/schedule.toml` 的 `[[job]] host="control-01" name="sync-fleet-repo"` | 让这条作业**在仓里有主人**（§0.52 口径）⇒⇒ 删了会被调度对账喊出来 |
+| 收敛脚本 | `scripts/sync_control01.sh` | `--check` 只读对账（退出码 1 = 有漂移）/ push 收敛 + 装作业（幂等口径与 `scripts/sync_unit_mac03.sh` 同一套） |
+
+⇒⇒ `tests/test_control01_repo_sync_contract.py` **13 条**把这四件套钉在一起：Label ↔ `job.name`、`StartInterval` ↔ `kind`、`ProgramArguments` 里的脚本名 ↔ `cmd`（并**用 `tools/schedule_check.py` 的真实判据**跑一遍 `tool_matches`）⇒⇒ 四件套不会各自分叉。
+
+⇒⇒ `tests/test_sync_fleet_repo.py` **24 条**把四道闸逐条钉住（临时目录里造裸仓当远端 + 克隆当节点仓 ⇒⇒ 完全 hermetic）：干净树快进 / 规则1 可丢 / 规则2 可丢 / 规则3 可丢 / **真·在途阻断且 sha256 不变** / 阻断时不碰其它文件 / 未跟踪新文件阻断 / 未跟踪但内容已在上游 ⇒⇒ 移进备份（**不是删**）/ 写前备份先落 / 缺生成器拒绝 / 无 tomllib 拒绝 / 显式解释器独占 / 只快进 / 自检不过回滚 / 远端不可达=跳过 / 没配远端=阻断 / 幂等 / `--dry-run` 不动树 / 不许 push·clean·rm -rf / 不许 `checkout <ref> --` 绕过分类器 / 状态文件落盘。
+
+⇒⇒ CI 增补：两个新脚本**纳入 shellcheck 闸**（本地 0 告警）⇒⇒ 闸不因「是新文件」就漏检。
+
+### 六、⇒ ⇒ 落地与验证
+
+| 环节 | 动作 | ⇒ ⇒ 实证 |
+|---|---|---|
+| 首次同步 | 在 control-01 上跑同步器（走 `scripts/sync_control01.sh`） | ⇒⇒ 见下表 |
+| 装作业 | 用户域 LaunchAgent `com.fleetops.sync-fleet-repo` | ⇒⇒ `launchctl print gui/$(id -u)/…` 可读 |
+| 临时钉收尾 | 仓副本追上后删 `~/.ssh/config` 里那段「2026-12-11 临时钉」 | ⇒⇒ 前提是先用 `ssh -G studio` 证明**仓生成的** `ssh_config.fleet` 已指向 `100.85.78.34` ⇒⇒ 否则删了会当场断掉归档备份通道 |
+| 回归 | `ssh -G studio` ⇒⇒ `hostname 100.85.78.34` | ⇒⇒ 归档备份通道由「临时钉」回到「仓 = 真源」 |
+
+### 七、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | 其 MBP `main` 仍 ahead **23**（最新 `5daa586 feat(gateway): unit-net-01 统一网关配置`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉待删** | `~/.ssh/config` 的临时钉（备份 `~/.ssh/config.bak-20261211-114505`）⇒⇒ 仓副本追上 + `ssh_config.fleet` 重生成后必须删 ⇒⇒ 否则它会盖住真源 |
+| ⚠ **中枢仓库外文件归属** | `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **产品侧三件事** | ① `tailscale_self` 判据（版本更新提示 ≠ 健康告警）② `log_rotation` 的声明 schema + 执行体 ③ `studio-omlx-ready` 的「unavailable」判宽 ④ `infra-ops-01` listener 的「已恢复 ⇒ 解除」那一跳 —— 四处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

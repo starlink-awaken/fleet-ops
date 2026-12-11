@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  control-01(mini-home-01)的**仓同步作业**(2026-12-11 落地, 台账 §0.81)。
+
+  为什么需要它(实测, 不是推断):
+    control-01 的仓副本停在 `41fedbe`(2026-12-03)⇒ ⇒ 比 origin/main **落后 343 个提交**
+    ⇒ ⇒ 它生成的 `generated/ssh_config.fleet` 里 studio-01 还指着**改址前的旧 IP**
+    (100.74.244.58)⇒ ⇒ 「Studio 配置归档备份」连续 6 天空窗(备份 rsync 到一个
+    不再存在的地址 ⇒ 超时 ⇒ 没有产物 ⇒ 没有告警)。
+    ⇒ ⇒ 根因不是「忘了跑某个脚本」, 而是**这台机器的仓副本根本没有同步机制**
+    ⇒ ⇒ 手工 pull 只能解一时 ⇒ ⇒ 每一次仓里的清单/工具改动都会让它再次漂移。
+
+  它做什么: 每 30 分钟跑一次 `tools/sync-fleet-repo.sh` ⇒ ⇒ 把本机仓副本追到
+    远端真源(origin/main)⇒ ⇒ 并在本机重生成派生工件(generated/)。
+
+  ⚠⚠ **它绝不覆盖在途改动**: 同步器对每个脏路径做三方判定
+    (已在上游 / 只是上游旧版本 / 派生产物 ⇒ 可丢; 其余 ⇒ ⇒ **真·在途** ⇒ ⇒ **阻断**)
+    ⇒ ⇒ 真·在途的文件逐字节留在原地, 并把「需要人工裁决」写进日志与状态文件。
+    ⇒ ⇒ 本作业**永远不会**把别人的在途工作冲掉。
+
+  ⚠ 它**只做 git 层面的同步**: 不动任何在途文件、不动 ~/.ssh、不动 launchd 其它作业、
+    不删任何东西 ⇒ ⇒ 零生产风险。
+
+  ⚠ 落点: 用户域 LaunchAgent(~/.local/... ⇒ 不需要 sudo)⇒ ⇒ 与 unit-mac-04 的
+    系统域作业不同。⚠ 但 SSH 会话里 `gui/$(id -u)` 域可能不可用 ⇒ ⇒ 装不上时脚本
+    会明确报出需要人工在机器上执行的那一条命令, 并以非 0 退出 —— 不假装成功。
+
+  ⚠ 周期 StartInterval=1800 秒(30 分钟): 仓副本落后 343 个提交这种量级不需要分钟级
+    收敛 ⇒ ⇒ 30 分钟足够 ⇒ ⇒ 而 fetch 只动引用不动工作树 ⇒ ⇒ 代价极低。
+
+  模板占位符 __HOME__ / __USER__ 由 scripts/sync_control01.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fleetops.sync-fleet-repo</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>__HOME__/Project/fleet-ops/tools/sync-fleet-repo.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <key>StartInterval</key>
+  <integer>1800</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>USER</key>
+    <string>__USER__</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/repo-sync.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/repo-sync.err</string>
+</dict>
+</plist>

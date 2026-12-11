@@ -7983,3 +7983,86 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ 服务对账的 `UNREGISTERED 66` | 第一批量化的「在跑但未登记」缺口 ⇒⇒ **补登记是人工决策**（脚本只判定不写配置）⇒⇒ 下一轮可逐台收敛 |
 | ⚠ **SwiftBar 面板文案：阻塞已解除，但要等 rebase 才自动生效** | MBP 插件 `~/.config/swiftbar-plugins/fleet.1m.py` 是软链 ⇒⇒ 指向 `/Users/xiamingxing/Project/fleet-ops/swiftbar/fleet.1m.py`（并发会话的工作区）⇒⇒ 该文件当前 sha256 `384c0d91c3d9`（**缺 remote-summary 契约块**），而 `origin/main` 那份是 `4a6d74bffda9` ⇒⇒ §0.76 记的「面板文案要等那条 main 被和解后才会生效」**阻塞已解除**（main 已有新文案）⇒⇒ 但工作区文件要等并发会话 rebase 后才更新 ⇒⇒ **不手工改软链指向别处**（那会破坏「仓 = 真源」的设计）⇒⇒ 顺带修正上文的描述：仓库里的 `swiftbar/fleet.1m.py` 一直就是新文案，**从没被分叉卡住过**；卡住的只是工作区那份文件 |
 | ⚠ **中枢 crontab 里有条未声明的一次性行**（2026-12-11 11:4x 实测） | `36 13 11 12 * /bin/sh …/hosts/unit-mac-03/bin/station-gateway-closeout.sh >> …/station-gateway-closeout.log 2>&1` ⇒⇒ 它在 `config/hub-crontab.toml` 的**双向对账**里被报 `fleet/drift-hub-crontab-undeclared`(warn, 已 13 轮) ⇒⇒ **刻意不声明**: ① 该行是**带日期的一次性作业**(只会在 2026-12-11 13:36 跑一次, 之后永不再触发) ⇒⇒ 声明进「调度真源」等于要求换机时**装一条死作业** ⇒⇒ ② 现在删它 ⇒⇒ 13:36 的收口跑不成 ⇒⇒ §0.61 的第三层判据凭据永远拿不到 ⇒⇒ 第三层永远开不了 ⇒⇒ ③ 该脚本（`hosts/unit-mac-03/bin/station-gateway-closeout.sh`, mtime 2026-12-11 10:34）属并发会话当天的新工作 ⇒⇒ **不代它处置** ⇒⇒ **待办**: 13:36 跑完后把这条 crontab 行移除 ⇒⇒ `undeclared` 告警自愈 ⇒⇒ 若该收口需要长期保留则改成**无日期**的周期作业并正式声明 || ⚠ `unit-mac-04` 的 IPv6 | 审计脚本现在能判出「v4 通 / v6 不通」这一档（中枢也在这一档，但 tailscaled 正常）⇒⇒ 若将来某台 tailscaled 真被登出，第一嫌疑就是它 |
+
+---
+
+## §0.79 ⇒ ⇒ 2026-12-11 中午：一次性作业核验排程 + 中枢 crontab 两条无主条目登记 + control-01「Studio 配置归档备份」停摆 6 天
+
+### 一、⇒ ⇒ 本轮三件事的结论（先给结论）
+
+| 事项 | 结论 | 硬证 |
+|---|---|---|
+| 中枢 crontab 一次性行 `36 13 11 12 *` | **尚未执行 ⇒⇒ 条件不满足 ⇒⇒ 现在不移除**；已排程在 **13:40** 自动核验并（仅在确认执行后）移除该行 | ① 该行今天 **13:36** 才触发（核验时刻 11:23，差 2h13m）② `~/Library/Logs/fleet-ops/station-gateway-closeout.log` **不存在**（cron 的 `>>` 首次运行必创建它）③ `station-gateway.jsonl` 末条 `2026-12-11T11:20:00`（观测器仍在流）⇒⇒ 24h 满窗 = `2026-12-11 13:31:49` ⇒⇒ cron 13:36 落在满窗后 **4.2 分钟**（刻意对齐） |
+| 中枢 crontab 两条「无主」条目 | **已登记进 `config/hub-crontab.toml`**（本节第三、四节）⇒⇒ `undeclared` 告警自愈 | `service_inventory.py --write --max-nodes 8`（每 30 分钟）/ `task_inventory.py --write`（每 10 分钟），工具本体已入仓 ⇒⇒ 换机后按清单装回去就有用 |
+| control-01「Studio 配置归档备份」 | **真故障，已修并实证**（停摆 **6 天**，此前只有心跳告警在喊） | 归档 57 → **64** 份；`last-sync.json` mtime `Dec 5 03:30` → `Dec 11 11:45`；64 份**全部通过 sha256 回执校验**（脚本 digest 不符会 `raise SystemExit` ⇒⇒ 能写出凭据即全部校验通过） |
+
+### 二、⇒ ⇒ 一次性行的核验排程（证据门控，不是「到点就删」）
+
+| 设计点 | 为什么这样定 |
+|---|---|
+| **证据门控** | cron 的 `>>` 重定向**首次运行必创建日志文件** ⇒⇒ 文件存在 = 确实跑过 ⇒⇒ 用文件存在性当证据，而不是「时间过了就算」 |
+| **等到 13:40**（触发点 13:36 + 4 分钟余量） | 作业本身要跑「负对照演练 + 判据评估」⇒⇒ 13:36 那一刻文件可能刚被创建、内容还空 ⇒⇒ 轮询最多 30 分钟；**日志始终不存在 ⇒⇒ 报 `NOT-EXECUTED` 并退 2 ⇒⇒ 绝不移除** |
+| **只删那一行** | `awk '$1=="36"&&$2=="13"&&$3=="11"&&$4=="12"&&$5=="*" {next} {print}'`（按**字段**精确匹配，不按整行字符串）⇒⇒ 其余 16 条**逐字不动**（本地演练过：17 → 16 行，diff 只掉那一行） |
+| **先备份再删** | `crontab -l > ~/Library/Logs/fleet-ops/crontab.bak-<ts>` ⇒⇒ 可回滚 ⇒⇒ 备份路径随结果打印 |
+| **复核三项** | ① 目标行剩余条数 = 0 ② `diff` 备份 vs 现在（只允许少那一行）③ 有效条目数 17 → 16 |
+| **为什么提前删是错的** | 现在删 ⇒⇒ 13:36 的收口跑不成 ⇒⇒ §0.61 的**第三层判据凭据永远拿不到** ⇒⇒ 第三层永远开不了 ⇒⇒ 提前删会把「一条告警」换成「一个永远开不了的能力」 |
+
+### 三、⇒ ⇒ 中枢 crontab 两条无主条目登记（仓内真源修复）
+
+| 项 | 事实 |
+|---|---|
+| 病 | 中枢 crontab 实跑两条**仓里没有主人**的条目 ⇒⇒ `fleet/drift-hub-crontab-undeclared`（warn，各 1 轮）⇒⇒ 与 §0.54「4 条完全没人管」**同病**：条目被删/被改/换盘重装时没有任何东西会喊 |
+| 为什么这次能登记 | 两条的**工具本体已入仓**（`tools/service_inventory.py` / `tools/task_inventory.py`，并发会话 2026-12-11 的那批，本轮合并时已带入）⇒⇒ 声明它们不是「装一条死作业」，而是让周期作业**有主人** |
+| 登记形态 | `command` 用 `cd $REPO && /opt/homebrew/bin/python3.13 tools/…`（照抄实机形态）⇒⇒ 渲染结果与实机那行**逐字相同**；`$REPO` 展开后中枢与 MBP 同路径 ⇒⇒ **一份清单两处通用** |
+| 契约用例 | `tests/test_hub_crontab.py` 增 **4 条**：① 清单条目数 13 → **15** 且两个新名字必须在 ② 两条各自的渲染结果 == 实机那行（逐字）③ 两条对实机行对账 = 零漂移 ④ **带日期的一次性作业仍然不在清单里**（钉住 §0.78 的裁决不被顺手推翻） |
+| 全量复验 | CI 同款环境（`uv run --with-requirements requirements-dev.txt --python 3.12`）**1424 tests OK (skipped=3)** |
+
+### 四、⇒ ⇒ control-01「Studio 配置归档备份」停摆 6 天（本轮最值钱的发现）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | `control-01/heartbeat:studio-pull-backup`（crit，1317 轮）：「已 546959s 无心跳(上限 135000s)」⇒⇒ 546959s ≈ **6.3 天** | ⇒⇒ 心跳源 `~/Backups/studio-work-agent/last-sync.json` 的 mtime = **Dec 5 03:30** ⇒⇒ 与 6.3 天吻合 |
+| 表面像「备份停了」 | **其实备份仍在产出，只是没被取回**：studio-01 侧快照目录有 **128** 个文件，最新 `20261210T191504.549150Z.tar.gz` = **2026-12-11 03:15 CST** | ⇒⇒ 坏的是**取回端**（control-01），不是产出端 ⇒⇒ 这是「取回断了」而不是「备份没了」——两者处置完全不同 |
+| 直接原因 | control-01 上 `pull-backups.sh` 的 `studio_target=${WORK_AGENT_STUDIO_SSH:-studio}` ⇒⇒ 走 ssh 别名 `studio` ⇒⇒ 解析到 **100.74.244.58**（studio-01 改址前的旧 tailnet IP，已下线）；错误日志连续多条 `ssh: connect to host 100.74.244.58 port 22: Operation timed out` + `rsync: unexpected end of file`；LaunchDaemon `last exit code = 255`、`runs = 29`、`state = not running` | ⇒⇒ rsync 失败 ⇒⇒ `last-sync.json` 不再更新 ⇒⇒ 心跳断 ⇒⇒ **只有心跳告警在喊**，备份实际已经空窗 6 天 |
+| **真根因** | control-01 的 fleet-ops 仓副本停在 `41fedbe`（**2026-12-03 21:03**），连 `origin/main` 引用都停在 `b8b978f`（2026-12-04 07:58）⇒⇒ 它**落后 7 个提交且从未 fetch** ⇒⇒ `generated/ssh_config.fleet` 里 `studio` 别名仍是旧 IP ⇒⇒ 别名一过期，取回作业就死 | ⇒⇒ **结构性缺口：control-01 上没有任何「把仓副本同步到最新」的机制**（crontab 里没有、launchd 里没有）⇒⇒ 中枢有 `sync-fleet-inventory.sh` 每 5 分钟从 MBP 同步清单，**control-01 没有对等物** ⇒⇒ 这才是要补的洞 |
+| 为什么不是「顺手 pull 一下」 | control-01 的工作区有**并发会话的在途改动**（16 个文件、+726/-100，含 `inventory/hosts.toml` 与 `tools/inventory_gen.py`）⇒⇒ `git pull` 会冲突/覆盖 ⇒⇒ **助手不动它的工作区** | ⇒⇒ 改用**用户级 ssh 配置里的临时钉**把备份先救回来（可回滚、不碰仓） |
+| 主机键怎么敢换 | **双向抓键比对**：中枢 known_hosts 里 `100.85.78.34` 的 ed25519 键 = `AAAAC3NzaC1lZDI1NTE5AAAAIFR5SSRaULgen2gfAqbHohqBqpwQR56ABeFQ97tUFjrg`；control-01 known_hosts 里 `100.74.244.58` 的键 = **逐字节相同** ⇒⇒ **同一台物理机改址** ⇒⇒ 换键安全 | ⇒⇒ 这正是 §0.79 之外那批 `drift-known-hosts-*` 告警 msg 里写的「先用旧路径与新路径双向抓键比对一致，再追加到 known_hosts」——本条按同一程序办 |
+| 修法（可回滚） | ① 备份 `~/.ssh/config` → `~/.ssh/config.bak-20261211-114505`、`~/.ssh/known_hosts` → `~/.ssh/known_hosts.bak-20261211-114505` ② 在 `~/.ssh/config` 的**生成的 Include 之前**插入一段带注释的临时钉（`Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 unit-mac-01` → `HostName 100.85.78.34`，其余选项照抄生成块）③ 追加**已验证**的主机键（不是 TOFU scan）④ 手工跑一次取回把 6 天的缺口补回来 | ⇒⇒ 优先级用**实测**确认而不是推理：临时 config 里把手写段放在 Include 之前 ⇒⇒ `ssh -G studio` 解析出 `100.85.78.34` ⇒⇒ ssh 是「每个参数取**最先读到**的值」，先写者胜 |
+| 实证 | `ssh -G studio` → `hostname 100.85.78.34` / `user xiamingxing` / `identityfile ~/.ssh/id_ed25519` / `stricthostkeychecking accept-new`；`ssh studio` → `SSH_OK` + `hostname = unit-mac-01`；手工跑取回 → `observed_at = 2026-12-11T03:45:40Z`、归档 **57 → 64**、`latest_archive = 20261210T191504.549150Z.tar.gz` | ⇒⇒ 备份链路**当场恢复**；守护明天 03:30 会用同一个别名 ⇒⇒ 自愈 |
+| **待收尾（不能忘）** | 临时钉是**权宜**：control-01 的仓副本一旦追上 `origin/main` 并重生成 `ssh_config.fleet`，**必须删掉那段临时钉**（否则它会盖住真源）⇒⇒ 与「control-01 要不要有个仓同步机制」一起裁决 | ⇒⇒ 这两条都要求先动 control-01 的工作区 ⇒⇒ **归到「需用户/并发会话」那一栏**，助手不擅自处理 |
+
+### 五、⇒ ⇒ 告警面盘点（中枢 27 条 firing 的分类）
+
+| 类别 | 条数 | 明细 | 归属 |
+|---|---|---|---|
+| **真故障，助手能修** | 2 类 | ① 中枢 crontab 两条无主条目（本节第三、四节已修）② `control-01/heartbeat:studio-pull-backup`（本节已修） | ✅ 本轮已收 |
+| **判据错（假 crit），修法在产品侧** | 1 | `studio-01/fleet:tailscale-self-self`：`Health=An update from version 1.106.3 to 1.106.4 is available.` ⇒⇒ **版本更新提示被当成健康告警** | ⚠ 判据实现 = 主机侧 WorkAgent 巡检（`fleet-connectivity-check/v1`，检查项 `tailscale_self`/`log_rotation`）⇒⇒ **不在 fleet-ops / work-agent / Workspace 任何仓里** ⇒⇒ 产品侧修 |
+| **真缺口，助手能补（需一次现场动作）** | 3 | `unit-mac-01|unit-mac-02|unit-mac-04` 的 `log_rotation`：缺 `/etc/work-agent/logrotate.json` ⇒⇒ tailscaled 日志无人轮转 | ⚠ 需在对应主机补轮转声明（同一仓的 `log_rotation` 口径）；本轮未做（须先确定声明文件的目标机形态） |
+| **真故障，需现场核实** | 4 | `infer-01/swap` 94.1%（但 `swap_free_mb` 缺失 ⇒⇒ **不可判定**，读不到 ≠ 没有）/ `studio-01/swap` 93.0%（内存 87% ⇒ 真压力）/ `unit-mac-04/swap` 91.3% / `unit-mac-04/studio-omlx-ready`（769 轮）/ `infra-ops-01/svc:listener-registration`（LISTENER_REVIEW） | ⚠ 需逐台现场读数 |
+| **采集面真数据源缺失** | 4 | `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}`：接入地址未登记主机键 ⇒⇒ 采集会 `Host key verification failed` | ⚠ 程序已写在告警 msg 里（双向抓键比对后追加）⇒⇒ 逐台做；**不能 TOFU scan** |
+| **已止噪的预期不可达** | 3 | `bwg2/reach` / `compute-i9-01/reach` / `embp2014/reach` ⇒⇒ 全部 `expected_offline` ⇒⇒ 只记 info | ✅ 已收 |
+| **按设计不适用 / 历史残留** | 4 | `tencent-sh/derp-probe-skip`（中枢无直连出口）/ `fleet/drift-swap-residue-*`×3 / `fleet/drift-tailnet-name-unknown-mbp-5-rex` | ⚠ 各有各的处置，见遗留 |
+
+### 六、⇒ ⇒ control-01 的告警 resolve 通道也是断的（同一台机，第二个更隐蔽的洞）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 症状 | 修完备份后，control-01 侧判据已经 **OK**（`OK studio-pull-backup age=34s`，cycle 日志 `03:46:14Z`），**中枢却仍是 firing**，且中枢 `events.jsonl` 里**没有任何一条 `resolved`** | ⇒⇒ 说明「判据通过 ⇒⇒ 解除」这一步**根本没送达中枢** |
+| 机制 | `tools/heartbeat.py::notify_via_hub` = `ssh <hub> "… notify.py resolve --host … --check …"` ⇒⇒ **只有 rc=0 才算送达**；非 0 就**静默吞掉**（`returncode == 0` 才 True，调用方也不看返回值） | ⇒⇒ **告警只进不出**：一旦 firing 就永远 firing + 冷却重发（中枢 10 分钟一次 ⇒⇒ 那 1320 次「sent」全是**重发**，不是新判定） |
+| 直接原因 | control-01 → 中枢用的是**主机名** `unit-mac-03`；而 control-01 的 known_hosts 只按**地址**登记了中枢的键（`100.93.88.38` / `192.168.77.203`）⇒⇒ `checkhostip no` ⇒⇒ **只查连接时给的那个名字** ⇒⇒ `unit-mac-03` 没有登记 ⇒⇒ `Host key verification failed` ⇒⇒ rc≠0 | ⇒⇒ **同一个中枢，两种地址都登记了，却仍然连不上** —— 登记**名字**与登记**地址**不是一回事 |
+| 主机键取证（双向比对，不 TOFU） | MBP 的 known_hosts：`100.93.88.38` 与 `192.168.77.203` 两条路径的 ed25519 键**逐字节相同**；control-01 的 known_hosts：同样两条路径的键**逐字节相同**且**与 MBP 一致** = `AAAAC3NzaC1lZDI1NTE5AAAAIPwNHqhvEFyYIoaoJIWI5PrGR9I92hEHUl3MJKzTj4Qu` | ⇒⇒ 中枢身份已双向验证 ⇒⇒ 按**名字**补登记安全（备份 `~/.ssh/known_hosts.bak-20261211-115153`） |
+| 修法 | 按名字补登记 `unit-mac-03` 与 `unit-mac-03.starling-lungfish.ts.net` 两条 ⇒⇒ **不动** `~/.ssh/config`、**不动**仓 | ⇒⇒ 纯 known_hosts 增项 ⇒⇒ 可回滚 ⇒⇒ 不影响别的通道 |
+| 实证 | 手动 resolve → 中枢回 **`resolved`**（rc=0）⇒⇒ 中枢 `events.jsonl` 新增 `{"key":"control-01/heartbeat:studio-pull-backup","severity":"info","action":"resolved"}` ⇒⇒ `alerts.json` 该键 **status = resolved** | ⇒⇒ **告警面真的自愈了**（不是「判据通过但告警赖着」） |
+| ⚠ 同族 | 中枢侧那 4 条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` 说的正是同一件事（「接入地址未登记主机键 ⇒⇒ 采集会 Host key verification failed」）⇒⇒ 本条是它的**反向版本**：键**登记了**但**登记在另一个名下** ⇒⇒ 两类都要按「双向抓键比对」处理，不能 TOFU scan | ⇒⇒ 建议把这条判据写进 `drift_check`：**逐个名字核对**（不只看地址） |
+
+### 七、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话的仓同步缺口（结构性）** | **control-01 上没有任何把仓副本同步到最新的机制**（crontab 无、launchd 无）⇒⇒ 它停在 12-03 且 `origin/main` 引用停在 12-04 ⇒⇒ 生成的 ssh 别名会随任何改址而过期 ⇒⇒ 本轮的备份空窗就是它造成的 ⇒⇒ 建议给 control-01 一个与中枢对等的同步作业（中枢已有 `sync-fleet-inventory.sh` 每 5 分钟从 MBP 同步清单）⇒⇒ **动 control-01 的工作区需先裁决并发会话的在途改动** |
+| ⚠⚠⚥ **并发会话仍在提交** | 其 `main` 仍 ahead（末次读数 20，最新 `084bb13`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉要删** | `~/.ssh/config` 里那段「2026-12-11 临时钉」⇒⇒ 等仓副本追上并重生成 `ssh_config.fleet` 后**必须删掉**（备份在 `~/.ssh/config.bak-20261211-114505`） |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **中枢 2 个仓库外文件** | `tools/oc.py`（= 旧版 `ops_console.py` 副本，sha `abaf15b464d5`）与 `tools/tailscale-service-registry.toml`（`cffad0255873`）⇒⇒ 只在中枢存在、仓里没有 ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **`compute-i9-01` 已复机 ⇒⇒ `expected_offline` 标记已撤**（2026-12-11 12:0x 实测） | 中枢连续 3 轮采集 `up=31 down=['embp2014','bwg2']`（本机**不在** down 列表）+ tailnet `pong from unit-node-04 (100.99.19.109) via 192.168.77.215:41641 in 1ms`（LAN 直连）+ `nc -z 100.99.19.109 22` = OPEN ⇒⇒ 三路一致 ⇒⇒ **已复机** ⇒⇒ 标记按其自身注释的约定删除 ⇒⇒ **必须删**：那标记的语义是「人工临时关机 ⇒⇒ 不可达只记 info」⇒⇒ 留着则本机下次真宕机也只记 info ⇒⇒ **真故障不会叫醒人** ⇒⇒ 与「down ≠ 关机」的判据纪律相反 ⇒⇒ 复机即撤 ⇒⇒ 遗留项「要不要开机」**已消解**（复机事实优先于裁决） |
+| ⚠ **Tailscale API key** | `tskey-api-kZHRYu1qmL11CNTRL-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

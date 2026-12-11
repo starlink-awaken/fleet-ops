@@ -22,6 +22,15 @@
 #   redirect  —— 输出重定向(照抄实机形态, 不做"智能"归一 ⇒ ⇒ 对账能逐字比)
 #   note      —— 为什么存在(删之前先读)
 #
+# 2026-12-11 增补(并发会话当天新装到中枢的两个对账作业):
+#   service_inventory.py(每 30 分钟)与 task_inventory.py(每 10 分钟)**在中枢 crontab 里
+#   跑着, 但仓里没有主人 ⇒ ⇒ 被 hub-crontab 对账报成 `undeclared`(warn)
+#   ⇒ ⇒ 与上文「4 条完全没人管」是同一种病 ⇒ ⇒ 现在登记进来, 它们才有主人。
+#   ⚠ 它们的工具本体(tools/service_inventory.py / tools/task_inventory.py)**已入仓**
+#   ⇒ ⇒ 换机重装时按本清单装回去就有用(不是装一条死作业)。
+#   ⚠ 命令里带**绝对解释器路径**(中枢的 /opt/homebrew/bin/python3.13)
+#   ⇒ ⇒ 换机或换解释器版本时这两条要同批改(与 slo_monitor 同一约束)。
+#
 # ⚠ 安装器(tools/hub_crontab.py --install)的口径:
 #   · **只增不减**: 清单外的行(PATH= 那些、环境自带的)**一律原样保留**。
 #   · 同一「命令身份」的行按清单**替换**(调度或重定向被改过 ⇒ ⇒ 拉回声明形态)。
@@ -118,3 +127,17 @@ schedule = "*/5 * * * *"
 command = "/bin/sh $REPO/hosts/unit-mac-03/bin/station-gateway-observer.sh"
 redirect = ">> $HOME/Library/Logs/fleet-ops/station-gateway.log 2>&1"
 note = "站网关可达性观测(§0.31 第三层的第一步: 只记不报)⇒ ⇒ 它是 24h 判据窗口的**唯一数据源** ⇒ ⇒ 它一停, 窗口永远填不满 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 所以它的条目必须**在仓里有主人**(本文件)⇒ ⇒ 删了会被 §0.52 的检查项当场喊出来。"
+
+[[entry]]
+name = "service-inventory"
+schedule = "*/30 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8"
+redirect = ">/dev/null 2>&1"
+note = "服务发现对账(2026-12-11 增补): 每 30 分钟把实机服务面与登记表对账 ⇒ ⇒ 治「服务挂了不感知」。⚠ 命令里带绝对解释器路径(中枢的 python3.13)⇒ ⇒ 换机/换解释器时要同批改; ⚠ 工具本体已入仓(tools/service_inventory.py)⇒ ⇒ 换机后按本清单装回去即可用。"
+
+[[entry]]
+name = "task-inventory"
+schedule = "*/10 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/task_inventory.py --write"
+redirect = ">/dev/null 2>&1"
+note = "任务对账(2026-12-11 增补): 每 10 分钟把实机任务面与登记表对账 ⇒ ⇒ 治「任务挂了不感知」。⚠ 同上: 绝对解释器路径 + 工具本体已入仓(tools/task_inventory.py)。"

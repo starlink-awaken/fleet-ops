@@ -102,6 +102,19 @@ class DriftDetectionTest(unittest.TestCase):
 
 
 class SocketResolveTest(unittest.TestCase):
+    """socket 探测的三种结局。
+
+    ⚠ hermetic 纪律: 「CLI 在不在」是 socket 探测的**前置条件**, 必须由测试自己控制
+    (patch TS_BIN), 绝不能继承「这台机器恰好装了 tailscale」。
+    —— 2026-12-11: 原本没控制这个前置条件, 于是 Linux CI 上(没有
+    /opt/homebrew/bin/tailscale)在探测前就被短路, 两条断言变成
+    「断言这台机器恰好装了什么」⇒⇒ CI 红。
+    """
+
+    # 占位路径: 只要求「这个路径存在」(sys.executable 永远存在),
+    # _ts 已被 mock ⇒ 不会被真执行, 只用来满足前置条件。
+    CLI_STANDIN = sys.executable
+
     def test_missing_binary_reports_non_brew(self):
         with mock.patch.object(serve_guard, "TS_BIN", "/nonexistent/tailscale"):
             sock, reason = serve_guard.resolve_socket()
@@ -110,11 +123,13 @@ class SocketResolveTest(unittest.TestCase):
 
     def test_no_usable_socket_reports_unusable(self):
         # 所有候选都不存在时，应给出"无可用 socket"而不是当成非 brew 节点
-        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [None]), \
+        with mock.patch.object(serve_guard, "TS_BIN", self.CLI_STANDIN), \
+             mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [None]), \
              mock.patch.object(serve_guard, "_ts", return_value=(1, "", "refused")):
             sock, reason = serve_guard.resolve_socket()
         self.assertIsNone(sock)
         self.assertIn("无可用 socket", reason)
+        self.assertNotIn("非 brew", reason, "探测失败不许被说成「这台机不是 brew 节点」")
 
     def test_picks_first_working_socket(self):
         """用**真实**临时文件做候选，避免 patch pathlib.Path.exists 污染全局。"""
@@ -123,11 +138,29 @@ class SocketResolveTest(unittest.TestCase):
         b = tempfile.NamedTemporaryFile(suffix=".sock", delete=False)
         a.close(); b.close()
         self.addCleanup(lambda: [Path(f.name).unlink(missing_ok=True) for f in (a, b)])
-        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
+        with mock.patch.object(serve_guard, "TS_BIN", self.CLI_STANDIN), \
+             mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
              mock.patch.object(serve_guard, "_ts",
                                side_effect=lambda s, *args: (0, "{}", "") if s == b.name else (1, "", "")):
             sock, _ = serve_guard.resolve_socket()
         self.assertEqual(sock, b.name)
+
+
+class MainExitCodeTest(unittest.TestCase):
+    """main() 的退出码必须和脚本自带退出码表一致。"""
+
+    def test_missing_cli_is_unusable_not_pass(self):
+        """CLI 缺失 = **环境不可用**(退出码 2), 不是「不适用」的假绿灯(退出码 0)。
+
+        退出码表原文: `2 环境不可用(tailscale CLI 缺失 / 无可用 socket / daemon 未运行)`。
+        之前实现在「CLI 缺失」时 return 0 ⇒ 一次什么都没查的假绿灯,
+        而 cycle.sh / slo_monitor 会把它记成 ok ⇒⇒ 实现必须跟着自己的契约走。
+        """
+        with mock.patch.object(serve_guard, "TS_BIN", "/nonexistent/tailscale"), \
+             mock.patch.object(sys, "argv", ["serve_guard.py", "--check"]):
+            rc = serve_guard.main()
+        self.assertEqual(rc, serve_guard.EXIT_UNUSABLE,
+                         "CLI 缺失必须报不可用(2), 绝不许回 0 冒充通过")
 
 
 if __name__ == "__main__":

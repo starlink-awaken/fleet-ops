@@ -25,6 +25,13 @@
 3. **失败语义区分**：socket 不存在 / daemon 未运行 / 配置漂移，分别报不同信息与退出码。
 4. **无期望即 PASS**：本机没有 serve 服务时直接通过（MBP 正是这种情况）。
 
+## 2026-12-11 修正（合并并发会话时发现）
+
+「tailscale CLI 缺失」原来回 **0**（当成本机不适用），但脚本自己的退出码表写的是
+`2 环境不可用（tailscale CLI 缺失 / ...）` ⇒ ⇒ 实现和自己的契约矛盾，
+且那是一次**什么都没查的假绿灯**：cycle.sh 与 slo_monitor 会把 rc=0 记成 ok。
+现已统一回 `2`（[UNUSABLE]），并补契约测试。
+
 ## 边界（诚实声明）
 
 本脚本只能保证「serve 配置存在且正确」，**不能保证 tailscaled 让 handler 真正生效**。
@@ -84,7 +91,7 @@ def _ts(socket_path: str | None, *args: str) -> tuple[int, str, str]:
 def resolve_socket() -> tuple[str | None, str]:
     """返回 (可用 socket, 失败原因)。所有候选都不可用时 socket=None。"""
     if not Path(TS_BIN).exists():
-        return None, f"{TS_BIN} 不存在（非 brew tailscaled 节点）"
+        return None, f"{TS_BIN} 不存在（tailscale CLI 缺失：不是 brew tailscaled 节点，或 CLI 被移走）"
     tried = []
     for cand in SOCKET_CANDIDATES:
         if cand is None:
@@ -181,9 +188,10 @@ def main() -> int:
 
     socket_path, reason = resolve_socket()
     if socket_path is None and reason:
-        if "不存在（非 brew" in reason:
-            print(f"[skip] {reason}", file=sys.stderr)
-            return 0
+        # 「CLI 缺失」也是**环境不可用**——脚本自己的退出码表就是这么写的
+        # (2 环境不可用: tailscale CLI 缺失 / 无可用 socket / daemon 未运行)。
+        # 之前这里对「非 brew 节点」回 0 ⇒ 一次什么都没查的假绿灯,
+        # 而 cycle.sh 与 slo_monitor 会把 rc=0 记成 ok ⇒⇒ 不可用就报不可用。
         print(f"[UNUSABLE] {reason}", file=sys.stderr)
         return EXIT_UNUSABLE
 

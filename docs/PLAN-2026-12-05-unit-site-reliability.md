@@ -7789,3 +7789,24 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **钉子同步没进周期作业** | `tools/cycle.sh` 是并发会话的 WIP(7 处之一)⇒⇒ **本轮不碰** ⇒⇒ 目前只能手动跑 / 由 onboarding 触发 ⇒⇒ 等那条 WIP 落地后再接进环 |
 | ⚠ 中枢的 `derp-tls` 覆盖变成「本机不适用」 | 中枢此后**不再**对自建 DERP 做直连拨测 ⇒⇒ 它的 DERP 健康度改由「在有直连出口的机器上拨测 + tailscaled 的 home DERP 日志」承担 ⇒⇒ 中枢侧的 DERP 可达性**失去一层独立监控**, 记为遗留 |
 | ⚠ 采集面 down 台数仍含这两台的状态口径 | 老遗留(§0.76 已记)⇒⇒ 本轮只修好「采不到」, 不动状态词表 |
+
+### 七、⇒ ⇒ 合并 / 下发 / 生产复验(2026-12-11 09:45-09:48)
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ PR **#56** 合并 | `origin/main` = **`3d76281`**;CI 全绿 | ⇒⇒ main 绿线保持 |
+| ⚠⚠ CI **第一次就红了** | 报 `PermissionError: … scripts/sync_derp_dns_pin.sh` ⇒⇒ 根因 = 新脚本在 git 里**没带可执行位**(`core.fileMode=false` ⇒ 改磁盘权限不进索引)⇒⇒ `git update-index --chmod=+x` 后绿(PR **#57**) | ⇒⇒ **契约测试当场抓到它**(它就是为这个存在的)⇒⇒ 差一步就合了个「跑不起来」的脚本进去 |
+| ✅ PR **#57** 合并 | `origin/main` = **`6b484ab`**;改动 = 「拨测不适用」在日志里写 `[SKIP]` 而不是 `[FAIL]`(守卫生效后日志还写 `[FAIL]` ⇒⇒ 读日志的人照样以为中继坏了 ⇒⇒ **判据要落到人能读到的那一行**) | ⇒⇒ 措辞不许回退(有契约用例锁) |
+| ✅ 中枢下发(bundle 代推) | `fc30696..3d76281` ⇒ **7 文件**;`3d76281..6b484ab` ⇒ **2 文件** ⇒⇒ **与中枢那 7 处并发 WIP 零交集** | ⇒⇒ 并发会话的工作没被碰 |
+| ✅ 7 处 WIP **逐字节未变** | 部署前后 sha256 前缀完全一致: `bf9cb32f49b0` / `0cef28074b3c` / `86d981fc85ed` / `0646b044803a` / `cd64bb9941e8` / `abaf15b464d5` / `cffad0255873` | ⇒⇒ 并发 WIP 零损伤 |
+| ✅ 中枢 HEAD | **`6b484ab`**;`inventory/` + `generated/` **干净** | ⇒⇒ 清单面没漂移 |
+| ✅ **假告警收口**(生产) | 中枢 `alerts.json`: `tencent-sh/derp-tls` ⇒ **status = resolved**(count = **186** ⇒ 那 186 轮假告警全部收口);新键 `tencent-sh/derp-probe-skip` ⇒ firing / **info** ⇒「本机无直连出口 ⇒ 直连 DERP 拨测不适用(中继经代理可达, 尾网正常)」 | ⇒⇒ 假告警停了, 且**没有**假装中继健康(独立键 + info 级 + 状态文件记 `egress=0 / probe_applicable=false`) |
+| ✅ 日志措辞(生产) | 09:46:27Z 的 `derp_tls` 步骤 ⇒ `[SKIP] derp-bj …` / `[SKIP] derp-sh …`(改前是 `[FAIL] … TimeoutError`) | ⇒⇒ 读日志的人也不会再被带偏 |
+| ✅ 状态文件 | `derp_tls.json` ⇒ `egress=0 / applicable=False / ok=0 / failed=0 / skipped=2 / total=2` ⇒⇒ 「不适用」既没被算成失败, 也没被算成成功 | ⇒⇒ **不制造假绿灯** |
+
+### 八、⚠ 遗留(补充)
+
+| 项 | 说明 |
+|---|---|
+| ⚠ **审计脚本要在有 WAN 的机器上跑** | 中枢**没有直连出口**, 也**没法**经 tailnet 做 root SSH(观察者通道是 forced command)⇒⇒ 中枢跑不了 `sync_derp_dns_pin.sh` ⇒⇒ 它天然是「从 MBP 这类有 WAN 的机器手动跑」的审计(已跑过一轮: 7 台核对 / **0 处漂移** / bwg2 不可达判为「判不了」)⇒⇒ 接进周期作业要等 `tools/cycle.sh` 的并发 WIP 落地(那也是中枢的定时入口) |
+| ⚠ 中枢侧的 DERP 健康度少了一层 | 中枢此后不再直连拨测自建 DERP ⇒⇒ 它的可达性改由「在有 WAN 的机器上拨测 + tailscaled 的 home DERP 日志 + 观察者通道的实测」承担 ⇒⇒ 证书到期另有 `config/expiry.toml` 的 `derp-le-certs` 条目兜着 |

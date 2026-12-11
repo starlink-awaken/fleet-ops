@@ -92,6 +92,15 @@ ssh unit-mac-03 '~/Project/fleet-ops/.venv-obs/bin/python ~/Project/fleet-ops/to
 # 跨机可达性
 ~/Project/fleet-ops/tools/verify-ops-hub-reach.sh unit-mac-01 unit-mac-04
 
+# 服务运维规范校验（新增/变更服务登记后必跑；make test 已强制先跑它）
+make norm
+
+# 当前什么坏了（firing / stale / silenced 三分桶）
+curl --noproxy '*' -s "http://unit-mac-03.starling-lungfish.ts.net:18636/v1/alerts" | python3 -m json.tool | head -40
+
+# 哪台没扫到、为什么（与"服务挂了"严格区分）
+curl --noproxy '*' -s "http://unit-mac-03.starling-lungfish.ts.net:18636/v1/gaps" | python3 -m json.tool | head -30
+
 # cron 作业一览
 ssh unit-mac-03 'crontab -l | grep -v "^#" | grep -v "^$"'
 
@@ -99,9 +108,49 @@ ssh unit-mac-03 'crontab -l | grep -v "^#" | grep -v "^$"'
 ssh unit-mac-03 'tail -20 ~/.local/state/fleet-ops/watchdog/watchdog.log'
 ```
 
----
+## 四、新增 / 变更服务：强制清单
 
-## 四、演练记录
+> 规范正文见 `world-genesis-v1.0/harness/SERVICE-OPS.md`。下面是把规范落到操作顺序的形式。
+> **顺序不能颠倒**：先证明可达，再登记，再放行，最后才对外说。
+
+1. **证明存在且可判活**（不得"看着像在跑"就登记）
+   ```bash
+   python3 tools/discover_services.py --json | head -40      # 它真的在监听吗
+   curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' http://<address>:<port><health_path>
+   ```
+   2xx 或**明确的 401**（需要鉴权）算活；超时/000 不算。
+
+2. **写登记**（`config/tailscale-service-registry.toml`）
+   必填：`name / host / address / local_port / expose / protocol / health_path / tier`。
+   - `expected = "stopped"` 表示**设计停服**，会报 `STOPPED_DESIGN` 而不是 DOWN；
+   - 若需启停，必须声明 `manage = "launchd:<label>"`（这就是 `service_ctl` 的白名单）。
+
+3. **过规范校验**
+   ```bash
+   make norm     # 缺字段/非法枚举/退役主机/重名 都会红
+   ```
+
+4. **放行访问**（ACL，先备份再改，只增不减）
+   - 默认走网关：`autogroup:member → tag:net : tcp:443`（已存在，无需新增）；
+   - 仅当确有独立域名需求才做 VIP；VIP **必须用 MagicDNS 名访问**（裸 VIP IP 会被
+     后端 Host 白名单拒 421）。
+
+5. **让它可见**
+   登记后必须能在下处看到，否则等于没接进来：
+   ```bash
+   curl --noproxy '*' -s http://unit-mac-03.starling-lungfish.ts.net:18636/v1/services | grep <name>
+   ```
+
+6. **交付**
+   附：探测命令与返回码、备份路径、回滚步骤、未完成项、成熟度（L0–L4 及为何不到下一级）。
+
+**红线**（违反即回退）：
+- 登记未验证可达的服务（会造成"假完整"，比不登记更危险）
+- 用发现结果自动生成登记
+- 维护期把状态报成 DOWN
+- 代理/转发器失败时返回 0
+
+## 五、演练记录
 
 | 日期 | 演练项 | 结果 | 证据 |
 |---|---|---|---|

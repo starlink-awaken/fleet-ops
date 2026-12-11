@@ -132,6 +132,24 @@ class Control01RepoSyncContractTest(unittest.TestCase):
         self.assertIn("真·在途", text)
         self.assertIn("阻断", text)
 
+    # ── ⑩ ssh 生成段「是否真的生效」必须有机器检查(§0.82 的教训)────────────
+    def test_deploy_script_calls_the_ssh_config_checker(self):
+        """⚠ Include 落在 Host 块内部 ⇒⇒ 整段静默失效 ⇒⇒ **不报错**
+        ⇒⇒ 只看「ssh -G 有结果」会以为正常 ⇒⇒ 必须有一个**问 ssh 自己**的检查
+        ⇒⇒ 对账模式必须调它 ⇒⇒ 否则这个洞会再回来(且没人知道)。"""
+        body = DEPLOY.read_text(encoding="utf-8")
+        self.assertIn("ssh_config_check.py", body,
+                      "对账模式必须跑 ssh 生成段生效性检查")
+
+    def test_checker_is_in_the_repo(self):
+        self.assertTrue((REPO / "tools" / "ssh_config_check.py").exists())
+
+    def test_checker_never_writes_or_adds_keys(self):
+        """补键必须走**双向抓键比对**的现场动作 ⇒⇒ 检查器只**报**不**补**、不改文件。"""
+        body = (REPO / "tools" / "ssh_config_check.py").read_text(encoding="utf-8")
+        for forbidden in ("write_text", "unlink", ">>"):
+            self.assertNotIn(forbidden, body, f"检查器不许 {forbidden}")
+
     # ── 附: schedule_check 能真的认出这条作业(用它的真实判据)────────────
     def test_schedule_check_tool_matches_accepts_this_plist(self):
         """拿仓内 `tools/schedule_check.py` 的真实判据跑一遍 ⇒ ⇒ 不许出现

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""服务管理 API（运维中枢的服务管理面）。
+
+## 为什么需要它
+
+用户要求「建立一个服务来管理所有服务」。Tailscale Service（VIP）验证结果：
+技术上可用（`serve --service` 成功），但**批准只能在控制台手动逐个点**，
+API 只读（POST/PUT/PATCH 全 405）⇒ 无法批量、无法编程管理。
+
+因此改为在运维中枢自建服务管理面，把已有的三块能力统一到一个 HTTP 接口：
+
+    GET  /v1/services            全部服务（发现 + 注册合并）
+    GET  /v1/services/<name>     单个服务详情
+    GET  /v1/gaps                缺口（未登记 / 已登记无监听 / 不可达）
+    GET  /v1/tasks               任务对账
+    GET  /v1/healthz             自检
+    POST /v1/services/<name>/restart      重启（需白名单 + X-Confirm）
+    POST /v1/services/<name>/maintenance  维护窗口开关（需 X-Confirm）
+
+## 安全
+
+- **只读优先**：GET 全部无需认证（绑定回环/tailnet）。
+- **写操作三重闸**：`--allow-write` 启动开关 + 服务必须在注册表声明 manage
+  + 请求头 `X-Confirm: yes`。缺一即 403。
+- 所有写操作走 `service_ctl` 的同一套审计（`service-ctl-audit.jsonl`）。
+
+## 用法
+
+    python3 tools/services_api.py --port 18636                # 只读
+    python3 tools/services_api.py --port 18636 --allow-write  # 允许启停
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
+
+REPO = Path(__file__).resolve().parent.parent
+STATE = Path.home() / ".local/state/fleet-ops"
+REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
+INV = STATE / "service-inventory.json"
+TASKS = STATE / "task-inventory.json"
+MAINT = STATE / "maintenance.json"
+CTL = REPO / "tools" / "service_ctl.py"
+
+ALLOW_WRITE = False
+
+
+def load_json(p: Path) -> dict:
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def load_registry() -> list[dict]:
+    if tomllib is None or not REGISTRY.exists():
+        return []
+    try:
+        return (tomllib.loads(REGISTRY.read_text(encoding="utf-8")) or {}).get("service", [])
+    except Exception:
+        return []
+
+
+def merged_services() -> dict:
+    """发现结果 × 注册表 => 统一服务视图。"""
+    inv = load_json(INV)
+    reg = {s.get("name"): s for s in load_registry()}
+    maint = load_json(MAINT)
+    rows = inv.get("rows") or []
+
+    by_name: dict[str, dict] = {}
+    for r in rows:
+        name = r.get("name") or f"{r.get('node')}:{r.get('port')}"
+        key = name
+        item = by_name.setdefault(key, {
+            "name": name, "nodes": [], "ports": [],
+            "state": "UNKNOWN", "registered": False,
+            "exposed_via": set(), "maintenance": name in maint,
+        })
+        item["nodes"].append(r.get("node"))
+        item["ports"].append(r.get("port"))
+        st = r.get("status")
+        if st == "OK":
+            item["registered"] = True
+            item["state"] = "UP"
+        elif st == "MISSING":
+            item["state"] = "MISSING" if not r.get("by_design") else "STOPPED_DESIGN"
+        elif st == "UNREGISTERED":
+            item["state"] = "UNREGISTERED"
+        elif st == "NOT_EXPOSED_UNSEEN":
+            item["state"] = "NOT_EXPOSED"
+        if r.get("exposed_via"):
+            item["exposed_via"].add(r["exposed_via"])
+
+    out = []
+    for k, v in by_name.items():
+        v["nodes"] = sorted(set(x for x in v["nodes"] if x))
+        v["ports"] = sorted(set(x for x in v["ports"] if x))
+        v["exposed_via"] = sorted(v["exposed_via"])
+        r = reg.get(k) or {}
+        v["manage"] = r.get("manage")
+        v["tier"] = r.get("tier")
+        v["expose_policy"] = r.get("expose")
+        if v["maintenance"]:
+            v["state"] = "MAINTENANCE"
+        out.append(v)
+    return {
+        "generated_at": inv.get("generated_at"),
+        "nodes_scanned": inv.get("nodes_scanned"),
+        "nodes_total": inv.get("nodes_total"),
+        "count": len(out),
+        "services": sorted(out, key=lambda x: x["name"]),
+    }
+
+
+def gaps() -> dict:
+    inv = load_json(INV)
+    rows = inv.get("rows") or []
+    return {
+        "generated_at": inv.get("generated_at"),
+        "unregistered": [r for r in rows if r.get("status") == "UNREGISTERED"],
+        "missing": [r for r in rows if r.get("status") == "MISSING" and not r.get("by_design")],
+        "unreachable": [r for r in rows if r.get("status") == "UNREACHABLE"],
+        "counts": {
+            "unregistered": sum(1 for r in rows if r.get("status") == "UNREGISTERED"),
+            "missing": sum(1 for r in rows if r.get("status") == "MISSING" and not r.get("by_design")),
+            "unreachable": sum(1 for r in rows if r.get("status") == "UNREACHABLE"),
+        },
+    }
+
+
+def run_ctl(action: str, name: str) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run([sys.executable, str(CTL), action, name, "--yes"],
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def make_handler() -> type[BaseHTTPRequestHandler]:
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def _send(self, code: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, code: int, obj):
+            self._send(code, json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"))
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/v1/healthz":
+                return self._send(200, b"ok\n", "text/plain; charset=utf-8")
+            if path == "/v1/services":
+                return self._json(200, merged_services())
+            if path.startswith("/v1/services/"):
+                name = urllib.parse.unquote(path[len("/v1/services/"):])
+                data = merged_services()
+                hit = next((s for s in data["services"] if s["name"] == name), None)
+                if not hit:
+                    return self._json(404, {"error": "not found", "name": name})
+                return self._json(200, hit)
+            if path == "/v1/gaps":
+                return self._json(200, gaps())
+            if path == "/v1/tasks":
+                return self._json(200, load_json(TASKS))
+            return self._json(404, {"error": "unknown path", "paths": [
+                "/v1/services", "/v1/services/<name>", "/v1/gaps", "/v1/tasks", "/v1/healthz"]})
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            if not ALLOW_WRITE:
+                return self._json(403, {"error": "write disabled",
+                                        "hint": "启动时加 --allow-write"})
+            if self.headers.get("X-Confirm", "").lower() != "yes":
+                return self._json(403, {"error": "missing X-Confirm: yes"})
+
+            parts = path.strip("/").split("/")
+            # /v1/services/<name>/{restart|maintenance}
+            if len(parts) != 4 or parts[0] != "v1" or parts[1] != "services":
+                return self._json(404, {"error": "unknown action path"})
+            name = urllib.parse.unquote(parts[2])
+            action = parts[3]
+
+            if action == "restart":
+                rc, out, err = run_ctl("restart", name)
+                return self._json(200 if rc == 0 else 409,
+                                  {"name": name, "action": action, "rc": rc,
+                                   "stdout": out[-800:], "stderr": err[-400:]})
+            if action == "maintenance":
+                body = b""
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n) if n else b""
+                except Exception:
+                    pass
+                try:
+                    req = json.loads(body or b"{}")
+                except Exception:
+                    req = {}
+                state = "on" if req.get("on") else "off"
+                try:
+                    p = subprocess.run([sys.executable, str(CTL), "maintenance", name, state],
+                                       capture_output=True, text=True, timeout=30)
+                    return self._json(200 if p.returncode == 0 else 409,
+                                      {"name": name, "maintenance": state,
+                                       "rc": p.returncode, "stdout": p.stdout[-400:]})
+                except Exception as exc:
+                    return self._json(500, {"error": str(exc)})
+            return self._json(404, {"error": "unknown action", "action": action})
+
+    return H
+
+
+def main() -> int:
+    global ALLOW_WRITE
+    ap = argparse.ArgumentParser(description="服务管理 API")
+    ap.add_argument("--port", type=int, default=18636)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--allow-write", action="store_true", help="允许 POST 启停/维护")
+    args = ap.parse_args()
+    ALLOW_WRITE = args.allow_write
+
+    with ThreadingHTTPServer((args.host, args.port), make_handler()) as srv:
+        print(f"services-api: http://{args.host}:{srv.server_port}/v1/services"
+              f"  (write={'ON' if ALLOW_WRITE else 'OFF'})", flush=True)
+        srv.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

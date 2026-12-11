@@ -44,14 +44,20 @@ from pathlib import Path
 STATE = Path.home() / ".local" / "state" / "fleet-ops"
 JOBS = STATE / "jobs.jsonl"
 
-# cycle.sh 内的 step 清单是"预期任务"的事实来源之一（它每 300s 跑一次）
-CYCLE_STEPS = [
-    "alert_recover", "collect", "serve_guard", "heartbeat", "derp_tls",
-    "derp_map", "snapshot_push", "v6_exposure", "drift_check",
-    "schedule_check", "events_pull", "maintenance_check",
-    "service_health", "service_incidents", "unit_endpoint_health",
-]
-CYCLE_PERIOD_S = 300
+# cycle.sh 内的 step 清单 = "预期任务" + **各自的周期**。
+# ⚠ 周期必须分开写：drift_check / v6_exposure 等是每小时一次，用 300s 阈值判停滞
+#   会全被误报 STALLED（2026-12-11 实测：5 个作业被误判）。
+CYCLE_STEPS: dict[str, int] = {
+    # 每个 cycle（300s）
+    "alert_recover": 300, "collect": 300, "serve_guard": 300,
+    "heartbeat": 300, "derp_tls": 300, "derp_map": 300,
+    "snapshot_push": 300, "service_health": 300, "service_incidents": 300,
+    "unit_endpoint_health": 300,
+    # 每小时（cycle.sh 里有 marker 控制）
+    "v6_exposure": 3600, "drift_check": 3600, "schedule_check": 3600,
+    "events_pull": 3600, "maintenance_check": 3600,
+}
+DEFAULT_PERIOD_S = 300
 
 FAIL_RATE_THRESHOLD = 0.2
 RECENT_WINDOW_S = 7200   # 失败率只看最近 2 小时（否则历史故障会长期拉高，误判为"现在还在挂"）
@@ -130,10 +136,9 @@ def analyze(jobs: list[dict], now: float) -> dict:
         age = (now - last_ts) if last_ts else None
         rate = (fails / len(sample)) if sample else 0.0
 
-        if age is not None and age > 2 * CYCLE_PERIOD_S * 3 and name in CYCLE_STEPS:
-            # 只对"预期每 300s 跑一次"的 cycle step 判停滞。
-            # 其他作业（如 logrotate）是偶发/手动触发的，长期没跑是正常的，
-            # 判 STALLED 会误报（2026-12-11 实测：logrotate 最后记录在 12-01）。
+        # 按**该任务自己的周期**判停滞：每小时任务的阈值不能按 300s 算。
+        period = CYCLE_STEPS.get(name, DEFAULT_PERIOD_S)
+        if age is not None and name in CYCLE_STEPS and age > 2.5 * period:
             status = "STALLED"
         elif not sample:
             status = "IDLE"  # 窗口内无执行（低频或偶发任务）

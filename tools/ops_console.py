@@ -346,6 +346,17 @@ def _service_inventory() -> dict:
     }
 
 
+def _maintenance_set() -> set[str]:
+    """处于维护窗口的服务名集合（由 tools/service_ctl.py maintenance on 写入）。"""
+    p = STATE / "maintenance.json"
+    if not p.exists():
+        return set()
+    try:
+        return set((json.loads(p.read_text(encoding="utf-8")) or {}).keys())
+    except Exception:
+        return set()
+
+
 def _task_inventory() -> dict:
     """读取任务对账结果（cron/LaunchAgent × jobs.jsonl），由 cron 定期产出。"""
     p = STATE / "task-inventory.json"
@@ -380,6 +391,7 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
         return {"configured": False, "items": []}
 
     items = []
+    maintenance = _maintenance_set()
     for s in cfg.get("service", []):
         item = {
             "name": s.get("name"),
@@ -436,6 +448,9 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             else:
                 item.update(state="DOWN", error=type(exc).__name__,
                             latency_ms=round((time.time()-t0)*1000, 1))
+        # 维护窗口：服务被显式标注为维护中时，探测失败不算异常
+        if item["state"] == "DOWN" and item["name"] in maintenance:
+            item["state"] = "MAINTENANCE"
         items.append(item)
     return {"configured": True, "items": items}
 
@@ -597,8 +612,10 @@ async function tick(){
       const up=items.filter(x=>x.state==='UP'||x.state==='UP_AUTH').length;
       const down=items.filter(x=>x.state==='DOWN').length;
       const stopped=items.filter(x=>x.state==='STOPPED_DESIGN').length;
+      const maint=items.filter(x=>x.state==='MAINTENANCE').length;
       let h=row('注册服务',items.length)+row('在线',up,'ok')+row('离线',down,down?'crit':'');
       if(stopped) h+=row('设计停服',stopped+' 项（非故障）');
+      if(maint) h+=row('维护窗口',maint+' 项（已标注，不告警）');
       const off=items.filter(x=>x.state==='DOWN'||x.state==='UP_AUTH');
       if(off.length){
         h+='<div style="margin-top:8px"><span class="k">需关注：</span><ul>';

@@ -185,9 +185,27 @@ class ServiceInventoryTests(unittest.TestCase):
         ]}
         registry = {"service": [{"host": "unit-mac-03", "local_port": 3000}]}
         targets = inventory.pick_targets(hosts_cfg, registry, None)
-        self.assertEqual(targets[0], "unit-mac-03",
+        # 契约(2026-12-11 起): 返回 [(ssh 目标, 规范 id, ssh 用户)] ⇒ 断言落在规范 id 上。
+        self.assertEqual([t[1] for t in targets][0], "unit-mac-03",
                          "注册表涉及的主机必须排最前（否则 --max-nodes 会把它截掉）")
-        self.assertEqual(sorted(targets), sorted(["home-pc-01", "home-pc-02", "unit-mac-03"]))
+        self.assertEqual(sorted(t[1] for t in targets),
+                         sorted(["home-pc-01", "home-pc-02", "unit-mac-03"]))
+
+    def test_pick_targets_carries_the_ssh_user(self):
+        """第三元组是 ssh_user(2026-12-11 改的)。
+
+        为什么必须有: 不同节点用户不同(exec-host-01=root / unit-net-01=ops)⇒ 用裸目标
+        会退回当前用户名 ⇒ Permission denied 被误判成「服务不可达」(假告警)。
+        """
+        hosts_cfg = {"host": [
+            {"id": "exec-host-01", "access_name": "unit-ops-01", "status": "active",
+             "tailnet_ip": "100.64.0.9", "ssh_user": "root"},
+            {"id": "unit-net-01", "access_name": "unit-net-01", "status": "active",
+             "tailnet_ip": "100.64.0.8", "ssh_user": "ops"},
+        ]}
+        targets = inventory.pick_targets(hosts_cfg, {"service": []}, None)
+        self.assertEqual(targets, [("100.64.0.9", "exec-host-01", "root"),
+                                   ("100.64.0.8", "unit-net-01", "ops")])
 
     def test_pick_targets_skips_unregistered_and_proposed(self):
         hosts_cfg = {"host": [
@@ -196,7 +214,20 @@ class ServiceInventoryTests(unittest.TestCase):
             {"id": "x-3", "access_name": "x-3", "status": "active"},
         ]}
         targets = inventory.pick_targets(hosts_cfg, {"service": []}, None)
-        self.assertEqual(targets, ["x-3"], "未注册/仅提案的节点不扫")
+        self.assertEqual([t[1] for t in targets], ["x-3"], "未注册/仅提案的节点不扫")
+
+    def test_pick_targets_skips_retired(self):
+        """退役的机器不扫(2026-12-11 引入 host 级 retired)。
+
+        裁决来源:创造者「embp2014 先不用管」⇒ 扫它只会持续产 UNREACHABLE 噪声,
+        把真实缺口淹掉(噪声掩盖缺陷比缺陷本身更贵)。
+        """
+        hosts_cfg = {"host": [
+            {"id": "x-1", "access_name": "x-1", "status": "retired"},
+            {"id": "x-2", "access_name": "x-2", "status": "active"},
+        ]}
+        targets = inventory.pick_targets(hosts_cfg, {"service": []}, None)
+        self.assertEqual([t[1] for t in targets], ["x-2"], "已退役的节点不进服务扫描面")
 
 
 class TaskInventoryTests(unittest.TestCase):

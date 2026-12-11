@@ -52,6 +52,10 @@ def ssh_config(hosts: list[dict]) -> str:
         return "\n".join(lines) + "\n"
 
     for h in hosts:
+        # ⚠ 这里**只**跳过 unregistered / proposed(从未核实的)⇒ 它们连 SSH 入口都不该有。
+        #   retired(已退役但核实过)**故意保留 SSH 入口**: 退役 = 退出运维面, 不等于
+        #   「抹掉实物」⇒ break-glass 时还要能连上去; 且保留 ⇒ generated/ssh_config.fleet
+        #   不因退役而漂移(少了这一段会让各机 ssh 别名数凭空变一个, 徒增对账噪音)。
         if h["status"] in ("unregistered", "proposed") or h["os"] == "windows":
             continue
         if h["reach"] == "alias":
@@ -101,7 +105,11 @@ def iterm2_fleet_json(hosts: list[dict]) -> str:
     """iTerm 仅消费本清单投影；访问资格与新别名是否可生成分别说明。"""
     rows = []
     for h in hosts:
-        eligible = (h.get("status") in ("active", "optional")
+        # ssh_eligible = 「登记能力是否满足 SSH」(README 的口径), 不是「在不在役」。
+        # ⚠ retired **仍然 eligible**: 退役只是退出运维面, 它的 SSH 入口照旧在
+        #   ssh_config.fleet 里(见 ssh_config() 里的注释)⇒ 若这里把它标成
+        #   ssh_access_state="unavailable", 投影就在说假话(明明能连却说连不上)。
+        eligible = (h.get("status") in ("active", "optional", "retired")
                     and ((h.get("os") in ("linux", "macos") and bool(h.get("ssh_alias") or h.get("ssh_user")))
                          or (h.get("os") == "windows" and bool(h.get("ssh_alias")))))
         legacy = h.get("ssh_alias") or h["id"]
@@ -147,7 +155,8 @@ def ansible_inventory(hosts: list[dict]) -> str:
 def inventory_md(hosts: list[dict]) -> str:
     """给人看的机器清单(自动生成 ⇒ 不会与 hosts.toml 漂移)。"""
     zone_cn = {"home": "家庭", "lab": "单位/实验", "cloud": "云", "mobile": "随身"}
-    status_cn = {"active": "在役", "optional": "可选/可离线", "proposed": "设计中", "unregistered": "未纳管"}
+    status_cn = {"active": "在役", "optional": "可选/可离线", "proposed": "设计中", "unregistered": "未纳管",
+                 "retired": "已退役"}
     reach_cn = {"tailnet": "tailnet 直连", "lan": "同网段直连", "via": "经跳板", "alias": "沿用既有别名"}
     order = {"home": 0, "lab": 1, "mobile": 2, "cloud": 3}
     lines = [

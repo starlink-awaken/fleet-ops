@@ -57,9 +57,16 @@ STATE = Path.home() / ".local" / "state" / "fleet-ops"
 DISCOVER = REPO / "tools" / "discover_services.py"
 
 # 扫描时跳过"不是业务服务"的项，减少误报。这是**展示过滤**，不影响对账结论。
-NOISE_PROCS = {"rapportd", "wpscloudsvr", "Orca", "Google Chrome", "WeChat",
-               "DoubaoWork Browser", "zed", "codex", "opencode", "omp",
-               "lingxi", ".cline", "rsrs", "zg.exe", "gvproxy", "krunkit"}
+# 依据：实测各机都会出现这些 macOS 系统进程，它们不是"被运维的服务"。
+NOISE_PROCS = {
+    "rapportd",        # AirDrop/Handoff
+    "wpscloudsvr",     # WPS 云同步
+    "ControlCenter",   # macOS 控制中心 (5000/7000)
+    "Orca", "Google Chrome", "WeChat", "DoubaoWork Browser",
+    "zed", "codex", "opencode", "omp", "lingxi", ".cline", "rsrs",
+    "zg.exe", "gvproxy", "krunkit", "mDNSResponder", "sharingd",
+    "SystemUIServer", "Spotlight", "AirPlayUIAgent",
+}
 
 # 临时/动态端口：模型加载器等会随机占高端口（实测 lm-studio/llama-server
 # 各占两个 4xxxx-6xxxx 端口，每轮变化），登记它们没有意义。
@@ -160,8 +167,10 @@ def reconcile(discoveries: list[dict], registry: dict) -> dict:
         for port, svc in listening.items():
             if port in reg_ports:
                 continue
-            if svc.get("exposed_via") is None and is_noise(svc):
-                continue  # 回环 + 噪声，跳过展示
+            # 噪声过滤必须**无条件**应用：系统进程（ControlCenter/rapportd 等）
+            # 往往绑 wildcard，若只在 loopback 过滤会漏掉它们（2026-12-11 实测）。
+            if is_noise(svc):
+                continue
             rows.append({
                 "node": node, "port": port,
                 "name": svc.get("service"),
@@ -185,18 +194,25 @@ def reconcile(discoveries: list[dict], registry: dict) -> dict:
     }
 
 
-def pick_targets(hosts_cfg: dict, only: str | None) -> list[str]:
+def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[str]:
     if only:
         return [only]
-    # 只扫 macOS/Linux 且在册的主机；用 access_name 作 ssh 目标（四码合一）
-    targets = []
+    # 优先级：注册表里出现过的主机必须先扫——否则 --max-nodes 会截断成
+    # "扫了 6 台 home-* 但注册表条目全在 unit-mac-*"，导致 OK 恒为 0（2026-12-11 实测）。
+    reg_hosts = {s.get("host") for s in registry.get("service", []) if s.get("host")}
+    in_reg: list[str] = []
+    others: list[str] = []
     for h in hosts_cfg.get("host", []):
         if h.get("status") in ("unregistered", "proposed"):
             continue
         name = h.get("access_name") or h.get("id")
-        if name:
-            targets.append(name)
-    return targets
+        if not name:
+            continue
+        if h.get("id") in reg_hosts or name in reg_hosts:
+            in_reg.append(name)
+        else:
+            others.append(name)
+    return in_reg + others
 
 
 def main() -> int:
@@ -214,7 +230,7 @@ def main() -> int:
         return 2
 
     me = os.uname().nodename.split(".")[0]
-    targets = pick_targets(hosts_cfg, args.node)
+    targets = pick_targets(hosts_cfg, registry, args.node)
     if args.max_nodes:
         targets = targets[:args.max_nodes]
 

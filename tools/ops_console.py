@@ -304,6 +304,48 @@ def _this_host() -> str:
         return ""
 
 
+def _service_inventory() -> dict:
+    """读取「服务发现 × 注册表」对账结果（由 cron 定期产出）。
+
+    为什么不在这里现扫：全 fleet 发现要逐台 SSH，单次可达分钟级，
+    会拖垮面板。所以拆成两段——cron 产出 service-inventory.json，面板只读。
+    """
+    p = STATE / "service-inventory.json"
+    if not p.exists():
+        return {"available": False,
+                "note": "尚未生成；运行 tools/service_inventory.py --write"}
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return {"available": False, "note": f"读取失败: {exc}"}
+    rows = d.get("rows") or []
+    unreg = [r for r in rows if r.get("status") == "UNREGISTERED"]
+    missing = [r for r in rows if r.get("status") == "MISSING" and not r.get("by_design")]
+    by_design = [r for r in rows if r.get("status") == "MISSING" and r.get("by_design")]
+    unreach = [r for r in rows if r.get("status") == "UNREACHABLE"]
+    return {
+        "available": True,
+        "generated_at": d.get("generated_at"),
+        "nodes_scanned": d.get("nodes_scanned"),
+        "nodes_total": d.get("nodes_total"),
+        "ok": sum(1 for r in rows if r.get("status") == "OK"),
+        "unregistered": len(unreg),
+        "missing": len(missing),
+        "by_design": len(by_design),
+        "unreachable": len(unreach),
+        "top_unregistered": [
+            {"node": r.get("node"), "port": r.get("port"), "name": r.get("name"),
+             "exposed_via": r.get("exposed_via")}
+            for r in unreg[:12]
+        ],
+        "top_missing": [
+            {"node": r.get("node"), "port": r.get("port"), "name": r.get("name")}
+            for r in missing[:12]
+        ],
+        "unreachable_nodes": [r.get("node") for r in unreach],
+    }
+
+
 def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
     """按注册表探测每个服务的健康。
 
@@ -418,6 +460,7 @@ def build_snapshot(offline: bool = False) -> dict:
         "schedule": _cron(),
         "network": {"ok": False, "error": "offline"} if offline else _tailscale(),
         "services_registry": _services_health(offline=offline),
+        "inventory": _service_inventory(),
         "access": _access_summary(),
     }
     if not offline:
@@ -464,6 +507,7 @@ li{margin:2px 0}
   <section><h2>设备（fleet-ops 采集）</h2><div id="dev"></div></section>
   <section><h2>中枢服务</h2><div id="svc"></div></section>
   <section><h2>服务注册（Tailscale）</h2><div id="svcreg"></div></section>
+  <section><h2>服务发现对账（事实 × 登记）</h2><div id="inv"></div></section>
   <section><h2>SLO</h2><div id="slo"></div></section>
   <section><h2>作业（近 1 小时）</h2><div id="jobs"></div></section>
   <section><h2>告警</h2><div id="alerts"></div></section>
@@ -544,6 +588,30 @@ async function tick(){
       $('svcreg').innerHTML=h;
     } else {
       $('svcreg').innerHTML='<div class="k">未配置注册表</div>';
+    }
+    // 服务发现对账（事实 × 登记）
+    const inv=d.inventory||{};
+    if(inv.available){
+      let ih=row('节点',(inv.nodes_scanned??0)+'/'+(inv.nodes_total??0))
+        +row('已登记且在线',inv.ok,'ok')
+        +row('未登记(新服务)',inv.unregistered,inv.unregistered?'warn':'')
+        +row('已登记但缺失',inv.missing,inv.missing?'crit':'')
+        +row('设计停服',inv.by_design)
+        +row('不可达节点',inv.unreachable,inv.unreachable?'warn':'')
+        +row('生成于',esc((inv.generated_at||'').replace('T',' ').replace('Z',' UTC')));
+      if((inv.top_unregistered||[]).length){
+        ih+='<div style="margin-top:8px"><span class="k">未登记（在跑但没登记）：</span><ul>'
+          +inv.top_unregistered.map(x=>`<li>${esc(x.node)} :${esc(x.port)} ${esc(x.name||'')} · ${esc(x.exposed_via||'loopback')}</li>`).join('')
+          +'</ul></div>';
+      }
+      if((inv.top_missing||[]).length){
+        ih+='<div style="margin-top:8px"><span class="k crit">已登记但没有监听：</span><ul>'
+          +inv.top_missing.map(x=>`<li>${esc(x.node)} :${esc(x.port)} ${esc(x.name||'')}</li>`).join('')
+          +'</ul></div>';
+      }
+      $('inv').innerHTML=ih;
+    } else {
+      $('inv').innerHTML='<div class="k">'+esc(inv.note||'未生成对账结果')+'</div>';
     }
     // 调度与网络
     const ac=d.access||{};

@@ -29,14 +29,13 @@ CORE = [
      "VIP Services 批准入口（外部站点，需登录）"),
 ]
 
-# Tailscale VIP service 广告（serve --service 已广告，但需 admin 在控制台批准后才可用）。
-# 这些不会出现在控制台 admin/services 页面 —— 因为未批准时 vipServices 列表是空的。
-# 放在这里是为了让"已广告 / 待批准"这件事可见，而不是隐形。
+# Tailscale VIP Service（已定义 + 宿主 autoApprovers 自动批准 + ACL 授权，均可直接访问）
+# 2026-12-11 实测：VIP 访问必须用 MagicDNS 名，用裸 VIP IP 会被后端 Host 白名单拒(421)。
+# 服务定义走 PUT /api/v2/tailnet/-/services/svc:NAME，宿主导出后 autoApprovers.services 自动批准。
 VIP_ADS = [
-    ("hawkui-fleet", "unit-mac-03", "3000", "舰队面板"),
-    ("ops-console", "unit-mac-03", "18634", "运维台"),
-    ("world-observatory", "unit-mac-03", "18633", "世界观察台"),
-    ("omlx-studio-01", "unit-mac-01", "8000", "推理模型"),
+    ("ops-console", "ops-console.starling-lungfish.ts.net", "18634", "运维台"),
+    ("hawkui-fleet", "hawkui-fleet.starling-lungfish.ts.net", "3000", "舰队面板"),
+    ("world-observatory", "world-observatory.starling-lungfish.ts.net", "18633", "世界观察台"),
 ]
 
 # 分类规则：按名字关键字归类，命中即归入该组
@@ -126,15 +125,16 @@ function render(data, q){
   const hit = s => !ql || (s.name||"").toLowerCase().includes(ql)
       || String(s.ports||"").includes(ql) || (s.nodes||[]).join(",").toLowerCase().includes(ql);
 
-  // Tailscale VIP 广告区：这些是 serve --service 已广告、但需控制台批准的
+  // Tailscale VIP Service（已定义 + 自动批准 + ACL 授权）
+  // 必须用 MagicDNS 名访问：裸 VIP IP 会被后端 Host 白名单拒(421)。
   const vip = __VIPS__.filter(v => !ql || v[0].toLowerCase().includes(ql) || v[1].toLowerCase().includes(ql));
   document.getElementById("vip").innerHTML = vip.length ? (
-    `<h2>Tailscale VIP Services <span style="color:#f5a524">${vip.length} 待批准</span></h2>` +
+    `<h2>Tailscale VIP Services <span style="color:#3ddc97">${vip.length} 在线</span></h2>` +
     `<div class="grid">` +
-    vip.map(v => `<a class="card" href="https://console.tailscale.com/admin/services" target="_blank" rel="noopener">
-      <div class="row"><span class="dot unk"></span><span class="name">svc:${v[0]}</span></div>
-      <div class="desc">${v[1]}:${v[2]} · ${v[3]}</div>
-      <div class="tags"><span class="tag">待批准</span><span class="tag">${v[1]}</span></div>
+    vip.map(v => `<a class="card" href="http://${v[1]}/" target="_blank" rel="noopener">
+      <div class="row"><span class="dot up"></span><span class="name">svc:${v[0]}</span></div>
+      <div class="desc">${v[3]} · 后端 :${v[2]}</div>
+      <div class="tags"><span class="tag">VIP</span><span class="tag">${v[1]}</span></div>
     </a>`).join("") + `</div>`
   ) : "";
 

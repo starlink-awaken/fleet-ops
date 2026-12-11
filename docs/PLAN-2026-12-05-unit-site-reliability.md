@@ -8444,3 +8444,48 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **work-agent 采集器的两处陈旧（产品侧）** | ① 对 unit-mac-03 采集要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist`（中枢 12-09 已改 cron 驱动 ⇒⇒ 该 plist 不存在）② 对 unit-mac-04 硬编码死地址 `100.73.85.45` ⇒⇒ 采集脚本源码**不在 `~/Project/work-agent` 仓里** ⇒⇒ 落在部署产物里（内容寻址目录）⇒⇒ 需定位它的生成源才能改 |
 | ⚠ **5G CPE 欠费到 2026-12-23** | 两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+## §0.85 ⇒ ⇒ 2026-12-11 傍晚：§0.84 的收口 —— studio-01 停服脚本就位 + 本轮终态复核读数 + 告警面 19 → 21 的归属
+
+### 一、⚠ studio-01：停服脚本已下发（用户只需跑一条命令）
+
+⇒⇒ 脚本 `~/.local/bin/stop-studio01-splash-engines.sh`（已在 studio-01 上，0755，语法已验）⇒⇒ 它做四件事：
+
+| 步 | 动作 | 为什么 |
+|---|---|---|
+| ① | 读停前读数（守护 state/pid + `vm.swapusage`） | ⇒⇒ 留证：停前是什么样，写进台账才有对比 |
+| ② | `sudo launchctl bootout system/<label>`（两个） | ⇒⇒ 两个守护是 **KeepAlive=true** 的系统 LaunchDaemon ⇒⇒ 用户身份 kill 只触发 30 秒重启风暴、**没有效果** ⇒⇒ durable stop 必须 root |
+| ③ | plist **挪**到 `/Library/LaunchDaemons.disabled/`（**不删**） | ⇒⇒ `bootout` 只管到本次开机 ⇒⇒ 不挪走 ⇒⇒ **下次开机 launchd 会按还在的 plist 再拉起来** ⇒⇒ 「停了但一重启就回来」= 没停 |
+| ④ | 停后机器判定（守护不在 + `:8001`/`:8002` 不在听 + swap）+ `:8000` 复核 | ⇒⇒ 打印结论，不靠人眼 |
+
+⇒⇒ **回滚（顺序不能反）**：`sudo mv /Library/LaunchDaemons.disabled/<label>.plist /Library/LaunchDaemons/` ⇒⇒ 再 `sudo launchctl bootstrap system /Library/LaunchDaemons/<label>.plist` ⇒⇒ ⚠ §0.84 那行写的「回滚 = bootstrap 原路径」是**简化写法**，脚本按上面这版（挪回 + bootstrap）。
+⇒⇒ `:8000` 的 omlx-server **不在停的范围**：2026-12-11 16:0x 实测 `100.85.78.34:8000` TCP open、`/v1/models` = **401**（要 key ⇒ 服务在应答）⇒⇒ 它绑 tailnet 地址、**不绑 127.0.0.1** ⇒⇒ 用 127.0.0.1 探是「不适用」，不是故障。
+
+### 二、⇒ ⇒ 本轮终态复核（带时刻的读数）
+
+| 机器 / 面 | 读数 |
+|---|---|
+| `origin/main` | `dbb6182`（PR #71 + #72 + #73 三个合并） |
+| control-01（`100.64.110.118`） | HEAD = `dbb6182`、**工作树干净**；同步作业自主快进（`state.json`: `behind=0 ahead=0 status=synced`）；`scripts/sync_control01.sh --check` ⇒ **「无漂移」**（退出码 0）⇒⇒ 含「ssh 生成段真的生效」逐别名复核（**108 个别名全部解析到声明的地址**） |
+| 中枢（`100.93.88.38`） | crontab 与声明真源**一致（15 条）**；⇒ ⇒ 中枢 → unit-mac-04 通道复验 `printf ok` = **ok**；⇒ ⇒ 中枢仓**仍停在 `8b54b20`**（被并发会话的在途文件阻塞，见 §0.84 遗留） |
+| unit-mac-04（`100.106.3.109`） | `authorized_keys` **7 行**（sha256 `fdbe1ed9…`，备份 `authorized_keys.bak-20261211-073651`）；守卫 sha256 `b79a337b…`（备份 `collector-guard.sh.bak-20261211-075207`）⇒⇒ 守卫自检 **6/6**（4 allow / 2 deny，裸 `sh -s` 仍拒）⇒⇒ **端到端**：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回**真实 JSON**（`{"ok": true, "host": "unit-mac-04", …}`）⇒⇒ 该机此前在服务扫描面里是**瞎的**（15 次 deny） |
+| studio-01（`100.85.78.34`） | 两个 splash 守护 `state = running`（`:8001`/`:8002` 在听）⇒⇒ **等用户跑上面那条命令**；swap `used=8534.62M free=681.38M`（停后需等内核换回，观察半小时再看） |
+
+### 三、⚠ 告警面 19 → 21（+2 warn）：**不是本轮改动造成的**
+
+⇒⇒ 中枢告警面 **21 条 firing**（6 crit / 5 warn / 10 info，2026-12-11 16:06 读数）。相对 §0.83 时的 19 条：crit 与 info 不变，**+2 warn**：
+
+| 新增 warn | 归属 |
+|---|---|
+| `service endpoint infra-net-01-ops-https check https: REQUEST_FAILED` | ⇒⇒ 中枢上跑的是**并发会话未提交的在途** `tools/service_inventory.py`（发现脚本改成 scp 到 /tmp 再跑 + 新增 LISTENER_REVIEW 分类）⇒⇒ 它带来的**扫描覆盖变化**，不是本轮改动 |
+| `服务检查 LISTENER_REVIEW`（其一） | ⇒⇒ 同上：新分类项第一次进入告警面 |
+
+⇒⇒ ⇒ **判据纪律**：新增告警先判「谁引入的」⇒⇒ 归因到在途改动就**不背锅也不掩盖**（它自己收口时会处理）⇒⇒ 但**必须写明**，否则下一轮看到「告警变多」又要去查一遍。
+⇒⇒ ⚠ **顺手抓到一个「形状漂移」的活样本**（机制在按设计工作）：2026-12-11 16:1x 在中枢上跑一次 `tools/service_inventory.py --node unit-mac-04`（只读）⇒⇒ 守卫审计日志记下**第三种**发现命令形状：
+`P=$(command -v python3.13 || command -v python3 || command -v python) || exit 9; $P /tmp/fleet-discover.py --json 2>&1`
+⇒⇒ 与守卫白名单里的那一条差在**多了一个 `|| command -v python`** ⇒⇒ 被拒（deny）⇒⇒ 该机此轮扫描仍是 UNREACHABLE。
+⇒⇒ **来源**：中枢工作树里跑的是并发会话**未提交的在途** `tools/service_inventory.py`（解释器候选从 2 个变 3 个、脚本路径在 `/tmp` 与 `$HOME` 之间换过）⇒⇒ 形状还在动 ⇒⇒ **本轮不追**：追一个还在动的形状 = 下一分钟又漂。
+⇒⇒ ⇒ **这正是 §0.84 那条契约测试的用途**：`test_service_discovery_shape_is_whitelisted` 当场抓发送方真实下发的命令来比对 ⇒⇒ 并发会话的改动一旦**落进仓里**，那条测试必红 ⇒⇒ **必须同改守卫** ⇒⇒ 形状漂移从此不再能悄悄发生。
+⇒⇒ ⇒ **仓内已提交的那条形状端到端是通的**（2026-12-11 15:5x 实测：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON）⇒⇒ 上面的 deny 是**在途代码**造成的，不是仓内状态的问题。
+
+⇒⇒ crit 6 条的定性不变：`log-rotation-lan` ×3（产品侧声明缺执行体，已知第五处判据缺陷）+ `tailscale-self-self` ×1（版本提示误判）+ `swap_used_pct ≥ 90` ×2（其中一条就是 studio-01 的引擎 ⇒⇒ **等用户停服后应自愈**）。

@@ -15,7 +15,18 @@ GENERATED = REPO / "generated"
 TIERS = ("T0", "T1", "T2")
 ZONES = ("home", "lab", "cloud", "mobile")
 REACHES = ("tailnet", "lan", "via", "alias")
-STATUSES = ("active", "proposed", "optional", "unregistered")
+# 主机状态枚举。
+#   active        在役
+#   optional      在役但可离线(家人办公机/备件机, 不可达属预期)
+#   proposed      设计中, 尚未纳管
+#   unregistered  未纳管(未经核实 ⇒ 投影里带「待核」)
+#   retired       已退役(2026-12-11 引入): 机器仍是**已核实**的实物, 但创造者已裁决
+#                 「不再纳入运维」⇒ 不进服务扫描/告警面, 也不计入「已纳管」台数。
+#                 ⚠ 与 unregistered 的区别: unregistered = 从未核实过(所以投影要写「待核」);
+#                   retired = 核实过但退役 ⇒ 投影照常显示, 只是不再纳入在役面。
+#   ⚠ 端点侧另有 ENDPOINT_STATUSES(active/planned/retired) —— 那是「端点」的状态,
+#     与这里的「主机」状态是两套枚举, 不要混用。
+STATUSES = ("active", "proposed", "optional", "unregistered", "retired")
 OSES = ("macos", "linux", "windows", "unknown")
 CANONICAL_ROLES = (
     "hub", "workstation", "nas", "compute", "inference", "hypervisor",

@@ -106,7 +106,7 @@
       "ssh_alias": "embp2014-ts",
       "ssh_eligible": true,
       "ssh_target": "home-mac-02",
-      "status": "optional",
+      "status": "retired",
       "zone": "home"
     },
     {

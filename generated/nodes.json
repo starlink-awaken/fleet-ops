@@ -146,7 +146,7 @@
       "reach": "tailnet",
       "role": "workstation",
       "ssh_alias": "embp2014-ts",
-      "status": "optional",
+      "status": "retired",
       "tailnet_ip": "100.65.44.118",
       "tailnet_name": "home-mac-02",
       "tier": "T2",

@@ -15,7 +15,7 @@ GENERATED = REPO / "generated"
 TIERS = ("T0", "T1", "T2")
 ZONES = ("home", "lab", "cloud", "mobile")
 REACHES = ("tailnet", "lan", "via", "alias")
-STATUSES = ("active", "proposed", "optional", "unregistered")
+STATUSES = ("active", "proposed", "optional", "unregistered", "retired")
 OSES = ("macos", "linux", "windows", "unknown")
 CANONICAL_ROLES = (
     "hub", "workstation", "nas", "compute", "inference", "hypervisor",

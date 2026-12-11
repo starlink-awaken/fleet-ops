@@ -54,6 +54,7 @@ STATE = Path.home() / ".local/state/fleet-ops"
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 INV = STATE / "service-inventory.json"
 TASKS = STATE / "task-inventory.json"
+ALERTS = STATE / "alerts.json"
 MAINT = STATE / "maintenance.json"
 CTL = REPO / "tools" / "service_ctl.py"
 
@@ -146,6 +147,60 @@ def gaps() -> dict:
     }
 
 
+def active_alerts(stale_hours: float = 24.0) -> dict:
+    """当前**未解决**的告警，按严重度排序，并标出陈旧项。
+
+    只读 alerts.json，不改任何状态。目的：把 158 条历史里真正还在 firing 的
+    那十几条挑出来，回答"现在到底是什么坏了"。陈旧（超过 stale_hours 没更新）
+    的单独标记——这类通常是上报源断了，比告警本身更值得注意。
+    """
+    raw = load_json(ALERTS)
+    now = time.time()
+    firing, stale, silenced = [], [], []
+    for key, v in (raw or {}).items():
+        if not isinstance(v, dict) or v.get("status") == "resolved":
+            continue
+        last = v.get("last_ts") or v.get("last_attempt_ts") or 0
+        age_h = round((now - last) / 3600, 1) if last else None
+        item = {
+            "key": key,
+            "host": v.get("host"),
+            "check": v.get("check"),
+            "severity": v.get("severity") or "info",
+            "msg": v.get("msg"),
+            "count": v.get("count"),
+            "age_hours": age_h,
+            "delivery": v.get("delivered"),
+            "silenced_until": v.get("silenced_until"),
+            "stale": bool(age_h is not None and age_h >= stale_hours),
+        }
+        # 已静默的在到期前不计入「需要关注」，单列一桶以免彻底隐形
+        if (v.get("silenced_until") or 0) > now:
+            silenced.append(item)
+        elif item["stale"]:
+            stale.append(item)
+        else:
+            firing.append(item)
+    order = {"crit": 0, "warn": 1, "info": 2}
+    for lst in (firing, stale, silenced):
+        lst.sort(key=lambda x: (order.get(x["severity"], 3), -(x.get("count") or 0)))
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+        "total_tracked": len(raw or {}),
+        "firing_count": len(firing),
+        "stale_count": len(stale),
+        "silenced_count": len(silenced),
+        "counts": {
+            "crit": sum(1 for a in firing if a["severity"] == "crit"),
+            "warn": sum(1 for a in firing if a["severity"] == "warn"),
+            "info": sum(1 for a in firing if a["severity"] == "info"),
+        },
+        "firing": firing,
+        "stale": stale,
+        "silenced": silenced,
+    }
+
+
 def run_ctl(action: str, name: str) -> tuple[int, str, str]:
     try:
         p = subprocess.run([sys.executable, str(CTL), action, name, "--yes"],
@@ -187,8 +242,11 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
                 return self._json(200, gaps())
             if path == "/v1/tasks":
                 return self._json(200, load_json(TASKS))
+            if path == "/v1/alerts":
+                return self._json(200, active_alerts())
             return self._json(404, {"error": "unknown path", "paths": [
-                "/v1/services", "/v1/services/<name>", "/v1/gaps", "/v1/tasks", "/v1/healthz"]})
+                "/v1/services", "/v1/services/<name>", "/v1/gaps", "/v1/tasks",
+                "/v1/alerts", "/v1/healthz"]})
 
         def do_POST(self):
             path = self.path.split("?")[0]

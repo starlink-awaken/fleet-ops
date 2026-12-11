@@ -59,13 +59,14 @@ DISCOVER = REPO / "tools" / "discover_services.py"
 # 扫描时跳过"不是业务服务"的项，减少误报。这是**展示过滤**，不影响对账结论。
 # 依据：实测各机都会出现这些 macOS 系统进程，它们不是"被运维的服务"。
 NOISE_PROCS = {
-    "rapportd",        # AirDrop/Handoff
-    "wpscloudsvr",     # WPS 云同步
-    "ControlCenter",   # macOS 控制中心 (5000/7000)
-    "Orca", "Google Chrome", "WeChat", "DoubaoWork Browser",
-    "zed", "codex", "opencode", "omp", "lingxi", ".cline", "rsrs",
-    "zg.exe", "gvproxy", "krunkit", "mDNSResponder", "sharingd",
-    "SystemUIServer", "Spotlight", "AirPlayUIAgent",
+    # macOS 系统进程
+    "rapportd", "wpscloudsvr", "ControlCenter", "Orca", "Google Chrome",
+    "WeChat", "DoubaoWork Browser", "zed", "codex", "opencode", "omp",
+    "lingxi", ".cline", "rsrs", "zg.exe", "gvproxy", "krunkit",
+    "mDNSResponder", "sharingd", "SystemUIServer", "Spotlight", "AirPlayUIAgent",
+    # Linux / PVE 宿主系统服务（unit-hv-04 实测会出这些）
+    "sshd", "rpcbind", "systemd", "spiceproxy", "pveproxy", "pvedaemon",
+    "pmxcfs", "corosync", "kvm", "qemu-system-x86_64", "chronyd", "rsyslogd",
 }
 
 # 临时/动态端口：模型加载器等会随机占高端口（实测 lm-studio/llama-server

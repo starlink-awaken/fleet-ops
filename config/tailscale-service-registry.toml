@@ -72,6 +72,7 @@ local_port = 8000
 expose = "native"
 protocol = "http"
 health_path = "/v1/models"
+manage = "launchd:com.omlxc.daemon"
 tier = "T1"
 note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 
@@ -83,6 +84,7 @@ local_port = 18080
 expose = "native"
 protocol = "http"
 health_path = "/v1/models"
+manage = "launchd:com.user.omlx-smart-gateway"
 tier = "T1"
 note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
 

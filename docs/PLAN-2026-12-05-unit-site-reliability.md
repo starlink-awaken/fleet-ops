@@ -8350,7 +8350,7 @@ socket = /var/run/tailscale.brew.sock
 | control-01 实跑 | `✅ ssh 生成段在本机生效(108 个别名全部解析到声明的地址)` + `ℹ️ 15 个地址对本机不适用(跨网段/端口不通) ⇒⇒ 不是缺口` ⇒⇒ 退出码 **0** ⇒⇒ §0.82 那次修复**被机器检查确认** |
 | 接入对账 | `scripts/sync_control01.sh --check` 现在多跑这一项 ⇒⇒ 不可判 ⇒⇒ 也算漂移（不许假装没事）⇒⇒ 于是「Include 又被挪回 Host 块内部」会被**当场逮住** |
 | 契约测试 | `tests/test_ssh_config_check.py` **13 条**（include 位置 / 别名是否解析到声明地址 / tailnet 缺口 / 跨网段不适用 / 同网段端口关不适用 / 同网段端口开是缺口 / 读不到=不可判 / 工具不许写不许加键）；`tests/test_control01_repo_sync_contract.py` **13 → 16 条**（新增「对账必须调这个检查」「检查器在仓里」「检查器只报不补」） |
-| CI | 两个新脚本纳入 shellcheck 闸；全量单测 **1466 → 1479 条** |
+| CI | 两个新脚本纳入 shellcheck 闸；全量单测绿（**不记条数** ⇒⇒ 条数会腐 ⇒⇒ 用 `python3 -B -m unittest discover -s tests` 现查） |
 
 ### 五、⚠ 遗留（更新）
 

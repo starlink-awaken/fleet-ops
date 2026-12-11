@@ -8243,3 +8243,53 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **产品侧三件事** | ① `tailscale_self` 判据（版本更新提示 ≠ 健康告警）② `log_rotation` 的声明 schema + 执行体 ③ `studio-omlx-ready` 的「unavailable」判宽 ④ `infra-ops-01` listener 的「已恢复 ⇒ 解除」那一跳 —— 四处都在 **WorkAgent 产品侧**，本仓改不了 |
 | ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.82 ⇒ ⇒ 2026-12-11 傍晚：§0.81 的落地实证 + 附带挖出 control-01 的 ssh 生成段一直是死的
+
+> 本节是 §0.81 的**落地记录**（追加式，不改 §0.81 既有正文）⇒⇒ 另记两处在落地过程中实测挖出的真缺陷。
+
+### 一、⇒ ⇒ 落地实证：control-01 首次同步 + 作业装载
+
+| 环节 | 动作 | ⇒ ⇒ 实证 |
+|---|---|---|
+| 一次性裁决 | 6 条「真·在途」路径：5 条 `git checkout --` 恢复到 HEAD 版本、1 条未跟踪的**移入备份目录**（不是删） | ⇒⇒ 动手前 19 个脏文件 → 动手后 13 个（**恰好是机器可判定的那 13 条**）⇒⇒ `HEAD` 未动（`41fedbe`）、`wip` 分支未动（`f1bef94`） |
+| 保全复核 | 6 条逐条比「git 分支版本 sha256」vs「备份副本 sha256」 | ⇒⇒ 5 条 **完全一致**；第 6 条（未跟踪那条）不在 git 分支里 ⇒⇒ 改比「备份副本」vs「moved 副本」⇒⇒ **一致**（`9b2a5129…`）⇒⇒ **19 条一条没丢** |
+| 补同步器 | 仓副本 343 个提交前 ⇒⇒ 仓里没有同步器 ⇒⇒ 先补一份 | ⇒⇒ 补之前先比 blob：**必须与 `origin/main` 逐字节一致**（否则补下去会被自己判成「真·在途」⇒⇒ 第一次同步必然自我阻断）⇒⇒ 本次补的那份 blob = `b883fca28d` == `origin/main` |
+| 跑同步器 | `tools/sync-fleet-repo.sh`（走 `scripts/sync_control01.sh`） | ⇒⇒ 判定输出：13 条**逐条**点名「可丢（机器判定）」+ 3 条未跟踪「内容已在上游」⇒⇒ 快进 **348 → 0** ⇒⇒ 派生工件自检「generated/ 与清单同步」⇒⇒ 写前备份 `~/.local/state/fleet-ops/repo-sync/backups/wip-20261211-062303` |
+| 终态 | — | ⇒⇒ `HEAD = 80e62fb`（== `origin/main`）、**behind=0 / ahead=0**、工作树**干净（0 脏文件）**、`state.json` 写盘 `status=synced` |
+| 作业装载 | 用户域 LaunchAgent | ⇒⇒ `gui/502/com.fleetops.sync-fleet-repo` 已注册，ProgramArguments = `/bin/sh ~/Project/fleet-ops/tools/sync-fleet-repo.sh`，`StartInterval=1800` ⇒⇒ 不需要 sudo |
+| 中枢同步 | bundle ff-only 下发中枢（`3c73422 → 80e62fb`） | ⇒⇒ 并发会话的 **7 个**在途/仓库外文件 sha256 **前后逐字节未变**（`5d028a65b474` / `af44446e6694` / `a8f4d336ea06` / `abaf15b464d5` / `e66af664ad8c` / `cffad0255873` / `076381c62251`） |
+
+### 二、⚠⚠⚥ 附带挖出的真缺陷：control-01 的 **ssh 生成段一直是死的**
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | 临时钉删掉后, `ssh -G unit-mac-03` 返回 **`unit-mac-03`（字面名）** 而不是生成段里的 `100.93.88.38` | ⇒⇒ 生成段**整段没生效** ⇒⇒ 只有临时钉那几个 studio 别名能解析 |
+| 根因 | `~/.ssh/config` 里 `Include …/generated/ssh_config.fleet` 落在了一个 `Host` 块**内部**（先是 `Host *` 块内, 12-11 插临时钉后落在 `Host studio-01 …` 块内） | ⇒⇒ **仓里生成段自己的头注释就写着这条**：「⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时, 它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)」⇒⇒ 而 `~/.ssh/config` 第 4 行也写着「必须置顶」⇒⇒ **文件违反了自己写着的规矩** |
+| 影响面（实测, 108 个生成别名逐个比） | **100 个**别名的解析结果从「字面名」变成真实地址 ⇒⇒ 例：`unit-mac-03` → `100.93.88.38`、`unit-mac-04` → `100.106.3.109`、`infer-01` → `100.68.80.44`、`studio-lan` → `192.168.77.202`、`bot-01` → `100.99.63.14` | ⇒⇒ 也就是说：**这台机此前几乎无法用车队别名 ssh 任何一台机** ⇒⇒ 靠的是 MagicDNS 恰好能解析名字, 而 `known_hosts` 是按**地址**登记的 ⇒⇒ 名字 ⇒⇒ `Host key verification failed` ⇒⇒ 这正是 §0.80 第六节那条 resolve 通道洞的**更深一层** |
+| 修法 | 把生成段 `Include` 提到**第 1 行**（第一个 Host 块之前）+ 删掉临时钉 ⇒⇒ 备份 `~/.ssh/config.bak-20261211-142550` / `…-142605` | ⇒⇒ 复验：`studio-01` = `100.85.78.34`（**来源从临时钉换回仓**）、`unit-mac-03` = `100.93.88.38`、`bwg2` = `2607:8700:…`（手写段不变）⇒⇒ **真连一次**：`ssh studio-01` ⇒⇒ `STUDIO_OK` |
+| 已知余量 | 108 个别名里 **92 个**的地址在 control-01 的 `known_hosts` 里有登记 | ⇒⇒ 余 16 个若被用到会 `Host key verification failed` ⇒⇒ 属 §0.80 那批 `drift-known-hosts-*` 同族（已有漂移检查项在盯）⇒⇒ **不可判的按 unknown 报，不假绿灯** |
+
+⇒⇒ **教训**（比这次修复本身更值钱）：「Include 落在 Host 块内部 ⇒⇒ 整段静默失效」这个坑**写在仓里、写在机器上、却没人验过** ⇒⇒ 因为它**不报错、只是不生效** ⇒⇒ 与 §0.37「没产出不产生告警」同族 ⇒⇒ **静默失效必须有一个「验它真的生效」的检查**。
+
+### 三、⚠ 附带挖出：work-agent 侧两处陈旧（**不在本仓**）
+
+| 环节 | 事实 | ⇒ ⇒ 归属 |
+|---|---|---|
+| `mac-role-config-backup` 对 unit-mac-03 采集失败 | 采集脚本要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist` ⇒⇒ **中枢 2026-12-09 已从 launchd 改 cron 驱动**（§0.37 / §0.54）⇒⇒ 那个 plist 不存在了 ⇒⇒ `FileNotFoundError` | ⇒⇒ **work-agent 产品侧**（采集脚本没跟上中枢的拓扑变更）⇒⇒ 本仓的 crontab 声明侧是对的 |
+| `mac-role-config-backup` 对 unit-mac-04 采集失败 | 脚本里**硬编码** `100.73.85.45` ⇒⇒ 该地址已死（ping 不通）⇒⇒ 现址 `100.106.3.109:22` 是 OPEN | ⇒⇒ **work-agent 产品侧**（硬编码了旧地址）⇒⇒ 本仓 `inventory/hosts.toml` 里 unit-mac-04 的**现址是对的**（`100.106.3.109`） |
+| 判据口径 | 采集失败只写 `schedule.log`，**不产生告警** | ⇒⇒ 与 §0.80「产品侧四处判据缺陷」同族 ⇒⇒ 建议并入产品侧清单（第五处） |
+
+### 四、⚠ 遗留（更新）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | MBP `main` 仍 ahead **23**（最新 `5daa586`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main`、control-01 副本、中枢脏文件都是） |
+| ⚠ **中枢 7 个仓库外/在途文件归属** | `tools/fleet_hub.py`（新出现）/ `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 部署前后 sha256 一字未变 ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **产品侧判据缺陷（第五处）** | ① `tailscale_self` 版本提示误判 ② `log_rotation` 声明 schema + 执行体 ③ `studio-omlx-ready` unavailable 判宽 ④ `infra-ops-01` listener 缺「已恢复 ⇒ 解除」⑤ **work-agent 的 `mac-role-config-backup` 采集器对中枢拓扑变更失配 + 硬编码 unit-mac-04 旧地址** ⇒⇒ 五处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **control-01 的 known_hosts 还差 16 个地址** | 92/108 已登记 ⇒⇒ 余 16 个若被用到会 `Host key verification failed` ⇒⇒ 属 `drift-known-hosts-*` 同族，按**双向抓键比对**补，**不许 TOFU scan** |
+| ⚠ **control-01 的 ssh 配置拓扑** | 生成段 `Include` 现在是第 1 行 ⇒⇒ 但 `~/.ssh/config` 是**手写维护**的 ⇒⇒ 任何一次手工编辑都可能再把它挪回 `Host` 块内部 ⇒⇒ 建议把「生成段 Include 必须在第 1 行」做成**机器检查**（本次已顺手加进 `scripts/sync_control01.sh --check` 的口径里一半，完整检查待补） |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |

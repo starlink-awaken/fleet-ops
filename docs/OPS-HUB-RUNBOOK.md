@@ -40,6 +40,20 @@
 | 人工介入条件 | 重建失败 → `serve_guard` 非零退出，`cycle` 日志留痕 |
 | 人工步骤 | `tailscale --socket=/var/run/tailscale.brew.sock serve status` 确认；必要时 `serve reset` 后重下 |
 
+> ⚠ **2026-12-10 补充（血泪教训，务必先读）**
+>
+> 1. **serve 的 handler 只在 tailscaled 启动时从 state 加载**。运行时 `serve --bg ...` 只写配置，
+>    **不注册 handler** ⇒ 改完配置不重启 tailscaled，请求仍返回 404。
+>    验证"是否真的生效"必须**重启后立即实测**，不能只看 `serve status`。
+> 2. **反向代理 target 必须写 `127.0.0.1`，不能写 `localhost`**：macOS 把 `localhost` 解析到
+>    `::1`，而多数本地模型服务只监听 IPv4 ⇒ 稳定 **502**。
+> 3. **serve_guard 评 L3 而非 L4**：它保证"配置存在且正确"，**不保证 handler 生效**；
+>    且其原 L4 结论的 93/93 样本仅来自 `unit-mac-03`，不可外推到全舰队。
+> 4. **serve_guard 需要 3.11+ 解释器**（读 TOML 注册表）。本机 `/opt/homebrew/bin/python3` 是
+>    3.9 会以 `rc=2` 明确报 `UNUSABLE`（不静默假 PASS）。`cycle.sh` 已改用 `python3.13`。
+> 5. 设计层面见 `ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md` §七（三层暴露模型 + 何时改用 forwarder）。
+
+
 ### F3 · 采集停滞
 
 | 项 | 内容 |

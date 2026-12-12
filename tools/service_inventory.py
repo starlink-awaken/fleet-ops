@@ -95,12 +95,26 @@ def load_toml(path: Path) -> dict:
         return {}
 
 
+
+def _ssh_extra_opts() -> list[str]:
+    """采集用 SSH 选项。
+
+    支持 FLEET_SSH_IDENTITY 指定私钥（F4 接班场景：备用机用自己的
+    id_ed25519_standby 采集，不复用主中枢私钥 ⇒ 可独立吊销）。
+    未设置时行为与原来完全一致（走 ssh 默认 key 选择）。
+    """
+    ident = os.environ.get("FLEET_SSH_IDENTITY")
+    if not ident:
+        return []
+    return ["-i", ident, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]
+
+
 def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
             user: str | None = None) -> tuple[int, str, str]:
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", f"ConnectTimeout=8", dest, remote_cmd],
+            ["ssh", *_ssh_extra_opts(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", f"ConnectTimeout=8", dest, remote_cmd],
             # errors="replace"：Windows(Fleet 里的 y7000p)远端输出含 GBK 字节，
             # 严格 utf-8 解码会直接抛 UnicodeDecodeError 让整台机器的采集作废。
             capture_output=True, text=True, timeout=timeout, errors="replace",
@@ -139,7 +153,7 @@ $obj | ConvertTo-Json -Depth 4 -Compress
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest,
+            ["ssh", *_ssh_extra_opts(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8", dest,
              "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", b64],
             capture_output=True, text=True, timeout=120, errors="replace",
         )
@@ -279,7 +293,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
              "exec \"$P\" \"$HOME/fleet-discover.py\" --json 2>&1")
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest, piped],
+            ["ssh", *_ssh_extra_opts(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8", dest, piped],
             input=script, capture_output=True, text=True, timeout=90, errors="replace",
         )
         out = (p.stdout or "").strip()
@@ -297,7 +311,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
     loc = "/tmp/fleet-discover.py"
     try:
         subprocess.run(
-            ["scp", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-q",
+            ["scp", *_ssh_extra_opts(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8", "-q",
              str(DISCOVER), f"{dest}:{loc}"],
             capture_output=True, text=True, timeout=40,
         )
@@ -315,7 +329,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
             piped2 = piped  # 同样的"写文件再跑"
             try:
                 p2 = subprocess.run(
-                    ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest, piped2],
+                    ["ssh", *_ssh_extra_opts(), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=8", dest, piped2],
                     input=compat, capture_output=True, text=True, timeout=90,
                     errors="replace",
                 )

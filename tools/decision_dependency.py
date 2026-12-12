@@ -141,7 +141,12 @@ def candidates() -> list[dict]:
             "ctl_actions": [
                 {"ts": datetime.fromtimestamp(float(a.get("ts") or 0), timezone.utc)
                  .strftime("%Y-%m-%dT%H:%M:%SZ"),
-                 "action": a.get("action"), "service": a.get("name") or a.get("service")}
+                 "action": a.get("action"),
+                   "service": a.get("name") or a.get("service"),
+                   # 来源可辨识：service-ctl / jobs / manual-actions。
+                   # 复核方需要知道"这条证据是怎么来的"，不能混为一谈。
+                   "from": a.get("from") or "service-ctl",
+                   "by": a.get("by")}
                 for a in hits
             ],
         })

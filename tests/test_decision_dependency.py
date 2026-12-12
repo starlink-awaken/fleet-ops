@@ -72,6 +72,44 @@ class CandidateCriteriaTest(unittest.TestCase):
         ):
             self.assertEqual(dd.candidates(), [])
 
+    def test_manual_action_with_alert_is_candidate(self):
+        """手工动作日志（log-action.py）关联到告警 ⇒ **必须**成为候选。
+
+        这是最直接的决策依赖证据。要求两个字段：by（署名）+ alert（关联告警）。
+        此测试断言候选**真的出现**且来源可辨识，不只是"返回了个 list"。
+        """
+        ts = 1_800_000_000.0
+        (self.dir / "manual-actions.jsonl").write_text(json.dumps({
+            "at": "2026-12-12T10:00:00Z", "ts": ts - 60, "by": "tester",
+            "target": "h", "action": "killed runaway", "alert": "h/x", "note": "",
+        }) + "\n", encoding="utf-8")
+        self.alerts.write_text(json.dumps(
+            {"h/x": {"status": "resolved", "severity": "warn", "resolved_ts": ts}}),
+            encoding="utf-8")
+        with mock.patch.multiple(dd, ALERTS=self.alerts,
+                                 CTL_AUDIT=self.dir / "nonexistent.jsonl",
+                                 STATE=self.dir):
+            got = dd.candidates()
+        self.assertEqual(len(got), 1, "手工动作关联告警后必须成为候选")
+        self.assertEqual(got[0]["alert_key"], "h/x")
+        self.assertEqual(got[0]["ctl_actions"][0]["from"], "manual-actions")
+
+    def test_manual_action_without_alert_is_rejected(self):
+        """**核心防伪**：未关联告警的手工动作不算决策依赖。"""
+        ts = 1_800_000_000.0
+        (self.dir / "manual-actions.jsonl").write_text(json.dumps({
+            "at": "2026-12-12T10:00:00Z", "ts": ts - 60, "by": "tester",
+            "target": "h", "action": "did something", "alert": "", "note": "",
+        }) + "\n", encoding="utf-8")
+        self.alerts.write_text(json.dumps(
+            {"h/x": {"status": "resolved", "severity": "warn", "resolved_ts": ts}}),
+            encoding="utf-8")
+        with mock.patch.multiple(dd, ALERTS=self.alerts,
+                                 CTL_AUDIT=self.dir / "nonexistent.jsonl",
+                                 STATE=self.dir):
+            got = dd.candidates()
+        self.assertEqual(got, [], "没有 alert 字段的手工动作不能算因果证据")
+
     def test_no_audit_at_all_means_no_candidate(self):
         """看门狗自愈不写 service-ctl-audit ⇒ 零候选（机器自愈不是人的决定）。"""
         ts = 1_800_000_000.0

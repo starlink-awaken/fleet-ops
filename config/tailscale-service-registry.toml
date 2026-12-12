@@ -52,6 +52,20 @@ tier = "T0"
 note = "体系实时观察台；10 秒刷新、采集异常分类"
 
 [[service]]
+name = "services-api"
+host = "unit-mac-03"
+address = "100.93.88.38"
+local_port = 18636
+expose = "serve"
+protocol = "http"
+health_path = "/v1/healthz"
+tier = "T0"
+note = """服务管理面（/v1/services /gaps /tasks /alerts /usage /standby）。
+2026-12-12 实测教训：它的 serve 条目曾**静默丢失**，导致网关的 /services
+/v1/usage /v1/standby 全 504，而本机自检仍 200 —— 只有跨机访问才暴露。
+登记进注册表后 serve_guard 会守护这条条目，丢失即重建。"""
+
+[[service]]
 name = "hawkui-fleet-standby"
 host = "unit-mac-04"
 address = "100.106.3.109"

@@ -203,6 +203,44 @@ def active_alerts(stale_hours: float = 24.0) -> dict:
 
 
 
+
+def standby_uptime() -> dict:
+    """备用机采集可用性（F4 恢复责任的**过渡证据**）。
+
+    ⚠ 边界：这**不是**接管演练。只支撑"备用机数据面长期可用"，
+    不能用来宣称"恢复责任成立"——那需要 F4 完整演练（停主中枢→接管→恢复）。
+    """
+    p = STATE / "standby-uptime.jsonl"
+    rows = []
+    if p.exists():
+        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                continue
+    ok = [r for r in rows if r.get("ok")]
+    days = sorted({r.get("day") for r in rows if r.get("day")})
+    cov = [r.get("nodes_scanned") or 0 for r in ok]
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "samples": len(rows),
+        "success": len(ok),
+        "success_rate": round(100.0 * len(ok) / len(rows), 1) if rows else None,
+        "days_covered": len(days),
+        "days": days[-7:],
+        "coverage_min": min(cov) if cov else None,
+        "coverage_max": max(cov) if cov else None,
+        "last_sample": rows[-1] if rows else None,
+        "boundary": (
+            "这不是接管演练。只证明备用机数据面长期可用；"
+            "不证明主中枢停机时能接管入口/看门狗/告警链路。"
+        ),
+    }
+
+
 def usage_summary() -> dict:
     """汇总"真实使用"证据 —— 多机多源合并。
 
@@ -280,13 +318,15 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
                 return self._json(200, gaps())
             if path == "/v1/tasks":
                 return self._json(200, load_json(TASKS))
+            if path == "/v1/standby":
+                return self._json(200, standby_uptime())
             if path == "/v1/usage":
                 return self._json(200, usage_summary())
             if path == "/v1/alerts":
                 return self._json(200, active_alerts())
             return self._json(404, {"error": "unknown path", "paths": [
                 "/v1/services", "/v1/services/<name>", "/v1/gaps", "/v1/tasks",
-                "/v1/alerts", "/v1/usage", "/v1/healthz"]})
+                "/v1/alerts", "/v1/usage", "/v1/standby", "/v1/healthz"]})
 
         def do_POST(self):
             path = self.path.split("?")[0]

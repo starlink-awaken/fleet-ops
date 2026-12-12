@@ -100,7 +100,7 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", dest, remote_cmd],
+            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", f"ConnectTimeout=8", dest, remote_cmd],
             # errors="replace"：Windows(Fleet 里的 y7000p)远端输出含 GBK 字节，
             # 严格 utf-8 解码会直接抛 UnicodeDecodeError 让整台机器的采集作废。
             capture_output=True, text=True, timeout=timeout, errors="replace",
@@ -139,7 +139,7 @@ $obj | ConvertTo-Json -Depth 4 -Compress
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest,
+            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest,
              "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", b64],
             capture_output=True, text=True, timeout=120, errors="replace",
         )
@@ -279,7 +279,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
              "exec \"$P\" \"$HOME/fleet-discover.py\" --json 2>&1")
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, piped],
+            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest, piped],
             input=script, capture_output=True, text=True, timeout=90, errors="replace",
         )
         out = (p.stdout or "").strip()
@@ -297,7 +297,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
     loc = "/tmp/fleet-discover.py"
     try:
         subprocess.run(
-            ["scp", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-q",
+            ["scp", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", "-q",
              str(DISCOVER), f"{dest}:{loc}"],
             capture_output=True, text=True, timeout=40,
         )
@@ -315,7 +315,7 @@ def discover_on(node: str, user: str | None = None, os_hint: str | None = None) 
             piped2 = piped  # 同样的"写文件再跑"
             try:
                 p2 = subprocess.run(
-                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", dest, piped2],
+                    ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=8", dest, piped2],
                     input=compat, capture_output=True, text=True, timeout=90,
                     errors="replace",
                 )

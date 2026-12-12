@@ -50,6 +50,14 @@ ALLOWED_SHAPES = [
     "LP=$(test -s /Volumes/Model/omlx/bin/omlx_loadplan.py && echo 1 || echo 0); "
     'SW=$(ls /System/Volumes/VM/ 2>/dev/null | grep -c "^swapfile"); '
     'echo "hc=$HC loadplan=$LP swapfiles=$SW"',
+    # 服务发现: 旧形状(远端读仓内脚本) 与新形状(stdin 管道) 都要放行——
+    # 采集器在不同主机可能走不同分支, 少一条就会把该主机判成 down。
+    ("mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
+     "if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
+     "mkdir -p ~/Project/fleet-ops/tools; fi; "
+     "cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
+     "if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
+     "P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json"),
 ]
 
 DENIED_SHAPES = [
@@ -144,6 +152,51 @@ class CollectorGuardTests(unittest.TestCase):
                                  "越权命令必须以 126 退出: %r" % shape)
                 self.assertIn("拒绝未授权", proc.stderr)
                 self.assertIn("result=deny", self._audit())
+
+    def test_discover_shape_from_sender_is_allowed(self):
+        """**防复发核心断言**：直接从发送方代码抓形状，逐字节要求守卫放行。
+
+        背景（真实事故 2026-12-12）：service_inventory.discover_on 的远端命令形状
+        从"读仓内脚本"改成"stdin 管道推送"后，守卫白名单没跟着改 ⇒
+        unit-mac-04 的采集被 deny，该机服务面在扫描里**变瞎**，而当时没有任何测试报警。
+
+        所以这里不手抄形状，而是 **import 发送方模块取真值**：
+        发送方一改形状且守卫没同步 ⇒ 本测试立即红。
+        """
+        import sys
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
+        import service_inventory as si
+
+        # 直接执行发送方模块，取它**真正会发出去**的命令字符串。
+        # 不解析源码字面量（那样会把 \" 转义原样带进形状，导致假阴性）。
+        captured = {}
+
+        class _FakeProc:
+            returncode = 1
+            stdout = ""
+            stderr = "fake"
+
+        def _fake_run(argv, *a, **kw):
+            # ssh 调用的最后一个参数就是远端命令
+            captured["cmd"] = argv[-1]
+            raise RuntimeError("stop-after-capture")
+
+        orig = si.subprocess.run
+        si.subprocess.run = _fake_run
+        try:
+            si.discover_on("dummy-host", user="root")
+        except Exception:
+            pass
+        finally:
+            si.subprocess.run = orig
+
+        shape = captured.get("cmd")
+        self.assertTrue(shape, "未能捕获发送方实际命令")
+
+        proc = self._run(shape)
+        self.assertNotIn("拒绝未授权", proc.stderr,
+                         "发送方当前形状被守卫拒绝 ⇒ 该主机会在扫描里变瞎: %r" % shape)
+        self.assertIn("result=allow", self._audit())
 
     def test_probe_stdin_is_passed_through(self):
         proc = self._run("sh -s --", stdin="echo probe_marker_ok\n")

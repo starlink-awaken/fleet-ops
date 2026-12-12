@@ -458,3 +458,15 @@ protocol = "http"
 health_path = "/"
 tier = "T1"
 note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200；VIP svc:omlx-gateway=100.89.210.72, 2026-12-11 VIP 化"
+
+# ── cockpit 入口层（2026-12-11 goal 批次部署 control-01 + VIP 化）────
+[[service]]
+name = "cockpit"
+host = "control-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "cockpit L3 入口层 dashboard(omostation @1a46aa992, launchd com.cockpit.dashboard)；VIP svc:cockpit=100.117.62.12, cockpit.starling-lungfish.ts.net；2026-12-11 部署+四步法注册；独立 Workspace(不迁移 MBP 状态)；vip_health_probe 纳管"

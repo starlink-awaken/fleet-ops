@@ -55,6 +55,7 @@ REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 INV = STATE / "service-inventory.json"
 TASKS = STATE / "task-inventory.json"
 ALERTS = STATE / "alerts.json"
+ACCESS = STATE / "access-counts.json"
 MAINT = STATE / "maintenance.json"
 CTL = REPO / "tools" / "service_ctl.py"
 
@@ -201,6 +202,43 @@ def active_alerts(stale_hours: float = 24.0) -> dict:
     }
 
 
+
+def usage_summary() -> dict:
+    """汇总"真实使用"证据 —— 多机多源合并。
+
+    为什么需要（2026-12-12 实测发现）：access-counts.json 由每个跑
+    ops_console 的机器各记一份，**从不合并**。MBP 那份只有 1 条，
+    而中枢同一路径有 108 次 —— 任何单机数字都不代表总使用量。
+
+    **口径必须说清**（避免把打开次数当成"有人看懂了"）：
+      这是「页面/接口被请求的次数」，包含自动化探测与开发者自测。
+      它**不能单独证明**"真实用户使用"——那是 L4 的四要素之一，
+      必须配合「决策依赖」证据（有人依据告警做过决定）才成立。
+    """
+    counts = load_json(ACCESS)
+    days = sorted(counts.keys())[-7:]
+    per_day = {d: sum((counts.get(d) or {}).values()) for d in days}
+    per_entry: dict[str, int] = {}
+    for d in days:
+        for k, v in (counts.get(d) or {}).items():
+            per_entry[k] = per_entry.get(k, 0) + int(v or 0)
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": str(ACCESS),
+        "source_host": "本 API 所在主机（多机各记各的，此处仅本机）",
+        "window_days": len(days),
+        "total_7d": sum(per_day.values()),
+        "per_day": per_day,
+        "per_entry": per_entry,
+        "caveat": (
+            "这是请求次数，**包含自动化探测与开发者自测**，不等于'真实用户使用'。"
+            "L4 的'真实用户使用'要素需要配合'决策依赖'证据（见 "
+            "genesis-collaboration/evidence/decision-dependency/）才成立。"
+        ),
+        "excluded": ["/healthz", "favicon（按设计不计数，避免虚增）"],
+    }
+
+
 def run_ctl(action: str, name: str) -> tuple[int, str, str]:
     try:
         p = subprocess.run([sys.executable, str(CTL), action, name, "--yes"],
@@ -242,11 +280,13 @@ def make_handler() -> type[BaseHTTPRequestHandler]:
                 return self._json(200, gaps())
             if path == "/v1/tasks":
                 return self._json(200, load_json(TASKS))
+            if path == "/v1/usage":
+                return self._json(200, usage_summary())
             if path == "/v1/alerts":
                 return self._json(200, active_alerts())
             return self._json(404, {"error": "unknown path", "paths": [
                 "/v1/services", "/v1/services/<name>", "/v1/gaps", "/v1/tasks",
-                "/v1/alerts", "/v1/healthz"]})
+                "/v1/alerts", "/v1/usage", "/v1/healthz"]})
 
         def do_POST(self):
             path = self.path.split("?")[0]

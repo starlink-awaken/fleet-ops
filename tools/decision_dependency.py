@@ -107,6 +107,16 @@ def candidates() -> list[dict]:
                     for j in jobs
                     if lo <= float(j.get("ts") or 0) <= hi
                     and any(k in json.dumps(j, ensure_ascii=False) for k in ("--write", "--apply", "restart"))]
+        # 第三来源：手工动作日志（log-action.py 写入）。
+        # 这是**最直接**的证据：有人明确记录"我因为这条告警做了什么"。
+        # 要求：必须有 by（署名）+ alert 字段匹配本条告警。
+        if not hits:
+            manual = load_jsonl(STATE / "manual-actions.jsonl")
+            hits = [{"ts": m.get("ts"), "action": m.get("action"), "name": m.get("target"),
+                     "by": m.get("by"), "from": "manual-actions"}
+                    for m in manual
+                    if m.get("by") and m.get("alert") == key
+                    and lo <= float(m.get("ts") or 0) <= hi]
         if not hits:
             continue
         # ★ 因果性收紧（2026-12-12 实测踩到假阳性）：

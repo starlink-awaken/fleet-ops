@@ -462,11 +462,11 @@ note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实�
 # ── cockpit 入口层（2026-12-11 goal 批次部署 control-01 + VIP 化）────
 [[service]]
 name = "cockpit"
-host = "control-01"
+host = "unit-mac-04"
 address = "100.64.110.118"
 local_port = 8090
 expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"
-note = "cockpit L3 入口层 dashboard(omostation @1a46aa992, launchd com.cockpit.dashboard)；VIP svc:cockpit=100.117.62.12, cockpit.starling-lungfish.ts.net；2026-12-11 部署+四步法注册；独立 Workspace(不迁移 MBP 状态)；vip_health_probe 纳管"
+note = "cockpit L3 入口层——闭包组(omo+agora+cockpit) 2026-12-12 迁 mac04(128G)；rsync 1c6723604 自 MBP 真源(github 实验室网不可达)；功能链验收: cards-check compliant/doctor 与基线一致；VIP svc:cockpit=100.117.62.12 单宿主 mac04(control-01 serve 已摘,壳处置待创造者 A3)；probe 纳管"

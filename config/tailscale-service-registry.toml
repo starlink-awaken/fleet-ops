@@ -27,6 +27,8 @@ expose = "serve"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T0"
+vip = "svc:hawkui-fleet"
+vip_port = 80
 note = "多机运维面板；unit-mac-03 是采集中枢，面板与采集同源"
 
 [[service]]
@@ -38,6 +40,8 @@ expose = "serve"
 protocol = "http"
 health_path = "/world.html"
 tier = "T0"
+vip = "svc:world-observatory"
+vip_port = 80
 note = "只读战略驾驶舱；Host 白名单仅回环 + 自身 MagicDNS 名"
 
 [[service]]
@@ -49,6 +53,8 @@ expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T0"
+vip = "svc:ops-console"
+vip_port = 80
 note = "体系实时观察台；10 秒刷新、采集异常分类"
 
 [[service]]
@@ -65,6 +71,19 @@ note = """服务管理面（/v1/services /gaps /tasks /alerts /usage /standby）
 /v1/usage /v1/standby 全 504，而本机自检仍 200 —— 只有跨机访问才暴露。
 登记进注册表后 serve_guard 会守护这条条目，丢失即重建。"""
 
+
+[[service]]
+name = "fleet-hub"
+host = "unit-mac-03"
+address = "100.93.88.38"
+local_port = 18637
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T0"
+note = """舰队导航门户（网关根路径 /）。2026-12-12 实测：它的 serve 条目丢失
+时，网关根路径 / 返回 504，而 /services 正常 —— 差异只在 / 走 18637。
+登记后 serve_guard 会守护。"""
 [[service]]
 name = "hawkui-fleet-standby"
 host = "unit-mac-04"

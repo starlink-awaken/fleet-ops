@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Virtual Service（VIP）自愈 —— 补上 serve_guard 不覆盖的那一半。
+
+## 为什么需要它（2026-12-12 实测三次丢失）
+
+`serve_guard.py` 只核对 **普通 serve**（JSON 的 `Web`/`TCP` 段），
+完全不看 **VIP**（`Services` 段）。而 VIP 同样会静默丢失：
+
+```
+观察到的三次：
+  1) 18636 的普通 serve 条目丢失 -> 网关 /services 504
+  2) 18637 的普通 serve 条目丢失 -> 网关 / 500... 实为 504
+  3) **三个 VIP 全部丢失**（Services=0）-> ops-console / hawkui-fleet /
+     world-observatory 全 000，而控制面服务定义仍在
+```
+
+丢失是**静默的**：本机 `tailscale serve status` 仍显示普通 serve 正常，
+只有查 `--json` 的 `Services` 键才发现 VIP 没了。
+
+## 它做什么
+
+1. 从注册表读**声明了 VIP 的服务**（`vip` 字段，见下）
+2. 读 `serve status --json` 的 `Services`
+3. 缺失或不一致 ⇒ 重新广告（`serve --service=svc:<name> --bg --http=<port>`）
+
+## 注册表扩展（本工具引入的字段）
+
+在 `[[service]]` 里加：
+
+```toml
+vip = "svc:ops-console"    # VIP 服务名（全名，svc: 前缀）
+vip_port = 80              # VIP 端口，默认 80
+```
+
+## 为什么不用 `serve --service=... off`
+实测返回 `error: failed to remove web serve: handler does not exist`
+（serve 对 svc 的实现缺陷）。撤除请用 `tools/vip-retire.sh`（走控制面）。
+
+## 用法
+    python3 tools/vip_guard.py --check      # 只检查
+    python3 tools/vip_guard.py              # 检查并修复
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
+
+REPO = Path(__file__).resolve().parent.parent
+REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
+TS_CANDIDATES = [
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "tailscale",
+]
+SOCKET_CANDIDATES = [
+    os.environ.get("TAILSCALE_SOCKET"),
+    "/var/run/tailscale.brew.sock",
+    "/var/run/tailscaled.socket",
+]
+
+
+def resolve_ts() -> tuple[str | None, str | None]:
+    for c in TS_CANDIDATES:
+        p = c if c.startswith("/") else None
+        if p and os.path.exists(p):
+            return p, None
+        if p is None:
+            from shutil import which
+            w = which(c)
+            if w:
+                return w, None
+    return None, "找不到 tailscale CLI"
+
+
+def resolve_socket() -> str | None:
+    for s in SOCKET_CANDIDATES:
+        if s and os.path.exists(s):
+            return s
+    return None
+
+
+def ts(tsbin: str, sock: str | None, *args: str) -> tuple[int, str, str]:
+    cmd = [tsbin] + ([f"--socket={sock}"] if sock else []) + list(args)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=40,
+                           errors="replace")
+        return p.returncode, p.stdout, p.stderr
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
+def expected_vips() -> dict[str, int]:
+    """从注册表读声明的 VIP：{svc:name -> 端口}。"""
+    if tomllib is None or not REGISTRY.exists():
+        return {}
+    try:
+        cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    out: dict[str, int] = {}
+    for s in cfg.get("service", []):
+        name = s.get("vip")
+        if not name:
+            continue
+        out[name] = int(s.get("vip_port") or 80)
+    return out
+
+
+def actual_vips(tsbin: str, sock: str | None) -> dict[str, list[int]]:
+    rc, out, err = ts(tsbin, sock, "serve", "status", "--json")
+    if rc != 0:
+        print(f"[warn] 读 serve 状态失败: {err.strip()[:160]}", file=sys.stderr)
+        return {}
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return {}
+    found: dict[str, list[int]] = {}
+    for name, cfg in (data.get("Services") or {}).items():
+        ports = []
+        for k in (cfg.get("TCP") or {}):
+            try:
+                ports.append(int(k))
+            except (TypeError, ValueError):
+                continue
+        found[name] = sorted(ports)
+    return found
+
+
+def advertise(tsbin: str, sock: str | None, svc: str, port: int, local: int) -> bool:
+    rc, out, err = ts(tsbin, sock, "serve", f"--service={svc}", "--bg",
+                      f"--http={port}", f"http://127.0.0.1:{local}")
+    if rc != 0:
+        print(f"[FAIL] 广告失败 {svc}: {(err or out).strip()[:200]}", file=sys.stderr)
+        return False
+    return True
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="VIP 自愈")
+    ap.add_argument("--check", action="store_true", help="只检查不修复")
+    args = ap.parse_args()
+
+    tsbin, reason = resolve_ts()
+    if not tsbin:
+        print(f"[skip] {reason}", file=sys.stderr)
+        return 0
+    sock = resolve_socket()
+
+    want = expected_vips()
+    if not want:
+        print("[skip] 注册表里没有声明任何 vip 字段（未启用 VIP 守护）")
+        return 0
+
+    have = actual_vips(tsbin, sock)
+    missing, wrong = [], []
+    for svc, port in want.items():
+        ports = have.get(svc)
+        if not ports:
+            missing.append(svc)
+        elif port not in ports:
+            wrong.append((svc, ports, port))
+
+    if not missing and not wrong:
+        print(f"[ok] VIP 配置完整: {', '.join(f'{k}:{v}' for k, v in sorted(want.items()))}")
+        return 0
+
+    for svc in missing:
+        print(f"[warn] VIP 缺失: {svc}:{want[svc]}（静默丢失 —— 控制面定义可能仍在）")
+    for svc, ports, port in wrong:
+        print(f"[warn] VIP 端口不符: {svc} 实际={ports} 期望={port}")
+
+    if args.check:
+        print(f"[FAIL] --check 模式：{len(missing) + len(wrong)} 个 VIP 有问题")
+        return 1
+
+    # 修复：需要 local_port 才能广告，从注册表找
+    if tomllib is None:
+        print("[FAIL] 无 tomllib，无法读取 local_port", file=sys.stderr)
+        return 2
+    cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    by_name = {s.get("vip"): s for s in cfg.get("service", []) if s.get("vip")}
+
+    fixed = 0
+    for svc in missing:
+        s = by_name.get(svc) or {}
+        local = s.get("local_port")
+        if not local:
+            print(f"[FAIL] {svc} 在注册表里没有 local_port，无法自动修复", file=sys.stderr)
+            continue
+        if advertise(tsbin, sock, svc, want[svc], int(local)):
+            fixed += 1
+            print(f"[fixed] {svc} -> 127.0.0.1:{local}")
+
+    if fixed:
+        print(f"[done] 修复 {fixed} 个 VIP")
+        # 复验
+        have2 = actual_vips(tsbin, sock)
+        still = [s for s in want if s not in have2]
+        if still:
+            print(f"[FAIL] 重新广告后仍缺: {still}", file=sys.stderr)
+            return 1
+        print("[ok] 复验通过")
+    return 0 if fixed or (not missing and not wrong) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

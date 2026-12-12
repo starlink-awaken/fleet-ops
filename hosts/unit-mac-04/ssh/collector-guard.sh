@@ -128,6 +128,12 @@ case "$CMD" in
     #   "仓内是真源"被破坏, 换机/重建后服务发现会再次变瞎。
     allow
     exec /bin/sh -c "$CMD" ;;
+  'cd ~/Project/fleet-ops && FLEET_SSH_IDENTITY=$HOME/.ssh/id_ed25519_standby timeout 500 /opt/homebrew/bin/python3 tools/service_inventory.py --json 2>/dev/null')
+    # F4 备用机长期可用性监测（standby_uptime.py，2026-12-12 加）：
+    # 中枢每小时 SSH 到备用机跑一次全量采集，累积"接管时能出数"的证据。
+    # 形状逐字节取自 tools/standby_uptime.py 的 run_once()。
+    allow
+    exec /bin/sh -c "$CMD" ;;
   'cat > "$HOME/fleet-discover.py" && P=$(command -v python3.13 || command -v python3 || command -v python) && exec "$P" "$HOME/fleet-discover.py" --json 2>&1')
     # 服务发现(2026-12-12 改形状): discover_on 由"远端读仓内脚本"改为 **stdin 管道推送**
     # (33 台里只有 7 台有本仓 checkout)。形状逐字节取自 tools/service_inventory.py；

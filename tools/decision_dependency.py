@@ -96,6 +96,17 @@ def candidates() -> list[dict]:
             continue
         lo, hi = resolved_ts - WINDOW_HOURS * 3600, resolved_ts + WINDOW_HOURS * 3600
         hits = [a for a in audit if lo <= float(a.get("ts") or 0) <= hi]
+        # 扩展来源：除 service_ctl 外，jobs.jsonl 里带 --write/--apply 的运维动作也算。
+        # 理由（2026-12-12 实测缺口）：修 generated drift 走的是 inventory_gen --write，
+        # 不走 service_ctl ⇒ 旧的单一来源会漏掉真实处置。但**仍要求动作与告警相关**，
+        # 且**必须人工确认**——自动只负责"列候选"，不负责"断言因果"。
+        if not hits:
+            jobs = load_jsonl(STATE / "jobs.jsonl")
+            hits = [{"ts": j.get("ts"), "action": (j.get("job") or "") + ":" + (j.get("status") or ""),
+                     "name": j.get("job"), "from": "jobs.jsonl"}
+                    for j in jobs
+                    if lo <= float(j.get("ts") or 0) <= hi
+                    and any(k in json.dumps(j, ensure_ascii=False) for k in ("--write", "--apply", "restart"))]
         if not hits:
             continue
         # ★ 因果性收紧（2026-12-12 实测踩到假阳性）：
@@ -192,7 +203,10 @@ def main() -> int:
     print(f"=== 决策依赖候选（告警 resolved + 窗口内有人工动作，近 {WINDOW_HOURS}h）===")
     if not cands:
         print("  无候选。")
-        print("  说明：候选要求『告警已 resolved』且『同期有 service_ctl 人工操作』。")
+        print("  说明：候选要求『告警已 resolved』且『同期有**相关**人工动作』。")
+        print("        ⚠ 关键区分（2026-12-12 实测）：『动作导致告警消失』**不等于**")
+        print("          『看到告警后去处置』。例：修好 generated 漂移后 cycle 自动 resolve，")
+        print("          这属于前者 —— 不算决策依赖。真正算的是：先看到告警，再去动作。")
         print("        看门狗自动拉起不算（那是机器自愈，不是人依据告警做了决定）。")
         return 0
     for c in cands:

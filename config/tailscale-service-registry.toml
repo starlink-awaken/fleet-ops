@@ -459,6 +459,18 @@ health_path = "/"
 tier = "T1"
 note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200；VIP svc:omlx-gateway=100.89.210.72, 2026-12-11 VIP 化"
 
+# ── dev 实例（不承诺可用性，Q6/A7 声明）─────────────────────────────
+[[service]]
+name = "cockpit-infer-01-dev"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 8090
+expose = "none"
+protocol = "http"
+health_path = "/api/health"
+tier = "T2"
+note = "dev 实例@infer-01(=MBP, mobile-mac-01, 100.68.80.44 实测勘正)；launchd com.omostation.cockpit-dashboard；expose=none 仅本机；DEC-042 A7：dev 性质，probe 不纳管，不承诺可用性"
+
 # ── cockpit 入口层（2026-12-11 goal 批次部署 control-01 + VIP 化）────
 [[service]]
 name = "cockpit"

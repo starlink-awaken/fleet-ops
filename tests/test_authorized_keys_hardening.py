@@ -198,6 +198,45 @@ class CollectorGuardTests(unittest.TestCase):
                          "发送方当前形状被守卫拒绝 ⇒ 该主机会在扫描里变瞎: %r" % shape)
         self.assertIn("result=allow", self._audit())
 
+    def test_standby_uptime_shape_is_allowed(self):
+        """standby_uptime.py 的形状必须放行 —— 否则 F4 备用机监测 cron 全部失败。
+
+        实测（2026-12-12）：中枢每小时触发的 standby_uptime cron 连续失败，
+        报 `collector-guard: 拒绝未授权的命令`，节点数一直 None。
+        根因是发往备用机的命令形状不在白名单里。
+
+        本测试直接捕获**发送方真实命令**，不手抄 —— 发送方改了形状这里就红。
+        """
+        import sys, subprocess
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tools"))
+        import standby_uptime as su
+
+        captured = {}
+
+        class _Fake:
+            returncode = 1
+            stdout = ""
+            stderr = "fake"
+
+        def _fake_run(cmd, *a, **kw):
+            captured["cmd"] = cmd[-1] if isinstance(cmd, list) else cmd
+            raise RuntimeError("stop")
+
+        orig = su.sh
+        su.sh = _fake_run
+        try:
+            su.run_once()
+        except Exception:
+            pass
+        finally:
+            su.sh = orig
+
+        shape = captured.get("cmd")
+        self.assertTrue(shape, "未能捕获 standby_uptime 的实际命令")
+        proc = self._run(shape)
+        self.assertNotIn("拒绝未授权", proc.stderr,
+                         "standby_uptime 的形状被守卫拒绝 ⇒ F4 监测会全失败: %r" % shape)
+
     def test_probe_stdin_is_passed_through(self):
         proc = self._run("sh -s --", stdin="echo probe_marker_ok\n")
         self.assertIn("probe_marker_ok", proc.stdout,

@@ -95,8 +95,6 @@ marker="$STATE/.v6_exposure.last"
 if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   echo "$(stamp) == v6_exposure"
   step v6_exposure uv run --script tools/v6_exposure.py --notify --tolerate-unknown --fixed-vantages-dir /Users/xiamingxing/.local/share/work-agent/fleet-v6-fixed.g499K3li || echo "$(stamp) v6_exposure rc=$?"
-  echo "$(stamp) == drift_check"
-  step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
   echo "$(stamp) == schedule_check"
   step schedule_check uv run --script tools/schedule_check.py --notify || echo "$(stamp) schedule_check rc=$?"
   echo "$(stamp) == maintenance_check"
@@ -104,6 +102,18 @@ if [ ! -e "$marker" ] || [ -n "$(find "$marker" -mmin +60 2>/dev/null)" ]; then
   echo "$(stamp) == events_pull"
   step events_pull uv run --script tools/events.py pull || echo "$(stamp) events_pull rc=$?"
   touch "$marker"
+fi
+
+# drift_check 独立于 v6_exposure 的节流（2026-12-13 修）：
+# 它做的是「中枢 crontab ↔ 清单」这类**治理对账**，而 crontab 告警的 resolve
+# 依赖它运行。此前它被绑在上面那个 60 分钟条件块里 ⇒ 实际每小时才跑一次
+# ⇒ 中间产生的 crontab 告警无人 resolve（实测：两条 undeclared 长期 firing）。
+# uv 在部分环境下会超时（实测 >150s），故优先直调 python3.13。
+echo "$(stamp) == drift_check"
+if [ -x /opt/homebrew/bin/python3.13 ]; then
+  step drift_check /opt/homebrew/bin/python3.13 -B tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
+else
+  step drift_check uv run --script tools/drift_check.py --notify || echo "$(stamp) drift_check rc=$?"
 fi
 
 # 既有 hub 调度末尾接收服务事件；只有配置了专用读取身份才启用。

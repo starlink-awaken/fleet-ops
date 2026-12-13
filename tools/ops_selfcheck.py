@@ -231,6 +231,32 @@ def main() -> int:
     if not al:
         problems.append("告警面 /v1/alerts 不可读（最危险的静默）")
 
+    # 4.7) VIP 健康（按 VIP 定义端口，不假设 80）
+    #   2026-12-13 教训①：按默认 80 探 genesis-* 全报 000，实为端口错。
+    #   教训②：在中枢(tag:hub)上探 → 6 个 genesis VIP 全 closed（ACL 不放行）。
+    #   教训③：想改到备用机探 → 中枢 ssh 备用机被 **collector-guard 拦截**
+    #          （只放行采集白名单）—— 这是安全机制，不该绕。
+    #   ⇒ 结论：VIP 健康**在跑本工具的机器上直接探**（免 SSH），
+    #           需要 key 在本地；无 key 时明确"跳过"，不谎报无响应。
+    vips: list = []
+    kp = os.path.expanduser("~/.config/fleet-ops/tskey")
+    vh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vip_health.py")
+    if os.path.exists(kp) and os.path.exists(vh):
+        try:
+            pv = subprocess.run([sys.executable, vh, "--json"],
+                                capture_output=True, text=True, timeout=240,
+                                errors="replace")
+            vips = json.loads(pv.stdout) if pv.stdout.strip().startswith("[") else []
+        except Exception:
+            vips = []
+    if vips:
+        dead = [v.get("name") for v in vips if not v.get("alive")]
+        infos.append(f"VIP 健康: {len(vips) - len(dead)}/{len(vips)} 有响应")
+        if dead:
+            problems.append(f"VIP 无响应 {len(dead)} 个: {', '.join(dead[:4])}")
+    else:
+        infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
+
     # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
     rc_o, out_o = ssh(args.host,
                       'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null')

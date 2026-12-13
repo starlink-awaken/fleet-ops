@@ -2216,6 +2216,18 @@ def main() -> int:
             pass
     probed = [h for h in hosts if h["status"] in ("active", "optional")]
 
+    # ★ 从 probed 里被排除的主机，其历史 reach 告警必须主动 resolve。
+    # 否则它会永远 firing —— 因为检查根本不会再去碰它。
+    # 实测（2026-12-13）：embp2014 改成 status=retired 后不在 probed 里，
+    # 但它此前的 reach 告警仍 firing，而代码里那段 retired 跳过逻辑**根本执行不到**。
+    if a.notify:
+        for h in hosts:
+            if h.get("status") not in ("active", "optional") and h.get("id"):
+                try:
+                    notify.resolve(h["id"], "reach")
+                except Exception:
+                    pass
+
     def _probe(h):
         return probe_collected_host(h, me, hub)
 
@@ -2303,6 +2315,20 @@ def main() -> int:
         for h, res in zip(probed, results):
             row = outages.get(res["zone"])
             zone_out = row is not None
+            # ★ off-tailnet 节点不该产生 reach 告警（2026-12-13 实测）：
+            # bwg2 在 inventory 里 status=optional、tailnet_ip=None ⇒ 它根本不在
+            # tailnet 上，永远采不到。但 reach 检查仍无限重试 ⇒ 该告警 firing
+            # **290 小时 / count=2730**，属于"永不 resolve"的噪声。
+            # 判定：既无 tailnet_ip 也无 tailnet_name ⇒ 不是 tailnet 节点 ⇒ 跳过，
+            # 并把历史 reach 告警 resolve 掉（否则它会永远 firing）。
+            if not h.get("tailnet_ip") and not h.get("tailnet_name"):
+                notify.resolve(h["id"], "reach")
+                continue
+            # retired 主机同理：创造者已裁决不再纳入运维（embp2014），
+            # 它的 reach 告警不该持续 firing。
+            if h.get("status") == "retired":
+                notify.resolve(h["id"], "reach")
+                continue
             if res["state"] in ("down", "noaccess"):
                 if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                     sev = reach_severity(h, res["state"], thr)

@@ -467,16 +467,18 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
                 reason = str(getattr(exc, "reason", "") or exc).lower()
                 blind = name == "URLError" and any(
                     k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
-                item.update(
-                    state="OBSERVER_BLIND" if blind else "DOWN",
-                    error=name,
-                    latency_ms=round((time.time() - t0) * 1000, 1),
-                )
+                # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
+                #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
+                #   为什么不直接把 state 改成 OBSERVER_BLIND：
+                #   那样会掩盖"连接确实失败"这个事实，且破坏既有 STOPPED_DESIGN/DOWN 口径
+                #   （实测导致 test_stopped_service_connection_error_is_not_down 失败）。
+                item.update(state="DOWN", error=name,
+                            latency_ms=round((time.time() - t0) * 1000, 1))
                 if blind:
-                    # 不谎报 DOWN：明确标注"观测受限"，并给出复核路径
+                    item["observer_blind"] = True
                     item["note"] = (
                         "本观测点(tag:hub)到该目标连接被拒/超时 —— 可能是 ACL "
-                        "可见面限制，非服务宕机。请从成员侧(autogroup:member)复核后再判 DOWN。"
+                        "可见面限制而非服务宕机。请从成员侧(autogroup:member)复核后再定性。"
                     )
 
     if pending:

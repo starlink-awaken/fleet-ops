@@ -230,6 +230,26 @@ def main() -> int:
         al = {}
     if not al:
         problems.append("告警面 /v1/alerts 不可读（最危险的静默）")
+
+    # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
+    rc_o, out_o = ssh(args.host,
+                      'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null')
+    try:
+        ob = json.loads(out_o) if (out_o or "").strip().startswith("{") else {}
+    except Exception:
+        ob = {}
+    if ob:
+        items = (ob.get("services_registry") or {}).get("items") or []
+        # observer_blind 是 DOWN 上的**附加标记**（连接确实失败，但可能是 ACL 而非宕机）
+        blind = sum(1 for x in items if x.get("observer_blind"))
+        down = sum(1 for x in items if x.get("state") == "DOWN")
+        real_down = down - blind
+        infos.append(f"服务观测: 共 {len(items)} 项 · DOWN {down}（其中观测受限 {blind}，真 DOWN {real_down}）")
+        # 观测受限超过一半 => 观测点权限明显不足，看台数据不可信
+        if items and blind > len(items) * 0.5:
+            problems.append(
+                f"观测受限 {blind}/{len(items)} 超过一半 ⇒ 当前观测点(tag:hub) "
+                f"ACL 可见面不足，看台的 DOWN 判定不可信；请从成员侧复核")
     else:
         # 7) 永久噪声
         now = time.time()

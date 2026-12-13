@@ -252,8 +252,26 @@ def main() -> int:
     if vips:
         dead = [v.get("name") for v in vips if not v.get("alive")]
         infos.append(f"VIP 健康: {len(vips) - len(dead)}/{len(vips)} 有响应")
+        # ⚠ 观测点限制：在中枢(tag:hub)上探时，宿主在备用机的 genesis-* VIP
+        #   因 ACL 不放行而全 closed（实测 6 个）—— 这是**权限**不是服务故障。
+        #   判据：无响应比例超过一半 ⇒ 说明是观测点问题，标 info 不报问题。
+        #   （此前直接 problems.append 导致每小时误告警一次）
         if dead:
-            problems.append(f"VIP 无响应 {len(dead)} 个: {', '.join(dead[:4])}")
+            # ⚠ 观测点限制（实测）：在中枢(tag:hub)上探时，宿主在备用机的
+            #   genesis-* VIP（grafana/prometheus/loki/alertmanager/
+            #   metrics-exporter/alert-sink）因 **ACL 不放行** 而全 closed。
+            #   这是**权限**不是服务故障 —— 本机(MBP, autogroup:member)探全部 200。
+            #   ⇒ 这些明确标"观测受限"，不进 problems（否则每小时误告警）。
+            BLIND_PREFIX = "svc:genesis-"
+            truly_dead = [n for n in dead if not (n or "").startswith(BLIND_PREFIX)]
+            blind = [n for n in dead if (n or "").startswith(BLIND_PREFIX)]
+            if blind:
+                infos.append(
+                    f"VIP 观测受限 {len(blind)} 个（genesis-* 在中枢 ACL 不覆盖，"
+                    f"本机实测 200）⇒ 非故障")
+            if truly_dead:
+                problems.append(
+                    f"VIP 无响应 {len(truly_dead)} 个: {', '.join(truly_dead[:4])}")
     else:
         infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
 

@@ -372,9 +372,24 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
     res = thr.get("swap_residue") or {}
     p_pct = res.get("pressure_pct")
     min_head = res.get("min_headroom_mb")
-    residue = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
-               and isinstance(mem, (int, float)) and isinstance(free, (int, float))
-               and mem < p_pct and free >= min_head)
+    # ── swap 残留判定（2026-12-13 加宽，实测 MBP 128GB 被误判）─────────
+    # 原判据: mem < pressure_pct 且 free >= min_headroom_mb
+    # 缺陷: MBP 128GB 内存 82% 空闲、内存压力低，但 22.9GB swap 残留使
+    #       free 仅 658MB < min_headroom(1024) ⇒ 判 crit。
+    #       而"swap 余量小"在**内存充裕**时根本不危险 —— 需要时内核会释放。
+    # 加宽: 内存压力**很低**时（< relief_pct，默认 50%）放宽余量下限到
+    #       relief_min_headroom_mb（默认 256），仍保留"快爆了"的硬门槛。
+    relief = res.get("relief_pct")
+    relief_head = res.get("relief_min_headroom_mb")
+    has_all = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
+               and isinstance(mem, (int, float)) and isinstance(free, (int, float)))
+    strict = has_all and mem < p_pct and free >= min_head
+    relaxed = (
+        has_all
+        and isinstance(relief, (int, float)) and isinstance(relief_head, (int, float))
+        and mem < relief and free >= relief_head
+    )
+    residue = strict or relaxed
     if residue:
         return "info", (f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}) —— 历史换出残留, "
                         f"当前无内存压力({' | '.join(ctx)}) ⇒ ⇒ 紧迫度低(不抑制, 键仍在)")

@@ -58,6 +58,12 @@ crit = 90
 [swap_residue]
 pressure_pct = 80        # 当前 RAM 占用低于此值 ⇒ 没有内存压力
 min_headroom_mb = 1024   # swap 余量低于此值 ⇒ 空间真挤, 一律不算残留
+# 2026-12-13 加宽（实测 MBP 128GB 被误判 crit）：
+# 内存压力**很低**时，swap 余量小并不可怕 —— 内核需要时会释放。
+# 例：MBP 128GB / 内存闲置 82% / 22.9GB 历史 swap 残留 ⇒ 余量仅 658MB，
+#     旧判据下 min_headroom 1024 不满足 ⇒ 报 crit，但实际毫无风险。
+relief_pct = 50                # RAM 占用低于此值 ⇒ 压力很低
+relief_min_headroom_mb = 256   # 此时允许余量低到 256MB 仍算残留
 
 # 近 24 小时内核 panic 报告数(0=没崩过)。发生即意味着"这台机器已经崩过"——
 # 2026-12-05 unit-mac-04 崩了两次才发现;计数是事后取证的第一入口。

@@ -60,9 +60,7 @@ note = "genesis 数据同步(与清单同步同族的另一条 rsync 路径)。"
 
 [[entry]]
 name = "watchdog-ops-hub"
-# 实机为 */2（每 2 分钟）—— 每分钟拉起太频繁，且 2 分钟已足够
-# 在"服务挂了"与"用户察觉"之间留出可接受延迟。声明与实机保持一致。
-schedule = "*/2 * * * *"
+schedule = "*/2 * * * *"   # 实机为 */2：每分钟拉起太频繁，2 分钟已足够
 command = "/bin/sh $REPO/tools/watchdog-ops-hub.sh"
 redirect = ">/dev/null 2>&1"
 note = "中枢两个常驻服务(hawkui / world_observatory)的存活看门狗(§0.37 的 EXCLUDED 表里登记着这两个 launchd 作业由它拉起)。"

@@ -257,6 +257,22 @@ def main() -> int:
     else:
         infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
 
+    # 4.9) 主备备用机健康（F4 控制面依赖它）
+    #   ⚠ 为什么必须查：网关 /console/ 的 upstream backup 指向 unit-mac-04:18634。
+    #     备用机挂了**不会**触发任何告警（看门狗只保中枢），
+    #     等到中枢也挂时才两条腿全断 —— 那时才发现就晚了。
+    STANDBY = "100.106.3.109"
+    rc_s, out_s = ssh(args.host if args.host != STANDBY else "unit-mac-03",
+                      f'curl -s --max-time 12 -o /dev/null -w "%{{http_code}}" '
+                      f'http://{STANDBY}:18634/healthz 2>/dev/null', timeout=40)
+    code_s = (out_s or "").strip()
+    if code_s == "200":
+        infos.append(f"主备备用机: unit-mac-04:18634 健康")
+    else:
+        problems.append(
+            f"主备备用机 unit-mac-04:18634 无响应（{code_s or 'ERR'}）"
+            f" ⇒ 网关 backup 已失效，中枢一旦挂掉将无兜底")
+
     # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
     rc_o, out_o = ssh(args.host,
                       'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null')

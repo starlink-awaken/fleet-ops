@@ -76,6 +76,19 @@ class RegistryScopeTest(unittest.TestCase):
             self.assertIn(v, vips, f"{v} 应在 VIP 期望集里")
 
 
+class ReadinessCoverageTest(unittest.TestCase):
+    """自检必须覆盖 /readiness —— 它是复核方的免认证通道。
+
+    若它挂了而自检不报，复核方会在无告知的情况下失去核验能力。
+    """
+
+    def test_selfcheck_checks_readiness(self):
+        import pathlib as _pl
+        src = _pl.Path(sc.__file__).read_text(encoding="utf-8")
+        self.assertIn("/readiness", src,
+                      "自检必须检查 /readiness（复核方的免认证通道）")
+
+
 class HttpCodeParsingTest(unittest.TestCase):
     """http_code 只能认结尾 3 位数字。
 

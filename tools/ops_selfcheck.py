@@ -202,6 +202,15 @@ def main() -> int:
     #   避免把"我的会话连不上"误报成"网关挂了"。
     gw = args.gw
     GWH = args.gw_host
+    # 4.5) /readiness 端点（复核方的免认证通道，挂了复核就会断）
+    rc_r, out_r = ssh(args.gw_host,
+                      f'curl -sk --max-time 12 -o /dev/null -w "%{{http_code}}" {gw}/readiness 2>/dev/null')
+    m_r = re.search(r"(\d{3})\s*$", (out_r or "").strip())
+    rd_code = m_r.group(1) if m_r else "ERR"
+    if rd_code != "200":
+        problems.append(f"网关 /readiness -> {rd_code}"
+                        f"（独立复核方靠它免认证核验后端；挂了复核会断）")
+
     # 只取 http_code：curl 的 -w 输出追加在正文之后，若走 -o /dev/null 则只有码。
     # ⚠ 不能用 out.strip()[-3:] —— 若 curl 输出了错误页，会截到 "ory" 之类的碎片。
     rc_w, out_w = ssh(GWH, f'curl -sk --max-time 10 -o /dev/null -w "%{{http_code}}" {gw}/healthz 2>/dev/null')

@@ -1,0 +1,171 @@
+# 中枢(unit-mac-03)的 crontab 条目清单 —— **调度行的唯一真源**(2026-12-10 落地, 台账 §0.54)
+#
+# 为什么要有它(实测, 不是推断):
+#   中枢 crontab 里有 **13 条**条目, 但仓里只有 3 条有主人(config/schedule.toml 的
+#   cycle / daily-report / station-gateway-observer)⇒ ⇒ 另外 **4 条完全没人管**
+#   (sync-fleet-inventory / sync-genesis-data / watchdog-ops-hub / slo_monitor)
+#   ⇒ ⇒ 条目被删、被改、换盘重装时**没有任何东西会喊**⇒ ⇒ 与 §0.37「8 个观测作业
+#   静默死亡」是同一种形状 ⇒ ⇒ 而 §0.37 那次的教训就是「没产出不产生告警」。
+#   ⇒ ⇒ 观测器的 cron 条目更是**只活在 crontab 里**⇒ ⇒ 重装中枢就会丢。
+#
+# 它与另两张表的关系(别混):
+#   · 本文件 = **什么时候跑**(调度行本身)⇒ ⇒ 换盘重装时按它装回去。
+#   · config/schedule.toml = **这个作业归谁管**(fleet 域的调度真源, 含 launchd 与系统域)。
+#   · hosts/unit-mac-03/bin/ensure-observation-jobs.sh 的 JOBS 表 = **跑什么、归谁管**
+#     (com.fleetops.* 作业的归属表)⇒ ⇒ 那 6 条 ensure-observation-jobs.sh 的**分钟/小时**
+#     在这里声明, 作业**身份**在 JOBS 表里 ⇒ ⇒ 两个维度, 不重复。
+#
+# 字段:
+#   name      —— 条目 id(用于对账与安装日志)
+#   schedule  —— cron 五段表达式
+#   command   —— 命令行; $REPO 展开成仓根, $HOME 展开成家目录
+#   redirect  —— 输出重定向(照抄实机形态, 不做"智能"归一 ⇒ ⇒ 对账能逐字比)
+#   note      —— 为什么存在(删之前先读)
+#
+# 2026-12-11 增补(并发会话当天新装到中枢的两个对账作业):
+#   service_inventory.py(每 30 分钟)与 task_inventory.py(每 10 分钟)**在中枢 crontab 里
+#   跑着, 但仓里没有主人 ⇒ ⇒ 被 hub-crontab 对账报成 `undeclared`(warn)
+#   ⇒ ⇒ 与上文「4 条完全没人管」是同一种病 ⇒ ⇒ 现在登记进来, 它们才有主人。
+#   ⚠ 它们的工具本体(tools/service_inventory.py / tools/task_inventory.py)**已入仓**
+#   ⇒ ⇒ 换机重装时按本清单装回去就有用(不是装一条死作业)。
+#   ⚠ 命令里带**绝对解释器路径**(中枢的 /opt/homebrew/bin/python3.13)
+#   ⇒ ⇒ 换机或换解释器版本时这两条要同批改(与 slo_monitor 同一约束)。
+#
+# ⚠ 安装器(tools/hub_crontab.py --install)的口径:
+#   · **只增不减**: 清单外的行(PATH= 那些、环境自带的)**一律原样保留**。
+#   · 同一「命令身份」的行按清单**替换**(调度或重定向被改过 ⇒ ⇒ 拉回声明形态)。
+#   · 装之前**先备份** crontab 到 ~/Library/Logs/fleet-ops/crontab.bak-<ts>。
+#   · 幂等: 已是声明形态 ⇒ ⇒ 一行不动。
+
+[[entry]]
+name = "cycle"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/tools/cycle.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/cycle.log 2>&1"
+note = "总环: collect(每5min) + heartbeat check + 每小时 v6_exposure/drift_check/events。§0.37 的 cron 迁移里它是最老的一条。"
+
+[[entry]]
+name = "sync-fleet-inventory"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/tools/sync-fleet-inventory.sh"
+redirect = ">/dev/null 2>&1"
+note = "清单同步(§0.36/§0.47): 从 MBP 权威清单 rsync 到中枢副本。⚠ 它绕过 git 防线 ⇒ ⇒ 门禁就在脚本里(§0.47)。"
+
+[[entry]]
+name = "sync-genesis-data"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/tools/sync-genesis-data.sh"
+redirect = ">/dev/null 2>&1"
+note = "genesis 数据同步(与清单同步同族的另一条 rsync 路径)。"
+
+[[entry]]
+name = "watchdog-ops-hub"
+schedule = "* * * * *"
+command = "/bin/sh $REPO/tools/watchdog-ops-hub.sh"
+redirect = ">/dev/null 2>&1"
+note = "中枢两个常驻服务(hawkui / world_observatory)的存活看门狗(§0.37 的 EXCLUDED 表里登记着这两个 launchd 作业由它拉起)。"
+
+[[entry]]
+name = "slo_monitor"
+schedule = "*/5 * * * *"
+command = "$REPO/.venv-obs/bin/python $REPO/tools/slo_monitor.py"
+redirect = ">/dev/null 2>&1"
+note = "SLO 监控(独立 venv: .venv-obs)⇒ ⇒ 命令里带绝对解释器路径, 换 venv 位置时这里要同批改。"
+
+[[entry]]
+name = "daily-report"
+schedule = "0 8 * * *"
+command = "$HOME/.local/bin/uv run --script $REPO/tools/daily_report.py"
+redirect = ">> $HOME/Library/Logs/fleet-ops/daily-report.log 2>&1"
+note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)。"
+
+[[entry]]
+name = "obs-lm-drift-pair"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.lm-drift-pair"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "自然漂移的成对证据采集器(§0.27)⇒ ⇒ 作业身份在 ensure-observation-jobs.sh 的 JOBS 表里, 这里只声明它每 5 分钟被拉一次。"
+
+[[entry]]
+name = "obs-lmstudio-resident-guard"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.lmstudio-resident-guard"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "LM Studio 常驻实例的形状守护(§0.26/§0.27)。"
+
+[[entry]]
+name = "obs-m4-controlplane-parent-observe"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.m4-controlplane-parent-observe"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "M4 父节点观测(§0.37 迁移时差点丢的那批之一)。"
+
+[[entry]]
+name = "obs-m4-model-archive-integrity"
+schedule = "23 */4 * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.m4-model-archive-integrity"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "模型归档完整性(§0.37 那批之一)⇒ ⇒ 它是**每 4 小时**一次, 不是每 5 分钟 ⇒ ⇒ 调度形态与其他观测作业不同, 别顺手改成一样。"
+
+[[entry]]
+name = "obs-lmstudio-ensure-loop"
+schedule = "* * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.lmstudio-ensure-loop"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "LM Studio 保活循环(daemon, 只在没在跑时拉起)。"
+
+[[entry]]
+name = "obs-lmstudio-service"
+schedule = "* * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/ensure-observation-jobs.sh com.fleetops.lmstudio-service"
+redirect = ">> $HOME/Library/Logs/fleet-ops/observation-jobs.log 2>&1"
+note = "LM Studio 常驻服务(daemon, 拉起前须确认 127.0.0.1:7890 代理在听 ⇒⇒ fail-closed)。"
+
+[[entry]]
+name = "station-gateway-observer"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/hosts/unit-mac-03/bin/station-gateway-observer.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/station-gateway.log 2>&1"
+note = "站网关可达性观测(§0.31 第三层的第一步: 只记不报)⇒ ⇒ 它是 24h 判据窗口的**唯一数据源** ⇒ ⇒ 它一停, 窗口永远填不满 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 所以它的条目必须**在仓里有主人**(本文件)⇒ ⇒ 删了会被 §0.52 的检查项当场喊出来。"
+
+[[entry]]
+name = "serve-guard"
+schedule = "*/5 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/serve_guard.py"
+redirect = ">>$HOME/Library/Logs/fleet-ops/serve-guard.log 2>&1"
+note = "Tailscale Serve 周期对账与自愈；依据 Fleet Ops 跟踪脚本及服务注册表。"
+
+[[entry]]
+name = "service-inventory"
+schedule = "*/30 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/service_inventory.py --write"
+redirect = ">/dev/null 2>&1"
+note = "服务发现对账(2026-12-11 增补): 每 30 分钟把实机服务面与登记表对账 ⇒ ⇒ 治「服务挂了不感知」。⚠ 命令里带绝对解释器路径(中枢的 python3.13)⇒ ⇒ 换机/换解释器时要同批改; ⚠ 工具本体已入仓(tools/service_inventory.py)⇒ ⇒ 换机后按本清单装回去即可用。"
+
+[[entry]]
+name = "task-inventory"
+schedule = "*/10 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/task_inventory.py --write"
+redirect = ">/dev/null 2>&1"
+note = "任务对账(2026-12-11 增补): 每 10 分钟把实机任务面与登记表对账 ⇒ ⇒ 治「任务挂了不感知」。⚠ 同上: 绝对解释器路径 + 工具本体已入仓(tools/task_inventory.py)。"
+
+[[entry]]
+name = "vip-guard"
+schedule = "*/5 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/vip_guard.py"
+redirect = ">>$HOME/Library/Logs/fleet-ops/vip-guard.log 2>&1"
+note = "VIP 自愈守护(2026-12-13 增补): 核对 serve status --json 的 Services 键, VIP 丢失则重新广告。serve_guard 只看普通 serve(Web/TCP), **完全不看 Services** ⇒ 三 VIP 曾全部丢失、域名全 000 而无人知 ⇒ 本条目补上那一半。⚠ 与 serve-guard 同频, 两者合起来才覆盖完整暴露面。"
+
+[[entry]]
+name = "standby-uptime"
+schedule = "17 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/standby_uptime.py --run"
+redirect = ">/dev/null 2>&1"
+note = "备用机长期可用性监测(2026-12-13 增补): 每小时让 unit-mac-04 用独立 standby key 跑一次全量采集, 累积 F4 恢复责任的**过渡证据**。⚠ 边界: 这不是接管演练 —— 只证明备用机数据面长期可用, 不证明主中枢停机能接管入口/看门狗/告警链路。"
+
+[[entry]]
+name = "selfcheck"
+schedule = "11 * * * *"
+command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
+redirect = ">/dev/null 2>&1"
+note = "中枢健康自检(2026-12-13 增补): 聚成 7 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声)。**只在 ISSUES 时告警**, 正常不吵。为什么需要: 关键机制分散在五六处, 判断健康要分别看 ⇒ 聚成一条命令。"

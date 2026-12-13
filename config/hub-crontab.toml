@@ -60,7 +60,9 @@ note = "genesis 数据同步(与清单同步同族的另一条 rsync 路径)。"
 
 [[entry]]
 name = "watchdog-ops-hub"
-schedule = "* * * * *"
+# 实机为 */2（每 2 分钟）—— 每分钟拉起太频繁，且 2 分钟已足够
+# 在"服务挂了"与"用户察觉"之间留出可接受延迟。声明与实机保持一致。
+schedule = "*/2 * * * *"
 command = "/bin/sh $REPO/tools/watchdog-ops-hub.sh"
 redirect = ">/dev/null 2>&1"
 note = "中枢两个常驻服务(hawkui / world_observatory)的存活看门狗(§0.37 的 EXCLUDED 表里登记着这两个 launchd 作业由它拉起)。"
@@ -165,7 +167,7 @@ note = "备用机长期可用性监测(2026-12-13 增补): 每小时让 unit-mac
 
 [[entry]]
 name = "selfcheck"
-schedule = "11 * * * *"
+schedule = "11,26,41,56 * * * *"
 command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
 redirect = ">/dev/null 2>&1"
-note = "中枢健康自检(2026-12-13 增补): 聚成 7 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声)。**只在 ISSUES 时告警**, 正常不吵。为什么需要: 关键机制分散在五六处, 判断健康要分别看 ⇒ 聚成一条命令。"
+note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声/**备用机健康**)。**只在 ISSUES 时告警**, 正常不吵。为什么从每小时改为每 15 分钟: 新增的备用机检查若一小时才跑一次, 备用机挂了最长 1 小时无人知 —— 而那时中枢一旦也挂就彻底无兜底。"

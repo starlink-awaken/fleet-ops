@@ -392,6 +392,11 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
 
     items = []
     maintenance = _maintenance_set()
+    # ★ 两阶段探测（2026-12-13 修）：先生成待探列表，再**并行**探测。
+    # 为什么必须并行：注册表已有 44 个服务，串行 × 4s 超时 = **最坏 176 秒**，
+    # 实测把 /api/observe 卡到 45s+ 无响应（进程 SYN_SENT 挂在不可达的 9100）。
+    # 而服务数只会继续增长 ⇒ 串行不可扩展。
+    pending: list[tuple[dict, str]] = []
     for s in cfg.get("service", []):
         item = {
             "name": s.get("name"),
@@ -425,33 +430,45 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
             host_part = f"{hostname}.starling-lungfish.ts.net"
         url = f"{scheme}://{host_part}:{s.get('local_port')}{s.get('health_path','/')}"
+        items.append(item)
+        pending.append((item, url))
+
+    def _probe_into(pair: tuple[dict, str]) -> None:
+        item, url = pair
         t0 = time.time()
         try:
             with _NO_PROXY.open(url, timeout=timeout) as resp:
                 resp.read(256)
-                item.update(state="UP", http=resp.status, latency_ms=round((time.time()-t0)*1000, 1))
+                item.update(state="UP", http=resp.status,
+                            latency_ms=round((time.time() - t0) * 1000, 1))
         except urllib.error.HTTPError as exc:
             # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
-            # 401/403 需认证；421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
+            # 421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
             alive = exc.code in (401, 403, 421)
-            if not alive and s.get("expected") == "stopped":
+            if not alive and item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN", http=exc.code,
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                            latency_ms=round((time.time() - t0) * 1000, 1))
             else:
                 item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                            latency_ms=round((time.time() - t0) * 1000, 1))
         except Exception as exc:
-            if s.get("expected") == "stopped":
-                # 按设计停服：探测不到是预期状态，不是故障。
+            if item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN",
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                            latency_ms=round((time.time() - t0) * 1000, 1))
             else:
                 item.update(state="DOWN", error=type(exc).__name__,
-                            latency_ms=round((time.time()-t0)*1000, 1))
-        # 维护窗口：服务被显式标注为维护中时，探测失败不算异常
-        if item["state"] == "DOWN" and item["name"] in maintenance:
+                            latency_ms=round((time.time() - t0) * 1000, 1))
+
+    if pending:
+        # 线程池并发；上限 24 避免把本机 fd/连接打满
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(24, len(pending))) as ex:
+            list(ex.map(_probe_into, pending))
+
+    # 维护窗口：服务被显式标注为维护中时，探测失败不算异常
+    for item in items:
+        if item.get("state") == "DOWN" and item.get("name") in maintenance:
             item["state"] = "MAINTENANCE"
-        items.append(item)
     return {"configured": True, "items": items}
 
 

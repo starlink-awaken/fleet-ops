@@ -149,6 +149,23 @@ def advertise(tsbin: str, sock: str | None, svc: str, port: int, local: int) -> 
     return True
 
 
+
+
+def _notify(severity: str, msg: str, check: str = "vip-config") -> None:
+    """发告警。失败不影响主流程 —— 守护本身比通知重要。
+
+    为什么补这一步（2026-12-12 实测缺口）：serve/VIP 条目丢失过三次，
+    每次都**没有任何告警** —— 我是从复核包 FAIL 才发现的。
+    补上告警后，丢失会进 /v1/alerts 的 firing 桶。
+    """
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import notify  # noqa: PLC0415
+        notify.send("unit-mac-03", check, severity, msg)
+    except Exception as exc:
+        print(f"[warn] 告警发送失败（不影响修复）: {exc}", file=sys.stderr)
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="VIP 自愈")
     ap.add_argument("--check", action="store_true", help="只检查不修复")
@@ -176,10 +193,20 @@ def main() -> int:
 
     if not missing and not wrong:
         print(f"[ok] VIP 配置完整: {', '.join(f'{k}:{v}' for k, v in sorted(want.items()))}")
+        try:
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import notify  # noqa: PLC0415
+            notify.resolve("unit-mac-03", "vip-config-gap")
+        except Exception:
+            pass
         return 0
 
     for svc in missing:
         print(f"[warn] VIP 缺失: {svc}:{want[svc]}（静默丢失 —— 控制面定义可能仍在）")
+    if missing or wrong:
+        _notify("warn", f"VIP 配置缺失/漂移: 缺 {len(missing)} 个、不符 {len(wrong)} 个"
+                        f"（缺失={missing}）", check="vip-config-gap")
     for svc, ports, port in wrong:
         print(f"[warn] VIP 端口不符: {svc} 实际={ports} 期望={port}")
 
@@ -214,6 +241,14 @@ def main() -> int:
             print(f"[FAIL] 重新广告后仍缺: {still}", file=sys.stderr)
             return 1
         print("[ok] 复验通过")
+        _notify("info", f"VIP 配置已自动恢复（修复 {fixed} 个）", check="vip-config-healed")
+        try:
+            import sys as _sys
+            _sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import notify  # noqa: PLC0415
+            notify.resolve("unit-mac-03", "vip-config-gap")
+        except Exception:
+            pass
     return 0 if fixed or (not missing and not wrong) else 1
 
 

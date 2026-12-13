@@ -179,6 +179,14 @@ def active_alerts(stale_hours: float = 24.0) -> dict:
         if (v.get("silenced_until") or 0) > now:
             silenced.append(item)
         elif item["stale"]:
+            # stale 的语义不是"故障"，是"**上报源可能断了**"——这两者的处置完全不同：
+            #   故障 = 去修被观测对象；stale = 先去修观测链路
+            # 所以给一条可执行的提示，避免把 stale 当故障去查（那样会白查）。
+            item["hint"] = (
+                f"已 {item['age_hours']}h 未更新 ⇒ 该告警的上报源可能已断。"
+                f"先查采集侧（该 host 的 cron/探针）是否还在跑，"
+                f"而不是去查被观测服务本身。"
+            )
             stale.append(item)
         else:
             firing.append(item)

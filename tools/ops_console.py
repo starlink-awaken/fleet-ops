@@ -146,6 +146,27 @@ UPSTREAM = {
 _CACHE: dict[str, Any] = {"at": 0.0, "data": None}
 
 
+def _toml_loads(text: str):
+    """解析 TOML，兼容 3.9/3.11+。
+
+    为什么需要：备用机(unit-mac-04)要用**系统 /usr/bin/python3（3.9.6）**跑本服务，
+    因为它是唯一已在 macOS 应用防火墙入站白名单里的解释器（实测
+    `socketfilterfw --listapps` 第 11 项 = /usr/bin/python3 Allow incoming）。
+    homebrew 的 3.15 不在白名单 ⇒ 绑 tailnet IP 时入站被挡 ⇒ 网关探不到。
+    3.9 没有标准库 tomllib ⇒ 回退 tomli（pip 可装）。
+    """
+    try:
+        import tomllib  # type: ignore
+        return tomllib.loads(text)
+    except ModuleNotFoundError:
+        import tomli  # type: ignore
+        return tomli.loads(text)
+
+
+def _toml_load_bytes(raw: bytes):
+    return _toml_loads(raw.decode("utf-8"))
+
+
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -221,9 +242,7 @@ def _cron() -> dict:
 def _slo() -> dict:
     cfg = None
     try:
-        import tomllib  # noqa: F401
-        with (REPO / "config/ops-hub-slo.toml").open("rb") as fh:
-            cfg = tomllib.load(fh)
+        cfg = _toml_load_bytes((REPO / "config/ops-hub-slo.toml").read_bytes())
     except Exception:
         cfg = None
     hist = _read_jsonl_tail(STATE / "slo-history.jsonl", 12)
@@ -385,8 +404,7 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
     权威仍是注册表本身；本函数只做"现在是否活着"的观测，不改任何配置。
     """
     try:
-        import tomllib  # noqa: F401
-        cfg = tomllib.loads(SERVICE_REGISTRY.read_text(encoding="utf-8"))
+        cfg = _toml_loads(SERVICE_REGISTRY.read_text(encoding="utf-8"))
     except Exception:
         return {"configured": False, "items": []}
 

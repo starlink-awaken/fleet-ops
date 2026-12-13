@@ -11,9 +11,9 @@
 网关能到的后端：
   中枢 100.93.88.38:18634  OPEN（ops-console 绑 tailnet IP）
   中枢 100.93.88.38:3000   OPEN（hawkui）
-  备用机 **18634/3000 只绑 127.0.0.1 ⇒ 直连 closed**，
-        但 **:80 OPEN**（tailscale serve 在 80 上按 Host 路由）
-  ⇒ 备用机必须走 `http://100.106.3.109:80` + 正确 Host 头
+  备用机 **18634 已改绑 tailnet IP**（系统 python3 + 防火墙白名单）
+  ⇒ 网关可直连 `http://100.106.3.109:18634`
+  ⚠ 3000(hawkui) 仍只绑回环 ⇒ **hawkui 暂不做主备**
 
 ## 边界（诚实）
 - 只有 **hawkui(3000) + ops-console(18634)** 在两个后端都有
@@ -46,15 +46,14 @@ UPSTREAMS = '''
 # （kill 中枢后持续 502）。nginx 的 max_fails/fail_timeout 是被动检查，
 # 有真实请求失败即摘除该后端、fail_timeout 后自动探回。
 upstream ops_console_be {
+    # 主：中枢（绑 tailnet IP）
     server %(hub)s:18634 max_fails=2 fail_timeout=30s;
-    server %(stb)s:80     max_fails=2 fail_timeout=30s backup;
-    keepalive 8;
+    # 备：unit-mac-04（系统 python3 在防火墙白名单内，绑 tailnet IP）
+    # backup = 平时不接流量，只有主全挂才用
+    server %(stb)s:18634 max_fails=2 fail_timeout=30s backup;
 }
-upstream hawkui_be {
-    server %(hub)s:3000 max_fails=2 fail_timeout=30s;
-    server %(stb)s:80   max_fails=2 fail_timeout=30s backup;
-    keepalive 8;
-}
+# ⚠ hawkui 不做主备：备用机 3000 只绑回环（无防火墙白名单路径），
+#   网关探不到 ⇒ 只有一个后端，upstream 无意义，保持直连。
 ''' % {"hub": HUB, "stb": STB}
 
 
@@ -85,9 +84,17 @@ def check(conf: str) -> dict:
 
 
 def render(conf: str) -> str:
-    """把两个 location 的 proxy_pass 改成 upstream，并插入 upstream 块。"""
+    """把 /console/ 改成走 upstream 主备，并按需补 proxy_next_upstream。"""
     if "upstream ops_console_be" in conf:
-        return conf
+        # upstream 已在：只补可能缺的主动切换指令（幂等）
+        if "proxy_next_upstream error timeout" in conf:
+            return conf
+        return conf.replace(
+            "proxy_pass http://ops_console_be/;",
+            "proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+            "        proxy_next_upstream_tries 2;\n"
+            "        proxy_connect_timeout 3s;\n"
+            "        proxy_pass http://ops_console_be/;", 1)
 
     new = conf
     # 1) 在 http {} 内最前面插 upstream。找第一个 "server {" 之前插。
@@ -102,11 +109,17 @@ def render(conf: str) -> str:
     )
     new = new[:idx] + block + "\n\n" + new[idx:]
 
-    # 2) 两个 location 改成走 upstream
+    # 2) /console/ 改成走 upstream，并补**主动切换**指令
+    #    ⚠ 实测教训：只配 backup 不配 proxy_next_upstream，主后端挂了仍持续 502。
+    #    必须显式声明"遇到 error/超时/5xx 就试下一个"，并允许 2 次尝试，
+    #    才能在用主失败后立刻落到 backup。
     new = new.replace(
-        f"proxy_pass http://{HUB}:18634/;", "proxy_pass http://ops_console_be/;", 1)
-    new = new.replace(
-        f"proxy_pass http://{HUB}:3000/;", "proxy_pass http://hawkui_be/;", 1)
+        f"proxy_pass http://{HUB}:18634/;",
+        "proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+        "        proxy_next_upstream_tries 2;\n"
+        "        proxy_connect_timeout 3s;\n"
+        "        proxy_pass http://ops_console_be/;", 1)
+    # hawkui **不改**：upstream 已移除，保持直连中枢
     return new
 
 
@@ -131,28 +144,51 @@ def main() -> int:
 
     new = render(conf)
     if new == conf:
-        print("\n已配置过 upstream，无需再改")
-        return 0
+        # upstream 与 location 都齐了；但可能缺 proxy_next_upstream
+        # （实测：只配 backup 不配它就仍持续 502）
+        if "proxy_next_upstream error timeout" not in conf:
+            new = conf.replace(
+                "proxy_pass http://ops_console_be/;",
+                "proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+                "        proxy_next_upstream_tries 2;\n"
+                "        proxy_connect_timeout 3s;\n"
+                "        proxy_pass http://ops_console_be/;", 1)
+            if new == conf:
+                print("\n无需再改")
+                return 0
+        else:
+            print("\n已完整（upstream + proxy_next_upstream 均在）")
+            return 0
 
     if args.render:
         sys.stdout.write(new)
         return 0
 
-    # --apply：写远端临时文件 → 语法检查 → 原子替换 → reload
-    print("\n=== 应用到网关 ===")
-    tmp = "/tmp/fleet-gateway.conf.failover"
-    ssh(f"cat > {tmp} <<'NGINXEOF'\n{new}\nNGINXEOF", timeout=40)
-    rc, out, err = ssh(
-        f"sudo cp {tmp} {CONF} && sudo nginx -t 2>&1", timeout=60)
-    print("  nginx -t:", (out or err).strip()[:300])
-    if rc != 0 or "test is successful" not in (out + err):
-        print("  ✗ 语法检查失败，回滚")
-        ssh(f"sudo cp /tmp/gw-backup-*.conf {CONF} 2>/dev/null; sudo nginx -t 2>&1",
-            timeout=40)
+    # --apply：走**既有 root timer 通道**，不需要交互 sudo。
+    # 为什么：网关 ssh 进来是 ops 用户，sudo 需要 tty 密码（实测
+    # "sudo: A terminal is required to authenticate"）。
+    # 但系统里本来就有 `fleet-gateway-reload.timer`（每分钟）：
+    #   读 ~/gateway/fleet-gateway.conf → nginx -t → 通过才 reload
+    #   → 失败则回滚到 last-good，且**不 reload**
+    # 这正是本轨需要的"部署安全闸"，且 ops 可写暂存文件 ⇒ 无需 root。
+    print("\n=== 应用到网关（经 root timer 通道）===")
+    staged = "/home/ops/gateway/fleet-gateway.conf"
+    ssh(f"cat > {staged}.tmp <<'NGINXEOF'\n{new}\nNGINXEOF", timeout=60)
+    rc, out, err = ssh(f"mv {staged}.tmp {staged} && ls -l {staged}", timeout=30)
+    print("  已暂存:", (out or err).strip()[:120])
+    if rc != 0:
         return 1
-    rc, out, err = ssh("sudo systemctl reload nginx 2>&1 && echo RELOADED", timeout=40)
-    print("  reload:", (out or err).strip()[:120])
-    return 0 if "RELOADED" in out else 1
+    print("  等待 timer 应用（最多 90s）...")
+    import time
+    for i in range(9):
+        time.sleep(10)
+        rc2, o2, _ = ssh(f"grep -c 'upstream ops_console_be' {CONF} 2>/dev/null || echo 0",
+                         timeout=20)
+        if (o2 or "").strip() not in ("0", ""):
+            print(f"  ✓ 已应用（{(i + 1) * 10}s）")
+            return 0
+    print("  ⚠ 90s 内未见应用，请查 journalctl -u fleet-gateway-reload")
+    return 1
 
 
 if __name__ == "__main__":

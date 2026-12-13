@@ -456,8 +456,28 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
                 item.update(state="STOPPED_DESIGN",
                             latency_ms=round((time.time() - t0) * 1000, 1))
             else:
-                item.update(state="DOWN", error=type(exc).__name__,
-                            latency_ms=round((time.time() - t0) * 1000, 1))
+                # ⚠ 区分"服务挂了"与"观测者权限不够"（2026-12-13 实测）：
+                # 抽验 control-01:1234 / studio-01:3425 ——
+                #   **从 MBP 探 OPEN，从枢纽(tag:hub) 探 closed**
+                # ⇒ 是 ACL 可见面差异，不是服务宕机。
+                # 把"枢纽探不到"直接读成 DOWN 会产生大量假阳性。
+                # 判据：URLError 且底层是 ConnectionRefused/超时 ⇒ 标 OBSERVER_BLIND
+                #       （观察受限），而不是 DOWN。
+                name = type(exc).__name__
+                reason = str(getattr(exc, "reason", "") or exc).lower()
+                blind = name == "URLError" and any(
+                    k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
+                item.update(
+                    state="OBSERVER_BLIND" if blind else "DOWN",
+                    error=name,
+                    latency_ms=round((time.time() - t0) * 1000, 1),
+                )
+                if blind:
+                    # 不谎报 DOWN：明确标注"观测受限"，并给出复核路径
+                    item["note"] = (
+                        "本观测点(tag:hub)到该目标连接被拒/超时 —— 可能是 ACL "
+                        "可见面限制，非服务宕机。请从成员侧(autogroup:member)复核后再判 DOWN。"
+                    )
 
     if pending:
         # 线程池并发；上限 24 避免把本机 fd/连接打满

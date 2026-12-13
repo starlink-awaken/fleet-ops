@@ -783,11 +783,19 @@ def make_handler(offline: bool = False):
 def main() -> int:
     ap = argparse.ArgumentParser(description="运维中枢体系实时观察台")
     ap.add_argument("--port", type=int, default=18634)
+    # 默认回环（保持既有行为）。备用机做网关主备后端时才需要改。
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="绑定地址；默认 127.0.0.1。备用机主备场景可用 tailnet IP")
     ap.add_argument("--offline", action="store_true", help="不做上游探测（测试用）")
     args = ap.parse_args()
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(offline=args.offline)) as srv:
-        print(f"ops-console (read-only): http://127.0.0.1:{srv.server_port}/", flush=True)
+    # 绑定地址可配（默认仍是 127.0.0.1，行为不变）。
+    # 为什么需要：备用机(unit-mac-04)只有绑 tailnet IP 才能做网关主备后端，
+    # 而它此前硬编码回环 ⇒ 网关永远探不到 ⇒ 主备切换无从谈起。
+    # ⚠ 绑 0.0.0.0 仅应在已由 tailscale serve / 网关挡住的机器上使用。
+    bind = getattr(args, "host", "127.0.0.1")
+    with ThreadingHTTPServer((bind, args.port), make_handler(offline=args.offline)) as srv:
+        print(f"ops-console (read-only): http://{bind}:{srv.server_port}/", flush=True)
         srv.serve_forever()
     return 0
 

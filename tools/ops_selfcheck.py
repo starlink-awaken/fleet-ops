@@ -275,6 +275,30 @@ def main() -> int:
     else:
         infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
 
+    # 4.85) 审计日志内容新鲜度（不是 mtime！）
+    #   2026-12-13 实测：jobs.jsonl 停写 13 小时，mtime 与最后一条 ts
+    #   恰好一致所以"看着新"，15 个正常任务被误判 STALLED。
+    #   ⇒ 必须比**最后一条记录里的 ts**，不能看文件 mtime。
+    rc_j, out_j = ssh(args.host,
+                      'f="$HOME/.local/state/fleet-ops/jobs.jsonl"; '
+                      '[ -f "$f" ] && tail -1 "$f" || echo MISSING', timeout=40)
+    ts_j = None
+    if '"ts"' in (out_j or ""):
+        try:
+            ts_j = float(json.loads(out_j.strip().splitlines()[-1])["ts"])
+        except Exception:
+            ts_j = None
+    if ts_j is None:
+        problems.append("jobs.jsonl 读不出最后记录的 ts（审计链可能断了）")
+    else:
+        age_j = (time.time() - ts_j) / 60
+        infos.append(f"审计日志: 最后一条 {age_j:.0f} 分钟前")
+        # 采集周期 5 分钟 ⇒ 30 分钟没新记录就说明审计链断了
+        if age_j > 30:
+            problems.append(
+                f"jobs.jsonl 已 {age_j:.0f} 分钟无新记录（阈值 30）"
+                f" ⇒ 审计链可能中断，任务健康度判定将失真")
+
     # 4.9) 主备备用机健康（F4 控制面依赖它）
     #   ⚠ 为什么必须查：网关 /console/ 的 upstream backup 指向 unit-mac-04:18634。
     #     备用机挂了**不会**触发任何告警（看门狗只保中枢），

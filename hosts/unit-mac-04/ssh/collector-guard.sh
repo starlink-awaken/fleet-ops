@@ -129,6 +129,24 @@ case "$CMD" in
   'printf ok')
     allow
     exec /bin/sh -c "$CMD" ;;
+  'mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then mkdir -p ~/Project/fleet-ops/tools; fi; cd ~/Project/fleet-ops 2>/dev/null || exit 9; if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json')
+    # 服务发现旧形状(远端已有本仓 checkout 时走这条)。
+    # ⚠ 2026-12-12 事故: 该形状曾只存在于**远端机身**, 仓内副本没有 ⇒
+    #   "仓内是真源"被破坏, 换机/重建后服务发现会再次变瞎。
+    allow
+    exec /bin/sh -c "$CMD" ;;
+  'cd ~/Project/fleet-ops && FLEET_SSH_IDENTITY=$HOME/.ssh/id_ed25519_standby timeout 500 /opt/homebrew/bin/python3 tools/service_inventory.py --json 2>/dev/null')
+    # F4 备用机长期可用性监测（standby_uptime.py，2026-12-12 加）：
+    # 中枢每小时 SSH 到备用机跑一次全量采集，累积"接管时能出数"的证据。
+    # 形状逐字节取自 tools/standby_uptime.py 的 run_once()。
+    allow
+    exec /bin/sh -c "$CMD" ;;
+  'cat > "$HOME/fleet-discover.py" && P=$(command -v python3.13 || command -v python3 || command -v python) && exec "$P" "$HOME/fleet-discover.py" --json 2>&1')
+    # 服务发现(2026-12-12 改形状): discover_on 由"远端读仓内脚本"改为 **stdin 管道推送**
+    # (33 台里只有 7 台有本仓 checkout)。形状逐字节取自 tools/service_inventory.py；
+    # 发送方改形状必须同步改这里, 否则 04 的服务面在扫描里再次变瞎(实测 deny)。
+    allow
+    exec /bin/sh -c "$CMD" ;;
   'echo ok')
     allow
     exec /bin/sh -c "$CMD" ;;

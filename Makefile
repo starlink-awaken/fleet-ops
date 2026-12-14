@@ -1,20 +1,10 @@
-.PHONY: test test-pytest gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
+.PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
 
-# 依赖从 requirements-dev.txt 取（仓内唯一声明处）
-UV_RUN := uv run --with-requirements requirements-dev.txt --python 3.12
-
-# 仓内 pytest 风格的纯函数模块。unittest 只收 TestCase 子类 ⇒ 这两个模块在
-# unittest 入口下**收集到 0 个用例** ⇒ 必须显式再跑一次 pytest，否则它们从没有跑过。
-# 名单与 .github/workflows/ci.yml 的 pytest 步骤逐字一致 —— 改一处必须改另一处。
-PYTEST_MODULES := tests/test_world_observatory_agy.py tests/test_federated_config_projection.py
-
-test:
-	# 两类用例都要跑：unittest 主体 + pytest 纯函数风格模块（见 test-pytest）。
-	$(UV_RUN) python -m unittest discover -s tests -v
-	@$(MAKE) --no-print-directory test-pytest
-
-test-pytest:
-	$(UV_RUN) python -m pytest $(PYTEST_MODULES) -v
+test: norm
+	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
+	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
+	# --with pytest: 仓内已有 pytest 风格测试；--with pyyaml: world_observatory 读 YAML 配置。
+	uv run --python 3.12 --with pytest --with pyyaml python -m unittest discover -s tests -v
 
 gen:
 	uv run --script tools/inventory_gen.py --write
@@ -24,6 +14,11 @@ check:
 
 drift:
 	uv run --script tools/drift_check.py
+
+# 服务运维规范校验（harness/SERVICE-OPS.md 的可机器判定部分）。
+# 新增/修改服务登记后必须先跑这个再提交；违规会以非零码退出。
+norm:
+	uv run --script tools/norm_check.py
 
 sync-iterm2:
 	@DP="$(HOME)/Library/Application Support/iTerm2/DynamicProfiles"; \

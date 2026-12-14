@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/opt/homebrew/bin/python3.13
 # /// script
 # requires-python = ">=3.11"
 # ///
@@ -438,9 +438,24 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
     res = thr.get("swap_residue") or {}
     p_pct = res.get("pressure_pct")
     min_head = res.get("min_headroom_mb")
-    residue = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
-               and isinstance(mem, (int, float)) and isinstance(free, (int, float))
-               and mem < p_pct and free >= min_head)
+    # ── swap 残留判定（2026-12-13 加宽，实测 MBP 128GB 被误判）─────────
+    # 原判据: mem < pressure_pct 且 free >= min_headroom_mb
+    # 缺陷: MBP 128GB 内存 82% 空闲、内存压力低，但 22.9GB swap 残留使
+    #       free 仅 658MB < min_headroom(1024) ⇒ 判 crit。
+    #       而"swap 余量小"在**内存充裕**时根本不危险 —— 需要时内核会释放。
+    # 加宽: 内存压力**很低**时（< relief_pct，默认 50%）放宽余量下限到
+    #       relief_min_headroom_mb（默认 256），仍保留"快爆了"的硬门槛。
+    relief = res.get("relief_pct")
+    relief_head = res.get("relief_min_headroom_mb")
+    has_all = (isinstance(p_pct, (int, float)) and isinstance(min_head, (int, float))
+               and isinstance(mem, (int, float)) and isinstance(free, (int, float)))
+    strict = has_all and mem < p_pct and free >= min_head
+    relaxed = (
+        has_all
+        and isinstance(relief, (int, float)) and isinstance(relief_head, (int, float))
+        and mem < relief and free >= relief_head
+    )
+    residue = strict or relaxed
     if residue:
         return "info", (f"swap_used_pct={value}% ({THRESHOLD_OP} {crossed}) —— 历史换出残留, "
                         f"当前无内存压力({' | '.join(ctx)}) ⇒ ⇒ 紧迫度低(不抑制, 键仍在)")
@@ -2596,6 +2611,21 @@ def main() -> int:
             pass
     probed = [h for h in hosts if h["status"] in ("active", "optional")]
 
+    # ★ 从 probed 里被排除的主机，其历史 reach 告警必须主动 resolve。
+    # 否则它会永远 firing —— 因为检查根本不会再去碰它。
+    # 实测（2026-12-13）：embp2014 改成 status=retired 后不在 probed 里，
+    # 但它此前的 reach 告警仍 firing，而代码里那段 retired 跳过逻辑**根本执行不到**。
+    if a.notify:
+        for h in hosts:
+            if h.get("status") not in ("active", "optional") and h.get("id"):
+                try:
+                    notify.resolve(h["id"], "reach")
+                except Exception as exc:  # noqa: BLE001
+                    # resolve 失败本身不该阻断采集，但**必须留痕**：
+                    # 静默成功会掩盖"告警一直挂着没人清"（本轮踩过同类坑）
+                    print(f"  [warn] resolve {h['id']}/reach 失败: "
+                          f"{type(exc).__name__}", file=sys.stderr)
+
     def _probe(h):
         return probe_collected_host(h, me, hub)
 
@@ -2687,6 +2717,20 @@ def main() -> int:
         for h, res in zip(probed, results):
             row = outages.get(res["zone"])
             zone_out = row is not None
+            # ★ off-tailnet 节点不该产生 reach 告警（2026-12-13 实测）：
+            # bwg2 在 inventory 里 status=optional、tailnet_ip=None ⇒ 它根本不在
+            # tailnet 上，永远采不到。但 reach 检查仍无限重试 ⇒ 该告警 firing
+            # **290 小时 / count=2730**，属于"永不 resolve"的噪声。
+            # 判定：既无 tailnet_ip 也无 tailnet_name ⇒ 不是 tailnet 节点 ⇒ 跳过，
+            # 并把历史 reach 告警 resolve 掉（否则它会永远 firing）。
+            if not h.get("tailnet_ip") and not h.get("tailnet_name"):
+                notify.resolve(h["id"], "reach")
+                continue
+            # retired 主机同理：创造者已裁决不再纳入运维（embp2014），
+            # 它的 reach 告警不该持续 firing。
+            if h.get("status") == "retired":
+                notify.resolve(h["id"], "reach")
+                continue
             if res["state"] in ("down", "noaccess"):
                 if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                     sev = reach_severity(h, res["state"], thr)

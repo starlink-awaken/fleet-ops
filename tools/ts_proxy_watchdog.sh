@@ -338,7 +338,7 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
           if (( wg_stall_curr >= WG_STALL_THRESHOLD )); then
             if wg_restart_allowed "$wg_now"; then
               log "HEAL restarting wg-quick@wg-tsproxy.service: WG 会话停滞 ${wg_stall_curr} 轮(隧道重连救不回来, 必须重拉底层)"
-              systemctl restart wg-quick@wg-tsproxy.service || true
+              systemctl restart wg-quick@wg-tsproxy.service || logger -t ts-proxy-watchdog "ERR restart wg-quick rc=$?"
               record_restart "$WG_RESTART_FILE" "$wg_now"
               rm -f "$WG_STALL_FILE"
               WG_SESSION_STALLED=0
@@ -361,7 +361,7 @@ fi
 #   「退役标记」段就已经 exit 0 ⇒ **永远走不到这里**。别删那个标记判定。
 if ! systemctl is-active --quiet ts-controlplane-proxy.service; then
   log "ts-controlplane-proxy.service inactive; restarting"
-  systemctl restart ts-controlplane-proxy.service || true
+  systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
 fi
 
 # Format: "<port>:<systemd-unit>"
@@ -439,7 +439,7 @@ for entry in "${TARGETS[@]}"; do
   #   · 避免绕过「连续 WG_STALL_THRESHOLD 轮才动手」这条防抖纪律;
   #   · 避免与 systemd 的 Restart=always 叠成新的重启风暴(2026-12-08 的原始教训)。
   #   WG 修好之后, ts-proxy-tunnel-wg-hk.service 由 systemd 自己的 Restart=always 重连。
-  systemctl restart "$unit" || true
+  systemctl restart "$unit" || logger -t ts-proxy-watchdog "ERR restart $unit rc=$?"
   record_restart "$restart_file" "$(date +%s)"
   rm -f "$fail_file"
 done
@@ -467,7 +467,7 @@ else
   if (( curr >= FAIL_THRESHOLD )); then
     # ⚠ 同上: 退役机走不到这里(脚本在「退役标记」段已 exit 0)。
     log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
-    systemctl restart ts-controlplane-proxy.service || true
+    systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
     rm -f "$PROXY_FAIL_FILE"
   fi
 fi

@@ -60,7 +60,7 @@ note = "genesis 数据同步(与清单同步同族的另一条 rsync 路径)。"
 
 [[entry]]
 name = "watchdog-ops-hub"
-schedule = "* * * * *"
+schedule = "*/2 * * * *"   # 实机为 */2：每分钟拉起太频繁，2 分钟已足够
 command = "/bin/sh $REPO/tools/watchdog-ops-hub.sh"
 redirect = ">/dev/null 2>&1"
 note = "中枢两个常驻服务(hawkui / world_observatory)的存活看门狗(§0.37 的 EXCLUDED 表里登记着这两个 launchd 作业由它拉起)。"
@@ -75,7 +75,7 @@ note = "SLO 监控(独立 venv: .venv-obs)⇒ ⇒ 命令里带绝对解释器路
 [[entry]]
 name = "daily-report"
 schedule = "0 8 * * *"
-command = "$HOME/.local/bin/uv run --script $REPO/tools/daily_report.py"
+command = "/opt/homebrew/bin/python3.13 -B $REPO/tools/daily_report.py"   # 2026-12-14: 中枢无 uv ⇒ 原命令天天 rc=127 静默失败；与 cycle.sh 其它 step 统一用绝对路径解释器
 redirect = ">> $HOME/Library/Logs/fleet-ops/daily-report.log 2>&1"
 note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)。"
 
@@ -129,6 +129,13 @@ redirect = ">> $HOME/Library/Logs/fleet-ops/station-gateway.log 2>&1"
 note = "站网关可达性观测(§0.31 第三层的第一步: 只记不报)⇒ ⇒ 它是 24h 判据窗口的**唯一数据源** ⇒ ⇒ 它一停, 窗口永远填不满 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 所以它的条目必须**在仓里有主人**(本文件)⇒ ⇒ 删了会被 §0.52 的检查项当场喊出来。"
 
 [[entry]]
+name = "serve-guard"
+schedule = "*/5 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/serve_guard.py"
+redirect = ">>$HOME/Library/Logs/fleet-ops/serve-guard.log 2>&1"
+note = "Tailscale Serve 周期对账与自愈；依据 Fleet Ops 跟踪脚本及服务注册表。"
+
+[[entry]]
 name = "service-inventory"
 schedule = "*/30 * * * *"
 command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8"
@@ -141,3 +148,27 @@ schedule = "*/10 * * * *"
 command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/task_inventory.py --write"
 redirect = ">/dev/null 2>&1"
 note = "任务对账(2026-12-11 增补): 每 10 分钟把实机任务面与登记表对账 ⇒ ⇒ 治「任务挂了不感知」。⚠ 同上: 绝对解释器路径 + 工具本体已入仓(tools/task_inventory.py)。"
+
+[[entry]]
+name = "vip-guard"
+schedule = "*/5 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/vip_guard.py"
+redirect = ">>$HOME/Library/Logs/fleet-ops/vip-guard.log 2>&1"
+note = "VIP 自愈守护(2026-12-13 增补): 核对 serve status --json 的 Services 键, VIP 丢失则重新广告。serve_guard 只看普通 serve(Web/TCP), **完全不看 Services** ⇒ 三 VIP 曾全部丢失、域名全 000 而无人知 ⇒ 本条目补上那一半。⚠ 与 serve-guard 同频, 两者合起来才覆盖完整暴露面。"
+
+[[entry]]
+name = "standby-uptime"
+schedule = "17 * * * *"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/standby_uptime.py --run"
+redirect = ">/dev/null 2>&1"
+note = "备用机长期可用性监测(2026-12-13 增补): 每小时让 unit-mac-04 用独立 standby key 跑一次全量采集, 累积 F4 恢复责任的**过渡证据**。⚠ 边界: 这不是接管演练 —— 只证明备用机数据面长期可用, 不证明主中枢停机能接管入口/看门狗/告警链路。"
+
+[[entry]]
+name = "selfcheck"
+schedule = "11,26,41,56 * * * *"
+command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
+# ⚠ fail-closed（codex 第三轮 2.4）：原来 >/dev/null 2>&1 把 run-selfcheck.sh
+#   里 run_notify 失败的 stderr 提示全部吞掉 ⇒ 通知链失效无稳定可见留痕。
+#   改为追加日志：stderr（通知失败/ resolve 失败）必须落盘可见。
+redirect = ">> $HOME/Library/Logs/fleet-ops/selfcheck.log 2>&1"
+note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声/**备用机健康**)。**只在 ISSUES 时告警**, 正常不吵。为什么从每小时改为每 15 分钟: 新增的备用机检查若一小时才跑一次, 备用机挂了最长 1 小时无人知 —— 而那时中枢一旦也挂就彻底无兜底。"

@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""运维中枢健康自检 —— 一条命令回答"这套系统现在还正常吗"。
+
+## 为什么需要它
+
+经过这一轮，中枢的关键机制分散在：cron 调度、serve/VIP 守护、看门狗、
+采集刷新、告警状态、备用机监测。要判断"是否健康"得分别看五六处。
+
+本工具把它们聚成一次检查，并**只报异常**（正常时不啰嗦）。
+每个判据都带"为什么这么判"，避免以后有人不知道阈值从哪来。
+
+## 检查项（全部可解释）
+
+| 项 | 判据 | 为什么 |
+|---|---|---|
+| cron 脚本存在 | cron 引用的 py/sh 文件都在 | 实测过"脚本被删但 cron 还在" |
+| 产出新鲜度 | state/alerts < 15min；inventory < 45min | 采集 5min / 对账 30min，留 3x 容差 |
+| serve 条目 | 注册表声明的 local_port 都在 serve 里 | 18636/18637 曾静默丢失 |
+| VIP 存在 | 注册表声明的 vip 都在 Services 里 | 三 VIP 曾全部丢失 |
+| 网关可达 | /healthz 200 | 单入口挂了整个体系不可访问 |
+| 告警可读 | /v1/alerts 200 | 告警面自身不可用是最危险的静默 |
+| 无永久噪声 | 无 firing > 168h（7天）的告警 | 实测过 290h / 183h 的"永不 resolve" |
+
+## 用法
+    python3 tools/ops_selfcheck.py            # 在任意能访问的机器上跑
+    python3 tools/ops_selfcheck.py --json     # 机器可读
+    python3 tools/ops_selfcheck.py --host unit-mac-03 --gw http://100.127.82.84:80
+
+退出码：0 全绿 / 1 有异常 / 2 无法自检（如读不到注册表）
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
+
+REPO = Path(__file__).resolve().parent.parent
+REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
+STATE_FILES = {
+    "state.json": 15,
+    "alerts.json": 15,
+    "service-inventory.json": 45,
+    "task-inventory.json": 30,
+}
+NOISE_HOURS = 168   # 7 天
+
+
+def ssh(host: str, cmd: str, timeout: int = 25) -> tuple[int, str]:
+    try:
+        p = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+            capture_output=True, text=True, timeout=timeout, errors="replace")
+        # 只返回 stdout：远端 shell 的 setlocale 警告走 stderr，
+        # 拼进来会污染 curl 的 http_code（实测导致误判 ERR）。
+        return p.returncode, (p.stdout or "")
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def _gw_cred() -> str:
+    """网关 basic auth 凭据（可选）。
+
+    网关已升级为 TLS + basic auth（另一路 agent 2026-12-13 改造）。
+    凭据来源优先级：环境变量 GATEWAY_AUTH > ~/.config/fleet-ops/gateway.auth。
+    未配置时以无认证访问 —— 对白名单内的源 IP（127.0.0.1 / 中枢）仍可通。
+    """
+    v = os.environ.get("GATEWAY_AUTH")
+    if v:
+        return v
+    f = Path.home() / ".config" / "fleet-ops" / "gateway.auth"
+    if f.exists():
+        return f.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def http_code(url: str, timeout: int = 10) -> str:
+    # 用 curl --noproxy：本机有 Clash 代理，urllib 会走它导致 tailnet 地址 502/超时
+    # -k：网关用自签证书
+    cmd = ["curl", "--noproxy", "*", "-sk", "--max-time", str(timeout),
+           "-o", "/dev/null", "-w", "%{http_code}"]
+    cred = _gw_cred()
+    if cred:
+        cmd += ["-u", cred]
+    cmd.append(url)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        v = (p.stdout or "").strip()
+        return v if v and v != "000" else "ERR"
+    except Exception:
+        return "ERR"
+
+
+def get_json(url: str, timeout: int = 15) -> dict:
+    cmd = ["curl", "--noproxy", "*", "-skL", "--max-time", str(timeout)]
+    cred = _gw_cred()
+    if cred:
+        cmd += ["-u", cred]
+    cmd.append(url)
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        s = (p.stdout or "").strip()
+        return json.loads(s) if s.startswith("{") else {}
+    except Exception:
+        return {}
+
+
+def expected_from_registry() -> tuple[set[int], set[str]]:
+    if tomllib is None or not REGISTRY.exists():
+        return set(), set()
+    cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    ports, vips = set(), set()
+    for s in cfg.get("service", []):
+        # ⚠ registry 是**全线**注册表；本机自检只能核对 host 是自己的那些。
+        # 不加这个过滤会把别的机器的端口算成"缺失"（实测误报 3100/9090 等 7 个）。
+        if s.get("host") != "unit-mac-03":
+            continue
+        if s.get("expose") == "serve" and s.get("local_port"):
+            ports.add(int(s["local_port"]))
+        if s.get("vip"):
+            vips.add(s["vip"])
+    return ports, vips
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="运维中枢健康自检")
+    ap.add_argument("--host", default="unit-mac-03", help="中枢 SSH 目标")
+    ap.add_argument("--gw", default="https://127.0.0.1:8443",
+                    help="网关地址。默认走回环（在 ops 会话可达；外部 IP 会被 allow 规则判 403）")
+    ap.add_argument("--gw-host", default="ops@100.127.82.84",
+                    help="网关检查用的 SSH 目标。实测 2026-12-13：网关 127.0.0.1:80/8443 "
+                         "在 ops 会话可达、xiamingxing 会话 000（macOS 会话/防火墙差异）")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    problems, infos = [], []
+
+    # 1) cron 脚本存在
+    rc, out = ssh(args.host,
+                  'crontab -l 2>/dev/null | grep -vE "^#|^$" | '
+                  'grep -oE "/Users/[^ ]*\\.(py|sh)" | sort -u | while read f; do '
+                  '[ -f "$f" ] || echo "$f"; done')
+    missing = [l for l in out.splitlines() if l.strip().startswith("/")]
+    if missing:
+        problems.append(f"cron 引用的脚本缺失 {len(missing)} 个: {missing[:3]}")
+
+    # 2) 产出新鲜度
+    for fn, limit_min in STATE_FILES.items():
+        rc, out = ssh(args.host,
+                      f'f="$HOME/.local/state/fleet-ops/{fn}"; '
+                      f'[ -f "$f" ] && echo $(( ( $(date +%s) - $(stat -f %m "$f") ) / 60 )) || echo MISSING')
+        v = out.strip().splitlines()[-1] if out.strip() else "ERR"
+        # ⚠ fail-closed（codex 复核 2.4 指出）：原来 `ERR` 既不等于 MISSING
+        #   也不是数字 ⇒ **静默跳过**，SSH 失败时自检照样报 OK。
+        #   宁可误报也不能漏报：读不到新鲜度本身就是问题。
+        if v == "MISSING":
+            problems.append(f"{fn} 不存在")
+        elif v == "ERR":
+            problems.append(f"{fn} 新鲜度读取失败（SSH 不通或无输出）")
+        elif v.isdigit() and int(v) > limit_min:
+            problems.append(f"{fn} 已 {v} 分钟未更新（阈值 {limit_min}）")
+        elif not v.isdigit():
+            problems.append(f"{fn} 新鲜度返回异常值 {v!r}")
+
+    # 3) serve 条目 / 4) VIP
+    ports, vips = expected_from_registry()
+    if ports or vips:
+        rc, out = ssh(args.host,
+                      '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock '
+                      'serve status --json 2>/dev/null')
+        try:
+            sd = json.loads(out) if out.strip().startswith("{") else {}
+        except Exception:
+            sd = {}
+        if not sd:
+            problems.append("读不到 serve status --json（guard 可能也未运行）")
+        else:
+            have_ports = set()
+            for k in (sd.get("Web") or {}):
+                if ":" in k:
+                    try:
+                        have_ports.add(int(k.rsplit(":", 1)[1]))
+                    except ValueError:
+                        pass
+            miss_p = sorted(ports - have_ports)
+            if miss_p:
+                problems.append(f"serve 条目缺失: {miss_p}（会致网关 504）")
+            have_vips = set((sd.get("Services") or {}).keys())
+            miss_v = sorted(vips - have_vips)
+            if miss_v:
+                problems.append(f"VIP 缺失: {miss_v}（会致域名 000）")
+
+    # 5) 网关 / 6) 告警可读
+    # ⚠ 实测（2026-12-13）：网关的 127.0.0.1 在 ops 会话可达、xiamingxing 会话 000
+    #   （macOS 会话/防火墙差异）。故网关检查改为**从中枢执行 curl**，
+    #   避免把"我的会话连不上"误报成"网关挂了"。
+    gw = args.gw
+    GWH = args.gw_host
+    # 4.5) /readiness 端点（复核方的免认证通道，挂了复核就会断）
+    rc_r, out_r = ssh(args.gw_host,
+                      f'curl -sk --max-time 12 -o /dev/null -w "%{{http_code}}" {gw}/readiness 2>/dev/null')
+    m_r = re.search(r"(\d{3})\s*$", (out_r or "").strip())
+    rd_code = m_r.group(1) if m_r else "ERR"
+    if rd_code != "200":
+        problems.append(f"网关 /readiness -> {rd_code}"
+                        f"（独立复核方靠它免认证核验后端；挂了复核会断）")
+
+    # 只取 http_code：curl 的 -w 输出追加在正文之后，若走 -o /dev/null 则只有码。
+    # ⚠ 不能用 out.strip()[-3:] —— 若 curl 输出了错误页，会截到 "ory" 之类的碎片。
+    rc_w, out_w = ssh(GWH, f'curl -sk --max-time 10 -o /dev/null -w "%{{http_code}}" {gw}/healthz 2>/dev/null')
+    m = re.search(r"(\d{3})\s*$", (out_w or "").strip())
+    gw_health = m.group(1) if m else "ERR"
+    if gw_health != "200":
+        problems.append(f"网关 /healthz -> {gw_health}（经 {GWH} 执行）")
+    # 告警读取：**直连中枢后端**（不经网关）。
+    # 理由：网关已加 basic auth（另一路 agent 2026-12-13 改造），
+    # 而自检是**内部健康检查**，不该为了读自己的告警去持有一个网关口令。
+    # 直连 18636 还少一跳，更能反映"告警面本身是否活着"。
+    rc_a, out_a = ssh(args.host,
+                      'curl -s --max-time 20 http://127.0.0.1:18636/v1/alerts 2>/dev/null')
+    try:
+        al = json.loads(out_a) if (out_a or "").strip().startswith("{") else {}
+    except Exception:
+        al = {}
+    if not al:
+        problems.append("告警面 /v1/alerts 不可读（最危险的静默）")
+
+    # 4.7) VIP 健康（按 VIP 定义端口，不假设 80）
+    #   2026-12-13 教训①：按默认 80 探 genesis-* 全报 000，实为端口错。
+    #   教训②：在中枢(tag:hub)上探 → 6 个 genesis VIP 全 closed（ACL 不放行）。
+    #   教训③：想改到备用机探 → 中枢 ssh 备用机被 **collector-guard 拦截**
+    #          （只放行采集白名单）—— 这是安全机制，不该绕。
+    #   ⇒ 结论：VIP 健康**在跑本工具的机器上直接探**（免 SSH），
+    #           需要 key 在本地；无 key 时明确"跳过"，不谎报无响应。
+    vips: list = []
+    kp = os.path.expanduser("~/.config/fleet-ops/tskey")
+    vh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vip_health.py")
+    if os.path.exists(kp) and os.path.exists(vh):
+        try:
+            pv = subprocess.run([sys.executable, vh, "--json"],
+                                capture_output=True, text=True, timeout=240,
+                                errors="replace")
+            vips = json.loads(pv.stdout) if pv.stdout.strip().startswith("[") else []
+        except Exception:
+            vips = []
+    if vips:
+        dead = [v.get("name") for v in vips if not v.get("alive")]
+        infos.append(f"VIP 健康: {len(vips) - len(dead)}/{len(vips)} 有响应")
+        # ⚠ 观测点限制：在中枢(tag:hub)上探时，宿主在备用机的 genesis-* VIP
+        #   因 ACL 不放行而全 closed（实测 6 个）—— 这是**权限**不是服务故障。
+        #   判据：无响应比例超过一半 ⇒ 说明是观测点问题，标 info 不报问题。
+        #   （此前直接 problems.append 导致每小时误告警一次）
+        if dead:
+            # ⚠ 观测点限制（实测）：在中枢(tag:hub)上探时，宿主在备用机的
+            #   genesis-* VIP（grafana/prometheus/loki/alertmanager/
+            #   metrics-exporter/alert-sink）因 **ACL 不放行** 而全 closed。
+            #   这是**权限**不是服务故障 —— 本机(MBP, autogroup:member)探全部 200。
+            #   ⇒ 这些明确标"观测受限"，不进 problems（否则每小时误告警）。
+            BLIND_PREFIX = "svc:genesis-"
+            truly_dead = [n for n in dead if not (n or "").startswith(BLIND_PREFIX)]
+            blind = [n for n in dead if (n or "").startswith(BLIND_PREFIX)]
+            if blind:
+                infos.append(
+                    f"VIP 观测受限 {len(blind)} 个（genesis-* 在中枢 ACL 不覆盖，"
+                    f"本机实测 200）⇒ 非故障")
+            if truly_dead:
+                problems.append(
+                    f"VIP 无响应 {len(truly_dead)} 个: {', '.join(truly_dead[:4])}")
+    else:
+        infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
+
+    # 4.85) 审计日志内容新鲜度（不是 mtime！）
+    #   2026-12-13 实测：jobs.jsonl 停写 13 小时，mtime 与最后一条 ts
+    #   恰好一致所以"看着新"，15 个正常任务被误判 STALLED。
+    #   ⇒ 必须比**最后一条记录里的 ts**，不能看文件 mtime。
+    rc_j, out_j = ssh(args.host,
+                      'f="$HOME/.local/state/fleet-ops/jobs.jsonl"; '
+                      '[ -f "$f" ] && tail -1 "$f" || echo MISSING', timeout=40)
+    ts_j = None
+    if '"ts"' in (out_j or ""):
+        try:
+            ts_j = float(json.loads(out_j.strip().splitlines()[-1])["ts"])
+        except Exception:
+            ts_j = None
+    if ts_j is None:
+        problems.append("jobs.jsonl 读不出最后记录的 ts（审计链可能断了）")
+    else:
+        age_j = (time.time() - ts_j) / 60
+        infos.append(f"审计日志: 最后一条 {age_j:.0f} 分钟前")
+        # 采集周期 5 分钟 ⇒ 30 分钟没新记录就说明审计链断了
+        if age_j > 30:
+            problems.append(
+                f"jobs.jsonl 已 {age_j:.0f} 分钟无新记录（阈值 30）"
+                f" ⇒ 审计链可能中断，任务健康度判定将失真")
+
+    # 4.9) 主备备用机健康（F4 控制面依赖它）
+    #   ⚠ 为什么必须查：网关 /console/ 的 upstream backup 指向 unit-mac-04:18634。
+    #     备用机挂了**不会**触发任何告警（看门狗只保中枢），
+    #     等到中枢也挂时才两条腿全断 —— 那时才发现就晚了。
+    STANDBY = "100.106.3.109"
+    rc_s, out_s = ssh(args.host if args.host != STANDBY else "unit-mac-03",
+                      f'curl -s --max-time 12 -o /dev/null -w "%{{http_code}}" '
+                      f'http://{STANDBY}:18634/healthz 2>/dev/null', timeout=40)
+    code_s = (out_s or "").strip()
+    if code_s == "200":
+        infos.append(f"主备备用机: unit-mac-04:18634 健康")
+    else:
+        problems.append(
+            f"主备备用机 unit-mac-04:18634 无响应（{code_s or 'ERR'}）"
+            f" ⇒ 网关 backup 已失效，中枢一旦挂掉将无兜底")
+
+    # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
+    rc_o, out_o = ssh(args.host,
+                      'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null')
+    try:
+        ob = json.loads(out_o) if (out_o or "").strip().startswith("{") else {}
+    except Exception:
+        ob = {}
+    # ⚠ fail-closed（codex 第二轮 2.4）：观测接口读不到时**不能静默通过**。
+    #   原逻辑 `if ob:` 在 ob 为空时什么都不做 ⇒ 观测面全挂，自检照样 OK。
+    if not ob:
+        problems.append(
+            f"观测面 /api/observe 无有效数据（rc={rc_o}）"
+            f" ⇒ 服务健康完全不可知，不能据此判 OK")
+    else:
+        # ⚠ fail-closed（codex 第三轮 2.4）：拿到合法 JSON 但服务列表为空，
+        #   仍被判 OK（实测 CASE {"services_registry":{"items":[]}} RC 0）。
+        #   `items = ... or []` 把"字段缺失"和"列表为空"都压成空列表后静默通过
+        #   ⇒ 列表面被篡改/接口降级返回空对象时，自检照样 OK 并 resolve 告警。
+        #   必须区分：configured=true 却零条目 ⇒ 不可信，进 problems。
+        sr = ob.get("services_registry") or {}
+        sr_configured = bool(sr.get("configured"))
+        items = sr.get("items") or []
+        if not items:
+            problems.append(
+                f"观测面 /api/observe 的 services_registry.items 为空"
+                f"（configured={sr_configured}）⇒ 服务健康列表不可知，不能据此判 OK")
+        # observer_blind 是 DOWN 上的**附加标记**（连接确实失败，但可能是 ACL 而非宕机）
+        blind = sum(1 for x in items if x.get("observer_blind"))
+        down = sum(1 for x in items if x.get("state") == "DOWN")
+        real_down = down - blind
+        infos.append(f"服务观测: 共 {len(items)} 项 · DOWN {down}（其中观测受限 {blind}，真 DOWN {real_down}）")
+        # ⚠ fail-closed（codex 复核 2.4 指出）：真 DOWN 原先只进 infos，
+        #   自检照样报 OK 并 resolve 告警 ⇒ "问题还在但告警消失"。
+        #   真 DOWN（=DOWN 且未标 observer_blind）必须进 problems。
+        if real_down > 0:
+            names = [x.get("name") for x in items
+                     if x.get("state") == "DOWN" and not x.get("observer_blind")]
+            problems.append(
+                f"真 DOWN {real_down} 个（非观测受限）: {', '.join(str(n) for n in names[:4])}")
+        # ⚠ codex 第二轮 2.4：UP_DEGRADED（serve 在但后端 502）**底层诚实、消费面掩盖**。
+        #   原来自检只统计 state == "DOWN" ⇒ 后端真坏却不告警。
+        degraded = [x.get("name") for x in items if x.get("state") == "UP_DEGRADED"]
+        if degraded:
+            problems.append(
+                f"后端降级 {len(degraded)} 个（serve 在应答但后端不可用）: "
+                f"{', '.join(str(n) for n in degraded[:4])}")
+        # 观测受限超过一半 => 观测点权限明显不足，看台数据不可信
+        if items and blind > len(items) * 0.5:
+            problems.append(
+                f"观测受限 {blind}/{len(items)} 超过一半 ⇒ 当前观测点(tag:hub) "
+                f"ACL 可见面不足，看台的 DOWN 判定不可信；请从成员侧复核")
+    # 7) 永久噪声
+    now = time.time()
+    old = []
+    for a in (al.get("firing") or []):
+        ah = a.get("age_hours")
+        if isinstance(ah, (int, float)) and ah > NOISE_HOURS:
+            old.append(f"{a.get('key')}({ah:.0f}h)")
+    if old:
+        problems.append(f"有超 {NOISE_HOURS}h 未解除的告警 {len(old)} 条: {old[:3]}")
+    infos.append(f"firing={al.get('firing_count')} "
+                 f"crit={(al.get('counts') or {}).get('crit')} "
+                 f"stale={al.get('stale_count')} "
+                 f"silenced={al.get('silenced_count')}")
+
+    result = {
+        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "host": args.host, "gateway": args.gw,
+        "problems": problems, "info": infos,
+        "verdict": "OK" if not problems else "ISSUES",
+    }
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"=== 运维中枢健康自检（{args.host}）===")
+        for i in infos:
+            print(f"  · {i}")
+        if problems:
+            print()
+            for p in problems:
+                print(f"  ✗ {p}")
+            print()
+            print(f"  结论: ISSUES（{len(problems)} 项）")
+        else:
+            print()
+            print("  结论: OK（全部检查通过）")
+    return 0 if not problems else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

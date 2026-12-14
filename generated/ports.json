@@ -748,11 +748,11 @@
       "host": "studio-01",
       "id": "studio-01-splash",
       "kind": null,
-      "note": "2026-11-30 实测: TCP *.8001 在听，http://100.74.244.58:8001/v1/models HTTP 200 (incoai/Qwen3.8-27B-Splash 等)，重启后已自恢复。⚠⚠⚥ 2026-12-11 16:4x 用户裁决「两个引擎都停」⇒⇒ 已 root `launchctl bootout` 该系统 LaunchDaemon(com.local.splash-dense-8001)⇒⇒ 停前读数 dense 引擎 RSS **8.42GB** ⇒⇒ 停后复验(21:0x): 守护未加载 / :8001 无监听 / 无 splash 进程 / plist 已挪到 /Library/LaunchDaemons.disabled/(⇒⇒ 扛得住重启, 不是「停了但一开机就回来」)⇒⇒ ⚠ 同机的 omlx-server(:8000)在役, **不在停的范围** ⇒⇒ 回滚 = `~/.local/bin/splash-ctl.sh start`(真源: hosts/unit-mac-01/ssh/splash-ctl.sh)⇒⇒ ⚠ swap 未随之明显回落(8526MB → 8310MB used; macOS 不会主动把已换出的页换回来 ⇒⇒ 内存 78% 空闲时 swap 高 = 历史换出残留, 不是当前压力)。",
+      "note": "2026-11-30 实测: TCP *.8001 在听，http://100.74.244.58:8001/v1/models HTTP 200 (incoai/Qwen3.8-27B-Splash 等)，重启后已自恢复。",
       "port": 8001,
       "reach": "any",
       "service": "splash",
-      "status": "retired",
+      "status": "active",
       "transport": "http"
     },
     {
@@ -761,11 +761,11 @@
       "host": "studio-01",
       "id": "studio-01-splash-8002",
       "kind": null,
-      "note": "2026-12-07 从 MBP 实测: nc -z -G 2 100.85.78.34 8002 → rc=0 (OPEN)。⚠⚠⚥ 2026-12-07 07:2x 补登记(追加式, 不改上文正文): ⚠ 本条是 studio-01 的第二个 splash 端点(同机的 studio-01-splash = :8001 已在册)⇒ ⇒ 该机 Splash 是双模(⚠ 2026-12-01 17:00 复测: :8001 Dense / :8002 MoE HTTP 200)⇒ ⇒ 此前端点台账只登记了 :8001, 漏了 :8002 ⇒ ⇒ 补登记的原因: 端点池要由 ports.json 派生, 缺这两条(studio-01 与 unit-studio-01 各一条 :8002)会让派生结果丢掉两个口。⚠ bind 沿用兄弟条目 studio-01-splash = \"*\"(全接口), 不是 127.0.0.1。⚠⚠⚥ 2026-12-11 16:4x 用户裁决「两个引擎都停」⇒⇒ 已 root `launchctl bootout` 该系统 LaunchDaemon(com.local.splash-moe-8002)⇒⇒ 停前读数 MoE 引擎 RSS **16.95GB** ⇒⇒ 停后复验(21:0x): 守护未加载 / :8002 无监听 / 无 splash 进程 / plist 已挪到 /Library/LaunchDaemons.disabled/ ⇒⇒ 回滚 = `~/.local/bin/splash-ctl.sh start`(真源: hosts/unit-mac-01/ssh/splash-ctl.sh)。",
+      "note": "2026-12-07 从 MBP 实测: nc -z -G 2 100.85.78.34 8002 → rc=0 (OPEN)。⚠⚠⚥ 2026-12-07 07:2x 补登记(追加式, 不改上文正文): ⚠ 本条是 studio-01 的第二个 splash 端点(同机的 studio-01-splash = :8001 已在册)⇒ ⇒ 该机 Splash 是双模(⚠ 2026-12-01 17:00 复测: :8001 Dense / :8002 MoE HTTP 200)⇒ ⇒ 此前端点台账只登记了 :8001, 漏了 :8002 ⇒ ⇒ 补登记的原因: 端点池要由 ports.json 派生, 缺这两条(studio-01 与 unit-studio-01 各一条 :8002)会让派生结果丢掉两个口。⚠ bind 沿用兄弟条目 studio-01-splash = \"*\"(全接口), 不是 127.0.0.1。",
       "port": 8002,
       "reach": "any",
       "service": "splash",
-      "status": "retired",
+      "status": "active",
       "transport": "http"
     },
     {

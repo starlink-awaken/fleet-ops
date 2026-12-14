@@ -131,15 +131,15 @@ def scan_serve() -> dict[int, str]:
     return {}
 
 
-def scan() -> dict:
-    """用 lsof 枚举 TCP LISTEN，解析进程与地址。"""
+def _scan_lsof() -> list[dict] | None:
+    """lsof 枚举。lsof 不存在时返回 None，交由调用方回退。"""
     try:
         out = subprocess.run(
             ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
             capture_output=True, text=True, timeout=25,
         ).stdout
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {"ok": False, "error": f"lsof 失败: {exc}", "services": []}
+    except (OSError, subprocess.SubprocessError):
+        return None
 
     # -F pcn 输出格式：p<pid>\nc<command>\nn<name>
     entries = []
@@ -170,6 +170,55 @@ def scan() -> dict:
                 "port": port_i,
                 "bind_kind": bind_kind(name),
             })
+    return entries
+
+
+def _scan_ss() -> list[dict] | None:
+    """`ss -Htlnp` 回退。
+
+    大量 Linux 主机（实测 unit-bot-01..08）没装 lsof；此前直接判"扫描失败"，
+    于是一整批机器在服务发现里是隐形的。ss 是 iproute2 自带，覆盖率远高于 lsof。
+    输出形如:
+      LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1234,fd=3))
+    """
+    try:
+        out = subprocess.run(["ss", "-Htlnp"], capture_output=True, text=True, timeout=25).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    entries: list[dict] = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        local, proc = parts[3], parts[-1]
+        if ":" not in local:
+            continue
+        host, port = local.rsplit(":", 1)
+        if not port.isdigit():
+            continue
+        m = re.search(r'users:\(\("([^"]+)",pid=(\d+)', proc)
+        name = m.group(1) if m else "?"
+        pid = int(m.group(2)) if m else None
+        entries.append({
+            "pid": pid,
+            "process": name,
+            "service": service_name(name),
+            "bind": host.strip("[]"),
+            "port": int(port),
+            "bind_kind": bind_kind(local),
+        })
+    return entries
+
+
+def scan() -> dict:
+    """枚举 TCP LISTEN，解析进程与地址。lsof 优先，缺失时回退 ss。"""
+    entries = _scan_lsof()
+    via = "lsof"
+    if entries is None:
+        entries = _scan_ss()
+        via = "ss"
+        if entries is None:
+            return {"ok": False, "error": "lsof/ss 均不可用", "services": []}
 
     # 合并同 (service, port) 的多 PID（lsof 会为每个 worker 列一行）
     merged: dict[tuple[str, int, str], dict] = {}
@@ -204,6 +253,7 @@ def scan() -> dict:
     return {
         "ok": True,
         "host": socket.gethostname().split(".")[0],
+        "scan_via": via,  # lsof 或 ss —— 让采集方式可见，避免"扫到了但少一半"无从判断
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "count": len(services),
         "by_kind": _count_by(services, "bind_kind"),

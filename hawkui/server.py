@@ -16,6 +16,19 @@
 
 from __future__ import annotations
 
+# ── Python 3.9 兼容 shim（2026-12-14）──────────────────────────────
+# 备用机必须用 /usr/bin/python3（3.9，唯一在 macOS 应用防火墙入站白名单里的
+# 解释器）才能绑 tailnet IP 让网关直连。而 3.9 没有 tomllib ⇒ 用 tomli 代替。
+# 注入到 sys.modules 后，其它模块的 `import tomllib` 会拿到 tomli，
+# 无需逐个改 domains.py / network.py 等文件。
+import sys as _sys
+try:
+    import tomllib  # noqa: F401  (3.11+)
+except ModuleNotFoundError:
+    import tomli as _tomli
+    _sys.modules["tomllib"] = _tomli
+
+
 import asyncio
 import base64
 import fnmatch
@@ -990,9 +1003,16 @@ async def main():
     app = make_app()
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", CONFIG["port"])
+    # 2026-12-14：绑定地址/端口可用环境变量覆盖（默认行为不变）。
+    # 为什么需要：备用机要把 hawkui 跑在 3001（3000 被 Grafana 占用），
+    # 且要绑 tailnet IP 才能被网关 upstream 直连（否则主备做不了）。
+    # 用环境变量而非 CLI 参数：不改动既有调用方式（watchdog 仍是裸 exec）。
+    import os as _os
+    _host = _os.environ.get("HAWKUI_HOST", "127.0.0.1")
+    _port = int(_os.environ.get("HAWKUI_PORT", CONFIG["port"]))
+    site = web.TCPSite(runner, _host, _port)
     await site.start()
-    print(f" HawkUI-Fleet  http://localhost:{CONFIG['port']}"
+    print(f" HawkUI-Fleet  http://{_host}:{_port}"
           f"  (exec={'on' if CONFIG['exec']['enabled'] else 'OFF'})", flush=True)
     asyncio.create_task(observation_warm_loop())
     await watcher_loop()

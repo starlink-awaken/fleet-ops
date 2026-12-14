@@ -446,11 +446,14 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
         elif s.get("expose") == "native":
             host_part = s.get("address")
         elif s.get("vip"):
-            # VIP 服务：对外名是 `svc:<name>` ⇒ 探 `<name>.starling-lungfish.ts.net`
-            # 例 alerts 的 vip="svc:alerts" ⇒ alerts.starling-lungfish.ts.net
-            # （2026-12-14 codex 复核 2.4 连带发现：此前探 host 名 + local_port，
-            #   与真实对外路径不符 ⇒ 假 DOWN）
-            host_part = s["vip"].removeprefix("svc:") + ".starling-lungfish.ts.net"
+            # VIP 服务探哪个 Host（2026-12-14 第二次修正）：
+            #   第一次改为 `svc 名`（alerts.starling-lungfish.ts.net）—— 对 **宿主机**
+            #   有效，但对 **serve 转发路径** 无效：`tailscale serve` 先按
+            #   **自己节点的名字** 匹配 Host，不匹配直接 404 或 502。
+            #   实测：Host=unit-mac-04 得 200，Host=cockpit... 得 502。
+            # ⇒ 探 `<host>.starling-lungfish.ts.net`（宿主机名），端口用 vip_port。
+            hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
+            host_part = f"{hostname}.starling-lungfish.ts.net"
         else:
             hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
             host_part = f"{hostname}.starling-lungfish.ts.net"

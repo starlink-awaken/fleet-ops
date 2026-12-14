@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -73,6 +74,20 @@ NOISE_PROCS = {
 # 各占两个 4xxxx-6xxxx 端口，每轮变化），登记它们没有意义。
 EPHEMERAL_MIN_PORT = 40000
 EPHEMERAL_PROCS = {"lm-studio", "llama-server", "python"}
+
+
+def _tcp_probe(addr: str | None, port: int, timeout: float = 3.0) -> bool:
+    """目标地址的端口是否可 TCP 连上（兜底 lsof 因权限看不见的情况）。
+
+    为什么需要：root/其他用户的进程，普通用户 lsof 查不到，但端口实际在服务。
+    实测 infra-net-01:9443 由 root 的 work-agent nginx 监听，ops 的 lsof 不可见，
+    但 curl 得 421（服务在应答）⇒ 用 lsof 判 MISSING 会误报。
+    """
+    try:
+        with socket.create_connection((addr, int(port)), timeout=timeout):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def is_noise(svc: dict) -> bool:
@@ -439,6 +454,23 @@ def reconcile(discoveries: list[dict], registry: dict,
                         "status": "NOT_EXPOSED_UNSEEN",
                         "expose": "none",
                         "note": "不对外；lsof 不可见（可能 TUN/userspace），不判故障",
+                    })
+                    continue
+                # ⚠ lsof 不可见 ≠ 没监听（2026-12-14 实测 infra-net-01:9443）：
+                #   9443 是 **root 跑的 work-agent nginx**，ops 用户的 lsof 看不到，
+                #   但 nc/curl 通（实测 421 = 服务在应答、只是 Host 白名单拒绝）。
+                #   ⇒ MISSSING 前必须用一次 TCP 探测兜底，否则把"权限看不到"
+                #     误报成"服务没起"。这与 expose="none" 站 TUN 的豁免同源。
+                # 探**远端**地址（不是本机）：reg 里带 address 就是目标 IP
+                _addr = reg.get("address") or reg.get("tailnet_ip")
+                probe_ok = _tcp_probe(_addr, port) if _addr else False
+                if probe_ok:
+                    rows.append({
+                        "node": node, "port": port, "name": reg.get("name"),
+                        "status": "LISTENING_UNSEEN",
+                        "expose": reg.get("expose"),
+                        "expected": expected,
+                        "note": "lsof 不可见但 TCP 可连（可能 root 进程/其他用户）",
                     })
                     continue
                 rows.append({

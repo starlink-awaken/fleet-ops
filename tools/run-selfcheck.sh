@@ -13,7 +13,7 @@
 # 修法：保留"失败不阻断主流程"，但**把错误写到 stderr**（cron 日志会收）。
 cd "$HOME/Project/fleet-ops" || exit 0
 PY=/opt/homebrew/bin/python3.13
-OUT=$("$PY" tools/ops_selfcheck.py 2>&1)
+OUT=$("$PY" tools/ops_selfcheck.py --json 2>&1)
 
 run_notify() {
   # 参数: 子命令及后续参数。失败时 stderr 留痕，但仍返回 0（不阻断 cron）。
@@ -24,7 +24,16 @@ run_notify() {
   return 0
 }
 
-if printf '%s' "$OUT" | grep -q "结论: OK"; then
+# ⚠ 用 **verdict 字段**判定，不用文本匹配（codex 第三轮 2.4 的连带风险）：
+#   文本 grep "结论: OK" 太脆 —— 输出格式一变就失效，且曾因 items=[] 假 OK
+#   导致"问题还在但告警被清"。现在直接读 JSON 的 verdict。
+VERDICT=$(printf '%s' "$OUT" | "$PY" -c '
+import json,sys
+s=sys.stdin.read()
+i=s.find("{")
+print(json.loads(s[i:]).get("verdict","ERR") if i>=0 else "ERR")
+' 2>/dev/null)
+if [ "$VERDICT" = "OK" ]; then
   # 正常 ⇒ 清掉可能残留的告警（幂等；没有则无副作用）
   run_notify resolve --host unit-mac-03 --check selfcheck || \
     echo "[WARN] selfcheck 结论 OK，但 resolve 失败 ⇒ 旧告警可能仍挂着" >&2

@@ -88,9 +88,19 @@ CUR=$(sha "$STAGED")
 APPLIED=$(cat "$HASH_FILE" 2>/dev/null || echo "")
 [[ "${1:-}" == "--force" || "$CUR" != "$APPLIED" ]] || exit 0
 
-# 第一份 last-good：安装后首次运行时，当前生效配置就是已知良好
-[[ -f "$GOOD_FILE" ]] || cp "$CONF" "$GOOD_FILE" 2>/dev/null || true
-[[ -f "$GOOD_FILE" ]] || cp "$STAGED" "$GOOD_FILE" 2>/dev/null || true
+# 第一份 last-good：安装后首次运行时，当前生效配置就是已知良好。
+# ⚠ fail-closed（codex 第四轮 2.5）：原来两次 cp 都 2>/dev/null||true 静默——
+#   若两者都失败，last-good 缺失，--rollback 无安全网却毫无迹象。
+#   改为：优先用当前生效配置，其次暂存；两者都失败则拒绝安装（无回滚保护）。
+if [[ ! -f "$GOOD_FILE" ]]; then
+    if ! cp "$CONF" "$GOOD_FILE" 2>/dev/null; then
+        if ! cp "$STAGED" "$GOOD_FILE"; then
+            log "FAIL 无法建立 last-good 基线 $GOOD_FILE，拒绝安装（无回滚保护）"
+            echo "无法建立 $GOOD_FILE，中止（无回滚保护）" >&2
+            exit 6
+        fi
+    fi
+fi
 
 BACKUP="$STATE_DIR/pre-apply.conf"
 # ⚠ fail-closed（codex 第三轮 2.5）：原来 `cp ... 2>/dev/null || true` 把备份失败吞掉，
@@ -110,13 +120,34 @@ fi
 
 if ! ERR=$(nginx -t 2>&1); then
     # 校验失败：立刻把刚装上去的坏配置换回来，绝不 reload
-    [[ -f "$BACKUP" ]] && cp "$BACKUP" "$CONF"
-    log "REJECT 校验失败，已回滚，nginx 继续跑旧配置: $(echo "$ERR" | tail -2 | tr '\n' ' ')"
-    echo "$ERR" | tail -5 >&2
-    exit 3
+    # ⚠ fail-closed（codex 第四轮 2.5）：原来 [[ -f ]] && cp 未检查返回值，
+    #   恢复失败仍记『已回滚』，给出不准确状态。改为检查恢复结果：
+    #   恢复成功 → REJECT + exit 3；恢复失败 → CRITICAL 告警 + exit 8（需人工介入）。
+    if [[ -f "$BACKUP" ]] && cp "$BACKUP" "$CONF"; then
+        log "REJECT 校验失败，已回滚，nginx 继续跑旧配置: $(echo "$ERR" | tail -2 | tr '\n' ' ')"
+        echo "$ERR" | tail -5 >&2
+        exit 3
+    else
+        log "CRITICAL 校验失败且回滚失败，磁盘 $CONF 仍是坏配置，需人工介入: $(echo "$ERR" | tail -2 | tr '\n' ' ')"
+        echo "CRITICAL 回滚失败，磁盘 $CONF 仍是不可用配置，需人工介入" >&2
+        echo "$ERR" | tail -5 >&2
+        exit 8
+    fi
 fi
 
-cp "$CONF" "$GOOD_FILE" 2>/dev/null || true
+# ⚠ fail-closed（codex 第四轮 2.5）：原来 cp GOOD_FILE 2>/dev/null||true 静默——
+#   更新失败仍 reload 并写 applied hash，之后 --rollback 会取到缺失/陈旧的 last-good。
+#   改为：更新失败则回滚到 pre-apply 备份、拒绝 reload（同步 applied hash 不写入）。
+if ! cp "$CONF" "$GOOD_FILE"; then
+    log "FAIL 无法更新 last-good $GOOD_FILE，回滚到 pre-apply 并拒绝 reload"
+    if ! cp "$BACKUP" "$CONF"; then
+        log "CRITICAL 无法更新 last-good 且回滚失败，磁盘 $CONF 仍是新配置，需人工介入"
+        echo "CRITICAL 回滚失败，需人工介入" >&2
+        exit 8
+    fi
+    echo "无法更新 last-good，已回滚到 pre-apply，中止 reload" >&2
+    exit 7
+fi
 
 if systemctl reload nginx; then
     echo "$CUR" >"$HASH_FILE"

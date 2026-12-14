@@ -329,7 +329,13 @@ def main() -> int:
         ob = json.loads(out_o) if (out_o or "").strip().startswith("{") else {}
     except Exception:
         ob = {}
-    if ob:
+    # ⚠ fail-closed（codex 第二轮 2.4）：观测接口读不到时**不能静默通过**。
+    #   原逻辑 `if ob:` 在 ob 为空时什么都不做 ⇒ 观测面全挂，自检照样 OK。
+    if not ob:
+        problems.append(
+            f"观测面 /api/observe 无有效数据（rc={rc_o}）"
+            f" ⇒ 服务健康完全不可知，不能据此判 OK")
+    else:
         items = (ob.get("services_registry") or {}).get("items") or []
         # observer_blind 是 DOWN 上的**附加标记**（连接确实失败，但可能是 ACL 而非宕机）
         blind = sum(1 for x in items if x.get("observer_blind"))
@@ -344,25 +350,31 @@ def main() -> int:
                      if x.get("state") == "DOWN" and not x.get("observer_blind")]
             problems.append(
                 f"真 DOWN {real_down} 个（非观测受限）: {', '.join(str(n) for n in names[:4])}")
+        # ⚠ codex 第二轮 2.4：UP_DEGRADED（serve 在但后端 502）**底层诚实、消费面掩盖**。
+        #   原来自检只统计 state == "DOWN" ⇒ 后端真坏却不告警。
+        degraded = [x.get("name") for x in items if x.get("state") == "UP_DEGRADED"]
+        if degraded:
+            problems.append(
+                f"后端降级 {len(degraded)} 个（serve 在应答但后端不可用）: "
+                f"{', '.join(str(n) for n in degraded[:4])}")
         # 观测受限超过一半 => 观测点权限明显不足，看台数据不可信
         if items and blind > len(items) * 0.5:
             problems.append(
                 f"观测受限 {blind}/{len(items)} 超过一半 ⇒ 当前观测点(tag:hub) "
                 f"ACL 可见面不足，看台的 DOWN 判定不可信；请从成员侧复核")
-    else:
-        # 7) 永久噪声
-        now = time.time()
-        old = []
-        for a in (al.get("firing") or []):
-            ah = a.get("age_hours")
-            if isinstance(ah, (int, float)) and ah > NOISE_HOURS:
-                old.append(f"{a.get('key')}({ah:.0f}h)")
-        if old:
-            problems.append(f"有超 {NOISE_HOURS}h 未解除的告警 {len(old)} 条: {old[:3]}")
-        infos.append(f"firing={al.get('firing_count')} "
-                     f"crit={(al.get('counts') or {}).get('crit')} "
-                     f"stale={al.get('stale_count')} "
-                     f"silenced={al.get('silenced_count')}")
+    # 7) 永久噪声
+    now = time.time()
+    old = []
+    for a in (al.get("firing") or []):
+        ah = a.get("age_hours")
+        if isinstance(ah, (int, float)) and ah > NOISE_HOURS:
+            old.append(f"{a.get('key')}({ah:.0f}h)")
+    if old:
+        problems.append(f"有超 {NOISE_HOURS}h 未解除的告警 {len(old)} 条: {old[:3]}")
+    infos.append(f"firing={al.get('firing_count')} "
+                 f"crit={(al.get('counts') or {}).get('crit')} "
+                 f"stale={al.get('stale_count')} "
+                 f"silenced={al.get('silenced_count')}")
 
     result = {
         "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

@@ -36,7 +36,13 @@ ensure() {
   if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
     echo "$(stamp) [ok] $_name 已拉起" >> "$LOG"
     # 恢复成功则清除可能存在的历史告警
-    /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" recover --host "$ME_HOST" --check "ops-hub:$_name" >/dev/null 2>&1 || true
+    # ⚠ codex 第二轮 2.5：recover 失败原先被 `|| true` 完全吞掉。
+    #   若 recover 一直失败，服务虽被拉起但**历史告警永不清** ⇒ 告警面长期脏。
+    #   改为失败写进 watchdog 日志（该日志是运维查证入口）。
+    if ! /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" recover \
+         --host "$ME_HOST" --check "ops-hub:$_name" >/dev/null 2>&1; then
+      echo "$(stamp) [WARN] $_name 已拉起，但告警 recover 失败（历史告警可能仍挂）" >> "$LOG"
+    fi
     return 0
   fi
   echo "$(stamp) [FAIL] $_name 拉起失败（见 $LOG_DIR/$_name.out）" >> "$LOG"

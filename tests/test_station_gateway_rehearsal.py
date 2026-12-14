@@ -144,7 +144,8 @@ class StateFileOverride(unittest.TestCase):
             env = dict(os.environ)
             env.update({"HOME": str(home), "STATION_STATE_FILE": str(target),
                         "STATION_PING": "/nonexistent/ping", "STATION_NC": "/nonexistent/nc"})
-            out = subprocess.run(["/bin/sh", str(OBSERVER)], capture_output=True, text=True, env=env)
+            out = subprocess.run(["/bin/sh", str(OBSERVER)], capture_output=True, text=True, env=env,
+                                stdin=subprocess.DEVNULL, timeout=60)  # §0.53: 断 stdin + 兜底超时
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertTrue(target.exists(), "样本没落到指定文件")
             json.loads(target.read_text(encoding="utf-8").strip())

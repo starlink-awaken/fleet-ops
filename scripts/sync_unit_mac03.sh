@@ -8,7 +8,13 @@
 #
 # 体例与 scripts/sync_omlx_volume.sh 一致:
 #   --check   只比对漂移, 不写任何东西(退出码 1 = 有漂移)
-#   默认      同步文件 + 装/刷 launchd 作业
+#   默认      同步文件 + 装/刷 launchd 作业 + 收敛中枢 crontab
+#
+# ⚠ 2026-12-10(台账 §0.54): 中枢的 crontab 也纳入**声明化**管辖。
+#   · 真源 = config/hub-crontab.toml(仓里)⇒ ⇒ 实机 crontab 只是部署产物。
+#   · --check 模式对账(两个方向: 声明了却没了 / 在跑却没主人)⇒ ⇒ 退出码 1 = 有漂移。
+#   · push 模式按清单收敛(工具自己先备份 ⇒ ⇒ 可回滚; 幂等 ⇒ ⇒ 已是清单形态就一行不动)。
+#   · --no-crontab 可跳过这一步(万一不想动 crontab)。
 #
 # ⚠ 2026-12-08 口径裁决: **模型策略的真源收在 local-ops 仓**
 #   (`config/lms_identifiers.toml`)。push 模式因此多一步:
@@ -47,7 +53,11 @@ HOST="unit-mac-03"
 JOB="com.fleetops.lmstudio-resident-guard"
 MODE="push"
 LOAD_LAUNCHD=1
+LOAD_CRONTAB=1
 TS="$(date +%Y%m%d-%H%M%S)"
+# ⚠ 中枢上**仓**的位置(相对中枢的 $HOME)—— crontab 声明化的清单与工具都在那儿。
+#   ⚠ 可用环境变量覆盖(不同机器的仓路径不一样)⇒ ⇒ 不写死。
+REMOTE_REPO_REL="${REMOTE_REPO_REL:-Project/fleet-ops}"
 # ⚠ 中枢上 local-ops 仓的位置(相对中枢的 $HOME) —— 策略真源就在它下面。
 LMS_POLICY_REL="${LMS_POLICY_REL:-local-ops/config/lms_identifiers.toml}"
 GENERATOR="$REPO_ROOT/scripts/sync_lms_policy.py"
@@ -93,6 +103,7 @@ while [ $# -gt 0 ]; do
     --host)       HOST="$2"; shift 2 ;;
     --policy-rel) LMS_POLICY_REL="$2"; shift 2 ;;
     --no-launchd) LOAD_LAUNCHD=0; shift ;;
+    --no-crontab) LOAD_CRONTAB=0; shift ;;
     -h|--help)    sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
@@ -123,6 +134,7 @@ fi
 REMOTE_BIN="$REMOTE_HOME/.local/bin"
 REMOTE_CONF="$REMOTE_HOME/.config/fleet-ops"
 REMOTE_AGENTS="$REMOTE_HOME/Library/LaunchAgents"
+REMOTE_REPO="$REMOTE_HOME/$REMOTE_REPO_REL"
 
 FILES=(
   "bin/lmstudio-resident-guard.sh|$REMOTE_BIN/lmstudio-resident-guard.sh"
@@ -188,6 +200,30 @@ if [ "$MODE" = "check" ]; then
     say "  LOADED  $LMS_RESIDENT_JOB"
   else
     say "  ABSENT  $LMS_RESIDENT_JOB  (launchd 作业未加载)"
+    drift=1
+  fi
+  # ⚠ 中枢 crontab 的声明化对账(台账 §0.54): 清单(config/hub-crontab.toml) ↔ 实机。
+  #   ⇒ ⇒ **两个方向**都报: 声明了却没了(= 那条作业已经死了) / 在跑却没主人(= 没人管它)。
+  #   ⇒ ⇒ 这正是「中枢 crontab 曾有 4 条完全没人管」的治法。
+  say "crontab 声明化对账  (config/hub-crontab.toml ↔ 实机)"
+  if ssh_cmd "test -f '$REMOTE_REPO/tools/hub_crontab.py'"; then
+    crontab_rc=0
+    crontab_out="$(ssh_cmd "set -e
+cd '$REMOTE_REPO'
+$REMOTE_PY_SNIPPET
+exec \"\$PY\" -B tools/hub_crontab.py --check" 2>&1)" || crontab_rc=$?
+    printf '%s\n' "$crontab_out" | sed 's/^/    /'
+    if [ "$crontab_rc" = "1" ]; then
+      say "  DRIFT   中枢 crontab 与清单不一致"
+      drift=1
+    elif [ "$crontab_rc" != "0" ]; then
+      say "  ERROR   对账器返回 $crontab_rc (2 = 不可判定: 清单或 crontab 读不到)"
+      drift=1
+    else
+      say "  OK      中枢 crontab 与清单一致"
+    fi
+  else
+    say "  MISSING 中枢的仓里还没有 tools/hub_crontab.py ⇒ ⇒ 先在中枢上同步仓(git pull)"
     drift=1
   fi
   hr
@@ -415,6 +451,33 @@ if [ "$LOAD_LAUNCHD" = 1 ]; then
   fi
 else
   say "  跳过 local-ops 作业安装(--no-launchd)"
+fi
+
+# ---------- 中枢 crontab 的声明化收敛(台账 §0.54) ----------
+# ⚠ 装之前**先备份**(工具自己做的: ~/Library/Logs/fleet-ops/crontab.bak-<ts>)⇒ ⇒ 可回滚。
+# ⚠ 幂等: 已是清单形态 ⇒ ⇒ 一行不动 ⇒ ⇒ 2026-12-10 实测是**零副作用**。
+# ⚠ 只增不减: 清单外的行(PATH= 那些、别人加的)**原样保留**⇒ ⇒ 不接管别人的行。
+if [ "$LOAD_CRONTAB" = 1 ]; then
+  say "收敛中枢 crontab (config/hub-crontab.toml)"
+  if ssh_cmd "test -f '$REMOTE_REPO/tools/hub_crontab.py'"; then
+    if ssh_cmd "set -e
+cd '$REMOTE_REPO'
+$REMOTE_PY_SNIPPET
+exec \"\$PY\" -B tools/hub_crontab.py --install"; then
+      say "  已收敛(已是清单形态 ⇒ ⇒ 一行不动)"
+    else
+      say "  !! crontab 收敛失败 ⇒ ⇒ 备份在 ~/Library/Logs/fleet-ops/crontab.bak-<ts>"
+      say "  !! ⇒ ⇒ 先在中枢上查: python3 -B tools/hub_crontab.py --check"
+      hr
+      exit 1
+    fi
+  else
+    say "  !! 中枢的仓里还没有 tools/hub_crontab.py ⇒ ⇒ 先在中枢上同步仓(git pull)再重跑"
+    hr
+    exit 1
+  fi
+else
+  say "  跳过 crontab 收敛(--no-crontab)"
 fi
 
 hr

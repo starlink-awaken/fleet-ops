@@ -44,6 +44,16 @@ CONCURRENCY = 4
 # 直读片段白名单(见模块说明)
 DIRECT_FRAGMENTS = ("hw_sensors.sh", "vol_usage.sh")
 
+# 远端探针的调用形状 —— **必须与守卫白名单逐字节一致**。
+# ⚠ 2026-12-11 实测坑: 这里原来发的是裸 `sh -s`(少一个 `--`)⇒ 被 unit-mac-04 的
+#   collector-guard 按「不是白名单形状」拒绝 —— 该机 ssh-guard.log 累计 **694 次 deny**
+#   (节律 202 秒一轮 = 本模块的 180s 缓存 TTL + 开销)⇒ 面板对 unit-mac-04 的直读是**瞎的**,
+#   而面板本身不报错(拿不到就整条没有)⇒ 属「静默失效」。
+#   ⇒ 守卫只放行采集器那个形状 `sh -s --` ⇒ **改发送方去对齐契约**, 而不是放宽守卫
+#     (放宽守卫 = 拿「多一把钥匙」换「面板能看见」⇒ 代价与收益不成比例)。
+#   ⚠ `--` 只是「选项到此为止」的分隔符, 后面不接参数 ⇒ 与裸 `sh -s` 的能力**完全等价**。
+REMOTE_PROBE_CMD = ("sh", "-s", "--")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROBE_DIR = REPO_ROOT / "probes.d"
 if not PROBE_DIR.is_dir():                      # 仓不在预期位置时的兜底
@@ -241,7 +251,7 @@ async def _probe_one(aliases: tuple[str, ...], script: str, ssh_config: str | No
                 "-o", "StrictHostKeyChecking=accept-new"]
         if ssh_config:
             argv += ["-F", ssh_config]
-        argv += [alias, "sh", "-s"]
+        argv += [alias, *REMOTE_PROBE_CMD]
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.PIPE,

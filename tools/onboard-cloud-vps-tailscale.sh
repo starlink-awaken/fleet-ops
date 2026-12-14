@@ -163,6 +163,25 @@ REMOTE_INSTALL
     ip=$(ssh -o BatchMode=yes -o ConnectTimeout=15 "$alias" 'tailscale ip -4 2>/dev/null | head -1' 2>/dev/null | tail -1)
     echo "  [ok] 已接入 tailnet, IP=${ip:-未分配}"
     echo "     ⚠ 请在控制台核对该节点 tag, 并回填 inventory/hosts.toml"
+
+    # 4. 装 DERP 主机名钉子(2026-12-11 台账 §0.77)
+    #    阿里云 ECS 的内网 DNS(100.100.100.100)落在 100.64.0.0/10 里, 而 Tailscale 把整段
+    #    100.64.0.0/10 路由到 tailscale0 ⇒ ⇒ 那台机器**解析不了任何公网域名**
+    #    ⇒ ⇒ tailscaled 连不上中枢的 home DERP ⇒ ⇒ 中枢↔它的 TCP 数据面缺**反向腿**
+    #    ⇒ ⇒ 观察者 SSH 探针超时 ⇒ ⇒ 采集面把它报成「中继路径不可达」(看着像中继坏了,
+    #    其实是自己解析不了中继的**名字**)。
+    #    ⇒ ⇒ 新接入的机器**当场**钉好 ⇒ 不用等它第一次"看起来像中继坏了"再回头查。
+    if (( DRY_RUN == 0 )); then
+      local pin_script
+      pin_script="$(cd "$(dirname "$0")/.." && pwd)/scripts/sync_derp_dns_pin.sh"
+      if [ -x "$pin_script" ]; then
+        if "$pin_script" --apply --host "$alias" >/dev/null 2>&1; then
+          echo "  [ok] DERP 主机名钉子已就位(远端 /etc/hosts)"
+        else
+          echo "  [warn] DERP 主机名钉子没装上 ⇒ 之后跑 scripts/sync_derp_dns_pin.sh --apply 补"
+        fi
+      fi
+    fi
   else
     echo "  [FAIL] tailscale up 失败"
     return 1

@@ -33,6 +33,23 @@ MIN_WINDOW_HOURS = 24.0  # 判据裁定所需的最小观察窗口
 MAX_UNKNOWN_RATE = 5.0  # 不可判定率上限(%)⇒ ⇒ 超过 ⇒⇒ 判据的「失败侧」证据不完整
 DECISION_FILE = "station-gateway-criterion.json"  # 判据裁定凭据(落在状态目录)
 SINGLE_CRITERIA = ("icmp", "tcp443", "tcp80")
+# ⚠ 样本 ts 的**格式真源**在这里 ⇒ ⇒ 别处(告警侧算样本新鲜度)不许各写一份。
+SAMPLE_TS_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
+
+
+def parse_sample_ts(ts: object) -> datetime | None:
+    """把样本的 ts 解析成**带时区**的 datetime。解析不了 ⇒ ⇒ 返回 None(不猜)。
+
+    ⚠ 观测器写的是 `%Y-%m-%dT%H:%M:%S%z`(例 `2026-12-11T13:35:01+0800`)
+      ⇒ ⇒ 这里**只认这一种格式** ⇒ ⇒ 别处要算「样本有多旧」就调它(SSOT)。
+    """
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.strptime(ts, SAMPLE_TS_FORMAT)
+    except (ValueError, TypeError):
+        return None
+
 
 
 def decision_artifact(result: dict, rehearsal: dict | None, source: str = "") -> dict:
@@ -283,14 +300,10 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
     stamps = [s.get("ts") for s in samples if s.get("ts")]
     elapsed_hours = None
     if len(stamps) >= 2:
-        try:
-            from datetime import datetime
-            fmt = "%Y-%m-%dT%H:%M:%S%z"
-            t0 = datetime.strptime(stamps[0], fmt)
-            t1 = datetime.strptime(stamps[-1], fmt)
+        t0 = parse_sample_ts(stamps[0])
+        t1 = parse_sample_ts(stamps[-1])
+        if t0 is not None and t1 is not None:
             elapsed_hours = round((t1 - t0).total_seconds() / 3600, 2)
-        except (ValueError, TypeError):
-            elapsed_hours = None
 
     stats = criterion_stats(samples)
     pairs = disagreements(samples)

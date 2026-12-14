@@ -310,17 +310,24 @@ def offline_facilities(facilities, devices: list[dict], segments=None) -> list[d
 
     离线设施仍要落回它所属网段(按登记地址反查网段) —— 否则"清单里有、现场没有"
     这件事在网段视图里就没了位置, 只剩一张漂着的表。
+
+    登记地址非法(手写错成 "invalid"、或带前导零的 192.168.077.1)时怎么办:
+    那不是一个地址 —— 既没法在现场核对, 也没法归属网段 ⇒ 直接忽略,
+    不许当成一台设施去计数, 更不许抛异常把整层采集打挂。
     """
     seen = {d["ip"] for d in devices}
     out: list[dict] = []
     for f in facilities or ():
         if not isinstance(f, dict):
             continue
-        for ip in (f.get("lan_ips") or ()):
-            if str(ip) in seen:
+        for raw_ip in (f.get("lan_ips") or ()):
+            ip = _ipv4(str(raw_ip).strip())
+            if ip is None:
+                continue
+            if ip in seen:
                 continue
             out.append({
-                "ip": str(ip), "mac": "", "iface": "", "kind": "facility_offline",
+                "ip": ip, "mac": "", "iface": "", "kind": "facility_offline",
                 "host_id": None, "display_name": f.get("display_name", ""),
                 "access_name": f.get("access_name", ""),
                 "facility_id": f.get("id"), "facility_kind": f.get("kind"),
@@ -396,14 +403,21 @@ def assign_segments(devices: list[dict], segments: list[dict]) -> list[dict]:
         except ValueError:
             continue
     for d in devices:
-        addr = ipaddress.IPv4Address(d["ip"])
+        raw = _ipv4(d.get("ip") or "")
+        if raw is None:
+            # 地址非法 ⇒ 归属未知(显式空), 不许瞎猜一个网段, 也不许抛异常打挂整层
+            d["segment"] = ""
+            continue
+        addr = ipaddress.IPv4Address(raw)
         for s, net in nets:
             if addr in net:
                 d["segment"] = s["cidr"]
                 d["iface"] = s["iface"]
                 break
         else:
-            d.setdefault("segment", "")
+            # 落在所有现场网段之外 ⇒ 归属未知。显式写空而不是 setdefault ——
+            # 否则调用方预设的旧 segment 会原样留着(看着像有归属, 其实没有)。
+            d["segment"] = ""
     return devices
 
 
@@ -421,7 +435,9 @@ def segment_rows(devices: list[dict], segments: list[dict], gateways: list[dict]
         rows.append({
             "iface": s["iface"], "cidr": s["cidr"], "net": net_cidr, "ip": s["ip"],
             "gateway": next((g["ip"] for g in gateways if g["iface"] == s["iface"]), None),
-            "neighbors": len(members),
+            # neighbors = 现场二层邻居数: 离线设施只是"清单里有、现场没看见",
+            # 不是邻居 ⇒ 不许把它算进邻居数(否则网段视图的邻居数会虚高)。
+            "neighbors": len([d for d in members if d["kind"] != "facility_offline"]),
             "alive": len([d for d in members if d["alive"]]),
             "hosts": len([d for d in members if d["kind"] in ("host", "self")]),
             "facilities": len([d for d in members if d["kind"] in ("facility", "facility_offline")]),
@@ -570,7 +586,9 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
             if d["kind"] == "unregistered" and d["admin_ports"]:
                 d["kind"] = "managed"
 
-    devices += offline_facilities(facilities, devices)
+    # 离线设施必须带上网段: 不然它在网段视图里没有位置, "清单里有、现场没有"
+    # 这件事就只剩一张漂着的表(测试合同: unseen 设施要算进它所属分段)。
+    devices += offline_facilities(facilities, devices, segments)
     result = {
         "type": "network_layer", "vantage": hub_alias, "observed_at": now,
         "state": "FRESH", "reason": "",

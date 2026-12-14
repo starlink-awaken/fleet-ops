@@ -68,8 +68,11 @@ EXPECTED_REMOTE = (
 )
 
 # 渲染脚本(scripts/sync_omlx_volume.sh --render-gateway)的占位符正则与变量名。
+# ⚠⚠ 2026-12-10: ZHIPU_API_KEY **不再**出现在模板里 —— 智谱那一支的 key 在源头就是截断的
+#   (id 32 hex + secret 只 16 位, 实测 401)⇒⇒ 机器侧不可复原 ⇒⇒ glm 路由改指 NVIDIA 上的
+#   z-ai/glm-5.3-flash(台账 §0.60)⇒⇒ 模板里不再引用这个变量(少一个 ⇒ 渲染少一个依赖)。
 PLACEHOLDER_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
-EXPECTED_PLACEHOLDERS = {"NVIDIA_API_KEY", "ZHIPU_API_KEY", "LONGCAT_API_KEY"}
+EXPECTED_PLACEHOLDERS = {"NVIDIA_API_KEY", "LONGCAT_API_KEY"}
 
 
 # ── YAML 子集解析(仓内无 PyYAML 依赖)──────────────────────────────────────
@@ -355,9 +358,10 @@ class GatewayHealthTimeoutTests(unittest.TestCase):
 
     # ── T8 渲染契约 ───────────────────────────────────────────────────
     def test_T8_placeholders_match_renderer_contract(self):
-        """T8: 占位符只能是渲染脚本认识的那三个变量。
+        """T8: 占位符只能是渲染脚本认识的那两个变量。
 
         ⚠ 渲染脚本遇到缺失变量会**直接中止**(退出码非 0)⇒ 模板里多一个占位符就下发失败。
+        ⚠ 2026-12-10 起是**两个**(不再是三个): 智谱那一支已退役, 见 EXPECTED_PLACEHOLDERS 上方。
         """
         found = set(PLACEHOLDER_RE.findall(self.text))
         self.assertEqual(found, EXPECTED_PLACEHOLDERS,

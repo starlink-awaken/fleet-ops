@@ -49,7 +49,7 @@ class LoadPlanTests(unittest.TestCase):
     }
 
     def test_allows_when_it_fits(self):
-        ok, reason, detail = lp.plan_load(self.MODELS, [], "coding", 72)
+        ok, reason, detail = lp.plan_load(self.MODELS, [], "coding", lp.DEFAULT_BUDGET_GB)
         self.assertTrue(ok, reason)
         self.assertEqual(detail["want_gb"], 24)
         self.assertEqual(detail["loaded_gb"], 0.0)
@@ -57,7 +57,7 @@ class LoadPlanTests(unittest.TestCase):
 
     def test_counts_already_loaded_models(self):
         """已经在内存里的权重必须计入 —— 常驻集(coding+reasoning)也算。"""
-        ok, reason, detail = lp.plan_load(self.MODELS, ["coding"], "vision-large", 72)
+        ok, reason, detail = lp.plan_load(self.MODELS, ["coding"], "vision-large", lp.DEFAULT_BUDGET_GB)
         self.assertTrue(ok, reason)
         self.assertEqual(detail["loaded_gb"], 24.0)
         self.assertEqual(detail["after_gb"], 34.0)
@@ -77,13 +77,13 @@ class LoadPlanTests(unittest.TestCase):
         self.assertEqual(detail["after_gb"], 59.0)
 
     def test_refuses_unknown_key(self):
-        ok, reason, _ = lp.plan_load(self.MODELS, [], "no-such-model", 72)
+        ok, reason, _ = lp.plan_load(self.MODELS, [], "no-such-model", lp.DEFAULT_BUDGET_GB)
         self.assertFalse(ok)
         self.assertIn("未知 key", reason)
 
     def test_refuses_model_without_size(self):
         """体积没登记 ⇒ 拒绝盲加载(fail closed), 不能当成 0 GB 放行。"""
-        ok, reason, _ = lp.plan_load(self.MODELS, [], "mystery", 72)
+        ok, reason, _ = lp.plan_load(self.MODELS, [], "mystery", lp.DEFAULT_BUDGET_GB)
         self.assertFalse(ok)
         self.assertIn("size_gb", reason)
 
@@ -178,17 +178,22 @@ class LoadStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             (pathlib.Path(td) / "coding.pid").write_text(str(os.getpid()), encoding="utf-8")
             models = {"coding": {"port": self._closed_port(), "size_gb": 24}}
-            lines = lp.report_lines(models, td, "127.0.0.1", 72)
+            lines = lp.report_lines(models, td, "127.0.0.1", lp.DEFAULT_BUDGET_GB)
             got = dict(line.split("=", 1) for line in lines)
             self.assertEqual(got["omlx_loading_models"], "1")
             self.assertEqual(got["omlx_loaded_models"], "0")
             self.assertEqual(got["omlx_loaded_gb"], "24")
-            self.assertEqual(got["omlx_budget_gb"], "72")
-            self.assertEqual(got["omlx_load_headroom_gb"], "48")
+            # ⚠ 2026-12-10 订正(台账 §0.58): 原来这里**写死 72** ⇒⇒ 预算重标定后
+            #   读的人会把 72 当成"生产预算" ⇒⇒ 现在一律从模块默认值派生。
+            #   用 %.0f 比对 —— 报告行就是这个格式(int/float 都不该影响)。
+            self.assertEqual(got["omlx_budget_gb"], "%.0f" % lp.DEFAULT_BUDGET_GB)
+            self.assertEqual(got["omlx_load_headroom_gb"],
+                             "%.0f" % (lp.DEFAULT_BUDGET_GB - 24))
 
     def test_report_lines_are_key_equals_value(self):
         """采集面按 key=value 收 ⇒ 行格式不能变。"""
-        lines = lp.report_lines({"coding": {"port": 1, "size_gb": 24}}, None, "127.0.0.1", 72)
+        lines = lp.report_lines({"coding": {"port": 1, "size_gb": 24}}, None, "127.0.0.1",
+                                lp.DEFAULT_BUDGET_GB)
         for line in lines:
             self.assertRegex(line, r"^[a-z0-9_]+=-?[0-9.]+$", f"非法行: {line}")
 
@@ -239,6 +244,88 @@ class ProxyContractTests(unittest.TestCase):
         self.assertIn("touch(key)", self.src)
         self.assertIn('f"http://{HOST}:{port}/{rest}"', self.src)
 
+
+
+class MachineCeilingTests(unittest.TestCase):
+    """机侧 oMLX 内存上限的读数(2026-12-10, 台账 §0.58 / W7-F21)。
+
+    ⚠ 为什么要有: 仓内 README / run-resident.sh / omlx-autostart 都写着
+      「机侧 memory_guard_custom_ceiling_gb=80」⇒⇒ 但 2026-12-10 实测线上是
+      **0.0 + tier=balanced** ⇒⇒ 2026-12-06 09:14 设过 80, **09:16 被 app 重启
+      重写回默认** ⇒⇒ 四天没人知道 ⇒⇒ 机侧那道「兜底驱逐」是关着的。
+    ⇒ ⇒ 所以这个值必须**被读出来、被断言、被上报**。
+    """
+
+    def _write(self, body: str) -> str:
+        fd, path = tempfile.mkstemp(suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        self.addCleanup(lambda: pathlib.Path(path).unlink(missing_ok=True))
+        return path
+
+    def test_reads_the_custom_ceiling(self):
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 80.0}}')
+        self.assertEqual(lp.machine_ceiling_gb(path), 80.0)
+
+    def test_zero_means_no_custom_ceiling_and_is_not_none(self):
+        """⚠ 0.0 是**有意义的值**(没设上限 = 漂移)⇒ ⇒ 绝不能与「读不到」混成 None。"""
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 0.0}}')
+        self.assertEqual(lp.machine_ceiling_gb(path), 0.0)
+
+    def test_unreadable_is_none_not_zero(self):
+        """⚠ 读不到 ⇒ ⇒ 不可判定 ⇒ ⇒ 绝不拿 0 冒充「没有上限」(读不到 ≠ 没有)。"""
+        self.assertIsNone(lp.machine_ceiling_gb("/nonexistent/settings.json"))
+        path = self._write("{ 这不是 json")
+        self.assertIsNone(lp.machine_ceiling_gb(path))
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": "很大"}}')
+        self.assertIsNone(lp.machine_ceiling_gb(path))
+
+    def test_report_emits_the_ceiling_line(self):
+        path = self._write('{"memory": {"memory_guard_custom_ceiling_gb": 80.0}}')
+        lines = lp.report_lines({}, None, "127.0.0.1", 42, path)
+        self.assertIn("omlx_machine_ceiling_gb=80.0", lines)
+
+    def test_report_omits_the_line_when_unreadable(self):
+        """⚠ 读不到 ⇒ ⇒ 那一行**不输出** ⇒ ⇒ 采集面据此判「不可判定」而不是「漂移」。"""
+        lines = lp.report_lines({}, None, "127.0.0.1", 42, "/nonexistent/settings.json")
+        self.assertFalse([l for l in lines if l.startswith("omlx_machine_ceiling_gb=")],
+                         "读不到就整行不输出 ⇒⇒ 不拿 0 冒充")
+
+
+class BudgetRecalibrationTests(unittest.TestCase):
+    """加载预算与机侧上限**同一把尺子**(2026-12-10 重标定)。"""
+
+    def test_budget_is_derived_from_the_machine_ceiling(self):
+        """⚠ 预算不许再写死 ⇒⇒ 必须由「机侧上限 - 余量」除以实测占用比换算出来。"""
+        self.assertEqual(
+            lp.DEFAULT_BUDGET_GB,
+            round((lp.MACHINE_CEILING_GB - lp.FOOTPRINT_MARGIN_GB) / lp.OCCUPANCY_RATIO),
+        )
+        self.assertEqual(lp.MACHINE_CEILING_GB, 80.0)
+
+    def test_old_budget_would_have_overrun_the_machine(self):
+        """⚠ 旧预算 72(声明权重)⇒⇒ 预测总占用 122 GB ⇒⇒ 顶穿 128 GB 机器的兜底线
+        ⇒⇒ 这就是必须收窄的理由(用例把这个结论钉住, 别把它改回 72)。"""
+        old = 72.0
+        self.assertGreater(old * lp.OCCUPANCY_RATIO, lp.MACHINE_CEILING_GB)
+        self.assertLessEqual(lp.DEFAULT_BUDGET_GB * lp.OCCUPANCY_RATIO,
+                             lp.MACHINE_CEILING_GB)
+
+    def test_current_pair_still_fits(self):
+        """⚠ 收窄不得把**在役组合**拒掉:coding(24) + reasoning(8) = 32 ⇒⇒ 必须仍放行。"""
+        models = {"coding": {"port": 1, "size_gb": 24}, "reasoning": {"port": 2, "size_gb": 8}}
+        ok, reason, _ = lp.plan_load(models, [], "coding", lp.DEFAULT_BUDGET_GB)
+        self.assertTrue(ok, reason)
+        ok, reason, _ = lp.plan_load(models, ["coding"], "reasoning", lp.DEFAULT_BUDGET_GB)
+        self.assertTrue(ok, reason)
+
+    def test_dangerous_pair_is_refused(self):
+        """⚠ coding-fast(35) + coding(24) = 59 ⇒⇒ 预测 100 GB ⇒⇒ 必须拒(这正是
+        2026-12-05 那次 panic 的形状)。"""
+        models = {"coding": {"port": 1, "size_gb": 24}, "coding-fast": {"port": 2, "size_gb": 35}}
+        ok, reason, _ = lp.plan_load(models, ["coding"], "coding-fast", lp.DEFAULT_BUDGET_GB)
+        self.assertFalse(ok, "59 GB 声明权重 = 100 GB 实际占用 ⇒⇒ 必须拒")
+        self.assertIn("预算", reason)
 
 if __name__ == "__main__":
     unittest.main()

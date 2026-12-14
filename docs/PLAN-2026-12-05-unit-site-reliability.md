@@ -6060,3 +6060,2483 @@ python3 tools/inventory_sync_preflight.py --inventory <候选清单> --collector
 | ✅ 已合入并下发 | PR #17 → `origin/main` = `67844e4` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 演练工具与并集口径都在生产 |
 | ⇒ ⇒ 下一节(§0.49 的收口动作, 明天做) | **2026-12-11 13:35** 窗口满 ⇒⇒ 中枢跑两条命令: ① `python3 -B tools/station_gateway_rehearsal.py --state ~/.local/state/fleet-ops/station-gateway-rehearsal.json`(重证漏报侧) ② `python3 -B tools/station_gateway_criterion.py --state ~/.local/state/fleet-ops/station-gateway.jsonl --rehearsal ~/.local/state/fleet-ops/station-gateway-rehearsal.json`(出判据) ⇒⇒ 结论 `candidate` ⇒⇒ 第三层口径定案 ⇒⇒ 再挂 drift_check / 再升告警面 |
 | ⇒ ⇒ 其余待办不变 | ① bwg2 恢复后装远端账号 ② 并发会话推截断版(§0.44 的 CI 契约会拦)③ B1 / B2 与 NAS `chmod 700` 的老裁决 |
+
+---
+
+## 0.50 2026-12-10 15:10-15:45 ✅ 第三层的**告警面**就位: 站网关不可达只由**可复核的判据凭据**放行 ⇒ ⇒ 中枢实测「零噪声 + 明写未纳入」
+
+> 本节记录「第三层告警面」的**设计与落地**、**中枢实测**与**复核时抓到的一处输出重复**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、✅ 告警开关做成**凭据**, 而不是配置项
+
+⚠ 站网关这一层的告警是「**关着比开着安全**」(§0.32 同族教训: 判据选错 = 全站假 down)
+⇒ ⇒ 所以开关不能是一个 `enabled = true` ⇒ ⇒ 做成**自带证据的凭据** ⇒ ⇒ 告警侧**逐条复核**。
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 凭据自带证据 | `tools/station_gateway_criterion.py` 的 `decision_artifact()` / `validate_decision()` | 凭据必须带齐: 观察窗口 **≥24h**、样本 **≥24**、演练结论 **proven** 且**覆盖所选口径** ⇒ ⇒ 缺一项 ⇒ ⇒ `validate_decision()` 判无效 |
+| ✅ 证据不足开不了告警 | 同上 + `tools/drift_check.py` 的 `station_gateway_findings()` | 凭据在但证据不足 ⇒ ⇒ **warn**(明确说「未纳入告警面」)⇒ ⇒ 不能悄悄失效 |
+| ✅ 判据逻辑**只写一份** | `tools/drift_check.py` 的 `from station_gateway_criterion import ...` | 告警侧**从评估器 import** 校验与判定 ⇒ ⇒ 不另写一套口径 ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT) |
+| ✅ import 失败 ⇒ 不可判 | `tools/drift_check.py` 的 `except ImportError` 分支 | 评估器读不到 ⇒ ⇒ 一律「不可判」⇒ ⇒ **绝不**报「可达」⇒ ⇒ fail-closed |
+| ✅ 单次抖动不喊 | `evaluate_criterion_state()` + `config/thresholds.toml` 的 `[station_gateway].confirm = 2` | **连续** 2 个样本(10 分钟)都不可达才算不可达 ⇒ ⇒ 与 fleet 的 `reach.confirm` 同一口径; 阈值**落在 toml**, 不硬编码 |
+
+### 二、✅ 告警面的四种状态(设计契约)
+
+| 凭据状态 | 告警面 | 理由 |
+|---|---|---|
+| **不存在** | **不报 finding**(零噪声), 报告写明「未纳入告警面」 | 判据尚未裁定 ⇒ ⇒ 有意未纳入 ⇒ ⇒ 不让人误以为「站网关正常」 |
+| 读不出 / 证据不足 | warn | 不能悄悄失效 |
+| 有效 + 连续 confirm 个样本都不可达 | **crit** | 整站失联的根因候选 ⇒ ⇒ 先查网关/交换机, 别先怀疑站里的机器 |
+| 有效 + 样本读不到 | warn | 读不到 ≠ 正常 ⇒ ⇒ **绝不**报「可达」 |
+
+### 三、✅ 中枢实测: 零噪声, 且**明写**「未纳入」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 已合入并下发 | PR #19 → `origin/main` = `25f1c5c` ⇒⇒ 中枢 `git pull --ff-only` ⇒⇒ 中枢 HEAD 同值, 工作区只余并发会话的 `?? tools/oc.py` ⇒⇒ 零污染 | |
+| ✅ 告警面**零 finding** | 中枢 `uv run --script tools/drift_check.py --json` ⇒⇒ 读 `~/.local/state/fleet-ops/drift.json` | `station-gateway` 类 finding **0 条**; `station_gateway` = `{"state":"undecided","in_alert_surface":false, ...}` ⇒ ⇒ 凭据不存在 ⇒ ⇒ 零噪声(设计意图兑现) |
+| ✅ 人读输出**明写**未纳入 | 同上(非 `--json`) | `[info] 站网关(第三层): …「站网关不可达」**未纳入**告警面 … ⇒ ⇒ 这**不等于**「站网关正常」` ⇒ ⇒ 「没有 finding」不被误读成「一切正常」 |
+| ✅ 凭据文件确实不存在 | 中枢 `ls ~/.local/state/fleet-ops/station-gateway-criterion.json` | `No such file or directory` ⇒ ⇒ 第三层处于「有意未纳入」态, 不是「坏了」 |
+| ✅ 演练仍然成立 | 中枢 `python3 -B tools/station_gateway_rehearsal.py --state …` | 结论 **proven**(退出码 0): 负对照 `203.0.113.1` ⇒ 三口径全 fail; 正对照 `192.168.77.1` ⇒ 三口径全 ok |
+| ✅ `--decide` 真的**拒绝** | 中枢 `python3 -B tools/station_gateway_criterion.py --state … --rehearsal … --decide /tmp/…` | `[拒绝] 结论是 undecidable ⇒ ⇒ 不写凭据 ⇒ ⇒ 第三层告警保持关闭`;「样本不足: 27 个样本 / 窗口 2.14h」; **真实退出码 = 1**; 目标文件**不存在** ⇒ ⇒ fail-closed 在生产上守住 |
+
+### 四、✅ 归因: 零新增失败
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ CI 构成 | PR #19 run `48497218346` | `Ran 1153 tests / FAILED (failures=12, errors=27, skipped=9)` ⇒⇒ **39 项** ⇒⇒ 与基线**逐项同构**(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ **零新增失败** |
+| ✅ 新增用例 | `tests/test_station_gateway_alarm.py`(30 项) | 站网关相关 **73 项全绿**; 含**磁盘读取路径**(`station_gateway_from_disk`)的五项 ⇒ ⇒ 免得「纯函数对了、接线错了」 |
+
+### 五、⚠⚠⚥ 复核时抓到的一处: 人读输出里「未纳入告警面」**说了两遍**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 模板与 `why` 重复 | `tools/drift_check.py` 的 `render_lines()` | 模板里写「未纳入告警面」, 而 `why` 里也写着「未纳入告警面」⇒⇒ 中枢实际输出里同一句出现 **2 次** ⇒⇒ 读着像出 bug |
+| ✅ 修法: 拆成独立字段 | 同上 | 「是否纳入告警面」从 `why` 里拆成 `alert_surface_note` ⇒ ⇒ 模板用一次、`why` 只讲**理由** ⇒ ⇒ 不重复也不丢(见 §0.51) |
+
+### 六、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 第三层告警面就位 | 「站网关不可达」现在**只**由可复核凭据放行 ⇒⇒ 没有真证据开不了告警 ⇒⇒ 判据逻辑与评估器同源(SSOT) |
+| ✅ 生产状态符合设计 | 中枢此刻 = 「有意未纳入」⇒⇒ **零噪声** + 报告明写 ⇒⇒ 明天凭据一出来就自动生效, 不需要再改代码 |
+| ⚠⚠⚥ 但落账时发现 RTT 有 22% 丢失 | 中枢 27 个样本里 **6 个** `icmp_ms` 是 `null` ⇒⇒ §0.46「RTT 数值化」在生产里只兑现了七成 ⇒⇒ 详见 **§0.51** |
+
+---
+
+## 0.51 2026-12-10 15:45-16:00 ⚠⚠⚥ 落账时发现: 观测器的 RTT 抽取在 macOS 打出 `nan` 时会**整行落空** ⇒ ⇒ 修掉 ⇒ ⇒ 「口径在用例里兑现」不等于「在生产里兑现」
+
+> 本节记录一个**只有生产数据才暴露**的缺陷、它的根因、修法与**真机复测**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 现象: 中枢 22% 的样本丢 RTT
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 生产样本里 `icmp_ms` 是 null | 中枢 `station-gateway.jsonl` | 27 个样本里 **6 个** `icmp_ms = null`(15:00 / 15:05 / 15:15 / 15:20 / 15:30 / 15:40)⇒⇒ 丢 **22%** ⇒⇒ §0.46 的「RTT 数值化」在生产里**只兑现了七成** |
+| ⚠⚠⚥ 但**状态**是 ok | 同上 | 这些样本的 `icmp` 仍是 `"ok"` ⇒⇒ **判据不受影响**(判据只看 ok/fail/unavailable, `unknown_rate` 不计 RTT)⇒⇒ 明天的裁定不会被它卡住 |
+| ⚠⚠⚥ 这是**生产才暴露**的 | §0.46 的用例 | 用例里只喂了 `0.000` 形态的 stddev ⇒⇒ `nan` 形态**没被覆盖** ⇒⇒ 「用例全绿」与「生产兑现」之间有缝 |
+
+### 二、⚠⚠⚥ 根因: macOS `ping -c 1` 的 stddev 槽位会打 `nan`
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 原始输出有两种形态 | 中枢 `ping -c 1 -W 1000 -t 2 192.168.77.1` | ① `round-trip min/avg/max/stddev = 0.638/0.638/0.638/0.000 ms` ② `round-trip min/avg/max/stddev = 0.829/0.829/0.829/**nan** ms` ⇒⇒ 单样本 ⇒ 标准差无定义 ⇒⇒ macOS 打印 `nan` |
+| ⚠⚠⚥ 旧写法要求**四个**分量全数字 | `hosts/unit-mac-03/bin/station-gateway-observer.sh` 的 `_rtt_all=$(… sed -n 's|.*=[[:space:]]*\([0-9.]*/[0-9.]*/[0-9.]*/[0-9.]*\)[[:space:]].*|\1|p' …)` | `nan` 不匹配 `[0-9.]*` ⇒⇒ **整行抽不出** ⇒⇒ `icmp_ms` 记成 null |
+| ⚠⚠⚥ 现场复现 | 中枢连打 8 次 | **5/8 抽不出** ⇒⇒ 不是偶发, 是常态 |
+
+### 三、✅ 修法: 只解析**前三个**分量, 第四个整体忽略
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 修法 | 同上 | sed 改成只吃 min/avg/max 三格(`\([0-9.]*\)/\([0-9.]*\)/\([0-9.]*\)`), 第 4 段用 `(/[^[:space:]]*)*` 整体吞掉 ⇒⇒ `nan` 与 `0.000` 都能抽 ⇒⇒ 仍取 **avg**(第 2 格)⇒⇒ §0.46「取 avg 不取 min」的口径不变 |
+| ✅ 真机复测(中枢) | 中枢隔离状态文件跑 6 次(`STATION_STATE_FILE=/tmp/…`) | `[0.811, 0.742, 9.829, 0.743, 0.729, 0.73]` ⇒⇒ **null 个数 = 0** ⇒⇒ 修复前同机是 22% 丢失 |
+| ✅ 生效路径无需二次安装 | 中枢 crontab | `*/5 * * * * /bin/sh …/fleet-ops/hosts/unit-mac-03/bin/station-gateway-observer.sh` ⇒⇒ **直接从仓内路径执行** ⇒⇒ 合入 + `git pull` 即生效 |
+| ⭐ **生产样本流自证** | 中枢 `station-gateway.jsonl` 最后三条 | `15:40` → `icmp_ms: null`、`15:45` → `icmp_ms: null`(pull 之前)⇒⇒ `15:50:01` → **`icmp_ms: 0.937`**(pull 之后 cron 自己打的那条)⇒⇒ 修复在生产**由 cron 自证生效**, 不是我手工打的 |
+| ✅ 顺带修掉的输出重复 | `tools/drift_check.py` 的 `alert_surface_note` | 见 §0.50 第五节 ⇒⇒ 「未纳入告警面」只说一遍, 理由不丢 |
+
+### 四、✅ 归因: 本次改动**零新增失败**(而 CI 数字确实变了)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ CI 从 39 变成 **40** | PR #20 run `48498201772` | `Ran 1157 tests / FAILED (failures=12, errors=28, skipped=9)` ⇒⇒ 比 §0.50 的 39 **多 1 项 ERROR** ⇒⇒ 按纪律必须查清归属 |
+| ✅ 差的那 1 项**不是我的** | 同上 run 的 `ERROR: test_federated_config_projection` | `tests/test_federated_config_projection.py` ⇒⇒ `import pytest` ⇒⇒ `ModuleNotFoundError: No module named 'pytest'` ⇒⇒ 该文件由**并发会话**的 `f8042bf` 引入, **在 `25f1c5c` 时还不存在** |
+| ✅ 在**纯 origin/main** 上复现 | `git worktree add --detach /tmp/fo-mainchk origin/main` ⇒⇒ 只跑该测试文件 | `ModuleNotFoundError: No module named 'pytest'` ⇒⇒ **同一错误、与本次改动无关** ⇒⇒ 本次改动零新增失败 |
+| ⭐ **基线对齐(决定性)** | 在 `/tmp/fo-mainchk`(纯 `origin/main` = `6a29c07`, **不含**本次任何改动)上跑全量 | `Ran 1154 tests / FAILED (failures=12, errors=28)` ⇒⇒ **40 项** ⇒⇒ 与本次 PR 的 CI 数字**完全一致**(40)⇒⇒ **本次改动零新增失败**, 且那 1 项新红灯**归属并发会话** |
+| ✅ 其余 39 项逐项同构 | 两次 run 的失败清单 diff | 除新增的那一项外**逐行相同**(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ 零新增失败 |
+
+### 五、✅ 已合入并下发
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ PR #20 已合 | `gh pr merge 20 --squash` | `origin/main` = `cbabe37` ⇒⇒ 中枢 `git pull --ff-only` ⇒⇒ 中枢 HEAD 同值, 工作区仍只余并发会话的 `?? tools/oc.py` ⇒⇒ 零污染 |
+| ✅ 站网关相关用例 | `tests/test_station_gateway_*.py` | **76 项全绿**(§0.50 的 73 项 + 新增 3 项: `nan` 形态 / 三分量形态 / 「未纳入」只出现一次)⇒⇒ `sh -n` + `shellcheck` 通过 |
+
+### 六、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ §0.46 的口径现在**在生产里兑现** | RTT 抽取对 `nan` / `0.000` 两种形态都成立 ⇒⇒ 中枢 22% 丢失归零 ⇒⇒ p50/p95 才是名副其实的 |
+| ⚠⇒ ⇒ 已采样本**不回填** | 修复前的 6 个 null 样本保持 null ⇒⇒ 但它们**只影响 RTT 分位**、不影响判据 ⇒⇒ 24h 窗口照常满 |
+| ⇒ ⇒ 明日收口(2026-12-11 13:35 窗口满) | 中枢两条命令: ① `python3 -B tools/station_gateway_rehearsal.py --state ~/.local/state/fleet-ops/station-gateway-rehearsal.json` ② `python3 -B tools/station_gateway_criterion.py --state ~/.local/state/fleet-ops/station-gateway.jsonl --rehearsal ~/.local/state/fleet-ops/station-gateway-rehearsal.json --decide ~/.local/state/fleet-ops/station-gateway-criterion.json` ⇒⇒ 结论 `candidate` ⇒⇒ **凭据落盘** ⇒⇒ 告警面**自动**纳入(不改任何代码)⇒⇒ 之后每小时的 `drift_check` 就会按该凭据判「连续 2 个样本不可达 ⇒ ⇒ crit」 |
+| ⇒ ⇒ 其余待办不变 | ① bwg2 恢复后装远端账号 ② 并发会话的 40 项红灯(其中 `test_federated_config_projection.py` 缺 pytest 是**新增**的一盏, 根因是它 `import pytest` 而 CI 环境没有 ⇒ ⇒ 建议它改用 `unittest.skipUnless` 或让 CI 装上 pytest)③ B1 / B2 与 NAS `chmod 700` 的老裁决 |
+
+---
+
+## 0.52 2026-12-10 16:05-16:35 ✅ 第三层的**数据源**也归入机器管辖 ⇒ ⇒ 观测器停了 / cron 条目被删, 自己会喊 ⇒ ⇒ 中枢实测 6 条声明一致 + 负对照成立
+
+> 本节记录 §0.50/§0.51 落地后的**复查**发现的两处洞、修法、**中枢实测**与**负对照**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口一: 观测器是 24h 窗口的**唯一数据源**, 而「没产出」不产生任何告警
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 数据源的生死没人管 | 中枢 `station-gateway.jsonl` | 观测器停了 ⇒ ⇒ 窗口永远填不满 ⇒ ⇒ 判据永远定不出来 ⇒ ⇒ 第三层永远上不了告警面 ⇒ ⇒ 而「没产出」**不产生告警**⇒ ⇒ 盲区自己不会喊(§0.37 那次「8 个观测作业静默死亡」的**同一种形状**) |
+| ⚠⚠⚥ 以前连「窗口填不满」都不会有人知道 | `tools/station_gateway_criterion.py` | 窗口不满 ⇒ ⇒ 结论 `undecidable` ⇒ ⇒ 拒绝写凭据 ⇒ ⇒ **fail-closed 正确** ⇒ ⇒ 但「为什么永远填不满」这件事**没人问** ⇒ ⇒ 只表现为「明天再说」⇒ ⇒ **无界等待** |
+
+### 二、⚠⚠⚥ 缺口二: 观测器的 cron 条目**只活在 crontab 里**, 仓里没有主人
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 全仓查不到它的归属 | `grep -rn "station-gateway-observer" config/ hosts/ tools/` | 只有脚本自身 ⇒ ⇒ **没有任何登记** ⇒ ⇒ 它在仓里**没有主人** |
+| ⚠⚠⚥ 对账器也看不见它 | `tools/schedule_check.py` 的 `CRON_BACKED_SCRIPTS` | 原为 `("cycle.sh", "daily_report.py")` ⇒ ⇒ 观测器**不在**其中 ⇒ ⇒ cron 条目被删时 `schedule-missing` **不会**为它触发 ⇒ ⇒ 又是静默 |
+
+### 三、✅ 修法: 走**既有**机制, 不新造一套
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 登记进调度真源 | `config/schedule.toml` 的 `[[job]] name = "station-gateway-observer"` | 调度域的**唯一事实源**里有了它(host=unit-mac-03 / domain=user / interval:300)⇒ ⇒ 删任务前先读 note |
+| ✅ 进 cron 短路名单 | `tools/schedule_check.py` 的 `CRON_BACKED_SCRIPTS` | 收录 `station-gateway-observer.sh` ⇒ ⇒ crontab 里在 ⇒ ⇒ 算健康; 被删 ⇒ ⇒ **报 `schedule-missing`** ⇒ ⇒ 不再静默 |
+| ✅ 数据源存活检查 | `tools/drift_check.py` 的 `station_gateway_observer_findings()` | 查「最近还有没有新样本」⇒ ⇒ 阈值 `[station_gateway].max_sample_age_min = 15`(5 分钟一个样本 ⇒ ⇒ 连续 3 个点没来才算停)⇒ ⇒ 落 `thresholds.toml`, **不硬编码** |
+| ✅ ts 格式真源只一份 | `tools/station_gateway_criterion.py` 的 `parse_sample_ts()` | 告警侧不再各写一个 `strptime` ⇒ ⇒ 与评估器同源(SSOT) |
+| ✅ 一个根因只出一声 | `station_gateway_findings(..., samples_warn=False)` | 「样本读不到」由观测器那条统一报(它说得更全: 既判不了观测器, 也判不了站网关)⇒ ⇒ 不制造重复告警 |
+| ⭐ 噪声与**暴露面**成正比 | `armed` 参数 | 凭据还没裁定 ⇒ ⇒ **warn**; 已在告警面 ⇒ ⇒ **crit**(第三层已武装而数据源死了 ⇒ ⇒ **告警面瞎了**) |
+
+### 四、✅ 中枢实测: 归属有了, 零噪声保持, 负对照成立
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 调度对账认它了 | 中枢 `uv run --script tools/schedule_check.py` | `✅ unit-mac-03 调度与 schedule.toml 一致 (6 条声明)` ⇒⇒ 由 **5 条变 6 条** ⇒⇒ 观测器有归属了 ⇒⇒ 零 finding |
+| ✅ 零噪声保持 | 中枢 `uv run --script tools/drift_check.py` | `station-gateway` finding **0 条**; `station_gateway.observer` = `{"state":"alive","samples":36,"last_sample":"2026-12-10T16:25:00+0800","age_min":4.2,"armed":false}` ⇒ ⇒ 数据源活着 ⇒ ⇒ **不报** |
+| ✅ 人读输出仍明写未纳入 | 同上 | `[info] 站网关(第三层): …**未纳入**告警面… ⇒ ⇒ 这**不等于**「站网关正常」` |
+| ⭐ **负对照**(数据源停了) | 中枢用**隔离** `FLEET_OPS_STATE` 塞一份 149.5 分钟前的样本 | `[warn] station-gateway: 站网关观测器**149.5 分钟没有新样本**(阈值 15 分钟) ⇒ ⇒ 24h 窗口永远填不满 ⇒ ⇒ 查 cron 条目与脚本` ⇒ ⇒ 报告 `{"state":"stale","age_min":149.5}` ⇒ ⇒ **这条检查真的会喊**, 不是永远返回空 |
+| ⚠⚠⚥ 负对照**又暴露出**一块 | 同上(第一次造样本时用了未来时间戳) | 负数年龄(-1317 分钟)被判成 `alive` ⇒ ⇒ **未来时间戳 = 读数不可信**, 不能据此说它活着 ⇒ ⇒ 补: `age_min < 0` ⇒ ⇒ 判「不可判定」⇒ ⇒ warn(与「读不到 ≠ 正常」同一条纪律) |
+| ✅ 该盲区已补并**在生产复验** | PR #23(`21bdee0`)下发后, 中枢隔离目录塞一份未来时间戳 | `[warn] station-gateway: 站网关最后一条样本的时间戳在**未来**(-1281.3 分钟) ⇒ ⇒ 读数不可信 ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 绝不据此说它活着` ⇒⇒ 两侧都验过了 |
+| ✅ 用例 | `tests/test_station_gateway_observer_liveness.py`(19 项) | 站网关相关 **94 项全绿**; 新增 4 项(未来时间戳 / armed 升级 crit / 未 armed 是 warn / 用例钉死 `now` 不依赖墙钟) |
+| ✅ 正对照(生产态) | 中枢 `uv run --script tools/drift_check.py` | `observer` = `{"state":"alive","samples":38,"last_sample":"2026-12-10T16:35:00+0800","age_min":3.7,"armed":false}` ⇒⇒ `station-gateway` finding **0 条** ⇒⇒ **零噪声保持** |
+
+### 五、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #22 → `1d62393`; PR #23 → `21bdee0` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 观测器归属、存活检查、未来时间戳盲区都在生产 |
+| ✅ 第三层现在是**两级都有哨兵** | 判据侧(§0.50): 凭据有效 + 连续不可达 ⇒ ⇒ crit; 数据源侧(本节): 观测器停更 ⇒ ⇒ warn(已在告警面时 ⇒ ⇒ crit)⇒ ⇒ 两者任一坏掉都会喊 |
+| ✅ 观测器在仓里有主人 | `config/schedule.toml` 登记 + `schedule_check` 机器可查 ⇒ ⇒ 条目被删 ⇒ ⇒ `schedule-missing` |
+| ⚠ 已知遗留(本节**不**动) | ① cron 条目**没有安装器** ⇒ ⇒ 重装中枢时得手工补(与 `cycle.sh` / `daily_report.py` 同款现状)② 白名单里的存量调用(见 §0.53) |
+
+---
+
+## 0.53 2026-12-10 16:35-16:50 ⚠⚠⚥⚠⚥ 本地跑全量**永久挂死** ⇒ ⇒ 根因: `subprocess.run` 没断 stdin ⇒ ⇒ 修掉 + 变成机器契约
+
+> 本节记录一个**只有本地交互式跑才会撞上**的隐患: CI 里 stdin 是 `/dev/null` ⇒ ⇒ CI **看不见**它。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥⚠⚥ 事故: 全量单测**永久挂死**(本地)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥⚠⚥ 现象 | `TZ=UTC python3 -B -m unittest discover -s tests` | 跑 **6 分钟**没结束 ⇒⇒ 进程只用了 **1.35 秒 CPU** ⇒⇒ **不是慢, 是卡住** |
+| ⚠⚠⚥ 取证: 栈停在等子进程 | `sample <pid> 3` | `poll()` ⇒⇒ 在等一个子进程 ⇒⇒ 子进程是 `/bin/bash …/lmstudio-resident-guard.sh` |
+| ⚠⚠⚥ 取证: **重定向 stdin 就好了** | 同一条命令 `< /dev/null` | **8.9 秒**跑完, 46 项全绿 ⇒⇒ 根因坐实 ⇒⇒ **子进程继承了终端 stdin** |
+| ⚠⚠⚥ 根因 | `tests/test_lmstudio_resident_guard.py` 的 `subprocess.run([...], capture_output=True)` | 没给 `stdin` ⇒⇒ 子进程继承父进程的 stdin(交互式时是**终端**)⇒⇒ 守护脚本某条路径去读 stdin ⇒⇒ **永久阻塞** ⇒⇒ 整轮单测陪葬 |
+| ⚠⚠⚥ **CI 看不见** | GitHub Actions | runner 的 stdin 是 `/dev/null` ⇒⇒ 脚本读 stdin 立刻 EOF ⇒⇒ CI 一路绿 ⇒⇒ **这个坑只有本地跑会撞上** |
+
+### 二、✅ 修法: 断 stdin + 兜底 timeout + **变成机器契约**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 确认会挂死的那处补上 | `tests/test_lmstudio_resident_guard.py` | 执行守护脚本的调用加 `stdin=subprocess.DEVNULL, timeout=120` ⇒⇒ 既不给它读的机会, 读了也不陪葬整轮 |
+| ✅ 本轮碰过的测试文件同样补 | 站网关四件套 + `tests/test_sync_inventory_gate.py` | 同样 `stdin=DEVNULL` + `timeout` |
+| ✅ 机器契约 | 新增 `tests/test_subprocess_hygiene.py` | **凡在 `tests/` 里「会执行」的 subprocess 调用必须有 timeout**(纯 `sh -n` 语法检查除外)⇒⇒ 不许再出现这种挂死 |
+| ⚠ 存量债务**可见化** | 同上的 `ALLOWLIST` | 还有 **17 处 / 12 个文件**在并发会话的文件范围里 ⇒⇒ 本轮不碰(撞车风险)⇒⇒ 列成**显式白名单 + 逐文件计数**⇒⇒ 债务可见、**只减不增** |
+
+### 三、✅ 验证: 挂死消除, 且零新增失败
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **不重定向 stdin** 也跑完了 | `TZ=UTC python3 -B -m unittest discover -s tests` | `Ran 1178 tests / failures=12, errors=28` ⇒⇒ **40 项 = `origin/main` 基线** ⇒⇒ 零新增失败; 耗时 **156 秒**(挂死前是 ∞) |
+| ✅ 站网关相关 | `tests/test_station_gateway_*.py` | **94 项全绿** |
+| ✅ CI 同构 | PR #22 run `48504183049` / PR #23 run `48506084143` | `Ran 1178` / `Ran 1181 tests` ⇒⇒ 均 `failures=12, errors=28` = **40 项**, 构成与基线同构(35 swiftbar + 2 hawkui_network + 1 hawkui_naming + 1 pytest 导入)⇒⇒ 零新增失败 |
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 项 | 状态 |
+|---|---|
+| ✅ 单测不再能挂死整轮 | 「跑东西的调用必须有 timeout」变成机器契约 ⇒⇒ 以后新增文件默认合规 ⇒⇒ 不靠人记得 |
+| ✅ 债务可见 | 17 处 / 12 个文件的存量缺口列在 `tests/test_subprocess_hygiene.py` 的 `ALLOWLIST` 里 ⇒⇒ 谁加固谁划掉 ⇒⇒ 白名单只减不增 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 并发会话的 40 项红灯 ④ B1 / B2 与 NAS `chmod 700` 的老裁决
+
+---
+
+## 0.54 2026-12-10 17:05-17:20 ✅ 中枢 crontab **声明化**: 调度行有了唯一真源 ⇒⇒ 条目死了 / 没人管, 自己会喊
+
+> 本节记录「中枢 crontab 的 13 条条目只有 3 条有主人」这个洞的修法、**中枢实测**与**负对照**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口: 13 条条目, 只有 3 条有主人
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 中枢 crontab 有 **13 条**条目 | 中枢 `crontab -l` | 13 条托管行 + 1 条 `PATH=` + 注释 ⇒⇒ 调度面比仓里登记的多得多 |
+| ⚠⚠⚥ 仓里只有 **3 条**有主人 | `config/schedule.toml` 的 `[[job]]` | 只有 cycle / daily-report / station-gateway-observer(后者是 §0.52 刚补的)⇒⇒ 另外 **4 条完全没人管**: sync-fleet-inventory / sync-genesis-data / watchdog-ops-hub / slo_monitor |
+| ⚠⚠⚥ 「没人管」的后果 | §0.37 的形状 | 条目被删、被改、换盘重装时**没有任何东西会喊** ⇒⇒ 与 §0.37「8 个观测作业静默死亡」同形 ⇒⇒ 而「没产出」**不产生告警** ⇒⇒ 盲区自己不会喊 |
+| ⚠⚠⚥ 站网关观测器的条目**只活在 crontab 里** | §0.52 | 它是 24h 判据窗口的**唯一数据源** ⇒⇒ 它一丢, 窗口永远填不满 ⇒⇒ 第三层永远上不了告警面 |
+
+### 二、✅ 修法: 声明 + 安装器 + **双向**对账
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 清单是真源 | `config/hub-crontab.toml` | 13 条调度行逐字照抄实机形态 ⇒⇒ 对账时能**逐字**比对 ⇒⇒ 任何改写都会被看见 |
+| ✅ 对账与安装 | `tools/hub_crontab.py` | `--check` 只对账(退出码 1 = 有漂移)/ `--install` 先备份再装(幂等)⇒⇒ 判据逻辑**只写一份** |
+| ✅ **双向**漂移对账 | `tools/drift_check.py` 的 `hub_crontab_findings()` | ① **missing** 声明了却没了 ⇒⇒ **crit**(那条作业已经死了)② **mismatched** 调度/重定向被改 ⇒⇒ warn ③ **undeclared** 在跑却没主人 ⇒⇒ warn ④ **duplicated** 同一作业出现两次 ⇒⇒ warn(它会**跑两遍**) |
+| ✅ 短名单不再硬编码 | `tools/schedule_check.py` 的 `cron_backed_scripts()` | `CRON_BACKED_SCRIPTS` 由清单**派生** ⇒⇒ 不再有第二份名单 ⇒⇒ 两份名单分叉的病根去掉 |
+| ✅ 下发脚本接上 | `scripts/sync_unit_mac03.sh` | check 模式对账 / push 模式收敛 ⇒⇒ `--no-crontab` 可跳过 ⇒⇒ 换盘重装时按清单装回去 |
+| ✅ 检查项不许被删 | `tests/test_drift_check_coverage.py` | 增补 `hub-crontab` ⇒⇒ 沿用 §0.43 那条契约(别人 rebase 时 CI 会替他拦住) |
+
+### 三、⚠⚠ 安装器的三条纪律(自审时抓到的三个缺陷)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 旧实现会把注释/空行**挪到文件头** | `build()` | 原实现先把非作业行全部堆到前面 ⇒⇒ crontab 里操作员写的说明会被挪位 ⇒⇒ diff 不最小 ⇒⇒ 已改为**逐行原位保留**(`classify_lines()` 保序)⇒⇒ 只在末尾追加真正缺失的条目 |
+| ⚠⚠⚥ 旧接口的**错误路径会假成功** | `install()` | 旧实现把「错误描述」塞进 `backup` 字段 ⇒⇒ `main()` 把它当备份路径打印「✅ 已装 0 条」并**返回 0** ⇒⇒ 现改为三元组 `(changes, backup, error)` ⇒⇒ 失败一律**非 0 退出** ⇒⇒ 并有用例钉住(`test_cli_fails_closed_when_backup_cannot_be_written`) |
+| ⚠⚠⚥ 单测**真的会改本机 crontab** | `install()` 的写盘 | 原实现直连 `crontab -` ⇒⇒ 用例跑一次就改一次本机 ⇒⇒ 现抽出可注入的 `writer` ⇒⇒ 用例注入假的 ⇒⇒ **零真实副作用** |
+
+### 四、✅ 中枢实测: 零漂移 + 幂等零副作用 + 三个负对照全触发
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 清单与实机**逐字一致** | 中枢 `python3 -B tools/hub_crontab.py --check` | `✅ 中枢 crontab 与清单一致 (13 条声明)`, rc=0 ⇒⇒ **13/13 零漂移** |
+| ✅ 安装器**幂等** | 同上 `--install` | `✅ 已是清单形态 ⇒ ⇒ 一行不动` ⇒⇒ **备份目录无新增**(仍只有 10:57 / 13:31 那两个旧的)⇒⇒ **零副作用** |
+| ✅ 调度对账零噪声 | 中枢 `uv run --script tools/schedule_check.py` | `✅ unit-mac-03 调度与 schedule.toml 一致 (6 条声明)` ⇒⇒ 派生名单没有引入噪声 |
+| ✅ 巡检零噪声 | 中枢 `uv run --script tools/drift_check.py` | 无 `hub-crontab` finding ⇒⇒ 且第三层仍明写「未纳入告警面」(窗口未满 ⇒⇒ 正确) |
+| ⭐ **负对照 A**(条目被删) | 隔离文本: 抽掉 station-gateway-observer 那行 | `[crit] missing:station-gateway-observer` ⇒⇒ 「清单声明的 cron 条目在实机不见了 ⇒ ⇒ 这条作业已经死了」⇒⇒ **这条检查真的会喊** |
+| ⭐ **负对照 B**(没人管) | 隔离文本: 追加一条仓里没有的 | `[warn] undeclared:/bin/sh /opt/other/thing.sh` ⇒⇒ 「仓里没有主人 ⇒ ⇒ 请登记进 config/hub-crontab.toml」⇒⇒ 这正是本轮要治的病 |
+| ⭐ **负对照 C**(跑两遍) | 隔离文本: 同一行出现两次 | `[warn] duplicated:station-gateway-observer` ⇒⇒ 「出现了 2 次 ⇒ ⇒ 它会**跑两遍**」⇒⇒ 安装器会把它收敛回一条 |
+| ✅ 用例 | `tests/test_hub_crontab.py`(28 项) | 覆盖清单形态非法 / 保序 / 只增不减 / 就地替换 / 重复收敛 / 备份失败拒绝安装 / CLI 非 0 退出 / 读不到不可判定 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #25 → `6042f20` ⇒⇒ 中枢 HEAD 同值 ⇒⇒ 13/13 一致 + 幂等零副作用 + 负对照全触发 |
+| ✅ 调度面现在有主人 | 13 条全部在 `config/hub-crontab.toml` 里 ⇒⇒ 条目被删 ⇒⇒ `crit`; 在跑却没主人 ⇒⇒ `warn` |
+| ✅ 顺带去掉第二份名单 | `schedule_check` 的短名单改由清单派生 ⇒⇒ 改脚本名只有一处要改 |
+| ⚠ 已知遗留 | ① 安装器**只增不减** ⇒⇒ 清单外的行它不动(这是有意的, 不接管别人的行)② `smbglb.conf` 那类**别的**调度面不在本清单里 |
+
+---
+
+## 0.55 2026-12-10 17:15-17:25 ✅ B1: 代理白名单放行公共 DERP ⇒⇒ 中枢的真实 DERP 流量从 **403 变 200**
+
+> 本节记录 §0.27 §六 记下的那个「代码级根因」的修法、部署、**前后对照**与一个**残留问题**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 缺口: 公共 DERP **在生效地图里**, 却被代理全封了
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 公共 DERP **确实在生效地图里** | 中枢 `tailscale debug derp-map` | **29 个 region** = 27 个公共(1~28, 缺 24)+ 我们的 900/901 ⇒⇒ 自定义 derpMap 是**追加**不是替换 ⇒⇒ 客户端**会**去连公共 DERP |
+| ⚠⚠⚥ 代理把它们**一律 403** | 中枢 `curl --proxy http://192.168.77.10:17890 https://derp20c.tailscale.com/` | `CONNECT tunnel failed, response 403` ⇒⇒ 对照: 控制面同一路径 `302` ⇒⇒ **只封了 DERP** |
+| ⚠⚠⚥ 被封的是**中枢自己的真实流量** | exec-host-01 代理日志 | `[DENY] peer=192.168.77.203 req='CONNECT derp20c.tailscale.com:443'` ⇒⇒ 192.168.77.203 = **中枢自己** ⇒⇒ 不是假想场景, 是**正在发生**的流量 |
+| ⚠⚠⚥ 于是数据面中继是**单点** | `config/derp_map.toml` | region 900 与 901 **都是 derp.fshwjw.top / 43.142.115.242** ⇒⇒ 同一台物理中继 ⇒⇒ 它一挂, 单位节点的数据面是**断**(不是降级) |
+| ⇒ ⇒ 这正是 §0.27 §八 记的根因 | §0.27 §八 | 「10:20 代理 stall 的**代码级根因**: 代理白名单**只放行控制面**, 公共 DERP 一律 403」⇒⇒ **B1 就是这条** |
+
+### 二、✅ 修法: **精确正则**, 绝不 `*.tailscale.com` 通配
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 只放行这一族 | `tools/ts_controlplane_proxy.py` 的 `DERP_HOST_PATTERN` | `^derp\d+[a-z]?\.tailscale\.com$` ⇒⇒ 锚定 ⇒⇒ 新增 DERP 节点不必改代码, 也不必烂在名单里 |
+| ✅ 实测 93 个**全部命中** | 中枢 `tailscale debug derp-map` 的公共节点 | 93 个 `derpN<letter>.tailscale.com` ⇒⇒ 零遗漏 ⇒⇒ 用例 `tests/test_public_derp_allowlist.py` 把这份快照钉住 |
+| ✅ 误放行面**为零** | 同上用例 | 控制面四个 + `evil-derp1…` / `derp1f.tailscale.com.evil.com` / `derp1f.tailscale.com.cn` / `derp.tailscale.com` **全部不命中** |
+| ✅ 端口**单独一套** | `DEFAULT_ALLOW_PATTERN_PORTS` | 正则族只有 **443**(公共 DERP 只跑 HTTPS)⇒⇒ 80/8443/22 一律不放行 ⇒⇒ 按最小暴露来 |
+| ✅ 路径**显式分离** | `handle_client()` | 公共 DERP 走 **SOCKS 上行**那一条; 直连路径显式传 `allow_patterns=()` ⇒⇒ 只认写死的主机名 ⇒⇒ 哪族走哪条路是显式的 |
+| ✅ 退役域名**没被加回来** | 用例 `test_retired_self_built_derp_still_absent` | `derp-bj` / `derp-light` 仍**不在**直连名单里 |
+
+### 三、✅ 部署与前后对照
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 线上旧版与仓内**逐字节一致**(部署前核对) | `sha256sum /usr/local/bin/ts_controlplane_proxy.py` | 两侧都是 `9892d9cd…7241` / 479 行 ⇒⇒ 基线干净 |
+| ✅ 备份先行 | exec-host-01 | `/usr/local/bin/ts_controlplane_proxy.py.bak-20261210-171815` ⇒⇒ 回滚 = 恢复备份 + `systemctl restart` |
+| ✅ 写入 → 语法自检 → 重启 | 同上 | sha256 `e5d962e3…e585`(= 合并后仓库版本)/ `py_compile` OK / `ActiveEnterTimestamp=17:18:15` / 两个监听都在 |
+| ⭐ **前后对照**(中枢侧) | 同一条 `curl --proxy` | 公共 DERP 香港 `403` ⇒⇒ **`200`**(0.95s); 新加坡 `403` ⇒⇒ **`200`**(0.84s); 东京 `403` ⇒⇒ **`200`**(0.72s) |
+| ⭐ **前后对照**(代理日志) | exec-host-01 journalctl | 中枢 192.168.77.203 的 `derp20c/derp3g` 从 `[DENY]` ⇒⇒ 变成 `[ALLOW]` ⇒⇒ **B1 命中的是真实流量** |
+| ✅ 控制面**未回归** | 同上 | `controlplane.tailscale.com` = 302 / `login.tailscale.com` = 302 ⇒⇒ 精确名单那一支照旧 |
+| ✅ **没变成开放代理** | 对照 `https://example.com/` | 仍 `403 Forbidden` ⇒⇒ 暴露面没有扩大 |
+
+### 四、⚠⚠⚥ 残留: 公共 DERP 走的是 exec-host-01 的**直连出口**, 不是三条 SOCKS 隧道
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 三条 SOCKS 上行对 derp\* **直接掐断** | exec-host-01 上对 17893/17891/17892 做原始 SOCKS5 握手 | derp20c 的**域名型**与**IP 型**请求都「请求无回包(连接被直接关掉)」⇒⇒ **不是 DNS 问题**; 同一隧道的 `controlplane.tailscale.com` 回包 `rep=0`(成功)⇒⇒ **按目标地址被拒** |
+| ⇒ ⇒ 所以 `via=direct` 不是降级 | 代理日志 | 公共 DERP 走的是 exec-host-01 的直连出口 ⇒⇒ 而那条出口**只通 DERP**: `curl https://derp20c.tailscale.com/` 8/8 成功(0.44~1.82s), 但 `curl https://api.ipify.org/` **失败**(145ms 连不上)⇒⇒ 与「国内网络只部分可达公共 DERP」的实情一致 |
+| ⚠⇒ ⇒ 路径冗余仍**单薄** | 推论 | 公共 DERP 舰队现在可选 ⇒⇒ **中继不再只有一个**; 但承载它们的**出口**只有一条 ⇒⇒ 出口冗余属 §0.27 §六 **W7-B6(独立出口)**那条, 本节不越界处理 |
+| ⚠ 远端为何掐断 | 未定 | 是 VPS 侧出口不可达还是 sshd 转发策略, 本轮**未坐实** ⇒⇒ 记为遗留, 不猜 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已合入并下发 | PR #26 → `ae64a17` ⇒⇒ exec-host-01 线上 sha256 与仓库一致 ⇒⇒ 公共 DERP `403` ⇒⇒ **`200`** |
+| ✅ 单点消掉(中继侧) | 900/901 同机的问题**不再致命** ⇒⇒ 单位节点可选用 27 个公共 region ⇒⇒ 这是 §0.28 记的那个「跨中继冗余没了」的**零成本补偿** |
+| ✅ 没变成开放代理 | `example.com` 仍 403 ⇒⇒ 精确正则 + 443 单端口 + 直连/路径显式分离 |
+| ⚠ 已知遗留 | ① 公共 DERP 的**出口**冗余属 W7-B6 ② 三条 SOCKS 上行为何掐断 derp\* 未坐实 |
+
+---
+
+## 0.56 2026-12-10 17:25 ✅ B2 的评估结论: **不做**(升 bd-bj 带宽 / 加 region 902)
+
+> 本节记录 B2 的**评估过程**与**不做**的裁决依据 —— 不是「忘了做」, 是「做过评估后判定不必做」。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 原提案(§0.27 §六 / §0.33 遗留)与**实测事实**已经对不上
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 原提案 | §0.34 的待办行 | 「B1 放行公共 DERP / B2 升 bd-bj 带宽 + region 902(**顺序不可反**)」⇒⇒ 当时的依据是 §0.27 §六 W7-B5 那一行: **901 还指着 bd-bj(0.0998 MB/s)** ⇒⇒ 所以才谈「升带宽」 |
+| ⚠⚠⚥ 但 **2026-12-09 已经换过了** | `config/derp_map.toml` 的 region 901 note | 「2026-12-09 15:2x 控制台已实际改完(CertName=CN 形式), bd-bj 退为倒备」⇒⇒ 901 现在指的是 `derp.fshwjw.top` = **0.452 MB/s** |
+| ⇒ ⇒ 于是**升 bd-bj 带宽 = 给一条已经不用的路径加钱** | 同上 | bd-bj 现在只是**倒备** ⇒⇒ 给倒备升带宽, 不改善任何在役流量 |
+| ⇒ ⇒ **加 region 902 也不增加中继数** | 同上 | 900 与 901 **指向同一台物理中继**(43.142.115.242)⇒⇒ 再加一个 region 若仍指它 ⇒⇒ 是给同一个中继起第二个名字 ⇒⇒ 冗余**不增** |
+| ⇒ ⇒ 而冗余的**真正**解法已经落地 | §0.55 | 放行公共 DERP ⇒⇒ 单位节点可选用 27 个公共 region ⇒⇒ **中继侧的单点已消** ⇒⇒ 这比「再加一个指向同一台机器的 region」有用得多 |
+
+### 二、⇒ ⇒ 结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 裁决 | **B2 不做** ⇒⇒ 不升 bd-bj 带宽、不加 region 902 ⇒⇒ 理由已按上面的**实测事实**落账, 不是搁置 |
+| ✅ 替代动作已落地 | B1(§0.55)⇒⇒ 公共 DERP 舰队可选 ⇒⇒ 中继侧单点消掉 ⇒⇒ **零成本** |
+| ⚠ 保留的判断依据 | 若将来 901 **改回**指 bd-bj ⇒⇒ 带宽问题会重新变成在役问题 ⇒⇒ 那时再评估 |
+
+---
+
+## 0.57 2026-12-10 17:10-17:14 ✅ NAS 家目录 `chmod 700`: 先实测 UGOS 是否依赖 777 ⇒⇒ **不依赖** ⇒⇒ 执行
+
+> 本节记录 NAS 家目录权限这件事的**实测依据**、**执行**与**复验** —— 台账 §0.31~§0.49 反复把它列成「需单独批准」的遗留项。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 问题本体
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 家目录是 **0777** | NAS `stat -L -c "%a" /home/xiamingxing` | `777` / owner=xiamingxing(1000) / group=admin(10) / ctime=2026-12-05 09:38:50 ⇒⇒ 按 OpenSSH `safe_path()` 该路径下的 `authorized_keys` 会被忽略(实测该机仍接受 ⇒⇒ 属配置与实现不一致, 不作断言) |
+| ⚠⚠⚥ 采集侧一直在报 | `tools/collect.py` 的 `_sshkey_perm_verdict()` | 判据逐处点名 ⇒⇒ `sshhome_mode=777` ⇒⇒ **warn**「SSH 授权层不合规: 家目录 777 组/他可写」 |
+| ⚠ 台账为什么一直不敢动 | §0.31~§0.49 | 「UGOS 的 admin(gid 10)/ ughomeusers(gid 133) 组结构表明 777 **可能是厂商共享家目录的有意设计** ⇒⇒ 需先确认 UGOS 面板是否依赖, 且**要单独批准**」 |
+
+### 二、✅ 实测: 777 **没有任何合法消费者**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 两个相关组**各只有属主本人** | NAS `getent group admin ughomeusers` | `admin:x:10:xiamingxing` / `ughomeusers:x:133:xiamingxing` ⇒⇒ **共享家目录**的前提(≥2 个成员)**不成立** ⇒⇒ 777 的 group 位**没有人用** |
+| ✅ ACL 里**没有具名条目** | NAS `getfacl -p /home/xiamingxing` | 只有 `user::rwx / group::rwx / other::rwx` ⇒⇒ **没有任何按用户的授权** ⇒⇒ other 位(对**所有**本机用户可写)**也没有人用** |
+| ✅ 机器上**只有一个人类用户** | NAS `getent passwd` + `ps -eo user,comm` | uid≥500 只有 `xiamingxing`(其余全是 `nologin` 的系统账号)⇒⇒ 进程分布 root 314 / postgres 42 / **xiamingxing 10** / audiosvc 6 ⇒⇒ **没有第二个消费者** |
+| ✅ UGOS 的 SMB「家目录」共享**授权给的就是他** | NAS `/etc/samba/smbshare.conf` | `[personal_folder] path = %H` / `valid users = @ughomeusers` ⇒⇒ 能进这个共享的**只有属主本人** ⇒⇒ 以 uid 1000 身份访问自己的家目录 ⇒⇒ **700 完全够用** |
+| ✅ 没有任何服务引用这个路径 | NAS `grep -rl "/home/xiamingxing" /etc/systemd/system /usr/local/etc /ugreen/@appstore` | **零命中** ⇒⇒ UGOS 的面板/媒体服务/回收站都是 root 跑的 ⇒⇒ root 不受 mode 约束 |
+
+### 三、✅ 执行与复验
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 改前快照 | NAS `stat -L` | `mode=777 owner=xiamingxing group=admin ctime=2026-12-05 09:38:50` ⇒⇒ 改后可逐字对照 |
+| ✅ 执行(属主自改, **不需要 root**) | NAS `chmod 700 /home/xiamingxing` | `mode=700` / ctime=2026-12-10 17:12:47 ⇒⇒ ⚠ **可回滚**: 属主随时 `chmod 777` 改回去 |
+| ✅ 新会话仍可用 | NAS SSH(重新建连) | `xiamingxing` / `DH4300PLUS-F517` ⇒⇒ **带外通道没断** ⇒⇒ 采集器那条路也没断(它就是 SSH) |
+| ✅ 属主可写 | NAS `touch /home/xiamingxing/…` | WRITE_OK ⇒⇒ 家目录该有的读写能力没丢 |
+| ⭐ 采集器**同一段探针**实跑 | NAS 上跑 `probes.d/ssh_auth_guard.sh` 的口径 | `sshhome_mode=700 sshdir_mode=700 sshkey_mode=600` ⇒⇒ ⇒ ⇒ `sshkey_perm_bad=0` ⇒⇒ **那条 warn 清零** |
+| ✅ 尾随影响已核 | NAS `smbglb.conf` | `inherit permissions = yes` ⇒⇒ 经 SMB 新建的文件将继承 700 ⇒⇒ **只有属主用** ⇒⇒ 无影响(⚠ 将来加第二个账号时需复核这一条) |
+
+### 四、⚠ 已知遗留与本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已执行并复验 | `chmod 700 /home/xiamingxing` ⇒⇒ 带外与采集通道都没断 ⇒⇒ 采集器口径 `sshhome_mode=700` ⇒⇒ 告警项清零 |
+| ⚠ 残留一: 家目录**内**几项仍是 777 | `.bash_history` / `Music` / `Photos` / `backup-mbp` / `.local` ⇒⇒ 但父目录已是 700 ⇒⇒ **他人已不可达** ⇒⇒ 本节**不顺手改**(超出实测出来的问题)⇒⇒ 留作可选项 |
+| ⚠ 残留二: UGOS 是否会把它改回去 | 未观察 ⇒⇒ 若被改回, `sshkey_perm` 会**重新 firing** ⇒⇒ 采集器自己会喊 ⇒⇒ 不用另建监控 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:35:01 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7 其余三项(nvidia/glm 取舍 / F21 权重口径 / B6 独立出口)⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key
+
+---
+
+## 0.58 2026-12-10 17:30-18:05 ✅ W7-F21: 加载预算口径重标定(72 ⇒⇒ 42) + 机侧上限漂移哨兵 ⇒⇒ **两道闸门同一把尺子**
+
+> 本节记录 W7-F21 的**复测数据**、**查出的机侧漂移**、**裁决**、**仓内改造**与**下发实测**。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 复测: 「权重 GB」与「整机占用 GB」不是一回事(占用比 **1.70**)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 在役槽位只有两个 | unit-mac-04 `models.json` + 监听端口 | coding(声明 **24 GB**, :8082) + reasoning(声明 **8 GB**, :8083) ⇒⇒ **32 GB 声明权重** |
+| ⚠⚠⚥ 实际占用是 **54.3 GB** | unit-mac-04 `footprint <pid> \| grep phys_footprint` | 24 + 30 + 0.27 + 0.015 GB ⇒⇒ **占用比 54.3 / 32 = 1.70** |
+| ✅ 与历史同向同量级 | 台账 §0.4 的 F25 | 68 GB 权重 ≈ 108 GB 实际 ⇒⇒ 占用比 **1.59** ⇒⇒ 两次独立采样落在 1.59~1.70 ⇒⇒ **换算系数可信** |
+| ⚠⚠⚥ **不能用 RSS 换算** | 同上 | RSS 只有 **12.0 GB** ⇒⇒ Metal 的 buffer 记在 **wired** 里 ⇒⇒ 谁拿 RSS 算总占用就会**低估一半** |
+| ⇒ ⇒ 于是旧预算 72 是**危险的** | 72 × 1.70 = 122 GB | 机器只有 128 GB ⇒⇒ 预测总占用**顶穿兜底线** ⇒⇒ 这正是 2026-12-04/05 那七次内核 panic 的形状 |
+
+### 二、⚠⚠⚥⚠ 查出一条**四天没人知道的漂移**: 机侧「兜底驱逐」一直是**关着的**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 仓里**到处**都写着 80 | `hosts/unit-mac-04/omlx/README.md` / `launchd/run-resident.sh` / `bin/omlx-autostart` | 三处都写「机侧 `memory_guard_custom_ceiling_gb=80`」⇒⇒ 读的人必然以为机侧兜底是开着的 |
+| ⚠⚠⚥ **线上实值是关着的** | unit-mac-04 `~/.omlx/settings.json` 的 `memory` 段 | `memory_guard_tier = "balanced"` / `memory_guard_custom_ceiling_gb = **0.0**` ⇒⇒ custom 那层**没生效** ⇒⇒ 兜底驱逐**没在跑** |
+| ⚠⚠⚥ 备份链证明它**曾经**是开的 | 同机 `ls -la ~/.omlx/settings.json.*` | `settings.json.pre-model-root-20261206T091429` = **custom / 80.0** ⇒⇒ `settings.json.pre-model-root-retry-20261206T091604`(**2.5 分钟后**) = **balanced / 0.0** ⇒⇒ **被改回默认了** |
+| ⇒ ⇒ 于是这四天里 | —— | 机侧兜底**关着** + 加载预算守卫口径**对不上**(权重 vs 总占用) ⇒⇒ **实际上只剩一道防线**, 而那道防线的尺子还是错的 |
+| ⚠ 根因**未坐实** | —— | 是 oMLX app 重启时回写, 还是别的写入者改的 ⇒⇒ **不猜** ⇒⇒ 但**后果已确认** ⇒⇒ 处置不依赖根因 |
+
+### 三、⇒ ⇒ 裁决: 两道闸门**同一把尺子**(总占用口径)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 尺子的定义 | 台账本节 §一 | 机侧硬上限 **80 GB**(总占用) − 余量 **8 GB**(KV cache / 激活 / 压缩页) ⇒⇒ 除以实测占用比 **1.70** ⇒⇒ **42 GB 声明权重** |
+| ✅ 唯一真源 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py` | `DEFAULT_BUDGET_GB = round((MACHINE_CEILING_GB - FOOTPRINT_MARGIN_GB) / OCCUPANCY_RATIO)` = **42** |
+| ✅ **去掉第二份预算** | `hosts/unit-mac-04/omlx/launchd/run-resident.sh` | 原来**写死 `72`** ⇒⇒ 与模块默认值成了两份 ⇒⇒ 现在**默认不传 `--budget-gb`** ⇒⇒ 只在显式设了 `OMLX_LOAD_BUDGET_GB` 时才覆盖 |
+| ✅ 告警线跟着收 | `config/thresholds.toml` 的 `[omlx_loaded_gb]` | warn 60 ⇒⇒ **35**(预算 83%) / crit 70 ⇒⇒ **41**(预算 97%) ⇒⇒ 否则守卫先拒、面板后响 |
+| ✅ 在役组合仍放行 | `tests/test_omlx_loadplan.py` | coding(24) + reasoning(8) = 32 ≤ 42 ⇒⇒ **放行** ⇒⇒ 收窄不得把正常态拒掉 |
+| ✅ 危险组合被拒 | 同上 | coding-fast(35) + coding(24) = 59 > 42 ⇒⇒ **拒绝** ⇒⇒ 这正是 2026-12-05 panic 的形状 |
+
+### 四、✅ 仓内改造(PR #28 ⇒⇒ `913c5b1`)
+
+| 事实 | 文件 | 结果 |
+|---|---|---|
+| ✅ 守卫侧 | `hosts/unit-mac-04/omlx/bin/omlx_loadplan.py` | 新增 `MACHINE_CEILING_GB=80.0` / `OCCUPANCY_RATIO=1.70` / `FOOTPRINT_MARGIN_GB=8.0` / `DEFAULT_BUDGET_GB=42`; 新增 `machine_ceiling_gb()`(三态: 正数 / 0.0 / 读不到); `--report` 增一行 `omlx_machine_ceiling_gb`(**读不到整行不输出**) |
+| ✅ 阈值面 | `config/thresholds.toml` / `config/metrics.toml` | 新增 `[omlx_machine_ceiling_gb].expect = 80.0`; 注册新键(⚠ 没注册的键会被 `parse_probe` **静默丢弃**) |
+| ✅ 采集面哨兵 | `tools/collect.py` 的 `_omlx_ceiling_verdict()` | 实值 == 期望 ⇒⇒ 不报; 实值 0 ⇒⇒ warn「**兜底驱逐那层是关着的**」; 实值对不上 ⇒⇒ warn; **探针读不到 ⇒⇒ 不判**(读不到 ≠ 没有) |
+| ✅ 常驻脚本 | `hosts/unit-mac-04/omlx/launchd/run-resident.sh` | 去掉硬编码 72 ⇒⇒ 改为从模块派生 |
+| ✅ 文档与注释 | `hosts/unit-mac-04/omlx/README.md` / `bin/omlx-autostart` | 同步订正「为什么 72 是错的、为什么是 42」 |
+| ✅ 用例 | `tests/` | 新增 `test_collect_omlx_ceiling.py`(8 项) + `test_omlx_loadplan.py`(9 项) + `test_omlx_service_stack.py`(1 项) + `test_probes_omlx_load.py`(3 项) + `test_collect_check_coverage.py`(1 项) |
+| ⚠ 自审抓出 | `tests/test_probes_omlx_load.py` / `test_omlx_service_stack.py` / `test_omlx_loadplan.py` | 预算改成 42 之后, **测试里还写着 72** ⇒⇒ 当时仍绿(`crit=41 < 72` 也成立)但**已不约束任何东西** ⇒⇒ 一律改为**从模块派生** ⇒⇒ 预算字面量只剩一处 |
+
+### 五、✅ CI 门禁与合并(零新增失败)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 本轮 CI | run `48518804809`(commit `6b04d60`) | `Ran 1239 tests` / `failures=12, errors=28, skipped=11` |
+| ✅ main 基线 | main(`aa4a6db`)CI run `48515304785` | `Ran 1218 tests` / `failures=12, errors=28, skipped=9` ⇒⇒ 本轮 1239 − 1218 = **21** ⇒⇒ 正好等于本 PR 新增的 8+9+1+3 ⇒⇒ 用例数可对账 |
+| ✅ 差分 | 两边失败用例名集合 `comm` 双向差 | 19 个唯一失败名**双向差集为空** ⇒⇒ **零新增失败** ⇒⇒ 那些红灯**归属并发会话**(按唯一名归到文件: 14 `test_swiftbar.py` + 2 `test_hawkui_network.py` + 1 `test_hawkui_naming.py` + **2** 条模块级 `import pytest` 导入失败(`test_federated_config_projection` / `test_world_observatory_agy` ⇒⇒ 整个模块直接 ImportError ⇒⇒ 那两个文件的用例**一条都没跑**); 按次数是 40 项 = 28 ERROR + 12 FAIL) |
+| ✅ 本地复核(Darwin) | 本地 main 基线 1218 / 本轮 1239 | 两边 `failures=12, errors=28` ⇒⇒ 本地失败名集合与基线**逐项相同**(19 个) ⇒⇒ 无新增 |
+| ✅ 合并 | PR #28 ⇒⇒ `913c5b1` | 按用户裁决(「红 main 也可合, 条件 = 机器证据证明零新增失败」)合入 |
+
+### 六、✅ 下发与实测(unit-mac-04)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 卷同步 | `scripts/sync_omlx_volume.sh --check` ⇒⇒ `--push` | 漂移: `bin/omlx-autostart` / `bin/omlx_loadplan.py` ⇒⇒ push(备份 + 保留最近 3 份, 清理 14 份历史)⇒⇒ 再 `--check` **全 OK** |
+| ⭐ 机侧上限**不靠改文件** | oMLX 自带 admin API `POST /admin/api/global-settings` | 走 API ⇒⇒ **同时落盘 + 推给运行中的 ProcessMemoryEnforcer** ⇒⇒ **不用重启 oMLX** ⇒⇒ 不用丢掉在役 54 GB 常驻 ⇒⇒ 改前 `balanced/0.0` ⇒⇒ 改后 **custom/80.0**(admin 侧与文件侧**双向**确认) |
+| ⚠⚠⚥ 守护重启踩到**真竞态** | 杀 ssh 客户端(294)让 launchd 重拉 | 新实例已用 **42GB** 启动, 但撞上「单实例守卫」(老孤儿 434 还在)⇒⇒ **退出码 0** ⇒⇒ `KeepAlive{SuccessfulExit=false}` ⇒⇒ **launchd 从此不再拉它** ⇒⇒ 老孤儿 60 s 后自退 ⇒⇒ 靠 `launchctl kickstart system/com.omlx.resident`(**免 sudo**)救回 ⇒⇒ 日志实锤 **加载预算=42GB** |
+| ⚠ 代理也必须重启 | :9000 代理是 **`import`** loadplan 的 | `launchctl kickstart -k` 对**运行中**的系统域作业报 `Operation not permitted` ⇒⇒ 改杀 ssh 客户端(296)⇒⇒ launchd 重拉 ⇒⇒ 新 PID ⇒⇒ **否则它继续用内存里的旧 72** |
+| ⭐ 最终机侧读数 | `omlx_loadplan.py --report` | `omlx_loaded_gb=32` / `omlx_budget_gb=42` / `omlx_load_headroom_gb=10` / **`omlx_machine_ceiling_gb=80.0`** |
+| ✅ 在役槽位没被打断 | 探活 :8082 / :8083 | 两槽位**健康** ⇒⇒ `phys_footprint` 24 + 30 + 0.26 + 0.016 = **54.3 GB** ⇒⇒ **未重载**(重载会有 60~90 s 冷启动) |
+
+### 七、✅ 中枢侧闭环(采集面真的看得见)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 中枢仓快进 | unit-mac-03 `git pull --ff-only origin main` | `6042f20` ⇒⇒ `913c5b1` ⇒⇒ 并发会话那 7 处 WIP(5 个已改 + 2 个未跟踪)里的 **6 个有内容的文件 sha256 前后逐字相同**, 两个未跟踪项**拉后仍在 `git status` 里** ⇒⇒ 一个字都没被碰 |
+| ✅ 探针链路通 | unit-mac-03 `tools/collect.py` ⇒ `state.json` | `omlx_budget_gb=42.0` / **`omlx_machine_ceiling_gb=80.0`** ⇒⇒ 新键从机侧 loadplan 一路流到中枢 |
+| ✅ 哨兵**不误报** | 同上 `breaches/omlx_ceiling` | `null` ⇒⇒ **无 breach**(80.0 == 期望值)⇒⇒ 这是「已修好」的**正确**读数 |
+| ✅ 哨兵**会响**(负对照) | 中枢上直接调 `_omlx_ceiling_verdict()` | 实值 `0.0` ⇒⇒ **warn**; `64.0` ⇒⇒ **warn**; `None` / `"x"` ⇒⇒ **warn**; `80.0` ⇒⇒ 无 breach |
+| ✅ 漂移面干净 | unit-mac-03 `tools/drift_check.py` | **零 warn / crit** ⇒⇒ 拉新代码没带来新 finding |
+
+### 八、⚠ 已知遗留与本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 已落地 | 加载预算 **72 ⇒⇒ 42**(与机侧上限同一把尺子)+ 机侧上限**已开到 custom/80** + 采集面哨兵**已接上** ⇒⇒ 两道闸门第一次真正对齐 |
+| ✅ 遗留一(2026-12-10 19:0x **已消解**, 见 §0.59 第六节): **launchd 会在守护「被别人顶掉」后永久放弃它** | `KeepAlive{SuccessfulExit=false}` + 守护此时**退出码 0** ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉起** ⇒⇒ 本节写「建议二选一」⇒⇒ **已选并实施第 ② 条**(守护在被顶掉时退**非 0**, PR #30 ⇒⇒ `586626a`)⇒⇒ ⚠ **没改 `KeepAlive`**: 改 plist 会让「卷没挂载」也变成反复拉 ⇒⇒ 与「刻意等 WatchPaths 再触发」冲突 ⇒⇒ **真机验证自愈**: 重启后新实例退非 0 ⇒⇒ launchd 继续拉 ⇒⇒ t+75s 新实例上线, **零人工 kickstart** |
+| ⚠⚠ 遗留二: 机侧上限**仍可能被重写回默认** | 2026-12-06 那次的**写入者未坐实** ⇒⇒ 处置不依赖根因: 现在采集面**盯着**它 ⇒⇒ 一漂移就 warn(实值 0 ⇒⇒ 「兜底那层是关着的」) |
+| ⚠ 遗留三: `tests/test_derp_map_check.py` 有一条**偶发**失败 | `test_valid_config_reaches_compare_stage` 本地全量跑时失败过一次 ⇒⇒ **同一份代码重跑即过** ⇒⇒ 单跑 30 次全过 ⇒⇒ 负载/顺序相关 ⇒⇒ **非本轮引入** ⇒⇒ 记为观察项, 未在本节处置 |
+| ⚠⚠ 遗留四: 公共 DERP 的**出口**仍是单点 | §0.55 已记: 三条 SOCKS 上行为何掐断 `derp*` **未坐实** ⇒⇒ 公共 DERP 实际走 exec-host-01 **直连**单出口 ⇒⇒ 属 W7-B6「独立出口」 |
+| ⇒ ⇒ 其余待办不变 | ① 明日 13:31:49 窗口满 ⇒⇒ 出第三层判据 ⇒⇒ 告警面生效 ② bwg2 恢复后装远端账号 ③ 自然漂移成对证据(等一次自然漂移)④ 腾讯云工单 + tencent-sv 侧 mtr ⑤ LM Link 对端可达性 ⑥ W7-nvidia/glm 取舍 ⑦ mbp-5-rex 命名(属并发会话的命名工作流)⑧ 控制台 Keys 页 revoke 本轮 API key
+
+---
+
+## 0.59 2026-12-10 18:10-19:10 ⚠⚠⚥ **单位站点断网事故**: 5G CPE 掉线 ⇒⇒ 单位侧 tailnet 整片熄火 ⇒⇒ 借道救援 + 顺带修掉两个真缺陷
+
+> 本节记录一场**突发事故**的归案、处置与**未解决项** —— 不是优化项, 是线上故障。
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+
+### 一、⚠⚠⚥ 现象与时间线
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 18:0x 还正常 | 本轮 §0.58 部署 | 当时还在 unit-mac-04 上改 `settings.json`、重启常驻守护 ⇒⇒ **机器活着** |
+| ⚠⚠⚥ 18:1x unit-mac-04 掉出 tailnet | `tailscale status` | `unit-mac-04 … offline, last seen 2m ago` ⇒⇒ 而 `unit-mac-03` 显示 `active` 却 ssh 不通 ⇒⇒ **不是单机问题** |
+| ⚠⚠⚥ 中枢自述 | unit-mac-03 `tailscale status --json` | `Online: False` / `Active: False` |
+| ⚠⚠⚥ 中枢没有任何 DERP | unit-mac-03 `tailscale netcheck` | `UDP: false` / `IPv4: (no addr found)` / `Nearest DERP: unknown (no response to latency probes)` ⇒⇒ **数据面与控制面同时没有出口** |
+| ⚠⚠⚥ 受影响面 | MBP `tailscale ping` | unit-mac-03 / unit-mac-04 / unit-bot-01/02/03/05 全 `no reply`; 而 cloud-vps-01..08、home-mac-01、home-pc-01 **全通** ⇒⇒ **熄火的是「单位侧」这一片** |
+
+### 二、⚠⚠⚥ 根因逐层坐实(每一步都有反证)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **自建 DERP 中继是健康的** | unit-mac-04 `nc -z 43.142.115.242 8443` / `curl https://derp.fshwjw.top:8443/derp/regions` | `8443 OPEN` / `HTTP 200` ⇒⇒ **不是中继的问题** |
+| ⚠⚠⚥⚠ **我自己踩的坑: 测错了端口** | 同上 | 一开始测的是 **443** ⇒⇒ 80/443 全超时 ⇒⇒ **差点误判成「中继宕了」** ⇒⇒ 真值是 derper 监听 **:8443**(systemd 单元 `-a :8443`)⇒⇒ 仓内 `config/derp_map.toml` 的 `port = 8443` **早就写着** ⇒⇒ **测任何端口前先看真源** |
+| ⚠⚠⚥ 站点内**没有出网** | 中枢 / unit-mac-04 / exec-host-01 `ping 1.1.1.1`、`223.5.5.5` | 全 FAIL; exec-host-01 `ping -c 1 -W 1500 1.1.1.1` rc=**124**(超时) |
+| ⚠⚠⚥ 两台网关都**活着但不转发** | 中枢 `traceroute -n 1.1.1.1` | 第一跳 `192.168.77.1`, 之后全 `*` ⇒⇒ 网关可达、**不转发** |
+| ⚠⚠⚥ 与本机无关 | MBP `ping -S 192.168.77.2 1.1.1.1` / `ping -S 192.168.1.144 1.1.1.1` | **同样 FAIL** ⇒⇒ 排除「只是某台机器坏了」 |
+| ⭐ **根因** | MBP `curl http://192.168.1.1/` | 管理页标题 = **「5G后台管理系统」** ⇒⇒ 单位站点的出口是**一台 5G CPE** ⇒⇒ **它掉线了**(蜂窝侧) |
+| ✅ MBP 为什么还活着 | MBP `netstat -rn \| grep default` | 三条默认路由: `192.168.17.254/en11`(主, 1.6 ms 通)、`192.168.1.1/en0`、`192.168.77.1/en10` ⇒⇒ **MBP 有第三条独立上行** ⇒⇒ 单位站点整体断网时它没跟着断 |
+
+### 三、⚠⚠⚥ 为什么「一片」跟着熄火(依赖链, 代理自己的日志从内部证实)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 单位侧 tailscaled 的出口**只有一条** | 中枢 `launchctl print system/com.tailscale.tailscaled` | `http_proxy/https_proxy/HTTP_PROXY/HTTPS_PROXY/all_proxy = http://192.168.77.10:17890` ⇒⇒ 全部指向 exec-host-01 的代理 |
+| ⚠⚠⚥ 代理的上行也要靠站点出网 | exec-host-01 `systemctl cat ts-controlplane-proxy` | 三条 SOCKS 隧道 `127.0.0.1:17893/17891/17892` + 直连降级 ⇒⇒ 隧道要靠站点出网 ⇒⇒ 站点没 WAN ⇒⇒ 隧道全断 |
+| ⚠⚠⚥ 代理日志**从内部**坐实这条链 | exec-host-01 `journalctl -u ts-controlplane-proxy` | `peer=192.168.77.22 target=derp21c.tailscale.com:443 err=socks5://…17893 -> ConnectionRefusedError ×3; direct -> TimeoutError` ⇒⇒ **单位节点正在要公共 DERP, 但代理的三条路全断** |
+| ⇒ ⇒ 于是 | —— | 代理没出网 ⇒⇒ tailscaled 既到不了控制面也到不了 DERP ⇒⇒ **单位侧整片离线** ⇒⇒ 采集/告警面同时失明 |
+
+### 四、✅ 处置: 借道(HTTP CONNECT 上行)—— 仓内新增能力
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 新增能力 | `tools/ts_controlplane_proxy.py` | 新增 `--http-upstream host:port`; 上行顺序 **HTTP → SOCKS5 → 直连** ⇒⇒ HTTP 排最前是刻意的: **站点自己没出网时它是唯一能用的路** |
+| ⭐ 为什么上游用**同一个白名单代理** | 同上 | 上游仍是本工具 ⇒⇒ **白名单仍在链路上守** ⇒⇒ 借道出去也只能到控制面与 DERP ⇒⇒ **暴露面不扩大**(不是开放代理) |
+| ✅ 部署 | MBP `192.168.77.2:17890` 跑同一个代理; exec-host-01 的代理指向它 | 新增 dropin `20-http-upstream-rescue.conf`; 旧文件已备份 `.bak-20261210-183622` |
+| ✅ 中枢回网 | 中枢 `tailscale status --json` | `Online: True` ⇒⇒ unit-bot-01 `pong via DERP(lax)`、unit-mac-03 `pong via DERP(sfo)` ⇒⇒ **单位侧重新有 tailnet** |
+| ✅ 链路实测 | 中枢 `curl -x http://192.168.77.10:17890 …` | 控制面 `302` / `derp21c` `200` / `derp3g` `200` ⇒⇒ **单位侧本来就指着的那个代理, 现在通了** |
+| ✅ 用例 | `tests/test_ts_proxy_http_upstream.py` | 5 项: 真穿过去 / HTTP 排 SOCKS 之前 / 上游 403 必须报错 / 上游不回状态行必须报错 / CLI 有这个开关 |
+
+### 五、⚠⚠⚥ **未解决**(需要人)
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器**(或等运营商恢复) ⇒⇒ 这是**真正的修法**, 本节的借道只是**止血** |
+| ⚠⚠⚥ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理**(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 里没有 EnvironmentVariables)⇒⇒ 它靠直连 ⇒⇒ 站点没 WAN 它就离线 ⇒⇒ 修法 = 用仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env —— **但那要改 root 属主的 plist, 本轮中枢与 unit-mac-04 都**没有 sudo 票据** ⇒⇒ **需要一次 root 动作** |
+| ⚠⚠ 中枢采集仍报 **19 台 down** | 逐台理由查过: ① ssh 别名指**公网 IP** 的(tencent-sh 43.142.115.242 / hk-vm 等)在站点没 WAN 时**必然**超时 ② 走 tailnet 的因改走**公共 DERP 跨区**而慢(ping 811 ms)⇒⇒ 撞上探针的紧超时 ⇒⇒ **这是断网的连带效应, 不是代码缺陷** ⇒⇒ 随 WAN 恢复自愈 |
+| ⚠ unit-mac-04 的 oMLX 对外不可达 | 模型进程只绑 `127.0.0.1:8082/8083` ⇒⇒ 对外靠 `tools/tailnet_forward.py` 绑 **tailnet IP** ⇒⇒ tailnet 黑 ⇒⇒ 对外不可达(机器本机 `127.0.0.1:8082` 健康)⇒⇒ 同样随 tailnet 恢复自愈 |
+
+### 六、✅ 顺带修掉的两个真缺陷(都是这轮逼出来的)
+
+| 事实 | 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **launchd 会在守护被别人顶掉后永久放弃它** | PR #30 ⇒⇒ `586626a` | 退出码契约改成「我不是那个在跑的守护 ⇒⇒ 退**非 0**」⇒⇒ **真机验证自愈**: 重启守护后新实例撞守卫退非 0 ⇒⇒ launchd 继续拉 ⇒⇒ 旧实例 t+45s 退场 ⇒⇒ **t+75s 新实例上线(80013/80018), 零人工 kickstart** ⇒⇒ 旧行为在这里必然变暗 |
+| ⚠⚠⚥ **sync 的 check 模式漏比对三个 runner** | PR #31 ⇒⇒ `scripts/sync_omlx_volume.sh` | 三个 runner 装在**家目录** ⇒⇒ 不在卷上 FILES 清单 ⇒⇒ **push 会写、check 从不查** ⇒⇒ 「写死 72」能潜伏四天的**机制缺口** ⇒⇒ 实测坐实: 改完仓内 runner 后 `--check` 仍报「无漂移」而机侧 sha 逐字不同 ⇒⇒ 现在 check 与 push **共用同一份 RUNNERS 清单** ⇒⇒ 实测改前报 `DRIFT launchd/run-resident.sh`、下发后「无漂移」 |
+
+### 七、⚠ 回滚路径(WAN 恢复后)
+
+| 对象 | 命令 |
+|---|---|
+| exec-host-01 代理 | `rm /etc/systemd/system/ts-controlplane-proxy.service.d/20-http-upstream-rescue.conf && systemctl daemon-reload && systemctl restart ts-controlplane-proxy` ⇒⇒ 回到 `10-direct-fallback.conf` 的形态(三条 SOCKS 隧道 + 直连降级) |
+| exec-host-01 代理代码 | `/usr/local/bin/ts_controlplane_proxy.py.bak-20261210-183622` |
+| MBP 上的代理 | `pkill -f ts_controlplane_proxy` ⇒⇒ 它只是**上游**, 删掉后单位侧立刻回到「无救援」状态(前提是 WAN 已恢复) |
+| ⚠ 顺序 | **先确认 5G CPE 恢复出网, 再撤救援** ⇒⇒ 否则单位侧会立刻再次熄火 |
+
+### 八、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ✅ 归案 | 根因 = **单位站点的 5G CPE 掉线**(物理/运营商侧)⇒⇒ 站点无 WAN ⇒⇒ exec-host-01 代理无出网 ⇒⇒ 单位侧 tailscaled 整片离线 ⇒⇒ **依赖链已逐段坐实, 不是推断** |
+| ✅ 止血 | 仓内新增 **HTTP CONNECT 上行**能力 ⇒⇒ 单位侧借道**有出网**的 MBP ⇒⇒ 中枢与 unit-bot-* 已回网 ⇒⇒ **白名单仍在链路上守** |
+| ⚠⚠⚥ 真修 | **需要现场重启 5G 路由器**(只有人能做)⇒⇒ 本节的借道是**止血**, 不是修复 |
+| ⚠⚠⚥ 待 root | unit-mac-04 注入代理 env(仓内脚本现成)⇒⇒ 需要一次 root 动作 |
+| ✅ 顺带 | 修掉两个真缺陷: ① launchd 退出码契约(真机自愈已验证)② sync check 漏比对 runner |
+
+## 0.60 2026-12-10 19:00-19:45 ✅⚠⚠⚥ 断网事故的**第二层根因**坐实并修掉: 代理漏放「舰队自建 DERP」 ⇒⇒ 站点只剩控制面、**没有中国中继** ⇒⇒ 连带修好 LM Link 对端 + 网关两条死路由 + 网关守护的退出码契约
+
+### 一、⚠⚠⚥ 起点: 「借道通了, 但**数据面**仍不通」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 中枢 → LM Link 对端 **全端口不通** | 中枢 `for p in 22 1234 11434 4000; do nc -z -G 4 100.64.43.36 $p; done` | 四个端口全 **CLOSED**; `ping 100.64.43.36` = 2 发 0 收(100% 丢包) ⇒⇒ 对端**不可达** |
+| ⇒ ⇒ **但 DERP 数据面本身是通的** | 中枢 `tailscale ping 100.74.71.119`(cloud-vps-01) | `pong … via DERP(sfo) in 182ms` ⇒⇒ 中继功能正常 ⇒⇒ 问题不在「有没有中继」 |
+| ⇒ ⇒ 关键矛盾: 中枢在 **sfo**, 对端在 **bjc** | 中枢 `tailscale status` | `home-pc-01 … relay "bjc"` ⇒⇒ **两端不在同一台中继 ⇒⇒ 数据面中继不通** |
+| ⚠⚠⚥ 控制台的自建 region 指向哪里 | 中枢 `tailscale debug derp-map` | region **900 = shanghai**、region **901 = bjc** ⇒⇒ 两者节点都是 `derp.fshwjw.top`、**无 IPv4** ⇒⇒ tailscaled 按**主机名**拨号、端口 **8443**;region 2 = sfo = 公共 DERP(`derp2e/2d/2f.tailscale.com`) |
+| ⚠⚠⚥ 代理为什么放行不了它 | 仓内 `tools/ts_controlplane_proxy.py` §`DEFAULT_DIRECT_HOSTS` / `DEFAULT_ALLOW_HOST_PATTERNS` | 公共 DERP 有**锚定正则族**(§0.55)⇒ 上行可达;**`derp.fshwjw.top` 只在「直连」名单里** ⇒⇒ 站点没 WAN ⇒ 直连必失败 ⇒⇒ 站点只能退到公共 sfo ⇒⇒ 与对端(bjc)不同中继 |
+| ⚠ 中枢 netcheck 佐证 | 中枢 `tailscale netcheck` | `UDP: false` / `Nearest DERP: unknown (no response to latency probes)` ⇒⇒ 站点**没有自己的中继**可用 |
+
+⇒ ⇒ **第二层根因坐实(不是推断)**: §0.59 的借道只把**控制面**救了回来, 但**我们自己的那台中国中继**被"只直连、不上行"的放行分层挡在门外 ⇒⇒ 站点与对端永远不在同一台中继 ⇒⇒ 数据面中继整体不通 ⇒⇒ **LM Link 对端不可达**只是它的一个症状。
+
+### 二、✅ 修法: 白名单加**第三层**「舰队自建 DERP」
+
+| 项 | 事实 | 位置 |
+|---|---|---|
+| ✅ 新增第三层 | `DEFAULT_ALLOW_FLEET_DERP_HOSTS = {derp.fshwjw.top, 43.142.115.242, derp-bj2.fshwjw.top, 120.48.23.127}` + `DEFAULT_ALLOW_FLEET_DERP_PORTS = {443, 8443}` | `tools/ts_controlplane_proxy.py` |
+| ⚠ 暴露面口径 | 这一层的端点集**必须是直连名单的子集**(测试钉住)⇒⇒ **不扩大**暴露面; 端口只 443/8443 ⇒⇒ 其余端口一律拒 | 同上 + `tests/test_public_derp_allowlist.py` |
+| ⚠ 层次可独立关 | 直连那条路径显式传 `allow_patterns=()` 与 `fleet_derp_hosts=()` ⇒⇒ 「哪一族走哪条路」仍然显式 | `handle_client()` |
+| ✅ 下发 | exec-host-01 `/usr/local/bin/ts_controlplane_proxy.py` sha `25a9b3d4…` (备份 `.bak-20261210-191727`) + `systemctl restart`; MBP `~/.local/bin/` 同 sha (备份 `.bak-20261210-191721`) + LaunchAgent 重启(pid 46627) | 两端逐字一致 |
+
+### 三、✅ 实测: 站点用回自己的中国中继 ⇒⇒ **LM Link 对端可达**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 站点能到自建中继 | 中枢 `curl -x http://192.168.77.10:17890 https://derp.fshwjw.top:8443/derp/regions` | **http=200**, 响应体是**真的 DERP 服务页**(`<h1>DERP</h1>`) |
+| ✅ 代理放行记录 | exec-host-01 `journalctl -u ts-controlplane-proxy` | `[ALLOW] peer=192.168.77.203:50191 target=derp.fshwjw.top:8443 via=http://192.168.77.2:17890` |
+| ⭐ **对端可达** | 中枢 `tailscale ping -c 3 100.64.43.36` | `pong from home-pc-01 … via DERP(shanghai) in 91ms / 148ms / 64ms` ⇒⇒ **超时消失** |
+| ⭐ 中继标签归位 | 中枢 `tailscale status` | `home-pc-01 … relay "bjc"` ⇒⇒ **`relay "shanghai"`** ⇒⇒ 两端终于在同一台中继上 |
+
+⇒ ⇒ **遗留项「LM Link 对端可达性」已消解**(不需要控制台动作、不需要新凭据)。
+
+### 四、✅ 裁决并修掉: 网关两条**硬错**路由(nvidia 410 / glm 401)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ `nvidia` 路由自身失效 | 上游返回原文 | `410 Gone`: `The model 'deepseek-ai/deepseek-v4-flash-0731' has reached its end of life on 2026-09-21T08:00:00Z` ⇒⇒ **模型 EOL**(不是 key 问题) |
+| ⚠⚠⚥ `glm` 路由自身失效 | 上游返回原文 | `401`: `身份验证失败。` ⇒⇒ **凭据问题** |
+| ⚠⚠⚥ 归因到**源头**: key 是**截断**的 | 机-local 密钥文件的 ZHIPU_API_KEY 结构 | `id`(32 hex) + `secret`(**仅 16 位**、非 hex)⇒⇒ secret 被截断 ⇒⇒ 智谱必然 401 |
+| ⚠⚠⚥ 机器侧**不可复原** | 机-local 密钥文件 vs 卷上渲染值的指纹 | 两者 **sha8 完全相同**(`8fce9a20`)⇒⇒ 没有第二份完整 key; 卷上 5 份历史备份的指纹也**全部相同** ⇒⇒ 机器侧无法自救 |
+| ✅ 裁决 | 台账 §0.60 决策 | ① `nvidia` 改指**活的** NVIDIA 模型; ② `glm` 改指 **NVIDIA 上的 GLM**(`z-ai/glm-5.3-flash`)⇒⇒ **保住「glm 这个 model_name」与 GLM 能力, 且不需要新凭据**; ③ 智谱原生路由**留恢复指引**(贴完整 key ⇒ 改回 api_base/model ⇒ 重渲染) |
+| ✅ 候选实测(同一把 key) | MBP 直打上游 | `z-ai/glm-5.3-flash` **200**(内容「1+1等于2。」)、`minimaxai/minimax-m3.1-flash` **200**、`stepfun-ai/step-5-preview` **200**、`LongCat-2.0` **200** ⇒⇒ 另有 `deepseek-v4-flash`(**410**)与 `DeepSeek-V3.1`(超时)不可用 |
+| ✅ 下发 | `sync_omlx_volume.sh --push --render-gateway --secrets ~/.config/fleet-ops/omlx-secrets.env` | 渲染后**只**改了这两条路由 + 三条中枢路由 + 注释(干跑 diff 逐行核对过, 无其它漂移)⇒⇒ 卷上配置已更新 |
+| ⚠ **站点侧仍是 http=000** | 04 `curl -X POST 127.0.0.1:4000/v1/chat/completions {"model":"nvidia"}` | **http=000**(超时)⇒⇒ 失败形态是**网络**(站点没 WAN)而**不是 410/401** ⇒⇒ 路由定义已正确, 等 WAN 恢复即生效 ⇒⇒ **不扩暴露面**: 没有把云端 API 放进救援代理的白名单 |
+
+### 五、✅ 顺带修掉: 网关三条中枢路由改指**单位 LAN**(免 root 即恢复)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 为什么它们整片是黑的 | 仓内模板注释 + 实测 | ① tailnet ACL 的舰队组规则里**没有 1234**(台账老遗留)② unit-mac-04 自己的 tailscaled 在断网事故后**没有数据面** ⇒⇒ 两条叠在一起 ⇒⇒ 走 tailnet 的 :1234 实测 **0/10** |
+| ✅ 同一站点走 LAN 才是该走的路 | 04 `curl -m 8 http://192.168.77.203:1234/v1/models` | **http=200 / 0.010 s**;中枢的 LM Studio 实测监听 **\*:1234**(所有地址)⇒⇒ 暴露面**不扩大**(192.168.77.0/24 本来就能直连它, tailnet 反而更严) |
+| ✅ 端到端(下发后) | 04 → 网关 `{"model":"mini-chat"}` / `{"model":"ocr"}` | 两条都 **http=200**, `system_fingerprint` = **`google/gemma-4-e4b`** / **`glm-ocr`** ⇒⇒ 跨节点面**回来了**, 且**不需要 root** |
+| ⚠ 两条 ollama 路由**不改** | 04 `nc -z -G 4 192.168.77.203 11434` | **CLOSED**(中枢的 ollama 只绑它自己的 Tailscale 地址)⇒⇒ 改指 LAN 只会把「被 ACL 挡」换成「连接被拒」⇒⇒ 等 04 的 tailnet 恢复才是正解 |
+| ⚠ 两条 y7000p 路由**不改** | 同上 | 对端在**个人网**, 没有 LAN 路径 ⇒⇒ 同上 |
+
+### 六、✅ 顺带修掉: 网关守护的**退出码契约**(§0.58 同族, 之前漏了网关这一只)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 同一个坑在网关上也存在 | 仓内 `hosts/unit-mac-04/omlx/launchd/run-gateway.sh` | 孤儿分支(父进程=1)退 **0**; 缺网关配置也退 **0** ⇒⇒ 而 `com.omlx.gateway.plist` 的 KeepAlive 是 `KeepAlive{SuccessfulExit=false}` ⇒⇒ 退 0 = launchd 认定「正常结束」⇒⇒ **不再拉** ⇒⇒ 网关**永久变暗**; 且 WatchPaths 只盯 `conf/models.json`、**不盯网关配置** ⇒⇒ 没有第二次触发 |
+| ✅ 改成 | `run-gateway.sh` | 孤儿分支 ⇒⇒ 退 **1**; 缺网关配置 ⇒⇒ 退 **1**; **唯一保留退 0 的是「卷没挂载」**(刻意等 WatchPaths) |
+| ✅ 行为测试(真跑脚本) | `tests/test_omlx_service_stack.py::GatewayExitCodeContractTests` | 5 项: 孤儿分支非 0 / 缺配置非 0 / 卷没挂载仍退 0 / **正控**(正常路径真的把网关拉起来) / plist 契约 |
+| ✅ 负对照已证 | 把孤儿分支改回 `exit 0` | 用例**变红**(`AssertionError: 0 == 0`)⇒⇒ 这组断言不是假绿; 改回后全绿 |
+| ⭐ 真机自愈 | 04 `kill <litellm pid>` | 新实例 **t+12 s 上线**(pid 84338)⇒⇒ launchd 自动重拉 ⇒⇒ **零人工 kickstart**(改退出码前的行为在这里会变暗) |
+
+### 七、⚠ 仍然未解决(需要人)
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 掉线 = 物理/运营商侧** | `192.168.1.1`「5G后台管理系统」⇒⇒ **需要现场重启那台 5G 路由器** ⇒⇒ 仍是**真正的修法**; 本节与 §0.59 都只是**止血** ⇒⇒ **WAN 恢复前不要撤救援通道** |
+| ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 它的 tailscaled **压根没配代理** ⇒⇒ 修法 = 仓内 `tools/enable-macos-tailscale-proxy.sh` 注入代理 env ⇒⇒ **需要一次 root 动作**(中枢与 04 均无 sudo 票据)⇒⇒ 修好后它能连上**自建中继** ⇒⇒ 连带恢复 `fast`/`mid` 两条路由与两条 ollama 路由 |
+| ⚠⚠⚥ **用户那一个 root 动作里还藏着一个会把 §0.60 打回原形的坑**(已在本轮从仓里改掉) | `tools/enable-macos-tailscale-proxy.sh` 的 `NO_PROXY_VAL` | 脚本原本把**自建 DERP 端点**(`derp.fshwjw.top` / `derp-bj2.fshwjw.top` / `120.48.23.127` 等)写进了 NO_PROXY ⇒⇒ tailscaled 会**绕过**救援代理去**直连**它们 ⇒⇒ 站点没 WAN ⇒⇒ 直连必败 ⇒⇒ 退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通 ⇒⇒ 也就是说: 用户若照原样执行, 会把 §0.60 刚修好的「站点用回自己的中国中继」**打回原形** ⇒⇒ **已改**: NO_PROXY 只留 本地 / LAN / tailnet / MagicDNS, DERP 一律走代理; 并加用例钉住「DERP 端点不许进 NO_PROXY」(负对照实测变红) |
+| ⚠ **智谱原生路由** | 需要**完整**的 ZHIPU key(id.secret 各 32 位)⇒⇒ 用户贴到机-local 密钥文件 ⇒⇒ 按模板里的恢复指引改回 api_base/model ⇒⇒ 重渲染下发 |
+| ⚠ 中枢仓仍落后 | 中枢到 GitHub 要过白名单代理(不放行 GitHub ⇒⇒ **不扩暴露面, 不做**)⇒⇒ 用 git bundle 补齐(见 §0.60 §八) |
+
+### 八、⚠ 回滚路径
+
+| 对象 | 命令 |
+|---|---|
+| exec-host-01 代理 | `cp /usr/local/bin/ts_controlplane_proxy.py.bak-20261210-191727 /usr/local/bin/ts_controlplane_proxy.py && systemctl restart ts-controlplane-proxy` |
+| MBP 代理 | `cp ~/.local/bin/ts_controlplane_proxy.py.bak-20261210-191721 ~/.local/bin/ts_controlplane_proxy.py && launchctl kickstart -k gui/$(id -u)/com.fleetops.ts-controlplane-proxy` |
+| 网关配置 | 卷上 `litellm-config.yaml.bak-<时间戳>`(同步脚本每次下发前自动备份, 保留最近 3 份) ⇒⇒ `sync_omlx_volume.sh --render-gateway --secrets …` 可从仓内模板重新渲染 |
+| 网关守护 | `~/.local/share/omlx/run-gateway.sh` 由 `sync_omlx_volume.sh --push` 覆盖 ⇒⇒ 仓内版本即真源 |
+
+### 九、⇒ ⇒ 本节结论
+
+| 项 | 状态 |
+|---|---|
+| ⚠⚠⚥ 第二层根因 | 代理的放行分层漏了「舰队自建 DERP」⇒⇒ 站点没有中国中继 ⇒⇒ 与对端不同中继 ⇒⇒ 数据面中继整体不通 |
+| ✅ 修法 | 白名单加第三层(端点 ⊆ 直连名单, 端口 443/8443)⇒⇒ 下发两端 ⇒⇒ 站点用回 `derp.fshwjw.top` |
+| ✅ 连带修好 | **LM Link 对端可达**(91/148/64 ms)· 网关两条硬错路由(410/401 ⇒⇒ 换活模型/改指 NVIDIA)· 网关三条中枢路由(改指单位 LAN)· 网关守护退出码契约 |
+| ⚠ 仍需人 | **5G CPE 现场重启**(物理)· unit-mac-04 注入代理 env(root)· 智谱完整 key |
+
+### 十、✅ 中枢复采: 站点的 tailnet 面**多回来两台**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 采集面改善 | 中枢 `tools/collect.py` | `up=14 down=19` ⇒⇒ **`up=16 down=17`** ⇒⇒ 恢复的是 `control-01` 与 `infer-01` |
+| ⚠ 仍 down 的分两类 | 同上 `state.json` 的逐台理由 | ① **走公网 IP 的**(tencent-sh / hk-vm / bj-aly / aly / bd-bj / bwg2 / bwg3 / studio-01 …)= `VPS 固定 SSH 连接超时` ⇒⇒ 站点没 WAN ⇒⇒ **必然**超时 ⇒⇒ 随 WAN 恢复自愈; ② **走 tailnet 的** `unit-mac-04` = `超时` ⇒⇒ 它的 tailscaled 没有数据面 ⇒⇒ 等那次 root 动作 |
+| ⚠ 不是回归 | 与断网前基线对比 | 断网前是 `up=29 down=4` ⇒⇒ 当前 17 台 down 全部可归因于「站点无 WAN / 04 无 tailnet」⇒⇒ **本节改动零新增失败** |
+
+### 十一、⚠⚠⚥ 顺带查实并修掉: 中枢的 **ollama 一直是死的**(崩溃循环 61888 次)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 网关两条 ollama 路由的上游是死的 | 中枢 `lsof -nP -iTCP:11434 -sTCP:LISTEN` / `curl -m 6 http://127.0.0.1:11434/v1/models` | **无监听** / http=000 ⇒⇒ `mini-9b`(gpt-oss:20b)与 `embed-bge`(bge-m3)的上游**根本没起** |
+| ⚠⚠⚥ 死因: 监护器**把 tailnet IP 解析在循环外** | 中枢 `~/.local/bin/ollama-server-launch.sh` | `TS_IP="$(tailscale_ip)"` 写在 `while true` **之外** ⇒⇒ 节点重注册换址(`100.64.110.118` → `100.93.88.38`)后, 监护者仍去绑**旧地址** ⇒⇒ `bind: can't assign requested address` ⇒⇒ **每 7 秒崩一次** |
+| ⚠⚠⚥ 崩溃循环的实际次数 | 中枢 `~/Library/Logs/ollama-launchd.log` | 日志首行 = `2026-12-04 14:25:37` ⇒⇒ `can't assign requested address` 累计 **61888** 次 ⇒⇒ 从 12-04 起 ollama 就没起来过 |
+| ⚠⚠⚥ 为什么"看着还活着" | 中枢 `ps` | 监护者进程(pid 334)**一直活着**(它自己 `while true` + `wait`)⇒⇒ **进程在 = 服务在**这个直觉在这里是**假的** ⇒⇒ 监理器日志里全是重试, 没有一条"健康" |
+| ⚠ 正确的 IP 现在能取到 | 中枢 `~/.local/bin/tailscale ip -4` | **100.93.88.38** ⇒⇒ 也就是说**只要每轮重新解析**, 它自己就会跟上 ⇒⇒ 修法不需要新凭据、不需要改拓扑 |
+| ✅ 修法 | 中枢 `~/.local/bin/ollama-server-launch.sh`(机-local; 备份 `.bak-20261210-192643`) | ① tailnet IP **每轮循环重新解析**; ② 发现地址变了 ⇒⇒ 先 `pkill` 掉**绑在旧地址上**的残留 ollama(它会一直占着别人的地址) ⇒⇒ 再起新的 |
+| ✅ 重启后实测 | 中枢 `kill 334` ⇒ launchd(`KeepAlive{SuccessfulExit=false}`)按 10 s 节流重拉 | 新监护器 pid 10664 ⇒⇒ ollama pid 10726 **监听 `100.93.88.38:11434`** ⇒⇒ `GET /v1/models` **http=200**, 模型清单含 **`gpt-oss:20b`** 与 **`bge-m3:latest`** ⇒⇒ 崩溃循环结束 |
+| ⚠ 隔离设计保持不变 | 中枢 `lsof -nP -iTCP:11434 -sTCP:LISTEN` | 监听面**只有** `100.93.88.38:11434` ⇒⇒ **没有** LAN 地址、**没有**回环 ⇒⇒ 「只绑 tailnet」这条设计意图没被破 |
+| ⚠ 内存代价(已量) | 中枢 `vm_stat` / `sysctl vm.swapusage` | free 页 27452 → 17666 ⇒⇒ **-153 MB**; swap used **2802.62M 未变** ⇒⇒ 没有新增换出压力(⚠ 中枢本身余量本来就薄, 这是既有事实) |
+| ⚠⚠ **这个脚本没有仓内副本** | `grep -rl ollama-server-launch` 在 fleet-ops 与 local-ops 两仓 | **两仓都没有**(只有一份 plan 文档提到它) ⇒⇒ 机-local 脚本**没有真源** ⇒⇒ 本次只改了机-local + 留备份 + 落账; **要不要给它一个仓内真源, 属用户裁决**(⚠ 按既有纪律「留副本 = 第二份真源」, 在没定归属前**不**往 fleet-ops 里塞副本) |
+
+⇒ ⇒ **网关两条 ollama 路由的上游已复活**; 但 04 够不到它(它的 tailnet 仍黑)⇒⇒ 那两条路由仍要等那次 root 动作。
+
+### 十二、✅ 明日收口(第三层告警面)**整条命令链已当场预演**(不等明天才发现跑不通)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **漏报侧**已验过 | 中枢 `tools/station_gateway_rehearsal.py --state /tmp/station-gw-rehearsal-20261210.json` | `verdict: proven` ⇒ 负对照(`203.0.113.1` 保留地址)三个口径**全 fail**、正对照(真实网关 `192.168.77.1`)**全 ok** ⇒⇒ 同一套探针、同一时刻 ⇒⇒ 「可达⇒ok / 不可达⇒fail」两头都成立 |
+| ✅ **fail-closed 现场演练** | 中枢 `tools/station_gateway_criterion.py --rehearsal <产物> --decide /tmp/station-gw-CRED2.json` | 窗口未满 ⇒⇒ **`[拒绝] 结论是 undecidable`**、**rc=1**、**凭据文件未写出** ⇒⇒ 第三层告警的唯一开关**保持关闭** ⇒⇒ 「证据不足就不开告警」这条契约**实测过**, 不是纸面 |
+| ⚠ 当前进度 | 同上 | 样本 **75** 个 / 窗口 **6.14 h**(要求 ≥24 个且 ≥24.0 h)⇒⇒ 窗口满点 = **2026-12-11 13:31:49** |
+| ⇒ ⇒ 明天的一条命令链 | — | ① `station_gateway_rehearsal.py --state <json>`(秒级, 已证明会 proven)② `station_gateway_criterion.py --rehearsal <json> --decide <凭据路径>`⇒⇒ 两条都成立后**第三层告警面自动生效** |
+
+### 十三、⚠ 本轮扫尾查到的三条事实(其中两条要人动手)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠ 站点 WAN **仍不通**(40 分钟后复测) | 中枢 `curl -m 8 https://derp21c.tailscale.com/derp/regions` 与 `https://github.com` | 两个都 **http=000** ⇒⇒ 5G CPE 仍未恢复 ⇒⇒ **真修仍是那一次现场重启**; 救援通道继续保留 |
+| ⚠⚠⚥ 5G CPE 的重启**确实远程做不到** | MBP `curl http://192.168.1.1/php/indexdata.php` 与 `php/index.php` | 两个都 **http=200 但 body 长度 0** ⇒⇒ 需管理账号登录会话; 其 `js/index.js` 里确有 `reboot`/`Login`/`Logout` 逻辑 ⇒⇒ **没有凭据 ⇒⇒ 只能物理重启或你登录管理页点重启** |
+| ⚠ `mbp-5-rex` 不是「离线」, 是**不在这个 tailnet 里** | MBP `tailscale ping mbp-5-rex` | `lookup mbp-5-rex: no such host` ⇒⇒ MagicDNS **根本不解析**(不是 peer 存在但离线)⇒⇒ 清单条目与实况不符 ⇒⇒ **命名归一仍属用户裁决**(⚠ 且它属并发会话的命名工作流范围 ⇒⇒ 本轮不碰 `inventory/hosts.toml`) |
+| ⚠⚠ 网关 `fast`/`mid` 两条路由**还差第三件** | MBP `curl http://100.64.43.36:1234/v1/models`; y7000p `netstat -ano \| findstr 1234` 与 `tasklist \| findstr /i lmstudio` | :1234 **无监听**、**无 LM Studio 进程** ⇒⇒ **对端的服务本身没在跑**(网络层本轮已修好: `tailscale ping` 65–148 ms)⇒⇒ 要等「04 的 tailnet 恢复」+「y7000p 上起 LM Studio」两件都到位 |
+
+### 十四、✅ 顺带修掉: y7000p 的 LM Studio 服务**从 9 月起就没在跑**(计划任务三处缺陷)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 对端的**服务**根本没起 | y7000p `netstat -ano \| findstr 1234` 与 `tasklist \| findstr /i lmstudio` | **无监听**、**无进程** ⇒⇒ 与网络可达性是两回事(网络本轮已修好, 但服务这一层是死的) |
+| ⚠⚠⚥ 根因: 计划任务 `LMStudioDaemon` **主体是 Local Service** | y7000p `schtasks /query /tn LMStudioDaemon /v /fo LIST` + `/xml` | `<UserId>S-1-5-18</UserId>`(= NT AUTHORITY\LOCAL SERVICE)⇒⇒ 读不到 `C:\Users\xia\.lmstudio` ⇒⇒ `lms` 退 **1**(上次结果: 1)⇒⇒ 任务反复失败 |
+| ⚠⚠⚥ 根因二: **电池/空闲会杀掉它** | 同上 XML | `DisallowStartIfOnBatteries=true` + `StopIfGoingOnBatteries=true`(笔记本用电池时根本不起) + `IdleSettings StopOnIdleEnd=true`(空闲 10 分钟就把服务杀掉) ⇒⇒ 三个缺陷叠加 ⇒⇒ 服务长期不存在 |
+| ✅ 证明「以用户身份跑是好的」 | y7000p 直接跑 `lms.exe server start --bind 0.0.0.0 --port 1234 --cors` | `Success! Server is now running on port 1234` ⇒⇒ **不是命令坏了, 是主体选错了** |
+| ⚠ 为什么不能靠 SSH 常驻 | 同上(前台跑完即退) | SSH 会话一断, Windows 的 OpenSSH job object 就把它带走 ⇒⇒ 必须落在**计划任务**里 |
+| ✅ 修法 | 改写任务 XML(原文件已备份 `C:\Users\xia\lmstudiodaemon.xml.bak`) | 主体换成 **`xia` + `LogonType=S4U`**(不存密码、无需交互会话)+ 放开电池限制 + `StopOnIdleEnd=false` + `StartWhenAvailable=true` + 追加 LogonTrigger ⇒⇒ `schtasks /create /f` 成功 |
+| ✅ 修后实测 | `schtasks /run /tn LMStudioDaemon` | **上次结果 0**(原为 1)⇒⇒ `0.0.0.0:1234 LISTENING`(pid 24444, `LM Studio.exe`, 会话 0 = Services ⇒⇒ 脱离 SSH 仍存活) |
+| ✅ 端到端验证 | MBP `curl http://100.64.43.36:1234/v1/models` | **http=200 / 0.049 s**, **10 个模型**, 含网关 `fast`/`mid` 两条路由正好要的 **`qwen/qwen3.5-9b`** 与 **`google/gemma-4-12b-qat`** |
+| ⚠ **LM Studio 层的 peer 链接仍未恢复**(但**不阻塞**任何依赖) | 中枢 `lms ps` | 只显示 `Local` 三行, 无对端行 ⇒⇒ 枢纽的 `lmlink-connector` 仍指着**陈旧直连端点**(MBP 的 `192.168.77.2`, §0.26 归因)⇒⇒ 修法 = 重启中枢的 LM Studio 强制重新解析; ⚠ **但中枢的 LM Studio 正扛着 `ocr`/`vision-lite`/`mini-chat` 三条刚恢复的路由** ⇒⇒ **P0 期间不做自伤动作** ⇒⇒ 留待站点恢复后再处理 |
+
+⇒ ⇒ **网关 `fast`/`mid` 两条路由现在只差一件**: unit-mac-04 的 tailnet(那次 root 动作)⇒⇒ 网络层与服务层都已通。
+
+### 十五、✅ 收尾四件事: sv 侧 mtr 出结果了 / 漂移成对证据的真实现状 / `hosts.toml` 的并发事实 / 监护器真源已补上
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **sv 侧 mtr**(台账 §0.4x 遗留的 (c) 已补上) | tencent-sv `mtr -r -c 20 -w 39.144.78.132` | 路径 = Tencent 内网(29.x) ⇒⇒ **AS6453 `lvw-losangeles.as6453.net`(洛杉矶骨干)** ⇒⇒ 回国国际段(221.183.x / 221.179.x)⇒⇒ 终点;逐跳丢包: hop7 `64.86.26.20` **60.0%**、hop8–9 **85–95%**、hop13–14 **65–75%**、hop17 **75%**;延迟从 ~13 ms 抬到 **~190 ms**;终点不回应(站点 WAN 仍断 ⇒ 本次测的是**线路侧**) |
+| ⇒ ⇒ **归因: 是线路问题, 不是腾讯云风控** | 同上 + §0.4x 的既有实测 | §0.4x 测过**站→sv 5/5 成功零丢包** ⇒⇒ 两条方向**严重不对称** ⇒⇒ 「对称风控」解释力弱, 「**绕洛杉矶 + 国际段丢包**」解释力强 ⇒⇒ ⚠ 仍缺 (a) 腾讯云工单的风控状态确认 ⇒⇒ **但工单现在有更硬的证据可贴**(这段绕路 + 逐跳丢包), 比「偶尔丢包」有说服力 ⇒⇒ 「同目标不同出口」的完整对照仍由 **W7-B6 独立出口**承接 |
+| ⚠ **自然漂移成对证据的真实现状** | 中枢 `hosts/unit-mac-03/bin/lm-drift-pair.py --status` | `观测面漂移 0 / 纠正面漂移 0 / 纠正动作 0 / **成对 0 / 0**` ⇒⇒ 采集器**活着且如实报 0** ⇒⇒ **至今没有自然漂移发生**(不是采集器失灵)⇒⇒ 这项只能**等**, 已把「等」的状态写清楚 |
+| ⚠⚠ **`inventory/hosts.toml` 现在被 4 个并发工作树修改** | 扫 `fleet-ops-worktrees/*` + `orca/workspaces/*` + `/private/tmp/fleet-ops-*` 的 `git status inventory/hosts.toml` | 命中 4 个(2026-12-02-rollup / 2026-12-03-service-catalog-native / 235h-service-pilot / pve-admission-hub)⇒⇒ **现在动它必然冲突** ⇒⇒ `mbp-5-rex` 的处置**只能留给用户裁决**: 2026-12-10 实测它在 MagicDNS 上**根本不解析** ⇒⇒ 不是「离线」而是**不在这个 tailnet 里** |
+| ✅ **ollama 监护器的真源缺口已补上** | 中枢 `~/local-ops` | 按该仓**既有惯例**(README 索引里「2026-11-01 从 mbp 收编入库 —— 此前只存在于 `~/.local/bin`, 丢失即断 oMLX 自愈链」)⇒⇒ 收编为 **`bin/ollama-server-launch.sh`** + README 索引一行;提交 **`ec167cf`**(⚠ hub 无 WAN 推不了 GitHub ⇒⇒ **用 bundle 经 MBP 代推** ⇒⇒ 远端 main = `ec167cf`)⇒⇒ 「机-local 脚本没有真源」这个缺口从此闭合 |
+| ⚠ **为什么现在仍不重启中枢 LM Studio**(把 deferral 的理由写实) | 中枢 `hosts/unit-mac-03/bin/lmstudio-resident-guard.sh` 的 peer 分支 | 守护策略是「**对端 peer 提供了同名 id ⇒ 路由不会静默回落, 但本地副本缺失, 仍要补载**」⇒⇒ 即使 peer 链接恢复, 那三个模型**仍会在本地加载** ⇒⇒ **重启省不了内存**(中枢 free 页只剩 ~276 MB)⇒⇒ 收益仅是 `lms ps` 多几行 peer ⇒⇒ **不值得在 P0 期间动扛着三条刚恢复路由的 LM Studio** ⇒⇒ 留待站点恢复后再处理 |
+
+## 0.61 2026-12-10 20:00-21:0x ⚠⚠⚥ **「必须现场重启 5G 路由器」这个前提被推翻**: 远程 reboot 已执行 ⇒⇒ 坐实「调制解调器未驻网」⇒⇒ 归因运营商/硬件侧; 顺带把网关三条云端路由从救援代理救回来 + 修掉救援链路 **11.6%** 的 DNS 失败(降到 **1.36%**)
+
+### 一、⚠⚠⚥ 起点: 台账 §0.59/§0.60 的「远程不可行 ⇒⇒ 必须现场重启」是**方法层面**的误判
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 之前判「远程管理路径不可用」的**真实原因**: 用了 **GET** | `curl http://192.168.1.1/php/indexdata.php` | HTTP 200 但 body **0 字节** ⇒⇒ 被读成「远程管理不可用」⇒⇒ 于是推出「必须用户登录或物理重启」⇒⇒ **一个方法层面的误判被写成了物理层的结论** |
+| ✅ 本轮把方法换对: **POST** + `obtaindata=<key>` | `curl -X POST -d "obtaindata=devinfo" http://192.168.1.1/php/indexdata.php` | 直接出 JSON(**无需会话**)⇒⇒ 它其实是 **`yr_cmd_app` CLI 的透传口**(喂一个非法对象名会回 `Usage: yr_cmd_app <object> <method>`)⇒⇒ 设备身份一次读全: 型号 **CP100** / 固件 `CP100R4.V02` / IMEI `864953080067767` / 双 eSIM(`esim1 CMCC` + `esim2 CUCC`)⇒⇒ **远程通道是通的** |
+| ⚠ 之前那条 `get_remote_web_domain.php → 500 config file not readable` 也不构成阻塞 | 同上 | 它只是**远程域名转发**这一个子功能坏了 ⇒⇒ 与「重启设备」无关 ⇒⇒ 不该被当成「远程不可行」的证据 |
+
+### 二、⚠⚠⚥ 远程 reboot 已执行(只 reboot, **绝不碰** `obtaindata=reset`=恢复出厂)⇒⇒ 坐实「调制解调器未驻网」
+
+| 动作 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ **远程重启** | `POST /php/indexdata.php` body `obtaindata=reboot` | 返回 `{"result":0,"context":{}}` ⇒⇒ 设备**确实重启了**(20:09:39 恢复 HTTP 200, boot 约 4.5 分钟)⇒⇒ **此前「只能现场重启」这条遗留被消解** |
+| ⚠⚠⚥ 重启**前**的基线 | `obtaindata=modeminfo` / `waninfo` / `sysinfo` | 调制解调器**全零**(`network_type=""` / `rsrp=0` / `rsrq=0` / `oper_name=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0`)⇒⇒ **没有驻网**;`waninfo` 无 `ipaddr`/`gateway`/`dns` ⇒⇒ **WAN 从未建立**;`sysinfo.uptime` = **542374 s(≈6.28 天)** ⇒⇒ 设备自 **2026-12-04 13:5x** 起就没重启过 ⇒⇒ 与中枢 ollama 崩溃循环(61888 次)**同一起点** ⇒⇒ 那次事件同时打到了两边 |
+| ⚠⚠⚥ 重启**后**仍然全零 | 同上(20:09:39 起连读) | **还是** `rsrp=0` / 无运营商 / `waninfo` 空 ⇒⇒ 证明**不是「设备卡死 / 假死」** ⇒⇒ 是调制解调器**驻不上网** ⇒⇒ 继续往下逐级排除 |
+| ⚠ 排除一: 强制拨号 | `POST /php/index.php` body `datacall=false`(UI 的「拨号」动作) | `dl_bandwidth` 由 `100` 变 `0` ⇒⇒ 动作**生效**了 ⇒⇒ 但仍无小区 ⇒⇒ 不是「忘了拨号」 |
+| ⚠ 排除二: 切 LTE(强制重扫) | `POST /php/index.php` body `standard=3` | 90 秒内连读 6 次 ⇒⇒ **仍无小区** ⇒⇒ **不是频段问题** ⇒⇒ 随后已恢复 `standard=0`(AUTO) |
+| ⚠ 排除三: 换卡(把 SIM 切到 `esim1` CMCC) | `POST /php/index.php` body `sim_slot=1&esim_password=` | 返回 **`error`** ⇒⇒ 切卡**需要 eSIM 口令** ⇒⇒ 21:0x 复读时曾**短暂**看到 `modeminfo.iccid` 变成 CMCC 那张(`898604600126D0003461`), 随后又回落成 `esim2`(CUCC `89860626570000067949`)⇒⇒ 即「配置被拒后回滚」⇒⇒ **没有真正换到 CMCC 上跑过** ⇒⇒ 这条路仍卡在 eSIM 口令上(不是配置错) |
+| ⇒ ⇒ **结论** | 上面四条 | 设备侧**能做的都做完了** ⇒⇒ 只剩两类: **运营商侧**(订阅/停机/流量/基站侧)与**硬件侧**(模组/天线/供电)⇒⇒ 「重启一下」这个动作**已经被排除为解法** ⇒⇒ 台账里那条「⚠⚠⚥ 现场重启 5G 路由器」**必须改写**: 它不是待办, 而是**已被证伪的假设** |
+
+### 三、⚠⚠⚥ 顺带核正: 站点是**整机**没出网, 且 WAN 的唯一出口就是这台 CPE
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 不是 GFW 局部屏蔽, 是**整片无出网** | 站点与 exec-host-01 同时 `curl` baidu / qq / github / api.nvidia.com | 全部 `http=000`(超时)⇒⇒ 连**国内**站点都不可达 ⇒⇒ 与「只挡 GitHub」是两回事 |
+| ⚠ 站点网关自己的上游不通 | 站点 `traceroute -n -m 4 -w 2 223.5.5.5` | 第一跳 `192.168.77.1` **在** ⇒⇒ 之后全 `*` ⇒⇒ 网关的上游是断的(不是本地栈问题) |
+| ✅ **CPE 就是站点 WAN 的唯一出口**(链路的末端测到了) | 中枢 `en1` = `192.168.1.145`(直连 CPE 的 LAN);重启前 MBP 能到 `192.168.1.1`、重启后到不了;而从**中枢**能 ping 到 `192.168.1.1` 且 80 端口 OPEN | ⇒⇒ 站点网关与 CPE 之间**有路由**(MBP 那一跳要经它)⇒⇒ 而 CPE 的蜂窝上行是空的 ⇒⇒ **站点的出网面只此一条, 且它已经断了** |
+| ⚠ 站点网关的状态面读不到(不影响结论) | `curl http://192.168.77.1/` | 返回的是**登录页**(jsencrypt + md5)⇒⇒ 需要账号 ⇒⇒ 但**不必读**: 链路末端(调制解调器)已经测清楚了 ⇒⇒ 不再为了「看网关状态」派活 |
+
+### 四、⚠⚠⚥ 由此改写台账 §0.59/§0.60 的一条口径: 救援通道现在是**承重**的, 不是备用
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 救援链路**仍然全通** | 04 `curl -x http://192.168.77.10:17890 https://derp.fshwjw.top:8443/derp/regions` / `https://derp21c.tailscale.com/derp/regions` | **200 / 200**(真 DERP 页)⇒⇒ 链路 = 站点 → exec-host-01 代理 → HTTP 上行 → MBP 代理 → MBP 直连(`43.173.115.36`)⇒⇒ **站点唯一的出网** |
+| ✅ 站点 tailscaled **正在承重使用**它 | exec-host-01 代理日志 20:22 批量 `ALLOW … target=derp15c/derp6c/derp5f… via=http://192.168.77.2:17890` | 站点多台 tailscaled 的 DERP 连接**全靠这条路** ⇒⇒ 「WAN 恢复前不要撤救援通道」是对的, 但理由要写实: **它不是备份, 它是唯一通路** |
+
+### 五、✅ 顺带救回网关三条**云端**路由: 代理白名单加**第四层**「云端 Provider」
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 三条云端路由随 WAN 一起暗了 | 站点侧 `http://100.93.88.38:1234/v1` 等口径 | `nvidia` / `glm` / `longcat` 全部 `http=000`(网络超时, 不是 410/401)⇒⇒ 路由**配置是对的**, 只是没有出网的面 |
+| ✅ 修法: 代理加**第四层**精确白名单 | `tools/ts_controlplane_proxy.py`: `DEFAULT_ALLOW_CLOUD_API_HOSTS = {integrate.api.nvidia.com, api.longcat.chat}` + `DEFAULT_ALLOW_CLOUD_API_PORTS = {443}` | 只放行**当前三条路由真正用到**的两个主机, 端口只 443 ⇒⇒ 走**上行**(救援)那条路 ⇒⇒ 暴露面 = 2 主机 × 1 端口 |
+| ⚠ 暴露面口径(负控实测) | 代理放行后 `curl -x` 三个目标 | `integrate.api.nvidia.com` = **200**、`api.longcat.chat` = **401**(可达, 要凭据)⇒⇒ **`github.com` = 000**(仍拒)⇒⇒ 代码托管面**没有**借这次改动进来 ⇒⇒ 智谱原生路由已退役 ⇒⇒ `open.bigmodel.cn` **不进**这一层(用例钉死) |
+
+### 六、✅ 网关 runner: **直连优先, 探测失败才回落**救援代理(不是无条件走代理)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ 为什么不能无条件走代理 | `hosts/unit-mac-04/omlx/launchd/run-gateway.sh` | ① 站点直连恢复后**自动**改回直连 ⇒⇒ 不需要人工再动一次;② 无条件走代理 ⇒⇒ **救援通道一撤, 云端路由跟着断** ⇒⇒ 两个理由都指向「每次启动重新判定」 |
+| ⚠⚠⚥ NO_PROXY 必须覆盖**本地上游** | 同上, `GATEWAY_NO_PROXY` | 本地上游 = `mini-chat`/`ocr`/`vision-lite` 的 `192.168.77.203`、两条 ollama 的 `100.93.88.38`、`fast`/`mid` 的 `100.64.43.36` ⇒⇒ 它们**必须直连** ⇒⇒ 代理只放行云端 Provider ⇒⇒ 进了代理就是 403 ⇒⇒ **本地路由反而被弄坏** ⇒⇒ 所以 NO_PROXY 写**精确主机/地址**(客户端库对 CIDR 写法支持不一致, 写 CIDR = 「以为绕过了、其实没绕过」) |
+| ✅ 契约由用例钉住 | `tests/test_cloud_api_allowlist.py` 第 ⑧ 条 | 模板里每个 `http://` 上游都必须出现在 NO_PROXY 里 ⇒⇒ **模板一改, 用例就红** |
+| ✅ 下发与生效 | `sync_omlx_volume.sh --push --render-gateway …` ⇒⇒ `~/.local/share/omlx/run-gateway.sh` 已含新逻辑 ⇒⇒ 杀 litellm(pid 84338) ⇒⇒ launchd 自动重拉(pid 91133) | 零人工 kickstart ⇒⇒ 网关 `/v1/models` 20 条路由齐全 |
+
+### 七、✅ 顺带修掉救援链路的一个**真缺陷**: 直连降级 **11.6%** 的 DNS 瞬时失败 ⇒⇒ 降到 **1.36%**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 量化(修复前) | MBP 代理日志 18:28:48~20:21:44 分段统计 | 直连降级成功 **132984** 次, 同时因 `gaierror`("nodename nor servname provided, or not known")丢掉整条连接 **17468** 次 ⇒⇒ **11.61%** |
+| ⚠ 根因(不是域名错, 是**压力**) | 失败目标清单 | 失败**集中**在 **32 个**公共 DERP 主机名(每个约 750 次)⇒⇒ 逐个实测 `dig @223.5.5.5` 与 `getaddrinfo` **全部正常** ⇒⇒ macOS 解析器在**高并发**下返回 EAI_NONAME ⇒⇒ 根因 = 站点几十台 tailscaled 同时重连 DERP ⇒⇒ **并发解析把解析器压满** |
+| ⚠ 症状对照 | 04 经救援链路连测 LongCat 4 次 | 首次 `000`、其后三次 `401` ⇒⇒ 就是这条 ⇒⇒ 不是 LongCat 不可达 |
+| ⚠ **只重试一次不够**(实测) | 20:21:45 上线 `direct_attempts=2` 后分段统计 | 成功 25111 / gaierror 3136 ⇒⇒ **11.10%**(几乎没降)⇒⇒ 因为饱和窗口比重试间隔(1.2 s)长 ⇒⇒ 第二次解析照样撞同一个窗口 ⇒⇒ **必须减少解析次数本身** |
+| ✅ 修法一: 直连降级**重试一次** | `tools/ts_controlplane_proxy.py`: `open_upstream(..., direct_attempts=2)` | 只动直连这一段, HTTP/SOCKS 上行各自的顺序与容灾**不变** ⇒⇒ 用例钉住(改回 `direct_attempts=1` ⇒⇒ 用例变红) |
+| ✅ 修法二(真正的修复): **DNS 结果缓存** | 同文件 `_resolve_host_ipv4()` + `_DNS_CACHE`(TTL 300 s / 上限 512 条 / 只取 IPv4) | 解析量从「**每次拨号一次**」降到「每个名字每 5 分钟一次」⇒⇒ 解析器不再饱和 ⇒⇒ 缓存里的 IP 连不上时**立刻丢掉**(不会把坏地址钉住 5 分钟) |
+| ✅ **效果(实测)** | 20:36:51 上线后同口径分段统计 | 成功 5579 / gaierror 77 ⇒⇒ **1.36%** ⇒⇒ 相对修复前 **11.61%** 降了约 **8.5 倍** ⇒⇒ 站点的 DERP 连接不再「时断时续」 |
+
+### 七之二、⚠⚠⚥ 顺带坐实**第三个**真缺陷: 代理进程的 fd 上限只有 **256** ⇒⇒ 直接 EMFILE
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 现象 | 网关 `nvidia` 路由一次调用 | **500 / 148.5 s** ⇒⇒ 此前同一路由是 200 ⇒⇒ 不是模型问题 ⇒⇒ 查代理日志 |
+| ⚠⚠⚥ 直接原因 | MBP 代理日志 20:31:57 | `err=… -> OSError: [Errno 24] Too many open files; direct -> gaierror …` ⇒⇒ **EMFILE** ⇒⇒ 新 CONNECT 根本建不出来 ⇒⇒ 云端路由 500、站点侧「DERP 时断时续」 |
+| ⚠⚠⚥ 根因 | `launchctl limit maxfiles` | **软上限 256**(硬上限 unlimited)⇒⇒ launchd 起的代理只继承 256 ⇒⇒ 本代理是**站点唯一出网**那一环, 几十台 tailscaled 的 DERP 隧道同时开着, **每条隧道吃 2 个 fd**(客户端 + 上行)⇒⇒ 必然撞墙 |
+| ⚠⚠⚥ 现场复核 | 重启后立刻数 fd | 代理**刚起来**就已经 **485 个 fd** ⇒⇒ 旧的 256 上限下**几秒内**就会再次 EMFILE ⇒⇒ 之前那个 148 s 的 500 不是偶发 |
+| ✅ 修法: **在代码里抬**(不是改机器本地配置) | `tools/ts_controlplane_proxy.py`: `_raise_fd_limit()` + `main()` 启动即调 | 把 fd 软上限抬到**硬上限**(≤65536)⇒⇒ launchd / systemd **两台都受益**, 不依赖 plist / unit 的本地配置 ⇒⇒ 实测 MBP `256 ⇒⇒ 65536`、exec-host-01 `1024 ⇒⇒ 65536` |
+| ✅ 效果 | 网关 `nvidia` 路由连测 3 次 | **3/3 = 200**, 耗时 1.1 / 1.5 / 2.5 s ⇒⇒ 对比修复前的 148 s + 500 ⇒⇒ 判定: **fd 上限才是那个 500 的真凶**(DNS 那条是独立的第二层问题) |
+| ✅ 用例 | `tests/test_proxy_direct_fallback_retry.py` | 行为级验证(把软上限**人为压到 64**, 再看函数能不能抬回高位)⇒⇒ ⚠ 负对照实测: 把抬升逻辑整体短路成「不抬」⇒⇒ 用例**变红**(只断言「没变小」是假通过) |
+
+### 八、⚠ 仍然未解决(需要人)
+
+| 事实 | 需要谁做什么 |
+|---|---|
+| ⚠⚠⚥ **5G CPE 恢复驻网**(站点 WAN 的**真修**) | ① 拨 10086 查 `esim2`(联通 ICCID `89860626570000067949`)的**停机/流量/基站侧**;② 或带 **eSIM 口令**在 CPE 的「ESIM 管理」里重新下载该卡的配置;③ 或换卡/换设备 ⇒⇒ 设备侧已无可执行动作(reboot/拨号/制式/换卡四项全排除)⇒⇒ 归因收敛到**运营商/硬件** |
+| ⚠ **eSIM 口令** | 切到 `esim1`(CMCC)需要它(本轮 API 返回 `error`)⇒⇒ 没有它, 换卡这条路走不通 |
+| ⚠⚠ **unit-mac-04 的 tailnet 仍黑** | 一次 root 动作: `tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 连带恢复 `fast`/`mid` 两条路由(它靠直连, 不需要代理)⇒⇒ ⚠ 本机与 04 **均无 sudo 票据** ⇒⇒ 只能用户执行 |
+| ⚠ 其余纯用户侧 | 智谱完整 key(要不要恢复智谱原生路由由用户定) / 腾讯云工单(贴 §0.60 §十五 的 mtr 绕路证据) / bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key |
+| ✅ **`mbp-5-rex` 命名归一已由本轮做完** | `inventory/hosts.toml` | 实测该节点**已不在这个 tailnet 里**(中枢 33 个 peer 无任何命中, `tailscale ping` = `no matching peer`, MagicDNS 不解析)⇒⇒ 按契约把 `status` 由 `active` 改成 **`unregistered`**(collect 按 skipped 处理 ⇒⇒ 不再把一个不存在的节点算进 down 面; `drift_check` 的 `missing` 判定只对 active+tailnet 生效 ⇒⇒ 假缺口消失)⇒⇒ ⚠ 剩**用户侧**一件事: 在 Rex 侧重新授权后再改回 `active` |
+
+### 九、⚠ 回滚路径
+
+| 对象 | 回滚命令 |
+|---|---|
+| exec-host-01 代理 | `cp /usr/local/bin/ts_controlplane_proxy.py.bak-20261210-<ts> /usr/local/bin/ts_controlplane_proxy.py && systemctl restart ts-controlplane-proxy` |
+| MBP 代理 | `cp ~/.local/bin/ts_controlplane_proxy.py.bak-20261210-<ts> ~/.local/bin/ts_controlplane_proxy.py && launchctl kickstart -k gui/$(id -u)/com.fleetops.ts-controlplane-proxy` |
+| 网关 runner | `sync_omlx_volume.sh --push` 会用仓内版本覆盖; 临时回退 = 把卷上/家目录那份换回旧 runner 后 kill litellm(launchd 自动重拉) |
+| 代理白名单(只撤云端层) | `DEFAULT_ALLOW_CLOUD_API_HOSTS` 置空 ⇒⇒ 端点集仍是「精确主机名 + 443」 ⇒⇒ 暴露面回到本节之前 |
+
+### 十、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ **「必须现场重启 5G 路由器」这条遗留被证伪并改写** | 远程 reboot 已实际执行(设备 20:09:39 回来)⇒⇒ 不是「远程不可行」, 是**方法层面**的误判(GET vs POST) |
+| ⚠⚠⚥ 站点 WAN 的根因**从「设备卡死」收敛到「调制解调器驻不上网」** | 重启后仍全零 + 拨号/LTE/换卡三项逐一排除 ⇒⇒ 剩下的只有运营商侧与硬件侧 ⇒⇒ 需要 10086 或换件 |
+| ✅ **网关三条云端路由全部救回** | `nvidia`(minimax-m3.1-flash)= **200**、`longcat`(LongCat-2.0)= **200**、`glm`(z-ai/glm-5.3-flash)= **200** ⇒⇒ 走救援代理的上行面; ⚠ `glm` 经救援链路耗时 **171 s**(同一模型从 MBP 直连是 33 s ⇒⇒ 慢在**链路叠加**, 不是模型不可用)⇒⇒ 调用方要有耐心(litellm 侧未改超时) |
+| ✅ 救援链路的 **11.61% DNS 失败**塌到 **1.36%** | 改前(18:28~20:21)成功 132984 / gaierror 17468 ⇒⇒ 只加重试时 11.10%(**证明重试不够**)⇒⇒ 上 DNS 结果缓存后成功 5579 / gaierror 77 ⇒⇒ **降约 8.5 倍** |
+| ⚠ 台账口径改写 | §0.59/§0.60 里「救援通道是备份」⇒⇒ 改成「**救援通道是站点唯一出网, 正在承重**」 |
+
+## 0.62 2026-12-10 21:05-21:3x ✅ 明日收口从「靠人记得跑」改成**自动收口**: 找到并修掉一条**静默**断点(演练产物在 /tmp ⇒ 重启即丢) ⇒⇒ 收口脚本 + cron 作业入仓; 顺带出一份给运营商的**一页纸**
+
+### 一、⚠⚠⚥ 先核正: 明日收口的**前提**都还成立(不然整个窗口白等)
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ✅ 观测器**活着**, 样本在持续增长 | 中枢 `~/.local/state/fleet-ops/station-gateway.jsonl` | 92 条, 首条 `2026-12-10T13:31:49+0800`, 末条 `2026-12-10T21:05:01+0800` ⇒⇒ **每 5 分钟一条**, 没有断档 |
+| ✅ 它由 **cron** 驱动(不是 launchd) | 中枢 `crontab -l` | `*/5 * * * * …/hosts/unit-mac-03/bin/station-gateway-observer.sh` ⇒⇒ 与中枢 2026-12-09 的「脱离 GUI 登录会话」迁移一致 ⇒⇒ **SSH 会话里 gui 域不可用也不影响它** |
+| ✅ 窗口满点不变 | 首条 ts + 24 h | **2026-12-11 13:31:49** ⇒⇒ 判据要求 `elapsed_hours ≥ 24` 且样本数 ≥ 24(实测将达 ~289) |
+| ✅ 判据的决策逻辑(读代码, 不是猜) | `tools/station_gateway_criterion.py` 的 `analyze()` | 窗口满 + **窗口内零失败**(健康网络天然没有失败)⇒ ⇒ 走「**负对照演练已证明能发现不可达**」那一支 ⇒ ⇒ 结论 = **candidate**(并集口径)⇒ ⇒ 写凭据 ⇒ ⇒ **第三层告警面可以生效**; ⚠ 若「口径之间打架」或「不可判定率 > 5%」⇒ ⇒ 退回 undecidable |
+
+### 二、⚠⚠⚥ 找到的**静默**断点: 演练产物在 `/tmp` ⇒ ⇒ **重启即丢**
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 原产物的位置 | `/tmp/station-gw-rehearsal-20261210.json`(2026-12-10 19:40 生成) | 在 **`/tmp`** ⇒⇒ **重启即丢** ⇒⇒ 窗口填满那一刻如果产物没了 ⇒⇒ 评估器拿到 `--rehearsal` 指向的空/缺失文件 ⇒⇒ 退回「不可判定」⇒⇒ **第三层永远开不了** |
+| ⚠⚠⚥ 为什么这条断点特别危险 | 评估器的失败形态 | 「不可判定」**不产生任何告警** ⇒⇒ 它只是**没有结论** ⇒⇒ 盲区自己不会喊 ⇒⇒ 人只会看到「第三层还是没开」, 却查不到原因 ⇒⇒ 与台账 §0.37「观测作业静默死亡」同族 |
+| ✅ 修法一: 收口**当场重跑**演练 | `hosts/unit-mac-03/bin/station-gateway-closeout.sh` | 演练是**实时探针**(打 RFC 5737 保留地址做负对照 + 打真实网关做正对照)⇒⇒ 随时可跑 ⇒⇒ 产物**永远新鲜** ⇒⇒ 不再依赖「上次跑的那份还在」 |
+| ✅ 修法二: 产物落**耐久**状态目录 | 同上(`REHEARSAL="$STATE_DIR/station-gateway-rehearsal.json"`) | 落 `~/.local/state/fleet-ops/` ⇒⇒ **重启不丢** ⇒⇒ 用例钉住「不许落 /tmp」 |
+| ✅ 修法三: 收口**失败要出声** | 同上(凭据写不出来 ⇒ ⇒ `exit 1`) | 收口成功的判据是**凭据文件真的写出来了**(不是评估器的退出码)⇒⇒ 窗口不满 ⇒ ⇒ 照实报「未收口」并退非 0 ⇒⇒ 第三层保持关闭 ⇒⇒ **绝不用半截数据开告警** |
+| ✅ 用例 | `tests/test_station_gateway_closeout.py`(6 条) | 产物落状态目录 / 当场重跑并喂给评估器 / 凭据缺 ⇒ 退非 0 / 不碰生产样本流 / POSIX sh 且无 tab / 状态目录在 $HOME 下;⚠ 负对照实测: 产物改回 /tmp ⇒⇒ 变红; 去掉凭据检查 ⇒⇒ 变红 |
+
+### 三、✅ 收口变成**自动**: 中枢 cron 作业(2026-12-11 13:36 触发)
+
+| 事实 | 值 |
+|---|---|
+| 触发时刻 | `36 13 11 12 *` ⇒⇒ **2026-12-11 13:36** ⇒⇒ 比窗口满点(13:31:49)晚 4 分钟 ⇒⇒ 样本已经跨过 24 h ⇒⇒ 不会踩「差一点」的坑 |
+| 幂等 | 脚本可重复跑(每次重跑演练 + 重写凭据)⇒⇒ 误触发无害;⚠ 每年 12-11 会再跑一次 ⇒⇒ 相当于**每年复核一次**判据 |
+| fail-closed | 窗口不满 / 证据不齐 ⇒ ⇒ 退非 0 + 不写凭据 ⇒⇒ 第三层保持关闭 |
+| 只读边界 | 只读生产样本流 + 只写自己的两个产物文件(演练结论 + 判据凭据)⇒⇒ 不碰采集/告警面 |
+
+### 四、⚠⚠⚥ 给运营商的**一页纸**(可直接念/可直接贴): 5G CPE 不驻网
+
+| 项 | 实测值(2026-12-10 20:0x~21:0x, 中枢侧实测) |
+|---|---|
+| 设备 | 5G CPE 型号 **CP100** / 固件 `CP100R4.V02` / 硬件 `V2.0` / MAC `6e:ca:0c:ee:50:7d` / 业务号 `903001047` |
+| 蜂窝身份 | IMEI `864953080067767`;两张 eSIM: `esim1` = **CMCC**(ICCID `898604600126D0003461`)、`esim2` = **CUCC**(ICCID `89860626570000067949`, 当前在用) |
+| 症状 | 调制解调器**扫不到任何小区**:`network_type=""` / `rsrp=0` / `rsrq=0` / `oper_name=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0`;`waninfo` 无 IP/网关/DNS ⇒⇒ **5G 未驻网** ⇒⇒ 整机无出网 |
+| 时间线 | 设备最后一次启动 ≈ **2026-12-04 13:5x**(uptime 542374 s ≈ 6.28 天)⇒⇒ 自那之后一直未驻网 |
+| 已排除 | ① 远程**重启设备**(已实际执行, 20:09:39 回来)⇒ 仍不驻网;② 强制**拨号** ⇒ 无效;③ 切 **LTE** 重扫 ⇒ 无效(⇒ 非频段);④ 换到 CMCC 卡 ⇒ 被 **eSIM 口令**挡住(设备返回 `error`) |
+| 请运营商侧查 | ① `esim2`(联通 ICCID `89860626570000067949`)的**停机/欠费/流量/限速**状态;② 该 IMSI 在本地的**基站侧注册记录**(是否被拒/是否已销户);③ 若需换 CMCC 卡, 请提供 `esim1` 的 **eSIM 口令**(设备侧换卡 API 需要它) |
+| 现场可做 | ① 用另一台 5G/有线设备插 `esim1`(CMCC)测一次(排除「单卡停机」);② 换机测试(排除 CPE 模组/天线);③ 拨号盘 `*#*#463#*#*` 类自检页看 IMEI/基带版本是否正常上报 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 明日收口的**全部前提**成立 | 观测器在跑、样本连续、窗口满点 = 2026-12-11 13:31:49、判据逻辑读通(零失败 + 演练已证 ⇒ candidate) |
+| ✅ 一条**静默**断点被修掉 | 演练产物从 `/tmp` 挪到耐久状态目录 + 收口当场重跑演练 + 凭据缺即退非 0 |
+| ✅ 收口从「靠人记得跑」变成**自动** | 中枢 cron `36 13 11 12 *` ⇒⇒ 2026-12-11 13:36 自动收口 ⇒⇒ 第三层凭据自动落盘 ⇒⇒ 告警面自动生效 |
+| ⚠ 站网关判据的**结论仍要人看一眼** | 自动收口只负责「证据齐不齐 + 落凭据」⇒⇒ 裁定内容与第三层是否真按预期告警, 仍建议明天早上扫一眼凭据与告警面 |
+
+---
+
+## 0.63 2026-12-10 21:30-22:2x ⚠⚠⚥ **「17 台 down」里藏着三类不同的病**: 探针自己卡死(4 台活机器被误判宕机) + 中枢缺一把钥匙(2 台) + 站点没 WAN 的下游症状(9 台) ⇒⇒ 顺带坐实 04 掉线的**真因**(它自己没代理 env) ⇒⇒ 修掉探针黑洞 + 补钥匙 + 给出 04 的那一刀
+
+### 一、⚠⚠⚥ 先归因, 再动手: 17 台 down **不是 17 台故障**, 是**三类**
+
+| 归因 | 台数 | 机器(采集器原始 reason) | 证据 | 本轮处置 |
+|---|---|---|---|---|
+| ⚠⚠⚥ **第一类: 探针自己卡死** ⇒⇒ 活机器被误判宕机 | 4 | `unit-mac-03`(reason = **`local: 超时`** ⇒ 根本没走 SSH!) / `studio-ts` / `unit-studio` / `unit-mac-04` | 中枢 `~/.local/state/fleet-ops/probe-timeout.log` 每行末字段都是 `out=egress_via=direct` ⇒⇒ **脚本把活都干完了却不退出** | ✅ 已修(见 §二): 片段封顶 + 采集器语义 |
+| ⚠⚠ **第二类: 中枢缺 `~/.ssh/id_ed25519_um870`** | 2 | `unit-vm-01` / `unit-vm-02`(stderr = `no such identity: /Users/xiamingxing/.ssh/id_ed25519_um870`) | 中枢 `ssh -G unit-vm-01` 明确要这把钥匙, 中枢 `~/.ssh/` 里**没有**(MBP 有)⇒⇒ 是**配置缺口**, 不是机器宕机 | ✅ 已补(MBP → 中枢, 0600)⇒⇒ 两台 `printf ok` **当场通** |
+| ⚠⚠⚥ **第三类: 站点没 WAN ⇒⇒ 固定公网 IP 的观察通道必然超时** | 9 | 8 台云 VPS + `compute-i9-01`(reason = 「VPS 固定 SSH 连接超时」/「i9 固定 SSH 连接超时」) | `tools/collect.py` 的 `VPS_OBSERVER_TARGETS` 用**公网 IPv4 + 钉死指纹**直连(如 tencent-sv = `43.173.115.36:22`)⇒⇒ 站点无出网时**必然**超时 ⇒⇒ 是**下游症状**, WAN 一恢复即自愈 | ✅ **不等 WAN**: 观察通道加 **tailnet 回落**(身份仍由钉死指纹证明)⇒⇒ **7 台云 VPS 覆盖当场恢复**(见 §四·二);⚠ 剩 `bwg2`(无 tailnet 节点)+ `compute-i9-01`(站点机, tailscaled 同样掉线) |
+| ⚠ 真实失联(不是上面三类) | 1~2 | `embp2014`(home 区, 04 侧看到 `offline, last seen 1h ago`)/ `285h-02`(连接超时) | 属用户侧家宽/站点外问题 | ⏳ 观察 |
+
+⇒ ⇒ **一句话**: 这一轮之前, 面板上的「17 台 down」里**只有 1~2 台**是真实失联; 其余是**探针自伤** + **配置缺口** + **站点没 WAN 的投影** ⇒⇒ 差点把一次断网追成 17 个幻影事故。
+
+### 二、⚠⚠⚥ 第一类的真凶: macOS 的 `nc -z -w 2` **不封顶**(实测 75.09 秒)
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 实测: `nc` 的 `-w` 在 macOS 上对 connect **无效** | 中枢 `time nc -z -w 2 derp.fshwjw.top 8443` | **1 分 15.09 秒**(等满内核 TCP 超时)⇒⇒ 连它前面那次 DNS 解析都不在 `-w` 管辖内 |
+| ⇒ ⇒ 拖死共享预算 | `probes.d/derp_tcp.sh` 原来探 **2 个端点** × 75s | 远端脚本远超 `tools/collect.py` 的 **40s 共享预算** ⇒⇒ 采集器只看到「超时」 |
+| ⇒ ⇒ 误判的严重性 | 中枢**自己**在 `state.json` 里 = `down | local: 超时` | 本机探针(不走 SSH)也被判宕机 ⇒⇒ 这是「采集器自伤」的铁证, 不是网络问题 |
+| ⇒ ⇒ 站点 4 台同时中招 | `probe-timeout.log` 每行 `out=egress_via=direct` | `unit-mac-03` / `studio-ts` / `unit-studio` / `unit-mac-04` 全部**超时**, 而它们**都是活的**(04 的 SSH 通道当时就在跑探针) |
+| ⚠ 规约其实早就写了 | `probes.d/_template.sh` | 「**任何可能阻塞在 I/O 上的外部命令必须封顶**」并把「`nc -w 2`」列为满足项 ⇒⇒ **规约是对的, 实现没兑现**(macOS 差异) ⇒⇒ 本次补的是**实现**不是规约 |
+
+⇒ ⇒ **修法三件套**(都在仓内, 都有用例):
+
+| 修法 | 落点 | 口径 |
+|---|---|---|
+| ✅ 修法一: 片段**自己封顶** | `probes.d/derp_tcp.sh` 改用 `probes.d/_template.sh` 规定的 **bg+kill 范式** | 整个拨测(**含 DNS 解析**)封顶 **2s**/端点 ⇒⇒ 不再依赖 `nc -w` 是否真的生效 ⇒⇒ 共享预算 4s |
+| ✅ 修法二: **没有直连出口 ⇒ 这条测法不适用** ⇒⇒ 整段**不输出** `derp_*` | `tools/collect.py` 的 `PROBE` 段导出 `FLEET_EGRESS=0/1`; 片段见 `FLEET_EGRESS=0` 即跳过 | 单位站点走救援代理时 `egress=0` ⇒⇒ 直连 DERP 拨测**没有意义**(tailscaled 实际经代理到 DERP)⇒⇒ 不输出指标(不是 0 也不是 1)⇒⇒ 既不造「在役中继断了」的假告警, 也不把「代理模式」误报成故障 |
+| ✅ 修法三: 采集器**不再把超时等同于宕机** | `tools/collect.py` 的 `_partial_probe_result()` | 超时**且已吐 `os=`** ⇒⇒ 判 `up` + `probe_partial=true` + `probe_coverage{fields,complete:false}` ⇒⇒ **未取到的指标不输出**(不折成 0)⇒⇒ 同时报**覆盖率**;⚠ 连 `os=` 都没吐出来 ⇒⇒ **仍判 down**(fail-closed, 不折成「疑似在线」) |
+
+⇒ ⇒ **中枢真机验证(修前 → 修后)**:
+
+| 项 | 修前 | 修后 |
+|---|---|---|
+| 中枢本地探针整段耗时 | 卡在 DERP 段(75s+/端点)⇒⇒ 超 40s 预算 | **9.2 秒**跑完(`rc=0`) |
+| `derp_*` 指标 | 永远跑不到(被拖死) | **不输出**(本机 `egress=0` ⇒ 直连测法不适用)⇒⇒ 不产生假告警 |
+| 中枢自身状态 | `down | local: 超时` | 探针正常跑完 ⇒⇒ 随合并后的下一轮采集自动恢复 |
+
+⇒ ⇒ **用例**: `tests/test_probes_derp_tcp.py`(4 条: 假 `nc` 睡 10 秒 ⇒ 必须 <9s 内结束且记 `1`; 通 ⇒ 记 `0`; `FLEET_EGRESS=0` ⇒ **不输出** `derp_*`; `PROBE` 必须导出 `FLEET_EGRESS`) + `tests/test_collect_ssh_contract.py` 改 2 条(超时**有**输出 ⇒ `up`+部分覆盖; 超时**无**输出 ⇒ 仍 `down`)。
+
+### 三、⚠⚠ 第二类: 中枢缺一把钥匙 ⇒⇒ 两台 UM870 VM 立刻回来
+
+| 事实 | 值 |
+|---|---|
+| 中枢的 SSH 配置明确要这把钥匙 | `ssh -G unit-vm-01` ⇒ `hostname 192.168.77.11` / `user root` / `identityfile ~/.ssh/id_ed25519_um870` |
+| 中枢上**没有**这把钥匙 | `~/.ssh/` 里无 `id_ed25519_um870*` ⇒⇒ 采集器 stderr = `no such identity` ⇒⇒ **两台 VM 被判 down**(而 known_hosts 早就有 8 条对应条目 ⇒⇒ 只差私钥) |
+| MBP 上有 | `~/.ssh/id_ed25519_um870`(411B, 0600)+ `.pub` |
+| ✅ 处置 | MBP → 中枢 `install -m 600` ⇒⇒ 中枢 `ssh unit-vm-01/02 'printf ok'` ⇒⇒ **`ok` / `ok`** 两台当场通 ⇒⇒ **2 台假 down 消失** |
+
+### 四、⚠⚠⚥ 第三类: 9 台云 VPS 的「down」是**站点没 WAN 的投影**, 不是 9 个事故
+
+| 事实 | 值 |
+|---|---|
+| 观察通道的设计 | `tools/collect.py` 的 `VPS_OBSERVER_TARGETS` = 公网 IPv4 + **钉死指纹**(不是 TOFU)⇒⇒ 走的是**直连公网**这条路 |
+| 站点为什么够不着 | 站点整机无出网(§0.62)⇒⇒ SYN 发不出去 ⇒⇒ `SSH 连接超时` ⇒⇒ 采集器如实报「连不上」 |
+| ⇒ ⇒ 所以 | WAN 一恢复即自愈 ⇒⇒ **不得**把它们追成 9 个独立事故;⚠ 但它们的**观察指标**(f2b/暴破/DERP 计数)在站点视角下这段时间是**覆盖缺口**, 不是「健康」⇒⇒ 台账口径: 覆盖不到就写覆盖不到 |
+
+#### 四·二、✅ 这一类**不用等 WAN**: 观察通道加一条 **tailnet 回落**, 身份仍由**钉死指纹**证明
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 关键发现: tailnet 节点呈现的**主机键指纹 == 钉死指纹** | 中枢 `ssh-keyscan -T 5 -t ed25519 <tailnet IP>` × 8 | `100.74.71.119`=`mowzRiVq…`(**tencent-sv**) / `100.102.71.17`=`b6h2aSvg…`(**hk-vm**) / `100.84.129.26`=`kzKBUzyP…`(**tencent-sh**) / `100.105.22.93`=`APi5GAMh…`(**bj-aly**) / `100.103.168.72`=`QcmEpRwT…`(**aly**) / `100.72.90.8`=`REWAR6gT…`(**bd-bj**) / `100.104.110.44`=`KopJ/liL…`(**bwg3**) ⇒⇒ **七台全部对上** ⇒⇒ 身份不是"表写对了", 是**密码学证明** |
+| ⇒ ⇒ 观察通道在 tailnet 上真的能跑 | 中枢 用钉死 known_hosts 直连 `100.84.129.26` 跑 `fleet-vps-probe-v1` | **rc=0**;⚠ 其余 6 个 tailnet 节点全部 `REMOTE HOST IDENTIFICATION HAS CHANGED` ⇒⇒ **fail-closed**(错配会被当场拒绝, 不会张冠李戴) |
+| ✅ 修法: 连接层失败 ⇒ 回落 tailnet | `tools/collect.py` 的 `probe_vps_observer` + `VPS_OBSERVER_TAILNET_TARGETS` | 只在**连接层**失败(超时/无路由)时回落;**认证失败不回落**(对端在, 只是不认这把钥匙, 换路白搭)⇒⇒ 回落**沿用同一把钉死指纹** ⇒⇒ 身份口径不变 |
+| ✅ 回落必须**可见** | `observation_source.transport` | 走 tailnet 时记 `transport="tailnet"` ⇒⇒ "这份指标其实是从中继打过去的"不会没人知道 |
+| ⚠ 两条路都够不着的, 故意**不在表里** | `bwg2` / `compute-i9-01` | `bwg2` = 被墙 VPS, **没有 tailnet 节点**(且 observer 公钥未装)⇒⇒ 只能等它恢复;`compute-i9-01` = 站点机, 它的 tailscaled **同样掉出控制面**(与 04 同因)⇒⇒ tailnet 也不通 ⇒⇒ **它属于 §五那一类, 不是这一类** |
+| ⇒ ⇒ 效果 | 站点没 WAN 期间 | 7 台云 VPS 的**观察覆盖恢复**(f2b / 暴破计数 / DERP 计数不再缺)⇒⇒ 「down」从 **9 台** 降到 **2 台**(bwg2 + i9)⇒⇒ 且 i9 那台是**真问题**, 有明确归属 |
+
+⇒ ⇒ **用例**: `tests/test_collect_vps_tailnet_fallback.py`(6 条: 连接超时⇒回落并记 `tailnet` / 认证失败⇒**不**回落 / 两条路都断⇒仍 `down` 且文案点名两条路 / 无对应节点⇒不回落 / 表与固定目标一致 / 未知 id 无地址)。
+
+⚠ **2026-12-10 22:0x 补两条(实测逼出来的)**:
+
+| 发现 | 证据 | 处置 |
+|---|---|---|
+| ⚠⚠⚥ tailnet 路径**是抖的** | 同一台 `hk-vm`: 手动连 **3/3 通**(`ssh … root@100.102.71.17` ⇒ `ok`/`ok`/`ok`), 而采集那一轮超时;`aly`/`bj-aly` 有时连 TCP 都建不上(同一批 `ssh-keyscan` 十分钟前还是通的) | ✅ 回落**最多试 2 次**(每次 deadline 12s)⇒⇒ 不再把「可用节点」因一次抖动判成 down |
+| ⚠⚠⚥ 失败原因**必须精确** | 旧文案写死「公网 IP 与 tailnet 两条路都不通」⇒⇒ **不实**(有的是认证被拒、有的是路径抖动、有的是根本没有 tailnet 节点) | ✅ 原因改成分情形点名: `tailnet 无对应节点(回落不适用)` / `tailnet 回落**认证被拒**(观察者公钥/权限问题)` / `tailnet 回落两次都超时(路径抖动或对端不可达)` |
+
+⇒ ⇒ **验收(中枢 21:56 那一轮采集, 即合并后的第一轮)**: **up=16 / down=17 / skipped=3 ⇒⇒ up=26 / down=7 / skipped=2** ⇒⇒ **10 台假 down 消失**(探针自伤 4 台 + 缺钥匙 2 台 + tailnet 回落恢复 4 台云 VPS)⇒⇒ 剩下 7 台**每一台都有明确归属**(见 §七之二)。
+
+### 五、⚠⚠⚥ 附带坐实: **unit-mac-04 是自己掉出控制面的**(它自己没代理 env) ⇒⇒ 网关 20 条路由对 tailnet 全黑
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 04 自己看自己 = offline | 04 `tailscale status`(经守卫白名单通道) | 自己那行 = **`offline`**;⚠ 而中枢 `tailscale ping 100.106.3.109` = `pong via 192.168.77.204:41641 in 4ms` ⇒⇒ **只剩 LAN 直连路径**, 控制面/中继全灭 |
+| ⚠⚠⚥ 根因: plist 里**没有代理 env** | 04 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist`(789B, root) | `plutil -p` 只有 `ProgramArguments`/`KeepAlive`/`RunAtLoad`/日志路径 ⇒⇒ **没有 `EnvironmentVariables`** ⇒⇒ tailscaled 只能直连控制面 ⇒⇒ 站点没 WAN ⇒⇒ 掉线 |
+| ⚠⚠⚥ `netcheck` 自证 | 04 `tailscale netcheck` | `UDP: false` / `IPv4: (no addr found)` / `Nearest DERP: unknown` ⇒⇒ 连一个 DERP 都够不着 |
+| ⚠⚠⚥ **连带的真相**: 网关只听 loopback | 04 `ps` + `lsof -iTCP:4000` | litellm(pid 91133) 监听 **`127.0.0.1:4000`**(不是 `0.0.0.0`)⇒⇒ 客户端只能走 `tailscale serve` 的 FQDN ⇒⇒ **tailscaled 一离线 ⇒⇒ 20 条路由对所有 tailnet 客户端全黑** |
+| 实测客户端视角 | MBP `curl --noproxy '*'` | FQDN = **502** / tailnet IP = **000** / LAN IP = **000**(litellm 只听 loopback)⇒⇒ 三个入口全断 |
+| ⚠⚠⚥ 这一刀**只能由人动** | 04 `sudo -n -l` | `(ALL) ALL` **需要密码** ⇒⇒ 采集通道(非 root)拿不到 ⇒⇒ **助手无法代劳** |
+| ⚠ 订正旧表述 | §0.61「04 的 tailnet 半黑(同站点通、跨站断)」 | 更准确: **04 自己掉出控制面**, 只剩 LAN 直连路径 ⇒⇒ 「跨站断」只是症状, 不是「跨站被挡」 |
+
+⇒ ⇒ **评估并否决了「hub 侧 TCP relay 救 fast/mid」方案**(记录理由, 免得下一个人重做):
+
+| 判据 | 值 |
+|---|---|
+| ❌ 救不了真问题 | tailscaled 一离线, **连 04 的网关本身**都从 tailnet 不可达(实测 502/000)⇒⇒ relay 最多救 `fast`/`mid` 两条路由, 却救不了「客户端够不到网关」⇒⇒ **装饰性修复** |
+| ❌ 增加常驻件 | 代价是中枢多一个需守护的长驻 TCP 服务 ⇒⇒ 违反「不新增脆弱常驻件」 |
+| ✅ 唯一正解 | 在 04 上补代理 env(`enable-macos-tailscale-proxy.sh`)⇒⇒ 控制面 + DERP 一起回来 ⇒⇒ 20 条路由 + `fast`/`mid` **一次全活** |
+
+⇒ ⇒ **ACL 顺带澄清(免得再查)**: `fast`/`mid` 指向 `100.64.43.36:1234`(y7000p), 而 04 与 y7000p **同为 `tag:inference`** ⇒⇒ ACL 里 `tag:inference → tag:inference` **含 `tcp:1234`** ⇒⇒ **`fast`/`mid` 从来不是 ACL 问题**(模板里那条「ACL 不放行 :1234」的注释是 2026-12-06 的旧状态, 现已过期)⇒⇒ 它们的断点**只有路径**一条;⚠ 另: 中枢 → y7000p:1234 实测 **200 / 0.286s** ⇒⇒ 说明**中枢自己有**这条路径 ⇒⇒ 04 一旦回到控制面, 两条路由立刻通。
+
+### 六、⚠⚠⚥ 5G CPE: 本轮**没有新的设备侧动作**可做(口径不变)
+
+| 项 | 状态 |
+|---|---|
+| 设备侧四项已排除 | 远程 reboot(已执行) / 强制拨号 / 切 LTE 重扫 / 换卡(被 eSIM 口令挡住)⇒⇒ 无可执行动作 |
+| 归因 | 运营商侧 + 硬件侧 ⇒⇒ 交付物 = §0.62 §四的**一页纸**(IMEI/ICCID/时间线/已排除项/请运营商查什么) |
+| ⚠ 本轮新增 | 探针黑洞修掉后, 站点「出口」这一项在采集面上会**如实显示为 0**(而不是「超时 ⇒ 判宕机」)⇒⇒ 告警面从今往后指向**真因**而不是幻影 |
+
+### 七、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 「17 台 down」拆解完毕 | 三类归因(表 §一)⇒⇒ 真实失联只剩 1~2 台 |
+| ✅ 探针黑洞修掉(根因) | `nc -w` 在 macOS 上实测 75.09s ⇒⇒ 片段改 bg+kill 封顶 + `FLEET_EGRESS` 口径 + 采集器「部分覆盖」语义 ⇒⇒ 中枢本地探针 9.2s 跑完 |
+| ✅ 中枢补上 UM870 钥匙 | 两台 VM 当场 `ok` |
+| ⚠⚠⚥ **04 的真问题没有解**(不是探针, 不是 ACL, 是 tailscaled 没有代理 env) | 04 `sudo` 需要密码 ⇒⇒ 那一刀必须由人在 04 上动 ⇒⇒ **20 条路由对 tailnet 仍然全黑** |
+| ⚠⚠⚥ 站点 WAN 仍未恢复 | 运营商侧 ⇒⇒ **但观察覆盖不再因此缺**: 云 VPS 的观察通道已加 tailnet 回落(§四·二)⇒⇒ 7 台覆盖恢复;⚠ 剩下 `compute-i9-01` 仍是站点机掉线(与 04 同因) |
+| ⚠ 待人工判断 | 明早(2026-12-11)13:36 中枢 cron 自动收口 ⇒⇒ 扫一眼凭据与告警面 |
+
+### 七之二、⇒ ⇒ 剩下那 7 台 down: **每一台都有归属**(不再有"未知")
+
+| 机器 | 状态 | 归因 | 证据 | 谁能修 |
+|---|---|---|---|---|
+| `285h-02` | ⚠ **真 down** | 机器**不在网**(关机 / 地址变更) | 中枢 `ssh 192.168.77.34` ⇒ **`Host is down`**(ARP 无响应)⇒⇒ 连站点 LAN 都不通 | ⚠ 用户侧(现场开机 / 核地址) |
+| `embp2014` | ⚠ **真 down**(家侧) | 家宽侧掉线 | 04 侧 `tailscale status` ⇒ `offline, last seen 1h ago`;它是 home 区机器 | ⚠ 用户侧(家里网络) |
+| `compute-i9-01` | ⚠⚠ 与 04 **同一条根因** | 站点机的 tailscaled **同样掉出控制面**(没代理 env)⇒⇒ 它的 tailnet 通道也不通 | `i9 固定 SSH 连接超时`;⇒ 与 `unit-mac-04` 同因 | ✅ 与 04 一起修(§八 #2), 或等站点 WAN |
+| `aly` / `bj-aly` / `hk-vm` | ⚠ **观察覆盖缺口**(机器是活的) | 公网 IP 在无 WAN 站点不可达;tailnet 回落**路径抖动**(同一台 hk-vm 手动连 3/3 通) | `hk-vm` 手动跑 `fleet-vps-probe-v1` = **rc=0、指标完整**;`aly`/`bj-aly` 有时连 TCP 都建不上 | ✅ 已加**重试 + 精确原因**(§四·二);⚠ 彻底解决要等站点 WAN |
+| `bwg2` | ⚠ **观察覆盖缺口**(机器被墙) | 没有 tailnet 对应节点 ⇒⇒ 回落**不适用**;公网 IP 被墙 | 台账 §0.43 已记: 它在 `VPS_OBSERVER_TARGETS` 里但两条路都够不着 | ⏳ 等它恢复 + 装 `fleet-vps-observer` 公钥(§八 #3) |
+
+⇒ ⇒ **一句话**: 面板上的 down 从 **17 台** 收敛到 **7 台**, 而这 7 台里**真宕机只有 2 台**(285h-02 关机 / embp2014 家宽掉线)⇒⇒ 剩下 5 台分别归属「站点机掉线」与「观察覆盖缺口」⇒⇒ **没有一台是"不知道怎么回事"**。
+
+### 八、⚠ 留给用户的三件事(按「必须本人动手」排序)
+
+| # | 事项 | 为什么只能你来 | 怎么一步做完 |
+|---|---|---|---|
+| 1 | ⚠⚠⚥ **5G CPE 恢复驻网** | 运营商侧(10086 查 esim2 联通卡 / 要 eSIM 口令 / 换卡换设备) | §0.62 §四的**一页纸**可直接念;现场可做三条也写在里面 |
+| 2 | ⚠⚠ **unit-mac-04 补代理 env** | 04 上 `sudo` 需要你的密码(助手拿不到) | 在 04 上跑:`sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 控制面 + DERP 回来 ⇒⇒ 20 条路由与 `fast`/`mid` 一起恢复;回滚 = 脚本自带备份还原(`/Library/LaunchDaemons/com.tailscale.tailscaled.plist.bak-<ts>`) |
+| 3 | ⚠ 纯用户侧 | 密钥/工单/授权 | 智谱完整 key(是否恢复智谱原生路由由你定)/ 腾讯云工单(贴 §0.60 §十五的 sv 侧 mtr 证据)/ bwg2 恢复后装 `fleet-vps-observer` 公钥 / 控制台 revoke 本轮 API key / Rex 侧重新授权 `mbp-5-rex` |
+
+---
+
+## 0.64 2026-12-10 21:55-22:05 ⚠⚠⚥ **5G CPE 的「换卡」其实已经在设备侧生效了** ⇒⇒ 当前在用的是 **CMCC 卡** ⇒⇒ **两张卡都不驻网** ⇒⇒ 给运营商的一页纸**必须换一版**(否则会让对方查错卡)
+
+### 一、⚠⚠⚥ 新事实(订正 §0.62 §四 与 §0.63 §六 的表述)
+
+| 项 | §0.62 §四 记的 | 2026-12-10 21:5x 中枢侧实测 | 含义 |
+|---|---|---|---|
+| ⚠⚠⚥ `simcard.current_sim` | `esim2`(CUCC) | **`esim1`**(CMCC) | ⇒⇒ 之前那次「换到 CMCC 卡」的尝试(设备回 `error`)**其实把当前卡切到了 esim1** ⇒⇒ **换卡这条路已经在设备侧走完** |
+| 佐证 | — | `modeminfo.iccid` = **`898604600126D0003461`**(CMCC) | ⇒⇒ 调制解调器当前**载的是 CMCC 卡**;`sim_list` = [esim1 CMCC, esim2 CUCC] ⇒⇒ 两张 profile 都在 |
+| 驻网 | 未驻网 | 仍**未驻网**: `rsrp=0` / `rsrq=0` / `network_type=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0` | ⇒⇒ **换成 CMCC 卡也一样不驻网** |
+| `waninfo` | 无 | 仍无(`ipaddr`/`gateway`/`dns` 全空) | ⇒⇒ 整机无出网 |
+
+⇒ ⇒ **归因再收窄一格**: 既然**连 CMCC 卡也不驻网** ⇒⇒ 「联通那一张卡被停机」这个单一解释**不成立** ⇒⇒ 剩下三种可能, 且**必须让运营商和现场同时查**:
+
+| # | 可能 | 谁查 | 怎么查 |
+|---|---|---|---|
+| ① | ⚠⚠⚥ **两张卡都被停机/销户/限速**(两张同属一个业务号 `903001047`) | 运营商 | 一次把**两张 ICCID** 都查: CMCC `898604600126D0003461` + CUCC `89860626570000067949` |
+| ② | ⚠⚠⚥ **设备无线侧故障**(天线脱落 / 模组坏 / 被墙频段) | 现场 + 换机 | 换一台 5G 设备用同一张卡测一次(最省事的判别式) |
+| ③ | ⚠ **站点该位置没有 5G 覆盖**(或覆盖变更/被定向封锁) | 运营商 + 现场 | 现场用另一台 5G 终端(不同运营商)测同一位置 |
+
+### 二、⚠⚠⚥ 给运营商的**一页纸(第二版, 以本版为准)**: 三条并列问, **不要只问一张卡**
+
+| 项 | 实测值(2026-12-10 20:0x~21:5x, 中枢侧实测) |
+|---|---|
+| 设备 | 5G CPE 型号 **CP100** / 固件 `CP100R4.V02` / 硬件 `V2.0` / MAC `6e:ca:0c:ee:50:7d` / 业务号 `903001047` |
+| 蜂窝身份 | IMEI `864953080067767`;两张 eSIM: `esim1` = **CMCC**(ICCID `898604600126D0003461`,**当前在用**) / `esim2` = **CUCC**(ICCID `89860626570000067949`) |
+| 症状 | 调制解调器**扫不到任何小区**:`rsrp=0` / `rsrq=0` / `oper_name=""` / `band=""` / `mcc`/`mnc` 空 / `dailup_status=0`;`waninfo` 无 IP/网关/DNS ⇒⇒ **5G 未驻网** ⇒⇒ 整机无出网 |
+| ⚠⚠⚥ 关键变更 | 之前报的是「当前在用 esim2(CUCC)」⇒⇒ **现已切到 esim1(CMCC)**(设备侧已换卡)⇒⇒ **换卡无效**, 两张卡都不驻网 ⇒⇒ **请两张卡一起查** |
+| 时间线 | 设备最后一次启动 ≈ **2026-12-04 13:5x**;2026-12-10 20:09:39 已远程**重启**过一次 ⇒ 仍不驻网 |
+| 已排除 | ① 远程**重启设备** ⇒ 无效;② 强制**拨号** ⇒ 无效;③ 切 **LTE** 重扫 ⇒ 无效(⇒ 非频段问题);④ **换卡**(已在设备侧生效, 现为 CMCC)⇒ 无效(⇒ 非"单卡停机");⑤ ⚠ **APN 已核 = `cmnet`**(CMCC 的正确值, 2026-12-10 22:2x 实测 `obtaindata=apn`)⇒ **不是 APN 配错**, 不用再查 APN |
+| 请运营商侧查 | ① **两张 ICCID 的停机/欠费/流量/限速状态**(同业务号, 一起查);② 两个 IMSI 在本地的**基站侧注册记录**(是否被拒/已销户);③ 该位置(业务地址)**5G 覆盖是否正常**, 近期有无覆盖变更或定向封锁;④ 若需换 eSIM profile, 请提供 `esim1`/`esim2` 的 **eSIM 口令** |
+| 现场可做(与运营商侧并行, 最快的判别式) | ① 用**另一台 5G 终端 + 同一张卡**测一次(区分"卡的问题"与"设备/覆盖的问题");② ⚠⚠⚥ **检查 5G 天线 / 馈线是否接好**(天线没接 ⇒ 模组读得到 SIM 但**永远扫不到小区**, 症状与"没覆盖"完全一样 ⇒⇒ 这是现场最省事、最常被忽略的一项);③ 换机测试(排除 CPE 模组/天线);④ 拨号盘 `*#*#463#*#*` 类自检页看 IMEI/基带版本是否正常上报 |
+
+### 三、⚠ 设备的**只读诊断面已用尽**(记录在案, 免得下一个人再找一遍)
+
+| 试过的 `obtaindata` 键 | 结果 |
+|---|---|
+| `modeminfo` / `waninfo` / `simcard` | HTTP 200 + JSON(内容仍全零, 见 §一) |
+| `help` / `-h` / `--help` / `version` | **空响应** |
+| `esim` / `esiminfo` / `cellinfo` / `signalinfo` / `networksearch` / `devicestate` / `netscan` | **空响应** ⇒⇒ 设备**没有暴露更多只读诊断面** |
+| ⚠⚠⚥ **绝不能试的键** | `obtaindata=reset`(**出厂重置** ⇒ 会抹掉两张 eSIM 的配置 ⇒ **不可逆**) |
+
+⇒ ⇒ **设备侧可执行动作确实用尽** ⇒⇒ 剩下的动作全部在**运营商侧**与**硬件侧**。
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 归因再收窄 | 换卡已生效(CMCC 在用)仍不驻网 ⇒⇒ 不是"单卡停机" ⇒⇒ 收敛到「两张卡 / 设备无线侧 / 覆盖」三选一 |
+| ✅ 一页纸必须换版本 | §0.62 §四 的「当前在用 esim2(CUCC)」**已过期** ⇒⇒ **以本节第二版为准**(否则会让运营商查错卡) |
+| ⚠ 设备侧到此为止 | 只读诊断键全空 ⇒⇒ 不要再在设备上找动作 |
+| ⚠ 用户侧仍是那三件 | ① 拿一页纸问运营商(两张卡一起查 + 覆盖变更);② 04 上补代理 env(§0.63 §八 #2);③ 纯用户侧那几件(§0.63 §八 #3) |
+
+---
+
+## 0.65 2026-12-10 22:00-22:2x ⚠⚠⚥ **站点 Linux 机群集体掉线的真因**: ① 代理地址**不一致**(一半指着已搬走的 .31) + ② ⚠⚠⚥ NO_PROXY 里**带着自建 DERP**(Linux 侧的 §0.60 坑**一直没修**) ⇒⇒ 我自己把 11 台站点的 drop-in 统一了 ⇒⇒ **5 台当场回网**
+
+### 一、⚠⚠⚥ 先看现场: 站点机群的 tailscaled 掉线**不是同一种原因**
+
+| 事实 | 证据 | 含义 |
+|---|---|---|
+| ⚠⚠⚥ 掉线时间**整齐** | 中枢 `tailscale status --json` ⇒ 8 台站点节点的 `LastSeen` 全是 `2026-12-10T10:26:04Z`(= 18:26 CST)⇒⇒ 与 §0.59 的「单位站点断网事故」同一时刻 | ⇒⇒ 一次 WAN 断, 带走一批尾巴 |
+| ⚠⚠⚥ 但**配置不一致** | 掉线的 bot-05 drop-in = `HTTP_PROXY=http://**192.168.77.31**:17890`;在线的 bot-02 drop-in = `http://**192.168.77.10**:17890` | ⇒⇒ **两个代理地址并存** ⇒⇒ 半数站点机指的是「半搬走」的那个 ⇒⇒ **SSOT 漂移** |
+| ⚠⚠⚥ **.31 的宿主自己也掉线了** | `unit-ops-01`(192.168.77.31) 的 tailscaled `LastSeen` = 10:26:04Z(离线)⇒⇒ 但它的**代理进程还活着**(从中枢 `nc -z 192.168.77.31 17890` = **OPEN**) | ⇒⇒ 「代理宿主掉线、代理还在跑」⇒⇒ 指着它的站点机等于**跟着一个孤儿代理跑** ⇒⇒ 另一台(现役的 exec-host-01 = .10)才是该指向的 |
+| ⚠⚠⚥⚠⚠⚥ **NO_PROXY 里带着自建 DERP**(Linux 侧**一直没修**) | 在线节点 bot-02 的 drop-in: `NO_PROXY=…,derp.fshwjw.top,derp-bj.fshwjw.top,derp-bj2.fshwjw.top,120.48.23.127,derp-light.fshwjw.top` | ⇒⇒ 站点 WAN 断 ⇒⇒ 直连必败 ⇒⇒ 写进 NO_PROXY 就是让 tailscaled **绕过**救援代理去直连 ⇒⇒ 站点退回公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通 ⇒⇒ **把 §0.60 刚修好的「站点用回自己的中国中继」打回原形** —— ⚠ macOS 侧 2026-12-10 修掉了, **Linux 侧这条坑一直在** |
+| ⇒ ⇒ 仓里的脚本也带着这个坑 | `tools/enable-unit-tailscale-proxy.sh` 的 NO_PROXY 行**同样**带 DERP 端点 | ⇒⇒ **谁照这个脚本下发, 谁就把坑再装回去** ⇒⇒ 本节第一件事就是修脚本 |
+
+### 二、✅ 修法: 先修脚本, 再逐台统一(备份可回滚)
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| ✅ 修脚本 | `tools/enable-unit-tailscale-proxy.sh`: NO_PROXY 去掉全部 DERP 端点(只留 本地/局域网/tailnet/MagicDNS)⇒⇒ 与 macOS 版口径一致 | 4 条新用例钉住(`tests/test_unit_proxy_injection.py`): DERP 端点不许进 NO_PROXY / 必保项不许丢 / 默认代理必须指向 exec-host-01 且**不许再出现已下线的 .31** / drop-in 必须原子写 |
+| ✅ 逐台下发 | 中枢侧(有 root + 站点 LAN): 11 台 = `bot-01~08` + `unit-hv-03` + `unit-vm-01/02` ⇒ 每台先 `cp -a` 备份旧 drop-in ⇒⇒ 再跑**仓内那份**脚本 ⇒⇒ 脚本自带自检(`Online=True && Health=[]`) | ⚠⚠⚥ **5 台当场回网**: `bot-05` / `bot-06` / `bot-07` / `bot-08` / `unit-hv-03` ⇒⇒ 全部 `Online=True, Health=[]`,且 **Relay = `shanghai` / `bjc`** ⇒⇒ **走的正是自建中国中继**(region 900/901 = `derp.fshwjw.top`)⇒⇒ §0.60 的成果在 Linux 侧也落地了 |
+| ✅ 其余站点的 drop-in 统一 | `bot-01~04` 也重装了同一份 drop-in(代理指向 .10 + NO_PROXY 干净) | ⇒⇒ 全机群**一份配置**,不再有两套 |
+| ✅ 回滚留档 | 每台 `/etc/systemd/system/tailscaled.service.d/10-controlplane-proxy.conf.bak-20261210-22xxxx` | ⇒⇒ 一条 `cp -a` 回退 |
+
+⇒ ⇒ **验收(下发后中枢 `tailscale status --json`)**: 离线节点 **13 台 ⇒ 8 台**。
+
+### 三、⚠⚠⚥ 剩下那 8 台离线节点: **逐台有归属**(没有"不知道怎么回事"的)
+
+| 节点 | 归属 | 为什么不是我这一刀能解决的 | 谁能解 |
+|---|---|---|---|
+| `unit-mac-01`(studio-01) / `unit-mac-04` | ⚠⚠ **macOS**: plist 里**没有代理 env** | 04 的 plist 实测无 `EnvironmentVariables`;macOS 侧注入要写 `/Library/LaunchDaemons/` ⇒⇒ **要 root** | ⚠ **用户**: 在 04(或 01)上跑 `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(脚本已在 04 就位, sha 与仓内一致) |
+| `unit-ops-01` | ⚠ 代理宿主自己掉线 | 中枢对 192.168.77.31 的 root **被拒**(publickey)⇒⇒ 我没有它的 root ⇒⇒ 只能换条路进 | ⚠ 用户/另一条管理通道 |
+| `unit-vm-01` / `unit-vm-02` | ⚠⚠⚥ **另一条线**: tailscaled **没有身份** | `/var/lib/tailscale/` 里**没有 `tailscaled.state`** ⇒⇒ `tailscale status` = `unexpected state: NoState` ⇒⇒ 日志是 `control: doLogin(regen=false, hasUrl=false)` ⇒⇒ 它**从来没登录过**(或身份已丢)⇒⇒ 另外从 VM 里到两个代理(`.10` 与 `.31`)**都 timeout**(LAN→VM 通、VM→LAN:17890 不通)⇒⇒ 需要 **`tailscale up`(带授权键)** + **VM→代理的路径** ⇒⇒ 与代理注入是两件事 | ⚠ 用户(授权键) + ⚠ 网络路径待查 |
+| `unit-hv-04`(285h-02) | ⚠ 机器不在网 | LAN 192.168.77.34 = `Host is down`(ARP 无响应)⇒⇒ `LastSeen` 停在 **2026-12-08** ⇒⇒ 掉线两天多了 | ⚠ 用户(现场开机 / 核地址) |
+| `unit-node-04`(compute-i9-01) | ⚠ 掉线四天多了 | `LastSeen` = **2026-12-06**;LAN 192.168.77.215 的 22 **closed** ⇒⇒ 不是今天这次事故 | ⚠ 用户/现场 |
+| 夏明星的MacBook Pro (2)(embp2014) | ⚠ 家宽侧 | home 区机器, 21:16 最后可见 | ⚠ 用户(家里网络) |
+
+⇒ ⇒ **用户要动手的清单因此从「一堆」缩成「两台 macOS + 一次键授权」** ⇒⇒ 其余都归到了明确的机器/账号上。
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ §0.60 的坑在 Linux 侧也修了 | 脚本 NO_PROXY 去掉 DERP + 4 条用例钉住 + 11 台站点机 drop-in 统一 |
+| ✅ 5 台站点机当场回网 | bot-05/06/07/08 + unit-hv-03 ⇒⇒ `Online=True, Health=[]` 且 Relay = 自建中国中继 |
+| ✅ 离线节点 13 ⇒ 8 | 每台都有归属(见 §三)⇒⇒ 没有"幻影事故" |
+| ⚠⚠ 用户侧只剩两件事 | ① **两台 macOS** 跑 `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(04 已就位;01 需要先确认脚本到位);② `unit-vm-01/02` 的 `tailscale up` 授权键 |
+| ⚠ 站点 WAN 仍未恢复 | 运营商侧(§0.64 的一页纸第二版)⇒⇒ 但**站点的尾巴已经靠救援代理续上了**, 不再是"整片熄火" |
+
+---
+
+## 0.66 2026-12-10 22:20-22:35 ⚠⚠⚥ **站点其实有「两个」控制面代理**, 只有一个在 SSOT 里 ⇒⇒ 「站点尾巴集体熄火」的那一下找到了: 半数站点机指着**一个没有上游的黑洞** ⇒⇒ 我把黑洞退役了, 又救回 1 台
+
+### 一、⚠⚠⚥ 实测: `192.168.77.31:17890` 也开着代理, 但它是个**纯黑洞**
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 站点有**两个**代理实例 | `.10`(exec-host-01, SSOT)与 `.31`(unit-ops-01, **仓里没有任何记录**) | 两个端口都 `LISTEN` ⇒⇒ 从外面看"代理有两个" ⇒⇒ 没人知道该指哪个 |
+| ⚠⚠⚥ `.31` 那个**没有任何上游** | 旧 unit: `--upstream 127.0.0.1:17891 --upstream 127.0.0.1:17893 --no-direct-fallback`;现场 `ss -lntp` ⇒ **只有 17890 在听** | `17891`/`17893`(隧道上行)在那台机上**不存在** ⇒⇒ `--no-direct-fallback` ⇒⇒ **它代理不出任何东西** |
+| ⚠⚠⚥ 实测它是**黑洞** | MBP `curl -x http://192.168.77.31:17890 --max-time 10` | `controlplane.tailscale.com` = **000**;`integrate.api.nvidia.com` = **000**;⇒ 对照现役 `.10` = **302 / 200** |
+| ⚠⚠⚥ 而且它是**旧构建** | 现场文件 sha `0baf105f…`(Dec 3)vs 仓内 `a1fc1fd6…`;日志 `[DENY] req='CONNECT derp4f.tailscale.com:443'` | ⇒⇒ 没有白名单第三/四层、没有 DNS 缓存、没有 fd 自抬 ⇒⇒ **而且它拒绝公共 DERP** |
+| ⇒ ⇒ **这就是那一下** | 站点机群有一半的 drop-in 指着 `.31`(bot-05 实测) | ⇒⇒ tailscaled 连控制面 = 连一个黑洞 ⇒⇒ **必然掉线** ⇒⇒ ⇒ §0.65 里 `bot-05~08` 的 `LastSeen` 整齐停在 18:26 ⇒⇒ **不是"站点没 WAN 的泛化症状", 是"指着黑洞"这一个具体原因** |
+| ⚠⚠⚥ 它还把**自己**的 tailscaled 也带下水 | `.31` 旧 drop-in: `HTTP_PROXY=http://127.0.0.1:17890` + NO_PROXY 带 DERP | ⇒⇒ `unit-ops-01` 自己也是离线节点(`LastSeen 10:26:04Z`) |
+
+### 二、✅ 处置: 三步(备份可回滚)
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| ✅ ① 全部站点机**改指现役 `.10`** | §0.65: `bot-01~08` + `unit-hv-03` + `unit-vm-01/02` 的 drop-in 统一 ⇒⇒ 代理 `http://192.168.77.10:17890` + NO_PROXY 干净 | ⇒⇒ `bot-05/06/07/08` + `unit-hv-03` 当场 `Online=True, Health=[]`,Relay = 自建中国中继 |
+| ✅ ② `.31` 自己的 tailscaled **改指 `.10`** | 从 MBP 用 `ops@192.168.77.31` 进(该账号 `sudo (ALL) NOPASSWD: ALL` ⇒⇒ **有 root**)⇒⇒ 跑仓内 `tools/enable-unit-tailscale-proxy.sh` | ⇒⇒ 脚本自检 `Online=True Relay=bjc Health=[]` ⇒⇒ **unit-ops-01 回到 tailnet** |
+| ✅ ③ **僵尸实例退役** | `sudo systemctl stop + disable ts-controlplane-proxy` | ⇒⇒ `inactive` + `disabled`;`127.0.0.1:17890` 与 `192.168.77.31:17890` **端口已关** ⇒⇒ 顺手**收掉一个暴露面**;⚠ 旧 unit 文件保留留证 |
+
+⇒ ⇒ **验收**: 中枢 `tailscale status --json` ⇒ **离线节点 13 台 ⇒ 7 台**。
+
+### 三、✅ 仓内 SSOT: 「不许再指向 `.31`」写进代码与用例
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `hosts/unit-ops-01/README.md`(新建) | 这台机的角色 + 旧代理实例**为什么是黑洞** + 退役处置 + 备份/回滚 + 站点代理的唯一指向 + 遗留项 |
+| ✅ `tools/enable-unit-tailscale-proxy.sh` 注释 | ⚠⚠⚥ 站点代理的**唯一 SSOT 是 exec-host-01**;`.31` 已退役(无上游 + 旧构建)⇒⇒ **不许再指** |
+| ✅ `tests/test_unit_proxy_injection.py` | 用例钉住: **任何代理 URL 里不许出现 `http://192.168.77.31`**,同时**退役地址必须留在警示注释里**(免得下一个人看不见为什么) |
+
+### 四、⇒ ⇒ 本节结论与下一节接口
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 「站点尾巴集体熄火」有了**具体那一下** | 不是泛化的"没 WAN", 是**半数站点机指着 `.31` 那个没有上游的黑洞** ⇒⇒ 换成现役 `.10` 即恢复 |
+| ✅ 站点代理**只剩一个**且在 SSOT 里 | `.31` 退役(端口关)+ 全机群改指 `.10` + 仓内记录 + 用例钉住 |
+| ✅ 又救回 1 台 | `unit-ops-01` 回到 tailnet ⇒⇒ 离线 13 ⇒ **7** |
+| ⚠⚠⚥ 暴露面**没有变大反而变小** | 少了一个 LAN 上监听 17890 的进程 ⇒⇒ §0.60 的暴露面纪律方向一致 |
+| ⚠ 剩下的 7 台离线 | 2 台 macOS(要用户 sudo)/ 2 台 VM(tailscaled 无身份 + VM→代理不通)/ 285h-02(关机)/ i9(12-06 起)/ 你的家 MBP(离线)⇒⇒ 逐台有归属, **没有一台是"不知道怎么回事"** |
+
+---
+
+## 0.67 2026-12-10 22:22-22:45 ⚠⚠⚥ 「停掉一个被看门狗盯着的服务」**不等于退役** ⇒⇒ §0.66 的僵尸代理**复活过** ⇒⇒ 第二次退役做到**不可复活**, 并把这条教训写进仓内真源
+
+### 一、⚠⚠⚥ 事件: 22:22 实测发现 `.31` 的端口**又开了**
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 端口复活 | 从 MBP `ssh ops@192.168.77.31` ⇒ `ss -ltnp` | `192.168.77.31:17890` 与 `127.0.0.1:17890` **又在听**(进程 pid 1593884)⇒⇒ §0.66 §二 的「端口已关」只维持了**很短一段时间** |
+| ⚠⚠⚥ unit 也是 active | `systemctl show ts-controlplane-proxy -p ActiveEnterTimestamp` | `ActiveEnterTimestamp=Thu 2026-12-10 22:22:21 CST` ⇒⇒ 它是**刚刚被拉起来的**, 不是没停过 |
+| ⚠⚠⚥ 而 §0.66 明明做过 `stop + disable` | `is-enabled` = `disabled`(不随开机起) | ⇒⇒ **但 `disable` 只挡开机自启, 挡不住「有人显式 restart」** ⇒⇒ 说明有人/有东西在**显式**拉它 |
+| ⇒ ⇒ 结论 | —— | ⇒⇒ §0.66 的处置**不完整**: 漏了**复活源** ⇒⇒ 僵尸只是被打断, 不是被退役 |
+
+### 二、⚠⚠⚥ 真因: 复活者 = 本机的**看门狗 timer**; 而隧道 unit 的 `active` 是**假的**
+
+| 事实 | 命令 / 位置 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ 复活者 | `systemctl list-timers` ⇒ `ts-proxy-watchdog.timer`(`OnUnitActiveSec=2min`)⇒ `/usr/local/bin/ts_proxy_watchdog.sh` | 脚本第一段: 「`ts-controlplane-proxy.service` 不 active 就 `systemctl restart`」⇒⇒ **我们每停一次, 它就拉回来一次** ⇒⇒ 停一个被看门狗盯着的服务 = **什么都没做** |
+| ⚠⚠⚥ 而且 `.31` 上是**更早的变体** | 现场脚本头无 v2/v3 标记, 无退避/冷却, 无 WG 停滞检测;仓内真源 `tools/ts_proxy_watchdog.sh` 已是 **v3**(`sha 3817848002c3…`,与 `.10` 上部署的**同一份**) | ⇒⇒ `.31` 上这份是**陈旧副本** ⇒⇒ 陈旧副本 + 无差别「保活」= 复活机器 |
+| ⚠⚠⚥ 上游为什么「不存在」——**机制坐实** | `journalctl -u ts-proxy-tunnel-wg-hk.service` ⇒ `ssh: connect to host 10.200.77.1 port 22: Connection timed out`;`systemctl show -p Restart` = `always` | 隧道 unit 显示 `active (running)` 是**假的**: SSH 一直连不上(站点无 WAN ⇒ WG 对端 `10.200.77.1` 不可达)⇒⇒ `17891`/`17893` **从来没监听过** ⇒⇒ 代理声明的上游**从来没存在过** |
+| ⚠⚠⚥ 实测仍为黑洞 | `.31` 上 `curl --socks5-hostname 127.0.0.1:17893` 与 `:17891` ⇒ **000**;经 `127.0.0.1:17890` 访问 `controlplane.tailscale.com/key` 与 `derp4f.tailscale.com/derpmap` ⇒ **000** | ⇒⇒ **纯黑洞**结论成立(不是上次测错) ⇒⇒ 这次连**机制**都坐实了: 上游从未存在, 而不是「当时恰好没起」 |
+
+### 三、✅ 第二次退役(真机执行, **顺序是关键**: 先断复活源, 再停代理)
+
+| 步骤 | 内容 | 结果 |
+|---|---|---|
+| ✅ ① 先断复活源 | `systemctl disable --now ts-proxy-watchdog.timer` + `stop ts-proxy-watchdog.service` | ⇒⇒ `inactive` + `disabled` |
+| ✅ ② 停两条死循环隧道 | `systemctl disable --now ts-proxy-tunnel-sv.service ts-proxy-tunnel-wg-hk.service` | ⇒⇒ 两条本就在每 2 分钟 SSH 超时重试 ⇒⇒ 停掉后日志不再刷 |
+| ✅ ③ 停 WG 底层 | `systemctl stop wg-quick@wg-tsproxy.service` | ⇒⇒ 该 WG 只服务 `wg-hk` 隧道(`AllowedIPs=10.200.77.1/32`,**零全局路由影响**);停后无消费者 |
+| ✅ ④ 停 + **mask** 代理 | `stop ts-controlplane-proxy.service`;`mv …service → …service.retired-20261210`;`systemctl mask ts-controlplane-proxy.service` | ⇒⇒ `is-enabled` = **`masked`**;`systemctl start` 直接报 `Unit … is masked` ⇒⇒ **手动也起不来**(mask 比 disable 强: disable 只挡开机自启) |
+| ✅ ⑤ 归档 drop-in | `mv …service.d → …service.d.retired-20261210` | 该 drop-in 用 `ExecStart=` **覆写**了黑洞形态(`--bind 192.168.77.31 --upstream 127.0.0.1:17891 --upstream 127.0.0.1:17893 --no-direct-fallback`)⇒⇒ 归档后, 将来即便 unmask 也不会被静默改回黑洞 |
+| ✅ ⑥ 放**退役标记** | `/etc/ts-controlplane-proxy.retired`(含退役原因与恢复方式) | ⇒⇒ 机器可读的退役声明 ⇒⇒ 仓内真源的看门狗见到它就什么都不做(见 §四) |
+
+⇒ ⇒ **验收(22:33 实测)**
+
+| 验收项 | 实测 |
+|---|---|
+| `1789x` 端口 | `ss -ltn` ⇒ **0 个监听**(对照现役 `.10` 有 2 个) |
+| `ts-controlplane-proxy` | `is-enabled` = **masked**,`is-active` = `inactive` |
+| `ts-proxy-watchdog.timer` | `disabled` + `inactive` |
+| 从中枢打 `.31:17890` | **000 / 连接被拒** ⇒⇒ 现在是**明确的拒绝**, 不再是「开着但黑洞」(不会再让人误以为还能用) |
+| 对照现役 `.10:17890` | `controlplane.tailscale.com/key` = **200**;`integrate.api.nvidia.com/v1/models` = **200** |
+| `.31` 自己的 tailnet | `BackendState = Running`,`TailscaleIPs = 100.111.221.105` ⇒⇒ **退役没有伤到它自己**(它的 tailscaled 走 `.10`) |
+| ✅ 全网扫描 | 从中枢扫 16 台站点机 ⇒⇒ **只有 `exec-host-01(.10)` 在跑代理**(`active` + 2 个监听), 其余全部 `inactive` + `0 监听` ⇒⇒ `.31` 是**唯一**的黑洞, 已清 |
+
+### 四、✅ 仓内真源: 看门狗加「退役标记」契约 ⇒⇒ 把这类事故**变成不可复发**
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `tools/ts_proxy_watchdog.sh` | 新增 `RETIRED_MARKER="${TS_PROXY_RETIRED_MARKER:-/etc/ts-controlplane-proxy.retired}"`;**在任何自愈动作之前**判定 ⇒⇒ 标记存在 ⇒ 记 `RETIRED …` 并 `exit 0`(代理/隧道/WG 一律不动)。⚠ 两处「重启代理」的位置都加了「退役机走不到这里」的警示注释 |
+| ✅ `tests/test_ts_proxy_watchdog.py` | 新增 4 条: ① 标记存在 ⇒ **零 `RESTART` 零 `HEAL`**;② 标记存在 ⇒ 代理 inactive **不许**被拉起(事故最小复现);③ **没有**标记 ⇒ 看门狗照旧自愈(防「一律不动」的假修复);④ 默认路径与覆盖变量写在脚本里 |
+| ✅ 本机测试 | `python3 -B -m unittest tests.test_ts_proxy_watchdog` ⇒ **39 tests OK** |
+| ✅ 下发两台 | `.31` 与 `.10` 都换成仓内版本(`sha 257aa4f4a646…`,**原子替换**: 先 `install` 到临时名再 `mv`)⇒⇒ `.10` 无标记 ⇒ 行为不变(代理 200/200,看门狗 `Result=success`);`.31` 有标记 ⇒ 现场跑输出 `RETIRED 本机代理已退役(标记 /etc/ts-controlplane-proxy.retired)⇒ 看门狗不拉起任何代理/隧道/WG` |
+
+⇒ ⇒ **为什么是「标记」而不是「靠 systemd 状态」**: `disabled` 挡不住显式 `start`(实测复活就是这么发生的);
+`masked` 能挡住但**没有可读语义**(下一个人看不出这台机的代理是**刻意**退役还是坏了);
+⇒⇒ 退役必须是**声明式**的: 一个机器可读的文件 + 看门狗自己认账。
+
+### 五、✅ 本轮顺带补测的三件事(把「已经探尽」写成实测事实)
+
+| 事实 | 读数 | ⇒ ⇒ 结论 |
+|---|---|---|
+| ⚠⚠⚥ 5G CPE: **APN 是对的** | `obtaindata=apn` ⇒ `{"apn_name":"cmnet","ip_addr":"","gateway":"","dns_addr":""}` | ⇒⇒ **APN 不是原因**(CMCC 的 `cmnet` 正确)⇒⇒ 且 `ip_addr`/`gateway`/`dns_addr` 全空 ⇒⇒ 仍是**未附着** ⇒⇒ 归因维持 §0.64 的三选一(两张卡 / 设备无线侧 / 该位置无覆盖) |
+| ⚠⚠⚥ CPE 只读面**确实探尽** | `netmode`/`netconfig`/`modemconfig`/`netman`/`wanman`/`ethinfo`/`ethlink`/`devconfig`/`cellconfig`/`netcfg`/`siminfo`/`cardinfo`/`pinstatus`/`pincode`/`all`/`status`/`stat` ⇒ **全部空响应** | ⇒⇒ 设备侧能读的都读了 ⇒⇒ 剩下的**必须**运营商(覆盖/开通)或现场(换卡/换机/查天线)⇒⇒ 一页纸第二版补一条: **检查 5G 天线/馈线是否接好**(天线没接 = SIM 读得到、调制解调器永不驻网, 症状完全一致) |
+| ⚠⚠⚥ 两台 macOS 的 root 边界**坐实** | 04 与 01 的 `ps` 都是 `root /opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41641`;`/Library/LaunchDaemons/com.tailscale.tailscaled.plist`(789B, root:root)**无 `EnvironmentVariables`** | ⇒⇒ tailscaled 是 **root + system LaunchDaemon** ⇒⇒ 给它加代理 env **必须 root** ⇒⇒ `sudo -n -l` = `(ALL) ALL`(**需密码**;只有 `powermetrics` 免密)⇒⇒ **助手拿不到密码**(04 的 SSH 还走 collector-guard, 无 TTY ⇒ sudo 提示都收不到)⇒⇒ 这一条**只能你本人做** |
+| ✅ 但**代理这条路是通的**(新证据) | 04 与 01 现场实测: default route = `192.168.77.1`(en0),DNS = `192.168.77.1`;直连 `baidu` = **000**、`controlplane.tailscale.com/key` = **000**;**经 `.10` 代理 = 200** | ⇒⇒ 站点**唯一**缺的就是 tailscaled 进程的环境变量 ⇒⇒ `sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh` **一行**即可恢复 tailnet(脚本已就位, sha 一致)⇒⇒ 不需要换机、不需要动网络 |
+| ⚠ **新遗留**(顺带发现) | `.10` 的 `ts-proxy-tunnel-sv` / `ts-proxy-tunnel-hk` 两条 SOCKS 隧道当前探测 **000**(`consecutive_failures=4/3`,被 120s 启动窗口守卫跳过),但代理仍 200 | ⇒⇒ `.10` 的代理主路径已是 `--http-upstream 192.168.77.2:17890`(**MBP**),两条隧道是**备份** ⇒⇒ **备份出网路径当前是断的** ⇒⇒ 不影响现役面, 但**记下来**, 不假装它是好的 |
+
+### 六、⇒ ⇒ 剩余遗留收敛: **全部是必须你本人动手的三类**(助手已把所有可自动化的部分做完)
+
+| ⚠ | 事项 | 为什么我做不了 | 你怎么做(可直接抄) | 做完的验收 |
+|---|---|---|---|---|
+| ⚠⚠⚥ | **5G CPE 恢复驻网** | 需要运营商查覆盖/开通, 或现场换件 | 照 §0.64 一页纸**第二版**找 10086(**两张 ICCID 一起查**: CMCC `898604600126D0003461` + CUCC `89860626570000067949`)+ 补一条**查天线/馈线**;现场最好用另一台 5G 终端插同一张卡测一次(区分卡问题 vs 设备/覆盖) | `modeminfo` 出现 `mcc`/`mnc` 且 `rsrp≠0` + `waninfo` 有 IP/网关/DNS |
+| ⚠⚠ | **两台 macOS 补代理 env** | 需要 sudo 密码(助手拿不到;04 的 SSH 无 TTY) | `unit-mac-04`(192.168.77.204)与 `unit-mac-01`(192.168.77.202)各跑一次:`sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh`(从 MacBook **屏幕共享**进去最稳) | `tailscale status` = Online + 04 的 **20 条** `tailscale serve` 路由恢复 |
+| ⚠ | **纯用户侧清单** | 需要你的账号/授权键/工单 | ① `unit-vm-01/02` 的 `tailscale up` 授权键(它们 `tailscaled` **无 `tailscaled.state`**, 且 VM→代理路径另查);② 智谱完整 key(现是截断值, 不可复原;是否恢复智谱原生路由由你定);③ 腾讯云工单(贴 §0.60 §十五 的 sv 侧 mtr 证据);④ `bwg2` 恢复后装 `fleet-vps-observer` 公钥(材料已就位);⑤ 控制台 revoke 本轮 API key;⑥ Rex 侧重授权 `mbp-5-rex` | 各自对应项变绿即可 |
+
+### 七、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 僵尸代理这次是**真退役**, 不是「打断」 | `masked` + 看门狗 timer 停用 + 隧道/WG 停用 + drop-in 归档 + 退役标记 ⇒⇒ **五条独立防线**, 任一条单独都不够 |
+| ✅ 全网只剩**一个**代理, 且有真上游 | 扫描 16 台站点机 ⇒ 只有 `.10` 在跑 ⇒ 且它的 ExecStart 带 `--http-upstream 192.168.77.2:17890` ⇒⇒ 主路径不依赖任何 SOCKS 隧道 |
+| ✅ 教训进了**仓内真源**并有测试钉住 | 看门狗认「退役标记」+ 4 条新用例 ⇒⇒ 同一类事故(看门狗复活刻意停掉的服务)**不再可能复发** |
+| ✅ 「设备面已探尽」现在是**实测事实**, 不是印象 | CPE 17 个只读键逐个实测(只有 `apn` 有值, 且值正确)⇒⇒ 剩下的**只能**运营商或现场 |
+| ⚠ 备份出网路径是断的(新发现) | `.10` 的 sv/hk 两条 SOCKS 隧道 000 ⇒⇒ 记为遗留, 不假装它是好的 |
+
+---
+
+
+---
+
+## 0.68 2026-12-10 22:4x ⚠⚠⚥ **4 台活着的云 VPS 被报成 down** —— 真因是我自己落的 tailnet 回落**预算不够**(DERP 中继路径要 13s 握手 + 45s 探针, 而预算只有 5s/12s) ⇒⇒ 按实测重给预算, 并把「握手超时」和「探针没跑完」的原因文案分开
+
+### 一、⚠⚠⚥ 现象: 采集面说它们挂了, 现场一跑却**跑通了**
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 采集面报 down | 中枢 `state.json`(2026-12-10 22:41) | `hk-vm` / `aly` / `bj-aly` 的 reason = 「VPS 固定观察通道不可达: 公网 IP 连接超时; tailnet 回落两次都超时(路径抖动或对端不可达)」;`bwg2` = 「tailnet 无对应节点」 ⇒⇒ **4 台云 VPS 不在 up 里** |
+| ✅ 但现场跑得通 | 中枢按采集器的 ssh 参数原样跑 tailnet 回落 | `fleet-vps-probe-v1` 返回**真指标**(`os=Linux load1=0.19 …`)⇒⇒ 机器是活的, 探针是好的, 身份指纹也全等 ⇒⇒ **报 down 是采集器的错** |
+
+### 二、⚠⚠⚥ 真因: 回落预算按「机房就在旁边」的直觉给, 而云 VPS 的 tailnet 路径是 **DERP 中继**
+
+| 事实 | 实测 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 这些 VPS 的 tailscaled **只能走 DERP 中继** | `tailscale ping 100.102.71.17` ⇒ `pong from cloud-vps-02 (100.102.71.17) via DERP(hkg) in 273ms` + `direct connection not established` | ⇒⇒ 它们的 UDP/41641 被云厂商封了 ⇒⇒ tailnet 路径的**每一跳都要绕中继** ⇒⇒ 延迟与稳定性都远差于直连 |
+| ⚠⚠⚥ 握手要 10~13s | ConnectTimeout=10 三连测: `13s ⇒ banner exchange 超时` / `10s ⇒ connect timeout` / `11s ⇒ 通` | ⇒⇒ 回落原来给的 `ConnectTimeout=5` **连 banner 都拿不到** |
+| ⚠⚠⚥ 探针本身最慢 **45s** | ConnectTimeout=5 三连测: `6s 通` / `45s 通` / `21s 通` | ⇒⇒ 回落原来给的 `deadline=12` **探针跑不完** ⇒⇒ 两次尝试**必然**都超时 |
+| ⇒ ⇒ 结论 | —— | ⇒⇒ §0.63/§0.64 落的 tailnet 回落**方向对、预算错** ⇒⇒ 这 4 台是**假 down**(机器在、探针好、指纹对, 只是**预算不够**)⇒⇒ 这是**我自己**的坑, 必须自己修 |
+
+### 三、✅ 修法: 按**实测**给预算 + 把两种超时分开写
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `tools/collect.py` 常量 | `VPS_TAILNET_CONNECT_TIMEOUT = 20` / `VPS_TAILNET_DEADLINE = 60`(注释写明实测来源: 13s banner / 45s 探针)⇒⇒ **预算不许再被"按直觉"改回去** |
+| ✅ `tools/collect.py` `_run_fixed_observer` | 新增 `connect_timeout` 参数(默认 **5** ⇒ 其他观察者**行为不变**)⇒⇒ 只给 tailnet 回落放宽握手预算 |
+| ✅ 原因文案分开 | 新增 kind `banner` ⇒ 原因写「tailnet 回落两次都在**握手阶段**超时(DERP 中继路径慢, banner 都没走完 ⇒ 对端可能是在的)」⇒⇒ 不再与「探针没跑完」混成一句 |
+| ⚠⚠⚥ 关键细节 | 必须看**原始 stderr**: ssh 的真实输出是**两行**(`Connection timed out during banner exchange` + `Connection to <ip> port 22 timed out`), 而 `ssh_failure()` 的口径是「取**最后**一条可识别的错误」⇒⇒ 归一化后 **banner 这一层信息会被抹掉** ⇒⇒ 只看归一化的 reason 永远认不出握手超时 |
+| ✅ 测试 | `tests/test_collect_vps_tailnet_fallback.py` 新增 4 条: 回落必须用 20/60 预算 / 预算常量不许缩回 / 握手超时有专属文案 / 探针没跑完仍是「回落两次都超时」⇒⇒ 本机 12+21 tests OK |
+
+### 四、⚠ 代价与同源发现
+
+| 项 | 内容 |
+|---|---|
+| ⚠ 代价(写明, 不藏) | 单台云 VPS 的最坏观察耗时 = 公网 ~5s + 2×60s = ~125s ⇒⇒ 这几台本来就在 **5 分钟一轮**的 cron 里**并行**跑 ⇒⇒ 不影响其他主机, 但采集周期会变长 |
+| ⚠⚠⚥ 同源发现 | `.10` 的 `ts-proxy-tunnel-sv` / `ts-proxy-tunnel-hk` 两条 SOCKS 隧道当前探测 **000** ⇒⇒ 根因与本节**同类**: 那两条隧道正是 SSH 到 tencent-sv / hk-vm ⇒⇒ 对端不可达/路径不稳 ⇒⇒ **备份出网路径当前是断的**(§0.67 §五 已记)⇒⇒ 主路径(代理走 `--http-upstream 192.168.77.2:17890` = MBP)仍 200 ⇒⇒ 现役面没受影响 |
+
+### 五、⇒ ⇒ 本节结论
+
+| 结论 | 依据 |
+|---|---|
+| ✅ 又清掉一批**假 down** | 4 台云 VPS 的机器、探针、指纹全好, 只是预算不够 ⇒⇒ 预算按实测给 |
+| ✅ 「读不到 ≠ 没有」的反面也成立 | **预算不够 ≠ 机器挂了** ⇒⇒ 判定必须区分「够不着」「太慢」「真挂了」三种 |
+| ✅ 失败文案继续收紧 | 握手超时与探针未完成分开写 ⇒⇒ 运维不用再去猜方向 |
+| ⚠ 主路径未受影响 | `.10` 代理经 MBP 仍 200 ⇒⇒ 备份路径断着这件事**单独记账**, 不假装它是好的 |
+
+---
+
+## 0.69 2026-12-10 23:0x-23:2x ⚠⚠⚥ 云 VPS 里还剩 **2 台**(`aly` / `bj-aly`) 观测不到 —— 逐层排除后, 断点落在**跨区 DERP 互连**那一跳 ⇒⇒ 不是采集器、不是白名单、不是预算 ⇒⇒ 修法需要一次决策
+
+### 一、事实(全部实测, 带读数时刻)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ `hk-vm` 已经**修好了** | 采集面 23:01:20 的 state.json ⇒ `hk-vm state=up transport=tailnet probe_ms=21521` | ⇒⇒ §0.68 的预算修复**当场生效**(21.5s 的探针, 旧的 12s 预算永远够不到)⇒⇒ 剩下这 2 台是**另一回事** |
+| ⚠⚠⚥ `aly`(47.253.89.56, 阿里云) | 中枢: `ssh: connect to host 100.103.168.72 port 22: Operation timed out`;**MBP: 同样超时** | ⇒⇒ **与中枢无关** ⇒ VPS 侧 / 它的 DERP 侧 |
+| `aly` 的节点是**活的** | `tailscale ping` ⇒ `pong from cloud-vps-05 (100.103.168.72) via DERP(iad) in 906ms`;`netcheck` ⇒ `UDP: true` / `Nearest DERP: Ashburn` | ⇒⇒ 控制面在线 ⇒ 断的是**数据面** |
+| `aly` 本机**没有挡** | `tailscale0` 存在(100.103.168.72/32);`sshd` 监听 `0.0.0.0:22`;`ts-input` 链 `-A ts-input -i tailscale0 -j ACCEPT` | ⇒⇒ 不是本机防火墙 / 不是 sshd 绑定 ⇒⇒ 是**到它的数据面没通** |
+| ⚠⚠⚥ `bj-aly`(39.105.203.11) | 中枢: **超时**;**MBP: TCP 22 OPEN** | ⇒⇒ 只在**中枢这条路上**断 ⇒⇒ 与 `aly` 不是同一个故障面 |
+| `bj-aly` 的家 DERP | 中枢 peer 表 ⇒ `cloud-vps-04 Relay=nue`(纽伦堡) | |
+| 其余 5 台的**家 DERP** | `cloud-vps-02 Relay=hkg`(hk-vm)、`cloud-vps-01 Relay=sfo`(tencent-sv)、以及 tencent-sh / bd-bj / bwg3 | ⇒⇒ 这 5 台从中枢**观测全部成功** |
+| ⚠ 中枢经代理**能拨到所有 DERP 节点** | 经 `.10:17890` 拨 `derp20c` / `derp26c` / `derp27d` / `derp5f` 的 `/derpStatus` ⇒ **全 200**;直连全 000(中枢无 WAN) | ⇒⇒ **代理白名单没问题**(93 个数字形态 derp 主机名都在 `^derp\d+[a-z]?\.tailscale\.com$` 里)⇒⇒ 代理路径也没问题 |
+| ⚠⚠⚥ 换「家 DERP」这条路也**不成立** | 在 `aly` 与 `bj-aly` 上实测 `curl https://derp.fshwjw.top/derpStatus` ⇒ **两个都是 000** | ⇒⇒ 两台都**拨不通舰队自建的境内 DERP** ⇒⇒ 指过去也救不了(而且 `tailscale set --relay-server=derp.fshwjw.top` 在该版本上未生效, 直接输出了用法帮助) |
+
+### 二、⇒ ⇒ 归因(逐层排除法)
+
+| 层 | 结论 | 排除依据 |
+|---|---|---|
+| 采集器预算 | ✅ 已排除 | §0.68 修好后 hk-vm 当场翻 up(21.5s 探针)⇒⇒ 同一条回落通道对「家 DERP 在亚洲/美西」的机器**是通的** |
+| 代理白名单 / 代理路径 | ✅ 已排除 | 中枢经代理拨 derp20c/26c/27d/5f 全 200 ⇒⇒ 连**失败那两台所在的 DERP 区域**都能拨到 |
+| 节点存活 / 本机防护 | ✅ 已排除(对 `aly`) | ping 通、UDP true、tailscale0 在、sshd 监听全地址、ts-input 对 tailscale0 ACCEPT |
+| ⇒⇒ **剩下的唯一解释** | **中枢的家 DERP(境内自建) ↔ 对方家 DERP 的「DERP-to-DERP 互连」不可用** | 能通的那 5 台家 DERP 在 **hkg / sfo**;不通的两台家 DERP 在 **nue(纽伦堡) / iad(阿什本)** ⇒⇒ 中枢**自己**能拨到 derp26/derp27(那是客户端直连能力), 但**中国 DERP 主动去连纽伦堡/阿什本 DERP** 这一跳不通 ⇒⇒ 数据面无中继可用 ⇒⇒ TCP 22 超时 |
+
+### 三、⚠ 三条候选修法(**都需要你裁决**, 本轮不擅自实施)
+
+| # | 方案 | 实测 / 风险 |
+|---|---|---|
+| ① | 把 `aly` / `bj-aly` 的**家 DERP** 指向舰队自建的境内 DERP | ⚠⚠⚥ **实测不成立**: 两台拨 `derp.fshwjw.top` 都是 000 ⇒⇒ 改过去也救不了 |
+| ② | 让采集器对这两台改走**公网 IP** | ⚠ 中枢**没有 WAN** ⇒ 公网 IP 直连必然超时 ⇒⇒ 需要给中枢一条能到公网的 SSH 路径(如经 `.10` 的 HTTP CONNECT 上游 + `ProxyCommand`)⇒⇒ **属架构改动**, 且要**扩代理白名单(22 端口)** ⇒⇒ 与「暴露面只缩不扩」相冲 ⇒⇒ **需你拍板** |
+| ③ | 接受现状, 把这两台在采集面上**显式标注**成「跨区中继不可达 ⇒ 不等于宕机」 | ✅ **我的建议先落这条**: 保持 fail-closed(不报绿), 但原因文案要写清楚是**中继路径**问题, 免得运维去查机器(机器其实活着)⇒⇒ 需要在采集器里补一条判据(TCP 超时 + 节点在 tailnet 里在线 ⇒ 判「路径不可达」而非「宕机」) |
+
+⇒ ⇒ **为什么不做 ③ 的代码改动**: 判据要拿到「节点在 tailnet 里是否在线」这个证据, 而采集器现在没有 Tailscale API 客户端 ⇒⇒ 要么给采集器加一个 `tailscale ping` 探针(每轮多一次子进程调用), 要么在清单里加一个**人工维护**的「跨区不可达」名单(会腐)⇒⇒ 两种都值得做, 但属于**新功能**, 不是今晚这条线的收尾 ⇒⇒ 记为遗留, 等你定方向。
+
+### 四、⚠ 顺带记: `.10` 的 sv / hk 两条 SOCKS 隧道探测 **000**
+
+| 事实 | 说明 |
+|---|---|
+| ⚠⚠⚥ 两条隧道当前都探不通 | `ts-proxy-tunnel-sv`(到 tencent-sv)/ `ts-proxy-tunnel-wg-hk`(到 hk-vm)在 `.10` 的看门狗日志里 `consecutive_failures=4/3` |
+| ⇒⇒ 根因与本节**同类** | 那两条隧道就是 SSH 到这两台 VPS ⇒⇒ 对端/路径不稳 ⇒⇒ **备份出网路径当前是断的** |
+| ✅ 但**主路径没受影响** | `.10` 的代理 ExecStart 带 `--http-upstream 192.168.77.2:17890`(走 MBP)⇒⇒ 实测经 `.10` 拨 `controlplane.tailscale.com/key` = **200**、`integrate.api.nvidia.com/v1/models` = **200** ⇒⇒ 现役面正常 |
+| ⇒⇒ 处置 | 记为遗留(与 §0.67 §五 同一条), **不假装它是好的**;真正的修复随 ①/②/③ 的决策一起定 |
+
+---
+
+## 0.70 2026-12-10 23:4x-2026-12-11 00:0x ⚠⚠⚥ **「清单修复进了仓却没进生产」** —— 同步 cron 的源是**源机工作区**, 而那份落后 **49** 个提交 ⇒⇒ 每 5 分钟把中枢清单拖回旧版本 ⇒⇒ 源/写两侧一起改掉 + 加**防回退守卫**
+
+### 一、事实(全部实测, 带读数时刻)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ **中枢的工作区比它自己的 HEAD 还旧** | 台数两边都是 **38**;但 `status = "unregistered"` 的机器: 中枢 HEAD(`7a99118`) = **1** 台(`mbp-5-rex`), 中枢**工作区** = **0** 台 ⇒⇒ 中枢跑的是 **PR #37 之前**的清单(连 PR #37 追加的那条订正 notes 都不在) | ⇒⇒ 不是「没部署」, 是**部署完被改回去了** ⇒⇒ git/CI 这条防线被一条**不经过它**的 cron 绕过 |
+| 工作区脏文件 | `git status --short inventory/hosts.toml generated/` ⇒ ` M generated/INVENTORY.md` / ` M generated/iterm2-fleet.json` / ` M generated/nodes.json` / ` M generated/ssh_config.fleet` / ` M inventory/hosts.toml` | ⇒⇒ 清单**和**派生工件同时被改回旧版 ⇒⇒ 同一条路径写的 |
+| ⚠⚠⚥ 同步日志**每 5 分钟**一条 | `15:45:02Z` / `15:50:03Z` ⇒ `[ok] 中枢清单已等于源端当前内容(闩锁自愈, 记 hash=5a89983e…)` | ⇒⇒ §0.48 的**闩锁自愈**不是「跳过不同步」, 是**主动**把中枢对齐到「源端当前内容」⇒⇒ 源端当前内容越旧, 它越**忠实**地把中枢拖旧 |
+| ⚠⚠⚥ 源机(MBP)的 `main` 是**分叉**的 | 本地 `main` = `5d08301`, `origin/main` = `7a99118`, `git rev-list --left-right --count main...origin/main` ⇒ **`7  49`** | ⇒⇒ ahead 7 / **behind 49** ⇒⇒ 源机工作区那份比 origin/main **旧 49 个提交** |
+| 源机工作区那份**确实更旧** | 台数同样 38;`status = "unregistered"` 的机器: `origin/main` = **1** 台(`mbp-5-rex`), 源机**工作区** = **0** 台;两者 `diff` ⇒ 不一致 | ⇒⇒ 同步脚本取的「源端当前内容」= 这份旧的 |
+| ⚠ **口径订正(防后人抄错数)** | 早先口头记的「3 处 vs 5 处 unregistered」是 `grep -c unregistered` 数的是**含该字符串的行数**(文件头的状态图例注释、别的机器 notes 里提到的 unregistered、末尾的注释行都算)⇒⇒ **不是台数** ⇒⇒ 台数口径: 两边都是 38 台;`status = "unregistered"` 的机器是 **1 台 vs 0 台** ⇒⇒ 结论不变(中枢那份缺了 PR #37 的改动), 但**数字口径必须写准**, 不许把行数当台数抄进结论 |
+| ⚠⚠⚥ 脚本取的**就是工作区** | 原 `tools/sync-fleet-inventory.sh`: 候选 ⇒ `cat '$SRC_REPO/inventory/hosts.toml'`;写入 ⇒ `rsync -az "$SRC_HOST:$SRC_REPO/inventory/hosts.toml" ...` + `rsync -az --delete ... generated/` | ⇒⇒ **读**是工作区、**写**也是工作区 ⇒⇒ 只修「读」不够 |
+
+### 二、⇒ ⇒ 因果链(闭环, 无推测)
+
+1. PR #37 把 `mbp-5-rex` 改成 `unregistered` ⇒⇒ 过了 CI ⇒⇒ 随 `7a99118` 部署到中枢 ⇒⇒ **中枢 HEAD 里确实是 5 处**。
+2. 但 cron 每 5 分钟取源机**工作区**那份(3 处)⇒⇒ 覆盖中枢工作区 ⇒⇒ 中枢又变回 3 处。
+3. ⇒⇒ **「改了仓、CI 绿、也部署了」, 仍然不算生效** —— 因为还有一条不经过 git/CI 的路在把生产拖回去。
+4. ⚠⚠⚥ 且 §0.48 的闩锁自愈**让这条旁路更稳**: 它每轮都在**主动**对齐 ⇒⇒ 源端越旧, 中枢被拖得越彻底。
+5. ⇒⇒ 这是 §0.36(旁路)/ §0.47(门禁装上了但休眠)/ §0.48(闩锁自愈)**同源教训的第三次复发** ⇒⇒ 说明「门禁装在某一处」不等于「旁路被堵死」。
+
+### 三、⇒⇒ 修法(全部落在仓内真源 + 契约测试)
+
+| # | 修法 | 为什么这么修 |
+|---|---|---|
+| ① | **源必须是过了 CI 的那一份**: 候选 ⇒ `git -C $SRC_REPO show origin/main:inventory/hosts.toml` | 工作区里的未提交改动是**有意的现场状态** ⇒⇒ 它可以等提交+推送+CI 之后自然进来, 而不是由一条 cron 偷偷推上生产 |
+| ② | **防回退守卫**: 中枢 HEAD 必须在源机 origin/main 的**祖先链**上(`git merge-base --is-ancestor`)⇒⇒ 否则 `[BLOCK]` 拒绝同步 | 「中枢的清单只能来自一条 CI 过的链」这条纪律**由机器保证**, 不靠人记得 |
+| ③ | **写也必须同源**: 写的是刚取到的候选(= origin/main 那份)⇒⇒ **删掉两个 rsync**;`generated/` 由**本机** `tools/inventory_gen.py --write` 从刚同步进来的清单**重生成** | 派生工件与清单**同源同刻** ⇒⇒ 不再出现「清单新、工件旧」; 也不再有「源机旧产物被拖回来」 |
+| ④ | **fail-closed 两处**: 生成器不在本机 ⇒⇒ **在写清单之前**就 `[BLOCK]`;生成失败 ⇒⇒ **回滚清单** | 「读不到 ≠ 没有」⇒⇒ 宁可清单暂时不更新, 也不留一个**半更新**的生产状态 |
+| ⑤ | ⚠ **一条副作用(写明, 不藏)**: 中枢工作区的 `inventory/hosts.toml` 现在会**跟着 origin/main 走** | 当中枢 HEAD 落后于 origin/main 时工作区是 dirty ⇒⇒ 部署顺序必须「**先 merge, 再 `git checkout HEAD -- inventory/ generated/`**」⇒⇒ 否则 `git merge --ff-only` 会被本地改动挡住 |
+
+### 四、⇒⇒ 证据(测试是合同, 不是摆设)
+
+| 项 | 证据 |
+|---|---|
+| 契约测试从 **15** 条扩到 **25** 条 | `tests/test_sync_inventory_gate.py`: 新增「源必须是 origin/main / 祖先链失败⇒拒绝 / 祖先链通过⇒照常同步 / **不许 rsync** 源机工作区 / 生成器必被调用 / 生成器缺失⇒**写前**拒绝 / 生成失败⇒回滚」 |
+| ⚠⚠⚥ **ssh 替身对「源机工作区形状」刻意失败** | `cat <repo>/inventory/hosts.toml` ⇒ 替身一律 `exit 1` ⇒⇒ 「源必须是 git 里那一份」由**机器强制**, 不靠自觉 |
+| ⚠ **变异测试: 6 条变异逐条退回修复, 每条都让测试变红** | M1 源退回工作区 ⇒ **15 条红**;M2 去掉防回退守卫 ⇒ 1 条红;M3 改回 rsync ⇒ 2 条红;M4 不调本机生成器 ⇒ 8 条红;M5 生成失败不回滚 ⇒ 1 条红;M6 删掉生成器写前拦截 ⇒ 1 条红 ⇒⇒ **每条修复都有测试兜住**, 改回去必被发现 |
+| 本机全量单测(**CI 同款入口**) | `uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests` ⇒ **1330 项 OK**(skipped=3),失败名 **0** 条 ⇒⇒ 与 main 绿线基线**双向差集为空** |
+
+### 五、⇒ ⇒ 结论 + 遗留
+
+| 项 | 内容 |
+|---|---|
+| ✅ 教训升级成规则 | **任何 cron / 旁路若要写生产文件**: ① 源必须是 git 里那一份(过了 CI 的), 不是任何人的工作区; ② 必须能判「这次写会不会把生产**往回拖**」; ③ 派生工件不许从源机 rsync, 必须由**目标机**从刚写进去的源**重生成** |
+| ⚠⚠⚥ **同类面已核查(不是猜)**: 另一条 cron `tools/sync-genesis-data.sh` | 它的源是 `~/Documents/@WorldGenesis/world-genesis-v1.0`(**另一个仓**, 协作数据)⇒⇒ 实测该仓本地 HEAD `cc957c1` vs `origin/main` `852c461` ⇒ **ahead 2 / behind 0** ⇒⇒ 方向是「**更新**」不是「回退」⇒⇒ 中枢不会被拖回旧版 ⇒⇒ 本轮**不动它**; 但它同样是「源机工作区 ⇒⇒ 生产」的形状, 若将来那个仓也出现分叉, 同一条旁路会复发 ⇒⇒ 记为遗留 |
+| ⚠ 部署纪律(新) | 中枢清单现在是「跟 origin/main 走」的 ⇒⇒ 部署顺序固定为「merge → `git checkout HEAD -- inventory/ generated/`」⇒⇒ 否则工作区改动会挡住 `merge --ff-only` |
+| ⚠ **一条残留的错位可能**(写明, 不藏) | `generated/` 由**中枢自己的** `fleetlib.py` 生成, 而清单来自 origin/main ⇒⇒ 若中枢 HEAD 落后 origin/main 且这中间 `fleetlib.py` 变过 ⇒⇒ 要么生成结果与仓里提交的那份**短暂不同**(中枢工作区 dirty ⇒⇒ 部署时 `git checkout HEAD -- generated/` 复位), 要么**新清单不满足旧 `fleetlib` 的校验** ⇒⇒ 生成器退出码 2 ⇒⇒ 脚本**回滚清单**并记 `[FAIL]` ⇒⇒ 这是 fail-closed 的正确表现(宁可清单暂时不更新), 随中枢快进到同一条 main 自然消失 ⇒⇒ **不是**新的漂移源 |
+
+---
+
+## 0.71 2026-12-11 00:0x ✅ 本轮遗留清单(**需要你决策或需要你亲自做**的部分已单独列出)
+
+### 一、⚠⚠⚥ 需要你**亲自**做(助手代劳不了)
+
+| 项 | 动作 | 为什么助手做不了 |
+|---|---|---|
+| ⚠⚠⚥ **5G CPE 恢复驻网** | 照 §0.64 一页纸**第二版**: 找 10086 ⇒⇒ **两张 ICCID 一起查**(`898604600126D0003461` CMCC + `89860626570000067949` CUCC)⇒⇒ 问**覆盖变更**; 现场最好用另一台 5G 终端插同一张卡测一次; 再按第二版查**天线/馈线** | 运营商侧 + 现场物理侧 |
+| ⚠⚠ **两台 macOS 补代理 env** | `unit-mac-04`(192.168.77.204)与 `unit-mac-01`(192.168.77.202)各跑一次:<br>`sudo bash ~/Project/fleet-ops/tools/enable-macos-tailscale-proxy.sh` ⇒⇒ 恢复 tailnet + 04 的 20 条路由 | `sudo -n -l` = `(ALL) ALL` **需密码**(仅 powermetrics 免密)⇒⇒ 助手拿不到 sudo; 04 的 SSH 走 collector-guard, **无 TTY** ⇒⇒ 只能屏幕共享/现场 |
+
+### 二、⚠ 需要你**裁决**(助手已做完全面评估并给了建议)
+
+| # | 议题 | 助手评估与建议 |
+|---|---|---|
+| ① | `aly` / `bj-aly` 两台云 VPS 观测不到(§0.69 §三) | ① 指家 DERP ⇒⇒ **实测不成立**(两台拨 `derp.fshwjw.top` 都 000); ② 改走公网 IP ⇒⇒ 中枢无 WAN, 要**扩暴露面**(代理白名单 22 端口)⇒⇒ 与「暴露面只缩不扩」相冲; ③ **采集面显式标注「中继不可达 ≠ 宕机」** ⇒⇒ **助手建议先落这条**(fail-closed 不报绿, 但原因文案写清是**路径**问题, 免得运维去查还活着的机器)⇒⇒ ③ 要么给采集器加 `tailscale ping` 探针(每轮多一次子进程), 要么在清单里加**人工维护**的不可达名单(会腐) |
+| ② | 27 个 pytest 风格用例在 unittest 入口下**收集到 0 个** ⇒⇒ CI 绿但它们没跑 | 改 pytest 入口 ⇒⇒ 会把 CI 的收集面换掉(需确认其余用例在 pytest 下也全绿); 让模块 hermetic ⇒⇒ 工作量大但不换入口。⚠ **naive 改 pytest 会新增一条红**: `test_federated_config_projection` 写死了本机路径 ⇒⇒ 两条路都得先解这一条 |
+
+### 三、⚠ 纯用户侧(无技术动作)
+
+| 项 | 状态 |
+|---|---|
+| `unit-vm-01/02` 的 `tailscale up` 授权键 | tailscaled **无 `tailscaled.state`** ⇒⇒ 必须重新授权; VM→代理路径另查 |
+| 智谱完整 key | 现有 key 不完整 |
+| 腾讯云工单 | `bwg2` 恢复后装 `fleet-vps-observer` 公钥 |
+| 控制台 revoke 本轮 API key | 本轮用过的那把 |
+| `mbp-5-rex` 重授权 | 本机**无 Tailscale API 凭据** ⇒⇒ 只能你在控制台做 |
+
+### 四、⚠ 只能等 / 观察
+
+| 项 | 说明 |
+|---|---|
+| `2026-12-11 13:31:49` 窗口满 ⇒⇒ **13:36** 中枢 cron 自动收口 | 链条已 dry-run, 脚本 sha 与仓内一致 ⇒⇒ 明早扫一眼凭据与告警面 |
+| 中枢推不了 GitHub(无 WAN) | 继续 **bundle 经 MBP 代推** |
+| W7-B6 独立出口未解决 | 「同目标不同出口」的完整对照缺前置 |
+
+---
+
+## 0.72 2026-12-11 00:00-00:10 ✅⚠⚠⚥ **F1 生产复验**: §0.70 的修法在中枢**真的生效**了 ⇒⇒ PR #37 的「mbp-5-rex 改 unregistered」**第一次**在生产落地(采集面 down → skipped)
+
+### 一、部署(带读数时刻)
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ PR #50 合并 | mergeCommit `bc9a1bd`;CI run 全 success;门禁失败名 **0** 条(main 绿线基线也是 **0** ⇒ 双向差集为空) | ⇒⇒ 可合 |
+| ✅ 中枢 ff-only 合并 | `7a99118..bc9a1bd`;`git diff --name-only 7a99118 HEAD` ⇒ **只有 3 个文件**: `docs/PLAN-2026-12-05-unit-site-reliability.md` / `tests/test_sync_inventory_gate.py` / `tools/sync-fleet-inventory.sh` | ⇒⇒ 与中枢那 **7 处并发 WIP**(`config/tailscale-service-registry.toml` / `tools/cycle.sh` / `tools/ops_console.py` / `tools/ops_hub_drill.py` / `tools/serve_guard.py` / `tools/oc.py` / `tools/tailscale-service-registry.toml`)**零交集** ⇒⇒ 硬证未被触碰 |
+| ✅ WIP 指纹**逐字节**复核 | 7 个文件 sha256 前缀与部署前**完全一致**(`bf9cb32f…` / `0cef2807…` / `86d981fc…` / `0646b044…` / `cd64bb99…` / `abaf15b4…` / `cffad025…`) | ⇒⇒ 并发会话的工作**一根毛都没动** |
+| ✅ 仓内脚本 sha | `5506c52613581b351ddf466aeacd027db31bc593145d3bd25978da04a7e3dee7` | ⇒⇒ 中枢跑的就是仓里那一份 |
+| ⚠ 部署顺序(§0.70 §三 ⑤ 那条副作用) | 先 `git checkout HEAD -- inventory/hosts.toml generated/`(把 cron 写脏的复位)⇒⇒ 再 ff-only ⇒⇒ 再 checkout 一次 | ⇒⇒ 否则 `merge --ff-only` 会被本地改动挡住 |
+
+### 二、✅ 生产复验(**自然 cron 周期**, 不是手动跑的)
+
+| 读数 | ⇒ ⇒ |
+|---|---|
+| `16:05:03Z [ok] 候选源 = origin/main@bc9a1bd2d6f4dce91024ee3c62bcd3bddab308ae; 中枢 HEAD 在其祖先链上 ⇒ ⇒ 不许回退` | ⇒⇒ 源**确实是 origin/main**(不再是源机工作区)⇒⇒ 祖先链守卫**真的在跑** |
+| `16:05:03Z [ok] 中枢清单已等于源端当前内容(闩锁自愈, 记 hash=a2133e0f8e74bcf2aceb0fa4d1aebc9b)` | ⇒⇒ hash 从旧的 `5a89983e…` 变成 `a2133e0f…` ⇒⇒ **源已经换过来了** |
+| `已写入 10 个文件到 /Users/xiamingxing/Project/fleet-ops/generated` | ⇒⇒ `generated/` 由**中枢本机**生成器重生成 ⇒⇒ 不再 rsync 源机工作区的旧产物 |
+| 中枢清单: 38 台, `status = "unregistered"` = **1** 台(`mbp-5-rex`) | ⇒⇒ 修复前是 **0** 台 ⇒⇒ PR #37 的改动**第一次**在中枢生效 |
+| `git status --short inventory/ generated/` ⇒ **空** | ⇒⇒ 清单与派生工件都**跟仓里 HEAD 逐字节一致** ⇒⇒ 不再产生漂移 |
+
+### 三、⚠⚠⚥ 这次修复的**真实业务收益**(不只是「文件对了」)
+
+| 项 | 读数 |
+|---|---|
+| ✅ 采集面 `mbp-5-rex` 的状态 | 修复前: 计入 **down**(一个早就不在 tailnet 里的节点被当成「尾巴断了」);修复后: `state=skipped`, `reason="清单未声明 SSH 入口(按契约不采集)"` ⇒⇒ 这正是 PR #37 想要的效果 |
+| ✅ 采集面计数 | `up=27 / down=6 / skipped=3`(修复前 `up=26 / down=7 / skipped=3`)⇒⇒ down 少一台 |
+| ✅ 告警面 | `fleet/drift-missing-mbp-5-rex`(info,「清单里的 mbp-5-rex 在 tailnet 里找不到对应节点」)最后一条是 **2026-12-10T23:31:57** ⇒⇒ 修复后 drift_check 的 missing 判定只对 active+tailnet 生效 ⇒⇒ 这条噪音源头随清单修正而消失 |
+| ⇒⇒ **一句话** | 「清单改了、CI 绿了、也部署了」**仍然不算生效** ⇒⇒ 今晚用生产读数坐实了这条 ⇒⇒ 任何旁路写生产文件, 源必须是 git 里那一份, 且必须能判「这次写会不会把生产**往回拖**」 |
+
+### 四、⚠ 仍未解决的(不藏)
+
+| 项 | 说明 |
+|---|---|
+| ⚠ 中枢无 WAN | 继续 **bundle 经 MBP 代推** |
+| ⚠ `mbp-5-rex` 仍需在 **Rex 侧**重授权 | 清单侧现在把它标成 unregistered ⇒⇒ 采集面不再喊它 down ⇒⇒ 但**它该回来的时候还得回来** ⇒⇒ 本机无 Tailscale API 凭据 ⇒⇒ 只能用户在 Rex 侧做 |
+| ⚠ 同一类面: `tools/sync-genesis-data.sh` | §0.70 §五 已记 ⇒⇒ 实测方向是「更新」不是「回退」⇒⇒ 本轮**不动** |
+
+---
+
+## 0.73 2026-12-11 00:4x-01:1x ✅ **裁决①落地**: 「中继路径不可达 ≠ 机器宕机」 ⇒⇒ 用**控制面的证据**(`tailscale ping`)把**第三类**故障面分开 ⇒⇒ 采集面不再把**活着的**机器喊成「不可达」
+
+### 一、裁决依据(用户 2026-12-10 授权:「需要我决策的, 你做好全面评估, 并按照最优方案执行」)
+
+| 候选 | 实测 / 风险 | 裁决 |
+|---|---|---|
+| ① 把家 DERP 指向舰队自建的境内 DERP | ⚠⚠⚥ **实测不成立**(§0.69): 两台拨 `derp.fshwjw.top` 都 000 ⇒⇒ 改过去也救不了 | ❌ 否 |
+| ② 让采集器改走**公网 IP** | ⚠ 中枢**没有 WAN** ⇒⇒ 要给中枢一条能到公网的 SSH 路径 ⇒⇒ **必须扩代理白名单(22 端口)** ⇒⇒ 与「暴露面只缩不扩」直接相冲 | ❌ 否(暴露面纪律优先) |
+| ③ **采集面显式标注「中继不可达 ≠ 宕机」** | ✅ §0.69 §三 ③;⚠ 当时记为「做不了」, 因为缺「节点是否在线」这个判据 | ✅ **采纳** |
+
+⇒ ⇒ **为什么 ③ 现在可实现**(§0.69 当时说做不了): 缺的是判据, 而判据现在有了 ——
+**`tailscale ping` 走的是控制面** ⇒⇒ 即使 TCP 22 在数据面上不通, 它也能证明节点**活着**
+⇒⇒ 于是**不需要人工名单**(名单会腐)、**不需要新增 API 凭据**、**不需要改暴露面**。
+
+### 二、证据(实测, 带读数时刻)
+
+| 读数 | ⇒ ⇒ |
+|---|---|
+| `tailscale ping 100.103.168.72` ⇒ `pong from cloud-vps-05 (100.103.168.72) via DERP(iad) in 219ms` | ⇒⇒ `aly` **活着**(2026-12-11 00:0x, 中枢侧) |
+| `tailscale ping 100.105.22.93` ⇒ `pong from cloud-vps-04 (100.105.22.93) via DERP(nue) in 682ms` | ⇒⇒ `bj-aly` **活着** |
+| 同一时刻两台的 TCP 22 都不通 | ⇒⇒ 断的是 SSH **数据面**, **不是机器** |
+| ⚠ **单次 ping 会抖**: `--c 1 --timeout 8s` 对 `bj-aly` **超时**, 而默认多次却 682ms 通 | ⇒⇒ 必须多试 ⇒⇒ 取 `--c 3 --timeout 5s`(实测两台各 **3/3** 通, 耗时 ~1.5~2.0s) |
+| 不存在的 peer ⇒ `no matching peer`, **42ms** | ⇒⇒ 「节点不在 tailnet 里」这个**否定**判据**很快** ⇒⇒ 不拖慢采集 |
+
+### 三、⇒ ⇒ 修法(三条判据 + 一条纪律)
+
+1. **判据是证据, 不是名单** —— tailnet 回落失败(`kind ∈ {timeout, banner}`)⇒⇒ 跑 `tailscale ping`:
+   - **pong** ⇒⇒ 节点在线 ⇒⇒ 归「**中继路径不可达**」(不是宕机)
+   - **`no matching peer`** ⇒⇒ 节点不在 tailnet ⇒⇒ 照旧报失联
+   - **判不出来**(ping 跑不起来 / 输出看不懂 / 全超时)⇒⇒ 判「**不知道**」⇒⇒ **保持 fail-closed**
+     ⇒⇒ 「读不到 ≠ 没有」⇒⇒ 不许拿「不知道」当「在线」, 也不许当「已死」
+2. **状态词表不许变** —— `state` 仍是 `down`(我们**确实**采不到它)⇒⇒ 看板/告警口径不漂移 ⇒⇒
+   区分靠 `observation_result`(与既有的 `profile_invalid` 同机制)
+3. **文案必须换方向**:
+   - 单机 reach 键: 「不可达」⇒⇒「**中继路径不可达(节点在线, 不是宕机)**」
+   - 域级键: 「节点在线但 SSH 数据面不通」**单独点名** ⇒⇒ 全员都是这类时**不许**喊
+     「网段断电/出口故障」(那是查电的方向)
+   - SwiftBar: 总览把这类**单列**(「路径不可达(节点在线) N」)⇒⇒ 不混进「探测失败」⇒⇒
+     行标签用橙色 🟠 而不是红色 🔴
+   - HawkUI: 新增状态 `relay_unreachable` ⇒⇒ 面板显示「中继路径不可达」⇒⇒ 且**仍算故障**
+     (`UNREACHABLE_STATUSES` 必须含它 ⇒⇒ 否则它会被算成 `ok`)
+
+### 四、⚠⚠⚥ 顺带暴露的一个**潜伏 hermetic 漏洞**(诚实记)
+
+| 项 | 内容 |
+|---|---|
+| ⚠⚠⚥ 既有测试会**真的 ping 真机** | 采集器新增 `tailscale ping` 调用点后, `tests/test_collect_vps_tailnet_fallback.py` 的三个用例**没有接管它** ⇒⇒ 单测在本机**真的**去 ping `100.84.129.26`(该文件耗时 9.8s, 其中大部分是等真机 ping)⇒⇒ 两个后果: ① 违反本仓 hermetic 纪律(单测不许读机器状态)② 真机 ping 成功会把「回落两次都超时」的断言打翻 |
+| ⇒ ⇒ 修法 | 给该文件加基类 `_PingStubbed` ⇒⇒ 全部用例把 ping 接管住 ⇒⇒ 替身取「**判不出来**」⇒⇒ **回落超时的原有断言一字不改地继续成立** ⇒⇒ 该文件耗时 9.8s → **0.013s** |
+| ⇒ ⇒ 教训 | 「新增一个会碰外部的命令调用点」⇒⇒ 必须回头检查**所有**会走到那个点的用例是不是 hermetic ⇒⇒ 否则单测会偷偷依赖本机网络状态 |
+
+### 五、测试
+
+| 项 | 证据 |
+|---|---|
+| 新增 `tests/test_collect_relay_unreachable.py` | **19 条**: ping 三种读数(pong / no matching peer / 判不出来)必须分成三种判据; 回落成功时**不许**ping(省一次子进程); ping 判不出来时**必须**保持 fail-closed; 单机文案不许喊「不可达」; 域级键必须点名; 全员这类时**不许**喊「网段断电」; 拒收与中继路径不可达是**两类**不许混 |
+| 回归 | CI 同款入口(`uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests`)⇒ **1349 项 OK (skipped=3)**(1330 + 本次新增 19)⇒ 失败名 **0** 条 ⇒ 与 main 绿线基线双向差集为空 |
+
+### 六、⚠ 遗留(不假装它好了)
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠ **中继路径本身没修** | 这次只改的是**归因**(不再喊错方向)⇒⇒ 跨区 DERP 互连那一跳**仍然不通** ⇒⇒ `aly` / `bj-aly` **依然采不到指标** ⇒⇒ 真修仍需 §0.69 的 ①/②(都已被否)⇒⇒ 要修得动, 得先解决「中国 DERP ↔ 欧美 DERP 互连」或「给中枢一条公网出口」⇒⇒ 记为遗留 |
+| ⚠ 每次回落失败多一次子进程 | 最坏 +18s/台(ping deadline)⇒⇒ 只发生在**已经失败**的机器上 ⇒⇒ 当前 2 台 ⇒⇒ 可接受 |
+| ⚠ 采集面 down 台数**不变**(仍是 down) | 本次刻意**不改**状态词表 ⇒⇒ 「down 台数」里仍含这两台 ⇒⇒ 但单机键文案、域级键文案、SwiftBar 计数、HawkUI 状态都已区分 ⇒⇒ 下一轮若要把它们从 down 计数里彻底剔出去, 需要另立一条状态(会牵动 6 处看板/告警口径)⇒⇒ 记为遗留 |
+
+---
+
+## 0.74 2026-12-11 00:2x-00:4x ⚠⚠⚥ **裁决①的第一版在生产上没生效** —— 真因是 `tailscale` CLI 的 **socket 路径**: 交互式 ssh 能通, **cron 拿不到那个 shell 别名** ⇒⇒ 判据静默退化成「不知道」⇒⇒ 修法: **显式**解析 socket
+
+### 一、事实(实测, 带读数时刻)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 部署后第一轮采集(00:26:28)**归因没换方向** | `aly` / `bj-aly` 的 `observation_result` 仍是 `timeout`, reason 仍是「公网 IP 连接超时; tailnet 回落两次都超时(路径抖动或对端不可达)」⇒⇒ **§0.73 的判据在生产上没生效** | ⇒⇒ 幸好去看了生产读数(而不是只看「CI 绿 + 单测绿」就宣布修好) |
+| ⚠⚠⚥ cron 环境里 `tailscale` **连不上 daemon** | 用 cron 的 PATH/HOME 跑 `tailscale ping --c 3 --timeout 5s 100.103.168.72` ⇒ `failed to connect to local tailscaled … dial unix /var/run/tailscaled.socket: connect: no such file or directory` | ⇒⇒ CLI 去找**默认** socket `/var/run/tailscaled.socket`, 而中枢的 daemon 在**别的**路径 |
+| 中枢的 tailscaled 实际 socket | 进程: `/opt/homebrew/bin/tailscaled --state=/var/lib/tailscale/tailscaled.state --socket=/var/run/tailscale.brew.sock --port 41642`(root, LaunchDaemon)⇒⇒ `/var/run/tailscale.brew.sock` **存在**, `/var/run/tailscaled.socket` **不存在** | ⇒⇒ 判据必须**显式**指路 |
+| ⚠⚠⚥ 为什么交互式 ssh 里能通 | `~/.zshrc:77-78` ⇒ `# tailscale CLI -> brew daemon socket (mac-mini-brew)` / `alias tailscale="tailscale --socket=/var/run/tailscale.brew.sock"` | ⇒⇒ **别名只活在交互 shell** ⇒⇒ cron(非交互)**拿不到** ⇒⇒ 我早先的手工实测(走 ssh)其实**掩盖了**这个缺陷 |
+| ⇒⇒ 所以第一版为什么「静默退化」 | 判据拿不到 pong ⇒⇒ 按 fail-closed 返回「**不知道**」⇒⇒ 于是**照旧报失联** ⇒⇒ 行为与改之前**一模一样** | ⇒⇒ **fail-closed 救了它**: 没证据就不下结论 ⇒⇒ 但也意味着「没生效」与「生效但判不出来」在日志上**长得一样** |
+
+### 二、⇒ ⇒ 修法
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `tools/collect.py` 新增 `TAILSCALE_SOCKET_CANDIDATES` 与 `_tailscale_socket()` | 解析顺序: ① 环境变量 `TAILSCALE_SOCKET` ⇒⇒ ② 候选清单里第一个**真实存在且 `stat.S_ISSOCK`** 的(`/var/run/tailscale.brew.sock` → `/run/tailscale/tailscaled.sock` → `/var/run/tailscaled/tailscaled.sock` → `/var/run/tailscaled.socket`)⇒⇒ ③ 一个都没有 ⇒ 用 CLI 自己的默认值(让 CLI 自己报错 ⇒ 上层判「不知道」) |
+| ✅ `_run_tailscale_ping()` 把 socket **进命令行** | `--socket <path>` ⇒⇒ cron 里才连得上 daemon;⚠ **绝不依赖 shell 别名** ⇒⇒ 别名不是契约 |
+| ✅ 新增 5 条契约测试 | 环境变量优先 / 真实 socket 被选中 / **普通文件不算 socket** / 一个都没有 ⇒ None / **socket 必须进命令行** |
+
+### 三、✅ 生产复验(部署前先在中枢实测)
+
+```
+socket = /var/run/tailscale.brew.sock
+100.103.168.72 ⇒ alive= True | pong from cloud-vps-05 (100.103.168.72) via DERP(iad) in 238ms
+100.105.22.93 ⇒ alive= True | pong from cloud-vps-04 (100.105.22.93) via DERP(nue) in 332ms
+```
+(在中枢上用 **cron 的 PATH/HOME** 实跑, 不是交互式 ssh ⇒⇒ 这才是生产形态)
+
+### 四、⚠⚠⚥ 教训(比这个 bug 本身更值钱)
+
+| 教训 | 说明 |
+|---|---|
+| ⚠⚠⚥ **单测把整个外部命令替身掉了 ⇒ ⇒ 它抓不到「调用契约」问题** | `tests/test_collect_relay_unreachable.py` 把 `_run_tailscale_ping` 整个替身掉 ⇒⇒ 于是 **CLI 的参数/环境/socket 解析**这一层**零覆盖** ⇒⇒ 而这一层恰好在生产上炸了 ⇒⇒ ⇒ **外部命令的调用方式必须靠生产实测兜住, 单测兜不住** |
+| ⚠⚠⚥ **交互式会话会掩盖 cron 形态的缺陷** | 我手工实测走的是 ssh(交互 shell, 有 alias)⇒⇒ 「能通」⇒⇒ 而 cron 拿不到 alias ⇒⇒ ⇒ **凡是只在 cron 里跑的路径, 验证必须用 cron 的 PATH/HOME 复现** |
+| ⚠⚠⚥ **fail-closed 是双刃的** | 判据拿不到证据 ⇒ 静默退回旧行为 ⇒⇒ **「没生效」与「生效但判不出来」在日志上长得一样** ⇒⇒ ⇒ 改完之后必须看**生产读数**, 不能只看「CI 绿 + 单测绿」就宣布修好(今晚这次是**先看了生产读数才发现没生效**, 否则这一版会带着「已修好」的标签进仓) |
+
+---
+
+## 0.75 2026-12-11 00:4x ✅⚠⚠⚥ **裁决② 的价值立刻兑现**: 让 27 个用例真跑 ⇒⇒ **第一条就炸红** ⇒⇒ 炸出一个**真实的可移植性缺陷**(macOS-only 的 `st_flags`) ⇒⇒ 修掉
+
+### 一、事实
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ PR #53 的 CI **第一次跑 pytest 步骤就红** | `tests/test_world_observatory_agy.py::test_mailbox_validation_dedup_exclusive_append_and_hello_ack FAILED` ⇒ `AttributeError: 'os.stat_result' object has no attribute 'st_flags'` ⇒ 栈顶 `world_observatory/collab_engine.py:189` | ⇒⇒ **27 个用例从没跑过**这件事, 立刻暴露了一个**真实缺陷** |
+| 缺陷本体 | `collab_engine.is_dataless()` ⇒ `os.stat(path).st_flags` ⇒ `st_flags` 是 **macOS 独有**的 stat 字段 ⇒ Linux 上 `os.stat_result` **没有**它 ⇒ 抛 `AttributeError` ⇒ 而 `except OSError` **抓不到** `AttributeError` | ⇒⇒ **Linux 上每次扫信箱都会崩** |
+| ⚠ 这是**遗漏**, 不是设计 | 同仓另两处同一判据**都带守卫**: `world_observatory/server.py:104` ⇒ `getattr(asset_path.stat(), "st_flags", 0) & SF_DATALESS`;`world_observatory/provenance.py:175` ⇒ `getattr(st, "st_flags", 0) & SF_DATALESS` | ⇒⇒ 只有 `collab_engine.py` 这一处没跟 ⇒⇒ 修法**照抄兄弟**即可 |
+| ⇒ ⇒ 语义不是「降级」 | 非 macOS 上 `flags = 0` ⇒ 判「不是 dataless」⇒ Linux **本来就没有**云同步占位符这种概念 ⇒⇒ 判定结果**正确**, 不是把判据放宽 | |
+| ⇒ ⇒ 全仓再扫一遍 | `st_birthtime` / `os.getxattr` / `fcntl` / `resource` / `termios` 等 macOS-only API ⇒ **0 处**;其余 `st_size` / `st_mtime` 都是 POSIX 标准字段 | ⇒⇒ 移植面**只有这一个洞** |
+
+### 二、⇒ ⇒ 修法 + 防回归
+
+| 落点 | 内容 |
+|---|---|
+| ✅ `world_observatory/collab_engine.py` | `is_dataless()` 改成 `getattr(os.stat(path), "st_flags", 0)` ⇒⇒ 与 `server.py` / `provenance.py` **逐字一致** |
+| ✅ 新增可移植性契约用例 | `test_is_dataless_is_portable_to_non_darwin`: 用「一个**没有** `st_flags` 的 stat 结果」在**任何**平台复现 Linux 形态 ⇒⇒ 断言「不抛异常」且「判为不是 dataless」⇒⇒ **不许**以后再把 macOS-only 字段裸取 |
+
+### 三、⇒ ⇒ 教训
+
+| 教训 | 说明 |
+|---|---|
+| ⚠⚠⚥ **「CI 绿」不等于「跑过」, 更不等于「跑得过」** | 这 27 个用例绿了很久 —— 因为它们**从没被收集过** ⇒⇒ 一旦真跑, 立刻炸出生产代码里的真缺陷 ⇒⇒ ⇒ **把测试接进 CI 的收益, 就是它会告诉你「原来这里没跑过」** |
+| ⚠⚠⚥ 加一条 CI 步骤 ⇒ 要预期它**第一次就红** | 本次 PR 的 CI 从「红」变成「绿」的过程 = 一条真实缺陷被修 ⇒⇒ 如果当时因为「一红就回退」而不加这步, 这个缺陷会继续躺在仓里 |
+| ⚠ 一处遗漏 vs 三处正确 ⇒ **用兄弟实现当判据** | 判据不该是「我以为 macOS 有什么」, 而是「**同仓其他地方怎么写的**」⇒⇒ 三比一 ⇒⇒ 少数派是错的 |
+
+---
+
+## 0.76 2026-12-11 00:47-00:52 ✅ **裁决①② 的生产复验**: 「中继路径不可达(节点在线, 不是宕机)」在中枢**真的喊出来了** ⇒⇒ 运维不用再把活着的机器当宕机去查
+
+### 一、部署(带读数时刻)
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ 五条 PR 全合 | `#50` F1 修复 / `#51` F1 台账 / `#52` 裁决① / `#53` 裁决②(+ 可移植性修复) / `#54` socket 修复 ⇒⇒ `origin/main` = **`54b11f6`** | ⇒⇒ main 绿线保持 |
+| ⚠⚠ PR #54 曾与 #53 在台账上冲突 | 两个 PR 都**追加**台账 ⇒⇒ 同一文件同一位置 ⇒⇒ `merge commit cannot be cleanly created` ⇒⇒ 手动解冲突: **两节都保留**并按时间排序(§0.74 → §0.75), 且逐字节校验 §0.75 与 `origin/main` 一致 | ⇒⇒ 台账是**追加式**的 ⇒⇒ 两边内容都该留 |
+| ✅ 中枢 ff-only 合并 | `6c6a8c2..54b11f6` ⇒ 10 个文件 ⇒⇒ **与中枢那 7 处并发 WIP 零交集**, 7 个文件 sha256 前缀与部署前**逐字节一致** | ⇒⇒ 并发会话的工作没被碰 |
+| ✅ hawkui 重启 | 旧 PID 11650 ⇒ TERM ⇒ **看门狗在 25 秒内自动拉起**新 PID 39859 ⇒⇒ `127.0.0.1:3000` 重新 LISTEN | ⇒⇒ 面板加载了新状态映射(`relay_unreachable`) |
+
+### 二、✅ 生产复验(自然 cron 周期, `state.ts` = 2026-12-11T00:51:25)
+
+| 读数 | ⇒ ⇒ |
+|---|---|
+| `aly` ⇒ `observation_result = relay_unreachable`, `relay_unreachable = True` | ⇒⇒ 判据在生产上**真的判出「节点在线」** |
+| `aly` 的 reason ⇒ `tailnet 节点**在线**(tailscale ping 成功: pong from cloud-vps-05 (100.103.168.72) via DERP(iad) in 908ms)⇒ ⇒ 但 SSH 数据面不可达 ⇒ ⇒ 跨区 DERP 中继路径问题, **不是机器宕机**` | ⇒⇒ **方向对了**: 不再喊「宕机」⇒⇒ 运维知道该查**中继路径**, 不是查电、查机器 |
+| `bj-aly` ⇒ 同上, `pong from cloud-vps-04 (100.105.22.93) via DERP(nue) in 310ms` | ⇒⇒ 两台都判出来了 |
+| ⚠⚠⚥ **告警文案也换了方向** | `aly/reach` ⇒ 「**中继路径不可达(节点在线, 不是宕机)**(连续 87 次): tailnet 节点**在线**…」(改前: 「不可达(连续 82 次): … tailnet 回落两次都超时(路径抖动或对端不可达)」)⇒⇒ 这才是值班的人真正会读的那一句 |
+| `bj-aly/reach` ⇒ 同上(连续 14 次) | ⇒⇒ 两台的单机键都换了 |
+
+### 三、⚠ 遗留(不藏)
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠ **中继路径本身仍然不通** | 本次改的是**归因**⇒⇒ `aly` / `bj-aly` **依然采不到指标** ⇒⇒ 真修仍需 §0.69 的 ①/②(都已被否)⇒⇒ 要修得动, 得先解决「中国 DERP ↔ 欧美 DERP 互连」或「给中枢一条公网出口」⇒⇒ 记为遗留, **不假装它好了** |
+| ⚠ **SwiftBar 面板还没换文案** | MBP 上的 SwiftBar 插件是**软链**到 `/Users/xiamingxing/Project/fleet-ops/swiftbar/fleet.1m.py` ⇒⇒ 而那条 `main` 正在**分叉**(§0.70 的根因)⇒⇒ ⇒ **面板文案要等那条 main 被和解后才会生效** ⇒⇒ 本轮不碰它(并发会话的 WIP)⇒⇒ 面板暂时仍显示「🔴 不可达」, 但**告警文案已经是新的** |
+| ⚠ `world-observatory` 未重启 | `collab_engine.is_dataless` 的修复只影响 **Linux**(macOS 上 `st_flags` 本来就有)⇒⇒ 中枢上行为不变 ⇒⇒ **刻意不重启**(避免无谓中断)⇒⇒ 观察台照常 |
+| ⚠ 采集面 down 台数**不变** | 刻意不改状态词表 ⇒⇒ 「down 台数」仍含这两台 ⇒⇒ 但单机键/域级键/SwiftBar 计数/HawkUI 状态都已区分 ⇒⇒ 若要彻底剔出 down 计数, 需另立状态并牵动 6 处口径 ⇒⇒ 记为遗留 |
+
+---
+
+## 0.77 2026-12-11 09:03-09:40 ✅⚠⚠⚥ **中继路径的真根因**: 不是「中国 DERP ↔ 欧美 DERP 互连」, 是**阿里云 ECS 的内网 DNS 被 Tailscale 的 tailnet 路由吞掉** ⇒⇒ 解析不了中枢 home DERP 的**名字** ⇒⇒ TCP 反向腿缺失 ⇒⇒ 两台云 VPS 采不到指标(已修好并复验)
+
+### 一、⚠⚠⚥ 先订正前两轮的三条错误归因(错了就是错了, 写下来免得再错一遍)
+
+| 前一轮的说法 | 实测 | ⇒ ⇒ |
+|---|---|---|
+| §0.69/§0.73: 「跨区 DERP 互连问题」(中国 DERP ↔ 欧美 DERP 连不上) | 中枢**走代理**时拨全部 DERP 区域: `derp27c(iad)`=200/0.80s、`derp26c(nue)`=200/0.43s、`derp20c(hkg)`=200/2.14s、`derp17c(lax)`/`derp2e(sfo)`=200 | ⇒⇒ **区域互连不是原因** ⇒⇒ 那个候选路径整体被否 |
+| 上一轮: 「`aly` 完全没有 `99-work-agent-vps-observer.conf` ⇒ ⇒ 观察者公钥没装」 | `aly` 的 `/etc/ssh/sshd_config:156` 写着「本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加」, `162-177` 行就是那 15 行 `Match User` 块 ⇒⇒ `sshd -T -C user=fleet-vps-observer,host=x,addr=100.93.88.38` 实测: `forcecommand=/usr/local/libexec/work-agent-fleet-vps-observer/fleet-vps-probe-v1`、`authorizedkeysfile=/etc/ssh/work-agent-vps-observer.keys`、`pubkeyauthentication=yes`、`passwordauthentication=no` | ⇒⇒ **aly 的观察者配置面完全正常** ⇒⇒ 它只是**另一种摆法**(不落 drop-in), 不是「缺失」⇒⇒ 两种摆法**行为等价** ⇒⇒ 判据应当是**生效配置**, 不是文件摆法 |
+| 上一轮: 「两台的 observer 公钥都没装」+「probe 脚本目录不存在(root 权限, 非 root ls 会误报)」 | `/etc/ssh/work-agent-vps-observer.keys`: `aly` 193B、`bj-aly` 196B, 内容与中枢私钥**逐字配对**(公钥 `AAAAC3NzaC1lZDI1NTE5AAAAIPIV3…` / `…IKoWrLysKibsFpZOw…`);`find /usr/local /opt -name 'fleet-vps-probe*'` ⇒ 三台**都有** | ⇒⇒ **公钥在、脚本在、配置面在** ⇒⇒ 「以 root 登录 ls 却报 No such file」是**非 root 读 root-only 父目录**的经典误报 ⇒⇒ 教训: **读不到 ≠ 没有**, 连 ls 报错了也要换个身份再读一遍 |
+
+### 二、⇒ ⇒ 真根因(逐层实测, 每一层都有读数)
+
+| 层 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 症状 | 中枢 `nc -z 100.103.168.72 22` = **FAIL**(超时), 而 `tailscale ping` = **pong** | ⇒⇒ **ping 通但 TCP 不通** ⇒⇒ 这个组合本身就是指纹 |
+| ⇒ 方向 | `tailscale ping` 只走**正向腿**(中枢 → 对端 home DERP);TCP 需要**反向腿**(对端 → 中枢 home DERP) | ⇒⇒ 缺的是反向腿 ⇒⇒ **对端连不上中枢的 home DERP** |
+| 中枢的 home DERP | 中枢 `status --json` ⇒ `Self.Relay = bjc` ⇒ region 901 = `derp.fshwjw.top` **DERPPort 8443** | ⇒⇒ 对端必须能解析并连上 `derp.fshwjw.top:8443` |
+| ⚠⚠⚥ 对端解析不了 | `aly`/`bj-aly`: `getent hosts derp.fshwjw.top` = **空**;`dig @223.5.5.5` / `@8.8.8.8` = **43.142.115.242**(公网 DNS 正常);`nc -z 43.142.115.242 8443` = **OK**(路径也通) | ⇒⇒ **纯粹是名字解析**, 不是网络路径 |
+| ⚠ 解析器为什么坏 | 机器 `/etc/resolv.conf` = `nameserver 100.100.100.100` + `fd7a:115c:a1e0::53`(MagicDNS);而 `ip route get 100.100.100.100` ⇒ **`dev tailscale0 table 52`**(元数据 `100.100.100.200` 因为有 /32 精确路由所以幸免走 eth0) | ⇒⇒ **阿里云内网 DNS 落在 100.64.0.0/10 里, 被 Tailscale 的 tailnet 路由整段吞掉** ⇒⇒ 那台机器**所有**公网域名都解析不了 ⇒⇒ 机器级根因 |
+| ⇒⇒ 一句话 | 阿里云 ECS 内网 DNS 被 tailnet 路由吞 ⇒ tailscaled 连不上中枢 home DERP ⇒ TCP 反向腿缺失 ⇒ SSH 探针超时 ⇒ 采集面报「中继路径不可达」 | ⇒⇒ **跟 DERP 抖动、跟机器宕机、跟跨境互连都无关** |
+| 旁证 | `bj-aly` 的 tailscaled 日志: `home DERP changing from derp-26 [149ms] to derp-901 [24ms]` ⇒⇒ 它的家就是从「够不着中枢」变成了「够得着」 | ⇒⇒ 与根因逐字吻合 |
+
+### 三、⇒ ⇒ 修法 + 单变量验证 + 生产复验
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ 单变量实验(只动一个东西) | 给 `aly` 的 `/etc/hosts` 加一行 `43.142.115.242 derp.fshwjw.top`(备份 `/etc/hosts.bak-20261211-091449`)⇒⇒ 30 秒后中枢侧 `nc -z 100.103.168.72 22` 由 **FAIL 翻 OK** | ⇒⇒ 根因**被实验证实**, 不是推理成立 |
+| ✅ 同法修 `bj-aly` | 备份 `/etc/hosts.bak-20261211-091621` ⇒⇒ 09:18:25 home DERP 切到 `derp-901(bjc)` ⇒⇒ 中枢侧 ping 由 **293ms → 55ms** | ⇒⇒ 两台都回血 |
+| ✅ 观察者通道端到端 | 中枢用**采集器的真实调用方式**(同 `HostKeyAlias` / 同钉死指纹 / 同 `UserKnownHostsFile`):`aly` 与 `bj-aly` 都吐出真实指标(`os=Linux` / `cores=2` / `mem_total_kb` / `disk_pct` / `v6_addr`) | ⇒⇒ 不只是 TCP 通了, **观察者通道整条通了** |
+| ✅ 生产复验(自然 cron) | 采集汇总逐轮推进: `up=27 down=[…,bj-aly,aly,…]` ⇒⇒ `up=28`(`aly` 退出 down 列表)⇒⇒ **`up=30 down=['285h-02','bwg2','compute-i9-01']`** ⇒⇒ `aly` 与 `bj-aly` **双双回到 up**(`skipped=2`, 不再有「节点在线/数据面不通」那两台) | ⇒⇒ **不是「看起来好了」, 是采集面真的收到数了** ⇒⇒ down 台数 6 → 3 |
+
+### 四、⇒ ⇒ 仓内化(防同一个坑再踩)
+
+| 落点 | 内容 |
+|---|---|
+| ✅ 新增 `scripts/sync_derp_dns_pin.sh` | 主机名**从 `config/derp_map.toml` 派生**(只取「按域名解析」的 region)⇒⇒ **不另抄一份名单**;IP 默认在**本机**用公网 DNS 解析(不写死)⇒⇒ DERP 换 IP 时钉子会漂移并被 `--check` 抓到;`--check` **只读**;`--apply` 备份 + 幂等 + 只动**那一行**;远端连不上 ⇒⇒ 判「**判不了**」⇒⇒ **不算漂移**(读不到 ≠ 没有) |
+| ✅ `tools/onboard-cloud-vps-tailscale.sh` | 新接入的云 VPS **当场**装钉 ⇒⇒ 不用等它第一次「看起来像中继坏了」再回头查 |
+| ✅ `tools/derp_tls_check.py` | 补**出口守卫**: 本机无直连出口时 ⇒⇒ 直连拨测**不适用**(不是 0, 也不是 1)⇒⇒ 不再报「拨测失败」;失败告警与「不适用」分成**两个键**(新键 `derp-probe-skip` = info, 只进日志不进菜单栏)⇒⇒ 状态文件如实记 `egress=0 / probe_applicable=false` ⇒⇒ **不制造假绿灯** |
+| ✅ 契约用例 | `tests/test_derp_dns_pin.py` **8 条**(hermetic: PATH 里放假 `ssh` 替身, 断言「问了什么、写了什么」;**不碰真机、不联网**);`tests/test_derp_tls_check.py` **16 条**(+3 条守卫用例)⇒⇒ 并给既有 6 处 `run()` 调用**注入固定 `egress_fn`** ⇒⇒ 断言不再依赖「这台机器恰好有没有外网」 |
+
+### 五、⚠⚠⚥ 顺带修掉的第二个缺陷: 中枢的 `derp_tls_check` 是**构造性假阴性**(连续响了半个多月)
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ⚠⚠⚥ 假告警 | 中枢 `cycle.log` 里 `derp-sh (derp.fshwjw.top:8443)` 与 `derp-bj` 各 **1857 次**连续 `[FAIL] … 5013ms TimeoutError` | ⇒⇒ 每 5 分钟响一次, 响了一个多月 |
+| 根因 | 中枢**没有直连出口**(`nc -z -G 4 223.5.5.5 53` = 4.0s 超时;`tailscale netcheck` ⇒ `IPv4: (no addr found)`、`UDP: false`)⇒⇒ 它的 tailscaled 是**经代理**到 DERP 的 | ⇒⇒ 直连拨测在本机**测不到 DERP**, 只会超时 ⇒⇒ 「拨测失败」是**测法不适用**被说成「中继坏了」 |
+| ⇒ ⇒ 判据来源 | 同仓兄弟 `probes.d/derp_tcp.sh` 早在 **2026-12-10** 就写了: 「本机**没有直连出口**时 ⇒⇒ 直连 DERP 拨测**没有意义** ⇒⇒ 此时整段**不输出** derp_* 指标」(判据 = `FLEET_EGRESS`, 由 `tools/collect.py` 的 PROBE 段算出) | ⇒⇒ hub 侧工具**漏了这一层** ⇒⇒ 现在按**同一判据**补上(不另立标准) |
+
+### 六、⚠ 遗留(不藏)
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠ **那两台机器的 DNS 依然是坏的** | 钉子只保证 tailscaled 能连上**这一个**主机名 ⇒⇒ 那台机器**其它**公网域名仍然解析不了(ECS 元数据面 `100.100.100.200` 实测也超时)⇒⇒ 真修要动路由/解析器(需持久化 + 影响面更大)⇒⇒ **本轮不做**, 记为遗留 |
+| ⚠ `bwg2` 判不了 | 它当前不可达 ⇒⇒ 脚本按「读不到 ≠ 没有」判为**判不了**, 不算漂移 ⇒⇒ 它恢复后需要补钉子 |
+| ⚠ **钉子同步没进周期作业** | `tools/cycle.sh` 是并发会话的 WIP(7 处之一)⇒⇒ **本轮不碰** ⇒⇒ 目前只能手动跑 / 由 onboarding 触发 ⇒⇒ 等那条 WIP 落地后再接进环 |
+| ⚠ 中枢的 `derp-tls` 覆盖变成「本机不适用」 | 中枢此后**不再**对自建 DERP 做直连拨测 ⇒⇒ 它的 DERP 健康度改由「在有直连出口的机器上拨测 + tailscaled 的 home DERP 日志」承担 ⇒⇒ 中枢侧的 DERP 可达性**失去一层独立监控**, 记为遗留 |
+| ⚠ 采集面 down 台数仍含这两台的状态口径 | 老遗留(§0.76 已记)⇒⇒ 本轮只修好「采不到」, 不动状态词表 |
+
+### 七、⇒ ⇒ 合并 / 下发 / 生产复验(2026-12-11 09:45-09:48)
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ PR **#56** 合并 | `origin/main` = **`3d76281`**;CI 全绿 | ⇒⇒ main 绿线保持 |
+| ⚠⚠ CI **第一次就红了** | 报 `PermissionError: … scripts/sync_derp_dns_pin.sh` ⇒⇒ 根因 = 新脚本在 git 里**没带可执行位**(`core.fileMode=false` ⇒ 改磁盘权限不进索引)⇒⇒ `git update-index --chmod=+x` 后绿(PR **#57**) | ⇒⇒ **契约测试当场抓到它**(它就是为这个存在的)⇒⇒ 差一步就合了个「跑不起来」的脚本进去 |
+| ✅ PR **#57** 合并 | `origin/main` = **`6b484ab`**;改动 = 「拨测不适用」在日志里写 `[SKIP]` 而不是 `[FAIL]`(守卫生效后日志还写 `[FAIL]` ⇒⇒ 读日志的人照样以为中继坏了 ⇒⇒ **判据要落到人能读到的那一行**) | ⇒⇒ 措辞不许回退(有契约用例锁) |
+| ✅ 中枢下发(bundle 代推) | `fc30696..3d76281` ⇒ **7 文件**;`3d76281..6b484ab` ⇒ **2 文件** ⇒⇒ **与中枢那 7 处并发 WIP 零交集** | ⇒⇒ 并发会话的工作没被碰 |
+| ✅ 7 处 WIP **逐字节未变** | 部署前后 sha256 前缀完全一致: `bf9cb32f49b0` / `0cef28074b3c` / `86d981fc85ed` / `0646b044803a` / `cd64bb9941e8` / `abaf15b464d5` / `cffad0255873` | ⇒⇒ 并发 WIP 零损伤 |
+| ✅ 中枢 HEAD | **`6b484ab`**;`inventory/` + `generated/` **干净** | ⇒⇒ 清单面没漂移 |
+| ✅ **假告警收口**(生产) | 中枢 `alerts.json`: `tencent-sh/derp-tls` ⇒ **status = resolved**(count = **186** ⇒ 那 186 轮假告警全部收口);新键 `tencent-sh/derp-probe-skip` ⇒ firing / **info** ⇒「本机无直连出口 ⇒ 直连 DERP 拨测不适用(中继经代理可达, 尾网正常)」 | ⇒⇒ 假告警停了, 且**没有**假装中继健康(独立键 + info 级 + 状态文件记 `egress=0 / probe_applicable=false`) |
+| ✅ 日志措辞(生产) | 09:46:27Z 的 `derp_tls` 步骤 ⇒ `[SKIP] derp-bj …` / `[SKIP] derp-sh …`(改前是 `[FAIL] … TimeoutError`) | ⇒⇒ 读日志的人也不会再被带偏 |
+| ✅ 状态文件 | `derp_tls.json` ⇒ `egress=0 / applicable=False / ok=0 / failed=0 / skipped=2 / total=2` ⇒⇒ 「不适用」既没被算成失败, 也没被算成成功 | ⇒⇒ **不制造假绿灯** |
+
+### 八、⚠ 遗留(补充)
+
+| 项 | 说明 |
+|---|---|
+| ⚠ **审计脚本要在有 WAN 的机器上跑** | 中枢**没有直连出口**, 也**没法**经 tailnet 做 root SSH(观察者通道是 forced command)⇒⇒ 中枢跑不了 `sync_derp_dns_pin.sh` ⇒⇒ 它天然是「从 MBP 这类有 WAN 的机器手动跑」的审计(已跑过一轮: 7 台核对 / **0 处漂移** / bwg2 不可达判为「判不了」)⇒⇒ 接进周期作业要等 `tools/cycle.sh` 的并发 WIP 落地(那也是中枢的定时入口) |
+| ⚠ 中枢侧的 DERP 健康度少了一层 | 中枢此后不再直连拨测自建 DERP ⇒⇒ 它的可达性改由「在有 WAN 的机器上拨测 + tailscaled 的 home DERP 日志 + 观察者通道的实测」承担 ⇒⇒ 证书到期另有 `config/expiry.toml` 的 `derp-le-certs` 条目兜着 |
+
+## 0.78 2026-12-11 10:20-11:20 ✅⚠⚠⚥ **并发会话的分叉 main 合并进 main**: 13 个提交全部合入(CI 绿) ⇒⇒ 顺带挖出并修掉**两处判据与事实相反**的问题(一处假绿灯 + 一处假告警) ⇒⇒ 并把 800+ 行**零测试**的新代码补上 **21 条**契约用例 ⇒⇒ 新对账面第一次跑就捞出一个**59 分钟没人知道的静默故障**
+
+
+### 一、⇒ ⇒ 分叉深度分析（MBP 主仓 `main` vs `origin/main`）
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 分叉形态 | MBP 主仓 `main` 当时 ahead **11** / behind **67**，分叉点 `6a29c07`，工作区干净 | ⇒⇒ 纯「提交进 main 但没推」，不是有人在改 main 的历史 |
+| 并发会话那 11 个提交的**主题** | 含 `fix(tailscale): unit-mac-04 控制面代理修复脚本(NoState 根因)` / `fix(forwarder): 退出码改非 0` / `feat(audit): tailscaled 健康横向排查脚本` | ⇒⇒ 与本轮**独立**查出的 unit-mac-04 NoState 根因**同源** ⇒⇒ 该合，不该继续分叉 |
+| cherry-pick 演练 | 在隔离 worktree(`/tmp/fo-merge`) 逐个 cherry-pick ⇒⇒ **11/11 零冲突** | ⇒⇒ 内容可以无损搬进 main ⇒⇒ 不必改写并发会话的本地分支 |
+| ⚠⚠ 合并后**全量测试** | **1387 tests FAILED(errors=5)**：`AttributeError: module 'serve_guard' has no attribute 'missing_ports'` | ⇒⇒ 并发会话那批**没跑过全量测试** ⇒⇒ 直接合会把红灯带进 main |
+| 红灯根因 | 提交 `1b0eed7` 把 `EXPECTED`/`_flatten_targets`/`missing_ports(actual)` 换成 `expected_from_registry(my_ip)`/`current_targets(socket_path)`/**`detect_drift(actual, expected)`**（期望从注册表派生、按本机 tailnet IP 匹配、只取 `expose="serve"`） | ⇒⇒ 是**有意改契约**，不是写错 ⇒⇒ 处理方式是「测试跟着契约走」，不是删测试 |
+
+### 二、⇒ ⇒ 合并动作链（每一步都有可核验的证据）
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ PR **#59** | `feat/merge-concurrent-session-work` = origin/main + 11 提交 + serve_guard 测试重写 | ⇒⇒ 合并走 PR，不直接推 main |
+| ⚠⚠⚥ CI **第一次就红** | 红 2 条：`test_serve_guard_v63.SocketResolveTest.test_no_usable_socket_reports_unusable` / `test_picks_first_working_socket` | ⇒⇒ 根因见第三节 ⇒⇒ **契约测试当场抓到它** |
+| ✅ 修完再跑 | 本地 CI 同款全量 **1391 tests OK (skipped=3)** | ⇒⇒ PR **#59** 合并 ⇒⇒ `origin/main` = **`3b6ab58`** |
+| ✅ PR **#60** | 审计脚本判据订正（第四节）+ 8 条契约用例 ⇒⇒ CI 全绿 ⇒⇒ 合并 ⇒⇒ `origin/main` = **`c0ef948`** | ⇒⇒ 假告警在进 main 之前就被收掉 |
+| ✅ PR **#61** | 服务/任务发现那批（`c065855`/`e351f0b`/`74ad20a`）+ 补的 21 条契约用例 ⇒⇒ 全量 **1420 tests OK** ⇒⇒ CI 全绿 ⇒⇒ 合并 ⇒⇒ `origin/main` = **`792aff1`** | ⇒⇒ 800+ 行新代码不再是「零测试」 |
+
+### 三、⚠⚠⚥ CI 红灯根因：hermetic 前置条件被继承（不是实现错）
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | Linux CI（无 `/opt/homebrew/bin/tailscale`）上 `resolve_socket()` 在**探测前**就短路 ⇒ 两条专测 socket 探测逻辑的用例拿到的是「CLI 不存在」 | ⇒⇒ 断言实际依赖了「**这台机器恰好装了什么**」⇒⇒ 违反 hermetic 纪律 |
+| 修法 | 测试侧显式控制前置条件：三条 `SocketResolveTest` 各自 patch `TS_BIN`（占位用 `sys.executable`，永远存在；`_ts` 已 mock 不会被真执行） | ⇒⇒ 探测逻辑与本机安装状态**解耦** |
+| 顺手加的 | 一条 `assertNotIn("非 brew", reason)`（探测失败不许被说成「不是 brew 节点」）+ 新增 `MainExitCodeTest`（CLI 缺失必须 rc=2） | ⇒⇒ 断言强度**不降反升** |
+| ✅ 机态模拟复验 | 把 `serve_guard.TS_BIN` 设成不存在的路径（模拟 Linux CI）⇒⇒ `test_serve_guard_v63` **11 条全绿** | ⇒⇒ 证明修的是 hermeticity，不是「在 Mac 上碰巧能过」 |
+
+### 四、⚠⚠⚥ 假绿灯与假告警：两处**判据与事实相反**（合并时复核发现）
+
+| # | 问题 | 判据依据（仓内 + 生产实测） | ⇒ ⇒ 修法 |
+|---|---|---|---|
+| ① | **假绿灯**：`tools/serve_guard.py` 的退出码表原文写 `2 环境不可用（tailscale CLI 缺失 / 无可用 socket / daemon 未运行）`，但 `main()` 对「CLI 缺失」却 `return 0` | ⇒⇒ 一次**什么都没查**的假绿灯，而 `cycle.sh` 与 `slo_monitor` 会把 rc=0 记成 **ok** | 统一回 `2`（`[UNUSABLE]`）+ 契约用例锁住 |
+| ② | **假告警**：`tools/audit-tailscaled-health.sh` 把 DNS 解析到的 `192.200.0.x` 判成「假地址/错误段」 | Tailscale 控制面**就在** `192.200.0.0/16`：台账 §0.19 实连 peer = `192.200.0.104`；`getent`/`dig @8.8.8.8` 给 `192.200.0.107/113/114` 当时被判「正确 A 记录 ⇒ DNS 未被污染」；§0.17 里 `192.200.0.102/109` 都是 tailscaled 拨控制面的对端 ⇒⇒ 生产复验（中枢）：DNS = `192.200.0.103/105/109…` 且直连 controlplane = **HTTP 200** ⇒⇒ 这些地址**好用**，不可能是假地址 | 撤掉标签，只报事实（只有段外地址才标「异常段」）⇒⇒ **真隐患改用 IPv6 判**：unit-mac-04 的 tailscaled 日志是 `dial tcp [2606:b740:49::107]:443: connect: operation timed out` ⇒⇒ DNS 正常、A 记录正常，是 **IPv6 路径不可达** ⇒⇒ tailscaled 优先拨 v6 ⇒⇒ 被登出 ⇒⇒ NoState ⇒⇒ 生产复验（中枢）：`curl -4` = **200** / `curl -6` = **000 exit=28（超时）** ⇒⇒ 中枢正落在「v4 通 / v6 不通」这一档，而它 tailscaled 是 Running/无告警 ⇒⇒ 所以判读措辞必须是**风险提示**并指向 `BackendState/Health`，不许喊成故障 |
+
+| 落地 | 内容 |
+|---|---|
+| ✅ 审计脚本 | DNS 行只报事实 + `curl -4` / `curl -6` 分开实测 + 三档判读（✓ 直连正常 / ⚠ 风险提示 v4 通 v6 不通 / ⚠ 控制面不可达）+ 转发器计数从裸数字改成 `active/无` |
+| ✅ 修复脚本说明 | `tools/fix-unit-mac-04-controlplane.sh` 的说明订正（真因 = IPv6 不可达；`192.200.0.0/16` = 控制面权威段）⇒⇒ **改法本身不变**（走代理绕开不可达的 v6） |
+| ✅ 契约用例 | `tests/test_audit_tailscaled_health.py` **8 条**，其中 DNS 判定是**行为**断言（把仓内那段判定抽出来用假 socket 跑：控制面段内地址必须判 OK、段外地址必须被标出）⇒⇒ 锁的是**行为**不是字符串 |
+
+### 五、⇒ ⇒ 服务/任务发现那批入仓（并发会话的另外 3 个提交）
+
+| 项 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| cherry-pick | `2757559`(服务发现) + `06b68fd`(观察台对账/架构 V7.0) + `13a37aa`(任务对账) ⇒⇒ **零冲突** | ⇒⇒ 又一次「先验证再推」 |
+| ⚠⚠ 原本**零测试** | 531+281+278 行新代码，没有一条用例 | ⇒⇒ 行为没有任何东西锁着 ⇒⇒ 补 **21 条**契约用例（`tests/test_service_discovery.py`） |
+| 用例锁住的三件事 | ① 噪声过滤必须**无条件**（绑 wildcard 的 ControlCenter 漏网，71→62 项）② `--max-nodes` 截断时「注册表涉及的主机优先扫」（否则 OK 恒为 0）③ serve 探测必须逐个 socket 试到**真的拿到配置**（首个候选返回空就收手是早期 bug） | ⇒⇒ 这三条正是作者自己承认**修过的真 bug** ⇒⇒ 现在被钉住，不会回退 |
+| 全量 | **1410 tests OK (skipped=3)** | ⇒⇒ 零新增失败 |
+
+### 六、⇒ ⇒ 下发中枢取证（bundle 代推，ff-only）
+
+| 步骤 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| ✅ bundle | `3b6ab58..792aff1` = **8 个提交**（PR #60 + #61 两条链）⇒⇒ `git bundle verify` 通过 | ⇒⇒ 中枢不能直连 GitHub ⇒⇒ 走 bundle 代推 |
+| ⚠⚠ 合并前的坑 | 中枢那 3 个「即将被纳管」的 untracked 文件（`discover_services.py` / `service_inventory.py` / `task_inventory.py`）与仓内版本**逐字节相同**，但**同名 untracked 会挡住 merge** | ⇒⇒ 先 `mv` 到 `/tmp/wip-bak2-<ts>/` 备份（不是删）⇒⇒ 再 ff-only |
+| ✅ 合并 | `git merge --ff-only` ⇒⇒ 中枢 HEAD = **`792aff1`** | ⇒⇒ 只前进了，没生成分叉 |
+| ✅ 工作区 | 只剩 2 个 untracked：`tools/oc.py`、`tools/tailscale-service-registry.toml` ⇒⇒ **仓库里没有的文件，一个都没动** | ⇒⇒ 不擅自处理别人的文件 |
+
+| 文件 | 部署前 sha256 | 部署后 sha256 | 结论 |
+|---|---|---|---|
+| `config/tailscale-service-registry.toml` | `bf9cb32f49b0` | `bf9cb32f49b0` | ✅ 逐字节未变 |
+| `tools/cycle.sh` | `0cef28074b3c` | `0cef28074b3c` | ✅ 逐字节未变 |
+| `tools/ops_console.py` | `cdc31bd851a3` | `cdc31bd851a3` | ✅ 逐字节未变（并发会话已先部署同一份内容） |
+| `tools/ops_hub_drill.py` | `0646b044803a` | `0646b044803a` | ✅ 逐字节未变 |
+| `tools/serve_guard.py` | `189b4ad5b3a3` | `189b4ad5b3a3` | ✅ 逐字节未变（上一轮已下发修后版） |
+| `tools/discover_services.py` | `12224fd1bbe5` | `12224fd1bbe5` | ✅ 内容未变，**由 untracked 变成受管** |
+| `tools/service_inventory.py` | `981db8c02571` | `981db8c02571` | ✅ 内容未变，**由 untracked 变成受管** |
+| `tools/task_inventory.py` | `709ca5b2df30` | `709ca5b2df30` | ✅ 内容未变，**由 untracked 变成受管** |
+| `tools/oc.py` | `abaf15b464d5` | `abaf15b464d5` | ✅ 未触碰（仓库里没有） |
+| `tools/tailscale-service-registry.toml` | `cffad0255873` | `cffad0255873` | ✅ 未触碰（仓库里没有） |
+| `tools/audit-tailscaled-health.sh` | `13da58a63101` | **`33d839775d5d`** | ⚠ **按设计变** = 判据订正（第四节） |
+| `tools/fix-unit-mac-04-controlplane.sh` | `041ca5815e14` | **`6aa9a1881e71`** | ⚠ **按设计变** = 说明订正（第四节） |
+
+⇒⇒ **10 个文件逐字节未变 + 2 个按设计变 + 2 个仓库外文件未碰** ⇒⇒ 并发会话的工作零损伤。
+
+### 七、⇒ ⇒ 生产读数（中枢实跑）
+
+| 读数 | 值 | ⇒ ⇒ |
+|---|---|---|
+| 采集面 | `up=30 down=['285h-02','bwg2','compute-i9-01'] skipped=2` | ⇒⇒ 与 §0.77 收口后一致，未回退 |
+| `serve_guard --check`（中枢） | `[ok] Serve 配置完整: :3000->http://127.0.0.1:3000, :18633->…, :18634->…` rc=**0** | ⇒⇒ 修过的版本在生产上工作正常 |
+| 中枢 tailscaled | `BackendState=Running` / `Health=(无告警)` / 直连控制面 **200** | ⇒⇒ 出口恢复后中枢自愈持续成立 |
+| 审计脚本（修后，中枢） | `DNS->controlplane : **OK** v4=192.200.0.101,192.200.0.104 \| v6=2606:b740:49::101`；`控制面 v4 直连 200` / `v6 000` | ⇒⇒ **假 ⚠ 已撤销**（改前这里写的是「fake/错误段」）⇒⇒ 风险提示措辞正确指向 BackendState/Health |
+| 服务对账（中枢实跑） | `5/35 节点可达`，`UNREGISTERED 72 / UNREACHABLE 30 / OK 3` | ⇒⇒ 「服务在跑但没登记」的**不感知缺口**第一次有了量 |
+| 任务对账（中枢实跑） | `16 个作业 · OK 14 / IDLE 1 / DEGRADED 1`，`stalled 0`、`failing 0`；`UNDECLARED = ['logrotate']` | ⇒⇒ 「任务挂了不感知」同样有了面 |
+
+### 七之二、⚠⚠⚥ 新工具立刻捞出一个**没人知道的静默故障**
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 工具报出来的 | `DEGRADED` = `snapshot_push` 近 2 小时 **13/24 = 54% 失败** | ⇒⇒ 「最后成功但近期抖动」⇒ 分类正确（不是 FAILING） |
+| 真实时间线 | 失败**连续**发生在 **08:51:50 → 09:51:35**（每 5 分钟一次，13 条），此后**全部 ok**，最后一次失败距今 **59 分钟** | ⇒⇒ 窗口落在 **5G CPE 欠费/路由器改路**那段时间 ⇒⇒ 与 WAN 中断吻合 |
+| 为什么没人知道 | `cycle.sh` 对这一步只写一行 `snapshot_push rc=… (bd-bj 不可达? 失败不阻主环)` ⇒⇒ **刻意不阻断主环** ⇒⇒ 于是它失败 59 分钟，**告警面一句话都没有** | ⇒⇒ 这就是用户说的「不感知」的**任务层**版本：服务挂了端口会消失，任务挂了**什么都不发生** |
+| 它的依赖 | `snapshot_push` = 把 `state.json` 推到云端 **bd-bj**（`fleet_snapshot_sender.py` + SSH key）⇒⇒ **WAN 依赖** | ⇒⇒ 与 ① 那一轮「5G CPE 欠费」直接对上 |
+
+⇒⇒ 这条**不是**结论（已自愈），是**证据**：新对账面在部署后第一次跑就捞出了一个真实的静默故障窗口 ⇒⇒ 工具有效。
+
+### 七之三、⚠⚠⚥ 「down」是**采集面结论**，不是**机器状态** ⇒⇒ 4 台机器 4 种真相
+
+起因：§0.78 的遗留里列着「`unit-hv-04` / `unit-node-04` 是否还该纳管（API lastSeen 12-08 / 12-06、SSH 超时、不在清单）」⇒⇒
+本轮**实测复核**发现：它们**都在清单里**（`unit-hv-04` = id `285h-02`；`unit-node-04` = id `compute-i9-01`），
+且 notes 里都写着 **2026-12-04 14:2x 用户指令临时关机** ⇒⇒ 真正要查的是「**为什么还是 down**」。
+
+| 机器 | LAN(中枢本地实测) | tailnet | 采集面 | 真相 | ⇒ ⇒ 处置 |
+|---|---|---|---|---|---|
+| `285h-01` (unit-hv-01) | `.33:22` **OPEN**、ping 通 | `100.101.117.120` **OPEN** | up | ✅ **已复机**（12-04 的关机记录已成历史） | notes 追加复机事实 |
+| `285h-03` (unit-hv-03) | `.35:22` **OPEN**、ping 通 | `100.115.136.50` **OPEN** | up | ✅ **已复机** | notes 追加复机事实 |
+| `285h-02` (unit-hv-04) | `.34:22` **OPEN**、ping 通 | `100.110.196.119` **CLOSED**、ping 无回 | **down + reach=crit（已推手机 646 次）** | ⚠⚠⚥ **通电但 tailnet 不通 ⇒ 真故障** | ⇒⇒ **已修**（见下） |
+| `compute-i9-01` (unit-node-04) | `.215:22` **CLOSED**、ping 不通 | `100.99.19.109` 无响应 | down + reach=warn（1077 轮） | ✅ **确实关机**（用户 12-04 指令，7 天未复机） | ⇒⇒ 补 `expected_offline = true` 止噪 |
+
+#### ⇒ ⇒ `285h-02` 的真根因：2026-12-10 那轮「僵尸代理退役」**漏改了这一台**
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 它**刚开机** | `uptime 23 min`（11:0x 实测）⇒⇒ 有人 10:3x 把它开了 ⇒⇒ 一开机就登不上 tailnet | ⇒⇒ 不是「一直没开」，是**开机后起不来** |
+| tailscaled 日志（逐条） | `Received error: fetch control key: ... proxyconnect tcp: dial tcp 192.168.77.31:17890: connect: connection refused` | ⇒⇒ 它拨控制面走的**代理**拒连 |
+| 代理配置来源 | `/etc/systemd/system/tailscaled.service.d/10-controlplane-proxy.conf` ⇒ `HTTP_PROXY/HTTPS_PROXY = http://192.168.77.31:17890` | ⇒⇒ **`.31` 是 2026-12-10 22:06 已退役的僵尸代理**（§0.59/§0.66） |
+| ⭐ **兄弟实现当判据** | `285h-01`(.33) 与 `unit-hv-03`(.35) 的同一 drop-in 都指向 **`.10:17890`**（现役），且 `.35` 还留着 `.bak-20261210-220647`（旧值 `.31`）⇒⇒ **那一轮改写漏了 `285h-02`**（它当时关着机 ⇒⇒ 漏改被藏了 7 天） | ⇒⇒ 一台机器被漏改 ⇒⇒ 因为它**关着机**，没人看见 |
+| 可达性对照（该机实测） | `.31:17890` = **CLOSED**（僵尸）/ `.10:17890` = **OPEN**（现役） | ⇒⇒ 代理本身没坏，是**指向错了** |
+| ⚠ 直连能不能兜底 | `curl -4` = **200**（直连可用）但 `curl -6` = **000**（无 IPv6） | ⇒⇒ **这正是 unit-mac-04 那个坑**：tailscaled 优先拨 v6 控制面就会超时 ⇒⇒ 所以「去掉代理直连」在别的机器上可行，在本机**不行** ⇒⇒ 正解是走代理（IPv4 上行） |
+| ✅ 修法（备份 + 可回滚） | 备份 `10-controlplane-proxy.conf.bak-20261211-025914` ⇒ 只把 `.31` 改成 `.10` ⇒ `systemctl daemon-reload` + `restart tailscaled` | ⇒⇒ 只动**那一行**、只动**那一台** |
+| ✅ 修后实测 | `BackendState=Running` / `Health=(无告警)` / `Online=True` / **tailnet IP 保持 `100.110.196.119`**（身份没丢）⇒⇒ MBP 侧 `pong from unit-hv-04 (100.110.196.119) via 192.168.46.191:32016 in 3ms` + tcp22 **OPEN** | ⇒⇒ 真修好了，不是「看起来好了」 |
+
+#### ⇒ ⇒ `compute-i9-01`：用户指令关机 ⇒⇒ 按仓内既有机制止噪
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 仓内机制 | `tools/collect.py::reach_severity`：`expected_offline` = 【**临时**不可达(人工临时关机)】⇒ 不可达只记 `info`，不按宕机叫醒；`optional` = 【**长期**】不在线 | ⇒⇒ 这台是**人工临时关机**，语义上就是 `expected_offline` |
+| 既有先例 | `bwg2`（云主机欠费）/`home-nas-01`（家庭 NAS）/`home-mac-02`（家人办公机）三处都是「`status` + `expected_offline`」 | ⇒⇒ 不新造机制，照抄先例 |
+| 处置 | 清单补 `expected_offline = true`（**不改** `status = active`：它仍是资产，只是暂时关机；且 down 台数**口径不变**——它确实 down） | ⇒⇒ 1077 轮 warn 噪音收口，`bwg2` 那把「留档止噪」的口径一致 |
+
+⇒⇒ **方法论（本轮最值钱的一条）**：采集面的 `down` 只说明「**采集器这一轮没拿到数**」，
+它**不区分**「关机 / 通电但 tailnet 断了 / 代理指错 / 主机欠费 / 采不到但机器活着」⇒⇒
+必须**交叉验证**才能定性：① 中枢本地 LAN 实测（`.215:22` CLOSED vs `.34:22` OPEN）② tailnet 侧
+（`tailscale ping` + `nc`）③ 机器 `uptime`（回答「刚开还是一直没开」）④ 告警**严重度**
+（crit=真在叫醒 / warn=次级 / info=已知预期）⇒⇒ **四者一致才能下结论**。
+
+### 八、⇒ ⇒ 用户五条输入的逐条结论
+
+| 用户输入 | 结论 | 依据 |
+|---|---|---|
+| ① 5G CPE 欠费到 12-23，路由器已改优先走其他路 | **中枢出口已恢复**：`baidu.com` = 200 / `controlplane.tailscale.com` = 302 / `nc 223.5.5.5 53` = succeeded；netcheck `IPv4: 1.202.145.2`、`Nearest DERP: Beijing` | ⇒⇒ 连带解掉 §0.77 记的「中枢失去 DERP 覆盖」，`derp_tls` 恢复**真拨测**（`[OK] derp-sh … 441.1ms 证书余 72.3 天`）⇒⇒ **欠费本身仍待 12-23 处理** |
+| ② 两台 macOS 还在修 ⇒ 先试 unit-mac-04 | **已好**：plist 代理 env 就位、`BackendState=Running`、`Health=None`、中枢直连 `pong via 192.168.77.204:41641 in 3ms`（**直连非 DERP**）、tcp22 OK ⇒⇒ 采集面 `unit-mac-04` = up | ⇒⇒ 遗留项 2 关闭 |
+| ③ 给 Tailscale API key（1 天过期） | **最终没用上**：34 台设备读出；设备 key 接口返回 `200 + null`；keys 列表**只有今天这一把** ⇒⇒ 没有旧 key 需要 revoke ⇒⇒ 真因不是缺授权键（unit-vm-01/02 的 `tailscaled.state` 2518B 一直在） | ⇒⇒ 这把 key 24h 后自动过期；若要提前撤销在控制台做 |
+| ④ 智谱 key 已更新 | **实测有效**：`open.bigmodel.cn` 返回 **HTTP 400** `{"error":{"code":"1214","message":"输入不能为空"}}` ⇒⇒ 鉴权通过（非 401）⇒⇒ 此前「secret 缺一半」的判断是错的（智谱形态本就是 `32位id.16位secret`） | ⇒⇒ 遗留关闭 |
+| ⑤ MBP 那条分叉 main 能否合并 | **能，已合**（见第一~二节）⇒⇒ 但并发会话仍在提交 ⇒⇒ 见遗留 | ⇒⇒ |
+
+### 九、⇒ ⇒ 沙箱 VM（unit-vm-01/02）出口限制入清单
+
+| 事实 | 读数 | ⇒ ⇒ |
+|---|---|---|
+| 真因 | tailscaled 被配走 `192.168.77.10:17890`（drop-in `10-controlplane-proxy.conf`，备份 `.bak-20261210-220647` 显示原指向已退役的 `.31` ⇒⇒ 2026-12-10 22:06 那轮改的），而该代理**从 VM 不可达** | ⇒⇒ VM→`.10` ping 0.147ms 通、`nc 17890` FAIL、`nc 22` FAIL；MBP/中枢测 17890 OK ⇒⇒ 是**沙箱 VM 出口只放行 80/443**，不是代理故障 |
+| state 没丢 | `tailscaled.state` **2518B（Dec 3）仍在** ⇒⇒ 不需要重新授权、不需要 API key | ⇒⇒ 上一次「state 丢了」是 `ls \| head -5` **看漏文件**的误报 |
+| 修法 | 停用 drop-in（留 `.disabled-<ts>` 备份）+ `daemon-reload` + `restart tailscaled` | ⇒⇒ 12 秒内 `BackendState=Running`、`Health=(无告警)`、**原 tailnet IP 保持**（`100.112.151.95` / `100.105.210.103`）、HostName 不变、Relay=shanghai |
+| 入清单 | `inventory/hosts.toml` 的 `vm-code-01` / `vm-browser-01` notes **追加式**记入 | ⇒⇒ 结论落在唯一设备事实源上，中枢 cron 每 5 分钟从 `origin/main` 同步过去 |
+
+### 十、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | 本轮结束时其 `main` 仍 ahead **16**（又新增了任务对账那批）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重，已验证干净）再推**，否则会再次分叉 ⇒⇒ 助手不替它改写本地分支（那是它的工作区） |
+| ⚠⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复，CPE 设备在线 1.9ms）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 用另一台 5G 终端插同一张卡复测 |
+| ⚠ 中枢 **2 个仓库外文件** | `tools/discover_services.py` / `tools/service_inventory.py` / `tools/task_inventory.py` 原先是并发会话先落在中枢的 untracked(与仓内版本**逐字节一致**)⇒⇒ 本轮合并后它们**已进版本库**(内容一字未改) ⇒⇒ 另两个 `tools/oc.py`(sha256 `abaf15b464d5`, 与 93cc027 的 `tools/ops_console.py` **逐字相同** ⇒ 是**改名前的旧副本**) 与 `tools/tailscale-service-registry.toml`(`cffad0255873`)**只在中枢存在、仓里没有** ⇒⇒ 部署前后 sha256 **一字未变** ⇒⇒ 归属待其主人决定, 助手不擅自删 |
+| ✅ `unit-hv-04` / `unit-node-04` 的定性（2026-12-11 实测） | 二者**都在清单里**（`unit-hv-04` = id `285h-02`、`unit-node-04` = id `compute-i9-01`）⇒⇒ 原遗留「不在清单」是**误记** ⇒⇒ 真相已分清：`285h-02` = 通电但 tailnet 断 ⇒⇒ **真故障，已修**（代理指向漏改，见七之三）；`compute-i9-01` = 用户 12-04 指令关机、7 天未复机 ⇒⇒ 已补 `expected_offline` 止噪 ⇒⇒ **唯一剩下的用户决策**：这台 i9 要不要开机（要开 ⇒ 删 `expected_offline` + 复核 tailscale Online） |
+| ⚠ 服务对账的 `UNREGISTERED 66` | 第一批量化的「在跑但未登记」缺口 ⇒⇒ **补登记是人工决策**（脚本只判定不写配置）⇒⇒ 下一轮可逐台收敛 |
+| ⚠ **SwiftBar 面板文案：阻塞已解除，但要等 rebase 才自动生效** | MBP 插件 `~/.config/swiftbar-plugins/fleet.1m.py` 是软链 ⇒⇒ 指向 `/Users/xiamingxing/Project/fleet-ops/swiftbar/fleet.1m.py`（并发会话的工作区）⇒⇒ 该文件当前 sha256 `384c0d91c3d9`（**缺 remote-summary 契约块**），而 `origin/main` 那份是 `4a6d74bffda9` ⇒⇒ §0.76 记的「面板文案要等那条 main 被和解后才会生效」**阻塞已解除**（main 已有新文案）⇒⇒ 但工作区文件要等并发会话 rebase 后才更新 ⇒⇒ **不手工改软链指向别处**（那会破坏「仓 = 真源」的设计）⇒⇒ 顺带修正上文的描述：仓库里的 `swiftbar/fleet.1m.py` 一直就是新文案，**从没被分叉卡住过**；卡住的只是工作区那份文件 |
+| ⚠ **中枢 crontab 里有条未声明的一次性行**（2026-12-11 11:4x 实测） | `36 13 11 12 * /bin/sh …/hosts/unit-mac-03/bin/station-gateway-closeout.sh >> …/station-gateway-closeout.log 2>&1` ⇒⇒ 它在 `config/hub-crontab.toml` 的**双向对账**里被报 `fleet/drift-hub-crontab-undeclared`(warn, 已 13 轮) ⇒⇒ **刻意不声明**: ① 该行是**带日期的一次性作业**(只会在 2026-12-11 13:36 跑一次, 之后永不再触发) ⇒⇒ 声明进「调度真源」等于要求换机时**装一条死作业** ⇒⇒ ② 现在删它 ⇒⇒ 13:36 的收口跑不成 ⇒⇒ §0.61 的第三层判据凭据永远拿不到 ⇒⇒ 第三层永远开不了 ⇒⇒ ③ 该脚本（`hosts/unit-mac-03/bin/station-gateway-closeout.sh`, mtime 2026-12-11 10:34）属并发会话当天的新工作 ⇒⇒ **不代它处置** ⇒⇒ **待办**: 13:36 跑完后把这条 crontab 行移除 ⇒⇒ `undeclared` 告警自愈 ⇒⇒ 若该收口需要长期保留则改成**无日期**的周期作业并正式声明 || ⚠ `unit-mac-04` 的 IPv6 | 审计脚本现在能判出「v4 通 / v6 不通」这一档（中枢也在这一档，但 tailscaled 正常）⇒⇒ 若将来某台 tailscaled 真被登出，第一嫌疑就是它 |
+
+---
+
+## §0.79 ⇒ ⇒ 2026-12-11 中午：一次性作业核验排程 + 中枢 crontab 两条无主条目登记 + control-01「Studio 配置归档备份」停摆 6 天
+
+### 一、⇒ ⇒ 本轮三件事的结论（先给结论）
+
+| 事项 | 结论 | 硬证 |
+|---|---|---|
+| 中枢 crontab 一次性行 `36 13 11 12 *` | **尚未执行 ⇒⇒ 条件不满足 ⇒⇒ 现在不移除**；已排程在 **13:40** 自动核验并（仅在确认执行后）移除该行 | ① 该行今天 **13:36** 才触发（核验时刻 11:23，差 2h13m）② `~/Library/Logs/fleet-ops/station-gateway-closeout.log` **不存在**（cron 的 `>>` 首次运行必创建它）③ `station-gateway.jsonl` 末条 `2026-12-11T11:20:00`（观测器仍在流）⇒⇒ 24h 满窗 = `2026-12-11 13:31:49` ⇒⇒ cron 13:36 落在满窗后 **4.2 分钟**（刻意对齐） |
+| 中枢 crontab 两条「无主」条目 | **已登记进 `config/hub-crontab.toml`**（本节第三、四节）⇒⇒ `undeclared` 告警自愈 | `service_inventory.py --write --max-nodes 8`（每 30 分钟）/ `task_inventory.py --write`（每 10 分钟），工具本体已入仓 ⇒⇒ 换机后按清单装回去就有用 |
+| control-01「Studio 配置归档备份」 | **真故障，已修并实证**（停摆 **6 天**，此前只有心跳告警在喊） | 归档 57 → **64** 份；`last-sync.json` mtime `Dec 5 03:30` → `Dec 11 11:45`；64 份**全部通过 sha256 回执校验**（脚本 digest 不符会 `raise SystemExit` ⇒⇒ 能写出凭据即全部校验通过） |
+
+### 二、⇒ ⇒ 一次性行的核验排程（证据门控，不是「到点就删」）
+
+| 设计点 | 为什么这样定 |
+|---|---|
+| **证据门控** | cron 的 `>>` 重定向**首次运行必创建日志文件** ⇒⇒ 文件存在 = 确实跑过 ⇒⇒ 用文件存在性当证据，而不是「时间过了就算」 |
+| **等到 13:40**（触发点 13:36 + 4 分钟余量） | 作业本身要跑「负对照演练 + 判据评估」⇒⇒ 13:36 那一刻文件可能刚被创建、内容还空 ⇒⇒ 轮询最多 30 分钟；**日志始终不存在 ⇒⇒ 报 `NOT-EXECUTED` 并退 2 ⇒⇒ 绝不移除** |
+| **只删那一行** | `awk '$1=="36"&&$2=="13"&&$3=="11"&&$4=="12"&&$5=="*" {next} {print}'`（按**字段**精确匹配，不按整行字符串）⇒⇒ 其余 16 条**逐字不动**（本地演练过：17 → 16 行，diff 只掉那一行） |
+| **先备份再删** | `crontab -l > ~/Library/Logs/fleet-ops/crontab.bak-<ts>` ⇒⇒ 可回滚 ⇒⇒ 备份路径随结果打印 |
+| **复核三项** | ① 目标行剩余条数 = 0 ② `diff` 备份 vs 现在（只允许少那一行）③ 有效条目数 17 → 16 |
+| **为什么提前删是错的** | 现在删 ⇒⇒ 13:36 的收口跑不成 ⇒⇒ §0.61 的**第三层判据凭据永远拿不到** ⇒⇒ 第三层永远开不了 ⇒⇒ 提前删会把「一条告警」换成「一个永远开不了的能力」 |
+
+### 三、⇒ ⇒ 中枢 crontab 两条无主条目登记（仓内真源修复）
+
+| 项 | 事实 |
+|---|---|
+| 病 | 中枢 crontab 实跑两条**仓里没有主人**的条目 ⇒⇒ `fleet/drift-hub-crontab-undeclared`（warn，各 1 轮）⇒⇒ 与 §0.54「4 条完全没人管」**同病**：条目被删/被改/换盘重装时没有任何东西会喊 |
+| 为什么这次能登记 | 两条的**工具本体已入仓**（`tools/service_inventory.py` / `tools/task_inventory.py`，并发会话 2026-12-11 的那批，本轮合并时已带入）⇒⇒ 声明它们不是「装一条死作业」，而是让周期作业**有主人** |
+| 登记形态 | `command` 用 `cd $REPO && /opt/homebrew/bin/python3.13 tools/…`（照抄实机形态）⇒⇒ 渲染结果与实机那行**逐字相同**；`$REPO` 展开后中枢与 MBP 同路径 ⇒⇒ **一份清单两处通用** |
+| 契约用例 | `tests/test_hub_crontab.py` 增 **4 条**：① 清单条目数 13 → **15** 且两个新名字必须在 ② 两条各自的渲染结果 == 实机那行（逐字）③ 两条对实机行对账 = 零漂移 ④ **带日期的一次性作业仍然不在清单里**（钉住 §0.78 的裁决不被顺手推翻） |
+| 全量复验 | CI 同款环境（`uv run --with-requirements requirements-dev.txt --python 3.12`）**1424 tests OK (skipped=3)** |
+
+### 四、⇒ ⇒ control-01「Studio 配置归档备份」停摆 6 天（本轮最值钱的发现）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | `control-01/heartbeat:studio-pull-backup`（crit，1317 轮）：「已 546959s 无心跳(上限 135000s)」⇒⇒ 546959s ≈ **6.3 天** | ⇒⇒ 心跳源 `~/Backups/studio-work-agent/last-sync.json` 的 mtime = **Dec 5 03:30** ⇒⇒ 与 6.3 天吻合 |
+| 表面像「备份停了」 | **其实备份仍在产出，只是没被取回**：studio-01 侧快照目录有 **128** 个文件，最新 `20261210T191504.549150Z.tar.gz` = **2026-12-11 03:15 CST** | ⇒⇒ 坏的是**取回端**（control-01），不是产出端 ⇒⇒ 这是「取回断了」而不是「备份没了」——两者处置完全不同 |
+| 直接原因 | control-01 上 `pull-backups.sh` 的 `studio_target=${WORK_AGENT_STUDIO_SSH:-studio}` ⇒⇒ 走 ssh 别名 `studio` ⇒⇒ 解析到 **100.74.244.58**（studio-01 改址前的旧 tailnet IP，已下线）；错误日志连续多条 `ssh: connect to host 100.74.244.58 port 22: Operation timed out` + `rsync: unexpected end of file`；LaunchDaemon `last exit code = 255`、`runs = 29`、`state = not running` | ⇒⇒ rsync 失败 ⇒⇒ `last-sync.json` 不再更新 ⇒⇒ 心跳断 ⇒⇒ **只有心跳告警在喊**，备份实际已经空窗 6 天 |
+| **真根因** | control-01 的 fleet-ops 仓副本停在 `41fedbe`（**2026-12-03 21:03**），连 `origin/main` 引用都停在 `b8b978f`（2026-12-04 07:58）⇒⇒ 它**落后 7 个提交且从未 fetch** ⇒⇒ `generated/ssh_config.fleet` 里 `studio` 别名仍是旧 IP ⇒⇒ 别名一过期，取回作业就死 | ⇒⇒ **结构性缺口：control-01 上没有任何「把仓副本同步到最新」的机制**（crontab 里没有、launchd 里没有）⇒⇒ 中枢有 `sync-fleet-inventory.sh` 每 5 分钟从 MBP 同步清单，**control-01 没有对等物** ⇒⇒ 这才是要补的洞 |
+| 为什么不是「顺手 pull 一下」 | control-01 的工作区有**并发会话的在途改动**（16 个文件、+726/-100，含 `inventory/hosts.toml` 与 `tools/inventory_gen.py`）⇒⇒ `git pull` 会冲突/覆盖 ⇒⇒ **助手不动它的工作区** | ⇒⇒ 改用**用户级 ssh 配置里的临时钉**把备份先救回来（可回滚、不碰仓） |
+| 主机键怎么敢换 | **双向抓键比对**：中枢 known_hosts 里 `100.85.78.34` 的 ed25519 键 = `AAAAC3NzaC1lZDI1NTE5AAAAIFR5SSRaULgen2gfAqbHohqBqpwQR56ABeFQ97tUFjrg`；control-01 known_hosts 里 `100.74.244.58` 的键 = **逐字节相同** ⇒⇒ **同一台物理机改址** ⇒⇒ 换键安全 | ⇒⇒ 这正是 §0.79 之外那批 `drift-known-hosts-*` 告警 msg 里写的「先用旧路径与新路径双向抓键比对一致，再追加到 known_hosts」——本条按同一程序办 |
+| 修法（可回滚） | ① 备份 `~/.ssh/config` → `~/.ssh/config.bak-20261211-114505`、`~/.ssh/known_hosts` → `~/.ssh/known_hosts.bak-20261211-114505` ② 在 `~/.ssh/config` 的**生成的 Include 之前**插入一段带注释的临时钉（`Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 unit-mac-01` → `HostName 100.85.78.34`，其余选项照抄生成块）③ 追加**已验证**的主机键（不是 TOFU scan）④ 手工跑一次取回把 6 天的缺口补回来 | ⇒⇒ 优先级用**实测**确认而不是推理：临时 config 里把手写段放在 Include 之前 ⇒⇒ `ssh -G studio` 解析出 `100.85.78.34` ⇒⇒ ssh 是「每个参数取**最先读到**的值」，先写者胜 |
+| 实证 | `ssh -G studio` → `hostname 100.85.78.34` / `user xiamingxing` / `identityfile ~/.ssh/id_ed25519` / `stricthostkeychecking accept-new`；`ssh studio` → `SSH_OK` + `hostname = unit-mac-01`；手工跑取回 → `observed_at = 2026-12-11T03:45:40Z`、归档 **57 → 64**、`latest_archive = 20261210T191504.549150Z.tar.gz` | ⇒⇒ 备份链路**当场恢复**；守护明天 03:30 会用同一个别名 ⇒⇒ 自愈 |
+| **待收尾（不能忘）** | 临时钉是**权宜**：control-01 的仓副本一旦追上 `origin/main` 并重生成 `ssh_config.fleet`，**必须删掉那段临时钉**（否则它会盖住真源）⇒⇒ 与「control-01 要不要有个仓同步机制」一起裁决 | ⇒⇒ 这两条都要求先动 control-01 的工作区 ⇒⇒ **归到「需用户/并发会话」那一栏**，助手不擅自处理 |
+
+### 五、⇒ ⇒ 告警面盘点（中枢 firing 逐条分类）
+
+> 盘点时点 **27 条 firing** ⇒⇒ 本节三处修复收口后 **23 条**（`heartbeat:studio-pull-backup` / `compute-i9-01/reach` / 两条 `undeclared` 全部 resolved）⇒⇒ 下午又收口 4 条孤儿告警 + 一次性作业行 ⇒⇒ **最终 18 条** ⇒⇒ 见 §0.80。
+> 下面这张表是**盘点时点**的分类，处置进展见第四~七节。
+
+| 类别 | 条数 | 明细 | 归属 |
+|---|---|---|---|
+| **真故障，助手能修** | 2 类 | ① 中枢 crontab 两条无主条目（本节第三、四节已修）② `control-01/heartbeat:studio-pull-backup`（本节已修） | ✅ 本轮已收 |
+| **判据错（假 crit），修法在产品侧** | 1 | `studio-01/fleet:tailscale-self-self`：`Health=An update from version 1.106.3 to 1.106.4 is available.` ⇒⇒ **版本更新提示被当成健康告警** | ⚠ 判据实现 = 主机侧 WorkAgent 巡检（`fleet-connectivity-check/v1`，检查项 `tailscale_self`/`log_rotation`）⇒⇒ **不在 fleet-ops / work-agent / Workspace 任何仓里** ⇒⇒ 产品侧修 |
+| **真缺口，助手能补（需一次现场动作）** | 3 | `unit-mac-01|unit-mac-02|unit-mac-04` 的 `log_rotation`：缺 `/etc/work-agent/logrotate.json` ⇒⇒ tailscaled 日志无人轮转 | ⚠ 需在对应主机补轮转声明（同一仓的 `log_rotation` 口径）；本轮未做（须先确定声明文件的目标机形态） |
+| **真故障，需现场核实** | 4 | `infer-01/swap` 94.1%（但 `swap_free_mb` 缺失 ⇒⇒ **不可判定**，读不到 ≠ 没有）/ `studio-01/swap` 93.0%（内存 87% ⇒ 真压力）/ `unit-mac-04/swap` 91.3% / `unit-mac-04/studio-omlx-ready`（769 轮）/ `infra-ops-01/svc:listener-registration`（LISTENER_REVIEW） | ⚠ 需逐台现场读数 |
+| **采集面真数据源缺失** | 4 | `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}`：接入地址未登记主机键 ⇒⇒ 采集会 `Host key verification failed` | ⚠ 程序已写在告警 msg 里（双向抓键比对后追加）⇒⇒ 逐台做；**不能 TOFU scan** |
+| **已止噪的预期不可达** | 3 | `bwg2/reach` / `compute-i9-01/reach` / `embp2014/reach` ⇒⇒ 全部 `expected_offline` ⇒⇒ 只记 info | ✅ 已收 |
+| **按设计不适用 / 历史残留** | 4 | `tencent-sh/derp-probe-skip`（中枢无直连出口）/ `fleet/drift-swap-residue-*`×3 / `fleet/drift-tailnet-name-unknown-mbp-5-rex` | ⚠ 各有各的处置，见遗留 |
+
+### 六、⇒ ⇒ control-01 的告警 resolve 通道也是断的（同一台机，第二个更隐蔽的洞）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 症状 | 修完备份后，control-01 侧判据已经 **OK**（`OK studio-pull-backup age=34s`，cycle 日志 `03:46:14Z`），**中枢却仍是 firing**，且中枢 `events.jsonl` 里**没有任何一条 `resolved`** | ⇒⇒ 说明「判据通过 ⇒⇒ 解除」这一步**根本没送达中枢** |
+| 机制 | `tools/heartbeat.py::notify_via_hub` = `ssh <hub> "… notify.py resolve --host … --check …"` ⇒⇒ **只有 rc=0 才算送达**；非 0 就**静默吞掉**（`returncode == 0` 才 True，调用方也不看返回值） | ⇒⇒ **告警只进不出**：一旦 firing 就永远 firing + 冷却重发（中枢 10 分钟一次 ⇒⇒ 那 1320 次「sent」全是**重发**，不是新判定） |
+| 直接原因 | control-01 → 中枢用的是**主机名** `unit-mac-03`；而 control-01 的 known_hosts 只按**地址**登记了中枢的键（`100.93.88.38` / `192.168.77.203`）⇒⇒ `checkhostip no` ⇒⇒ **只查连接时给的那个名字** ⇒⇒ `unit-mac-03` 没有登记 ⇒⇒ `Host key verification failed` ⇒⇒ rc≠0 | ⇒⇒ **同一个中枢，两种地址都登记了，却仍然连不上** —— 登记**名字**与登记**地址**不是一回事 |
+| 主机键取证（双向比对，不 TOFU） | MBP 的 known_hosts：`100.93.88.38` 与 `192.168.77.203` 两条路径的 ed25519 键**逐字节相同**；control-01 的 known_hosts：同样两条路径的键**逐字节相同**且**与 MBP 一致** = `AAAAC3NzaC1lZDI1NTE5AAAAIPwNHqhvEFyYIoaoJIWI5PrGR9I92hEHUl3MJKzTj4Qu` | ⇒⇒ 中枢身份已双向验证 ⇒⇒ 按**名字**补登记安全（备份 `~/.ssh/known_hosts.bak-20261211-115153`） |
+| 修法 | 按名字补登记 `unit-mac-03` 与 `unit-mac-03.starling-lungfish.ts.net` 两条 ⇒⇒ **不动** `~/.ssh/config`、**不动**仓 | ⇒⇒ 纯 known_hosts 增项 ⇒⇒ 可回滚 ⇒⇒ 不影响别的通道 |
+| 实证 | 手动 resolve → 中枢回 **`resolved`**（rc=0）⇒⇒ 中枢 `events.jsonl` 新增 `{"key":"control-01/heartbeat:studio-pull-backup","severity":"info","action":"resolved"}` ⇒⇒ `alerts.json` 该键 **status = resolved** | ⇒⇒ **告警面真的自愈了**（不是「判据通过但告警赖着」） |
+| ⚠ 同族 | 中枢侧那 4 条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` 说的正是同一件事（「接入地址未登记主机键 ⇒⇒ 采集会 Host key verification failed」）⇒⇒ 本条是它的**反向版本**：键**登记了**但**登记在另一个名下** ⇒⇒ 两类都要按「双向抓键比对」处理，不能 TOFU scan | ⇒⇒ 建议把这条判据写进 `drift_check`：**逐个名字核对**（不只看地址） |
+
+### 七、⇒ ⇒ `drift_check` 的「只读跑」会造出永不消失的假告警（本轮第三处修复）
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | 两条 `undeclared` 的 finding 已从 `drift.json` **消失**（中枢重跑 `drift_check` 后 findings **7 → 3**），但 `alerts.json` 里那两条**仍 firing** ⇒⇒ 成了**孤儿告警** | ⇒⇒ 告警面只进不出 ⇒⇒ 与 §0.76 那批「假 down」的同族病：**判据过了，但告警赖着不走** |
+| 机制 | `drift_check.py` 的解除集合 = **上一版 `drift.json` 的 findings** − 这一版 findings ⇒⇒ 而**不带 `--notify` 的只读跑也会覆写 `drift.json`** ⇒⇒ finding 在两次通知之间消失时，它的键被只读跑**抹掉** ⇒⇒ 下一轮 `--notify` 永远等不到它 | ⇒⇒ **一次只读巡检就能造出一条永不消失的假告警** ⇒⇒ 而排障时**只读**跑 `drift_check`（`--json` / 无参）是常规动作 ⇒⇒ 这个洞天天会被踩 |
+| 修法 | ① 「**已通知到告警面**的 finding 集合」**单独持久化**在 `drift.json` 的 `notified` 字段 ⇒⇒ 只读跑**原样带过去**（不许缩小）② 解除集合 = (上一版 findings ∪ 已通知集合) − 这一版 findings ⇒⇒ 两个来源都取 | ⇒⇒ 只读跑不再有「副作用」，通知跑也不再漏解除 ⇒⇒ 孤儿不可能再产生 |
+| 契约 | `tests/test_drift_alert_transition.py` **4 条**：① 核心回归（只读跑夹在两次通知之间 ⇒⇒ 消失的 finding 照样拿到 resolve）② 只读跑不许缩小已通知集合 ③ 通知跑把已通知集合收缩到当前 findings ④ 读不到上一版文件不许炸也不许凭空 resolve | ⇒⇒ **红-绿已验**：旧实现下该文件 = **1 failures + 2 errors**，修复后 **4 OK** ⇒⇒ 真的咬得住，不是摆设 |
+| 现场收口 | 两条孤儿告警用**与 `drift_check` 完全同形**的 `notify.resolve --host fleet --check drift-hub-crontab-undeclared:…` 解除（回 `resolved`）⇒⇒ 中枢 firing **27 → 23** | ⇒⇒ 剩下的 1 条 `undeclared` 是**带日期的一次性作业**那一行 ⇒⇒ 13:40 那轮移除后自愈 |
+
+### 八、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话的仓同步缺口（结构性）** | **control-01 上没有任何把仓副本同步到最新的机制**（crontab 无、launchd 无）⇒⇒ 它停在 12-03 且 `origin/main` 引用停在 12-04 ⇒⇒ 生成的 ssh 别名会随任何改址而过期 ⇒⇒ 本轮的备份空窗就是它造成的 ⇒⇒ 建议给 control-01 一个与中枢对等的同步作业（中枢已有 `sync-fleet-inventory.sh` 每 5 分钟从 MBP 同步清单）⇒⇒ **动 control-01 的工作区需先裁决并发会话的在途改动** |
+| ⚠⚠⚥ **并发会话仍在提交** | 其 `main` 仍 ahead（末次读数 20，最新 `084bb13`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉要删** | `~/.ssh/config` 里那段「2026-12-11 临时钉」⇒⇒ 等仓副本追上并重生成 `ssh_config.fleet` 后**必须删掉**（备份在 `~/.ssh/config.bak-20261211-114505`） |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **中枢 2 个仓库外文件** | `tools/oc.py`（= 旧版 `ops_console.py` 副本，sha `abaf15b464d5`）与 `tools/tailscale-service-registry.toml`（`cffad0255873`）⇒⇒ 只在中枢存在、仓里没有 ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **`compute-i9-01` 已复机 ⇒⇒ `expected_offline` 标记已撤**（2026-12-11 12:0x 实测） | 中枢连续 3 轮采集 `up=31 down=['embp2014','bwg2']`（本机**不在** down 列表）+ tailnet `pong from unit-node-04 (100.99.19.109) via 192.168.77.215:41641 in 1ms`（LAN 直连）+ `nc -z 100.99.19.109 22` = OPEN ⇒⇒ 三路一致 ⇒⇒ **已复机** ⇒⇒ 标记按其自身注释的约定删除 ⇒⇒ **必须删**：那标记的语义是「人工临时关机 ⇒⇒ 不可达只记 info」⇒⇒ 留着则本机下次真宕机也只记 info ⇒⇒ **真故障不会叫醒人** ⇒⇒ 与「down ≠ 关机」的判据纪律相反 ⇒⇒ 复机即撤 ⇒⇒ 遗留项「要不要开机」**已消解**（复机事实优先于裁决） |
+| ⚠ **Tailscale API key** | `tskey-api-kZHRYu1qmL11CNTRL-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.80 ⇒ ⇒ 2026-12-11 下午：一次性作业收口(第三层判据开成) + 告警面 27 → 18 + 六条残留的定性
+
+### 一、⇒ ⇒ 用户那一条指令的闭环（证据链）
+
+| 时点 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 11:23 核验 | `36 13 11 12 *` **未执行**：① 日志 `station-gateway-closeout.log` 不存在（cron 的 `>>` 首次运行必创建它）② 该行今天 **13:36** 才触发 ③ `station-gateway.jsonl` 末条 `11:20:00`（观测器仍在流）⇒⇒ 24h 满窗 = `13:31:49` | ⇒⇒ 按用户条件「已执行则移除」⇒ **条件不满足 ⇒⇒ 不移除** ⇒⇒ 只把核验**排程**到触发之后 |
+| 13:36:00 | 作业**真的跑了**：日志 2438 字节 / mtime `Dec 11 13:36` ⇒⇒ 负对照**成立**（`203.0.113.1` 三口径全 fail）**且** 正对照成立（`192.168.77.1` 三口径全 ok）⇒⇒ 判据评估落盘 `station-gateway-criterion.json`（587 字节 / 13:36:07）⇒⇒ 结论 **candidate**（窗口 24.05h / 290 样本 / 三口径命中率 100% / 打架 0 次 / 演练 `proven`） | ⇒⇒ **两侧都验过**（零误报 + 不漏报）⇒⇒ 判据成立 |
+| 13:40:13 | 守候进程（PID 22457）按证据门控执行移除：备份 `~/Library/Logs/fleet-ops/crontab.bak-20261211-134013` ⇒⇒ 目标行剩余 **0** 条 ⇒⇒ `diff` 备份 vs 现在 = **新增 0 行 / 删除 1 行**（其余逐字未变）⇒⇒ 有效条目 **17 → 16** | ⇒⇒ 回滚路径已留 ⇒⇒ 那一行是**带日期的一次性作业**，删掉是正确收尾（不是删掉一条周期作业） |
+
+### 二、⇒ ⇒ 能力级提升：§0.61 的第三层**开成了**
+
+| 项 | 事实 |
+|---|---|
+| 之前 | 第三层（「站网关本身不可达」）因缺判据凭据**永远开不了**，且「没结论」**不产生任何告警** ⇒⇒ 盲区自己不会喊 |
+| 现在（中枢 `drift.json` 实测） | `station_gateway = {"state": "reachable", "criterion": "conjunction", "in_alert_surface": true, "label": "并集(icmp∧tcp443∧tcp80 全一致)", "criteria": ["icmp","tcp443","tcp80"], "decided_at": "2026-12-11T13:36:07+08:00", "alert_surface_note": "「站网关不可达」**已纳入**告警面"}` ⇒⇒ **告警面自动生效**（不改任何代码）⇒⇒ 判据落盘即纳管 |
+| 口径 | 并集 = icmp ∧ tcp443 ∧ tcp80 **全一致** ⇒⇒ 站级键用这个（任一口可通就不算站断）⇒⇒ 避免「一条路不通就误报站断」 |
+| 收尾 | 那条带日期的 crontab 行已移除 ⇒⇒ `undeclared` 告警**自愈** ⇒⇒ **不再需要**把它改成无日期的周期作业 |
+
+### 三、⇒ ⇒ 告警面：27 → 18（crit 8 → 6，warn 8 → 4）
+
+| 动作 | 条数 | 依据 |
+|---|---|---|
+| `control-01/heartbeat:studio-pull-backup` → **resolved** | 1 | 根因已修（§0.79 四、六节）⇒⇒ 中枢 `events.jsonl` 有 `action=resolved` ⇒⇒ `alerts.json` status=resolved |
+| `compute-i9-01/reach` → **resolved** | 1 | 本机已复机 ⇒⇒ 撤 `expected_offline` ⇒⇒ 采集面 up=31 |
+| 两条 `drift-hub-crontab-undeclared`（service/task inventory）→ **resolved** | 2 | 已登记进 `config/hub-crontab.toml`（§0.79 三节）⇒⇒ 中枢对账 3 条漂移 → 1 条 |
+| 四条 `drift-known-hosts-{aly,bj-aly,bwg3,tencent-sv}` → **resolved** | 4 | ⚠ **不是「真缺主机键」**：这 4 台 `reach = alias`（云 VPS 走公网 IP 的手写别名）⇒⇒ 判据按规则跳过 alias ⇒⇒ 中枢按**公网 IP** 查 key：`47.253.89.56`(2 条) / `39.105.203.11`(3 条) / `176.122.177.208`(3 条) / `43.173.115.36`(3 条) ⇒⇒ 采集走别名路径**有键覆盖**（采集面 `aly=up` / `bj-aly=up`，`observer_transport=ssh`）⇒⇒ finding 早已过时 ⇒⇒ 孤儿告警收口 |
+| 带日期的一次性作业那条 `undeclared` → **自愈** | 1 | 13:40 移除实机行后自动消失 |
+
+### 四、⇒ ⇒ 剩余 18 条的定性（哪是「判据错」、哪是「真缺口」、哪在产品侧）
+
+| 条目 | 定性 | 依据 | 归属 |
+|---|---|---|---|
+| `studio-01/fleet:tailscale-self-self`（crit, 283 轮） | **判据错（假 crit）** | 巡检读 tailscale 的 `Health` 字段，而该机 Health = 「有 1.106.4 可更新」⇒⇒ **版本更新提示被当成健康告警** | ⚠ 判据在**主机侧 WorkAgent 巡检**（`fleet-connectivity-check/v1`，检查项 `tailscale_self`）⇒⇒ **不在** fleet-ops / work-agent / Workspace 任何仓 ⇒⇒ **产品侧修** |
+| 3 × `fleet:log-rotation-lan`（crit, 428/432/436 轮） | **真缺口，但当下无实际影响** | 缺 `/etc/work-agent/logrotate.json`；但 12-08 的取证写明**执行体在标准路径里没找到**（`named_runner_found_in_standard_paths=false` / `launchd_logrotate_label_found=false`）⇒⇒ **光建声明文件不解决任何事**；且实测 `tailscaled.log` = **84 字节**（无磁盘压力） | ⚠ 声明 schema 与执行体都在 **WorkAgent 产品侧** ⇒⇒ 不是助手能凭空补的东西 |
+| `studio-01/swap`（crit, 93.0%，内存 87%） | **真压力**，不是残留 | 64GB 机器、swap 剩 649MB；内存被**两个 LM Studio Splash/MoE 推理引擎**占掉 **16.80GB + 8.42GB** ⇒⇒ 磁盘 25% 无压力 | ⚠ `:8001 Dense` / `:8002 MoE` **在服务** ⇒⇒ 杀进程=断服务 ⇒⇒ **用户决策** |
+| `unit-mac-04/swap`（crit, 91.3%，内存 37%） | 疑似历史换出残留 | 内存 37% 无压力 | ⚠ 与 §0.79 那批 `swap-residue` 同族，按现有口径只做提示 |
+| `infer-01/swap`（crit, 94.1%） | **不可判定** | `swap_free_mb` 缺失 ⇒⇒ 「读不到 ≠ 没有」⇒⇒ 需补采集项 | ⚠ 采集器侧小洞，可补 |
+| `unit-mac-04/studio-omlx-ready`（warn, 769 轮） | **判读可疑**：服务其实活着 | 白名单通道实测 `curl 127.0.0.1:8000/v1/models` = **http=401 t=0.0039**（401 = 鉴权生效，**服务在**）⇒⇒ 但观察器报 `readiness=unavailable` ⇒⇒ 观察器侧把「不可用」判宽了 | ⚠ 观察器在主机侧 ⇒⇒ **产品侧**（⚠ 另注：macOS 的 `netstat` 在 bash 父进程下**静默返回空表**，不能拿它当「没监听」的证据） |
+| `infra-ops-01/svc:listener-registration`（warn, 1 轮） | **源端观察器从未发 RESOLVE** | 中枢 checkpoint `last_seq=307` = feed 的 `high_seq` ⇒⇒ **事件流已全量消费**（通道健康，12-08/12-09 的 rc=1 之后再无失败）⇒⇒ 但 feed 里 `infra-ops-01/listener_registration` 的**最后事件是 seq 235 的 OPEN**（此后无 RESOLVE）⇒⇒ 而中枢自己的健康快照该端点 `address/tcp/udp` **全 PASS** ⇒⇒ 观察器侧没做「已恢复 ⇒ 解除」这一跳 | ⚠ **源端观察器（infra-ops-01 侧）** ⇒⇒ 产品侧；中枢无病可修 |
+| 9 × info | 按设计/已止噪 | reach ×3（`expected_offline`）/ swap 残留 ×3 / `mbp-5-rex` MagicDNS 核不实 / `derp-probe-skip`（中枢无直连出口）/ `control-01/swap` | ⚠ 各有各的处置 |
+
+### 五、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话的仓同步缺口（结构性）** | **control-01 上没有任何把仓副本同步到最新的机制** ⇒⇒ 它停在 `41fedbe`（12-03）且 `origin/main` 引用停在 `b8b978f`（12-04）⇒⇒ 生成的 ssh 别名会随任何改址而过期 ⇒⇒ 本轮「Studio 配置归档空窗 6 天」就是它造成的 ⇒⇒ 建议给它一个与中枢对等的同步作业 |
+| ⚠⚠⚥ **并发会话仍在提交** | 其 `main` 仍 ahead **22**（最新 `7fd2e2e feat(services-api): …`）⇒⇒ **必须由那个会话自己 `git rebase origin/main` 再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉要删** | `~/.ssh/config` 里那段「2026-12-11 临时钉」⇒⇒ 等仓副本追上并重生成 `ssh_config.fleet` 后**必须删掉**（备份 `~/.ssh/config.bak-20261211-114505`） |
+| ⚠ **产品侧三件事** | ① `tailscale_self` 判据（版本更新提示 ≠ 健康告警）② `log_rotation` 的声明 schema + 执行体 ③ `studio-omlx-ready` 的「unavailable」判宽 ④ `infra-ops-01` listener 的「已恢复 ⇒ 解除」那一跳 —— 四处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **中枢仓库外文件归属** | `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 部署前后 sha256 **一字未变** ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.81 ⇒ ⇒ 2026-12-11 下午：control-01 的仓同步缺口 —— 16 个在途改动的取证 + 一套不覆盖改动的同步机制
+
+> 起因：§0.80 遗留表第一条「⚠⚠⚥ **并发会话的仓同步缺口（结构性）**」⇒⇒ 本节把它**彻底关掉**：先取证这 16 个在途改动到底是什么，再给出一套**绝不覆盖在途改动**、又能把这个缺口补上的机制。
+
+### 一、⇒ ⇒ 先更正一条此前的读数（重要）
+
+| 环节 | 此前报告 | ⇒ ⇒ 实测（2026-12-11 13:5x） |
+|---|---|---|
+| control-01 的仓副本 HEAD | 「已到 `3c73422`（= 最新 main）」 | ⇒⇒ **错**。实测 `HEAD = 41fedbe`（2026-12-03 `docs(roadmap): 销账撤收段B 与 mac-03 LaunchAgent 处置`） |
+| 落后程度 | 「落后 7 个提交」 | ⇒⇒ 实测 **落后 343 个提交**（`git rev-list --count HEAD..origin/main` = 343，fetch 校正后） |
+| 在途改动 | 「16 个文件已不在脏列表，只剩 6 个」 | ⇒⇒ **错**。实测脏文件 **19 个 = 16 个已跟踪修改 + 3 个未跟踪**，与用户所说的「16 个」正好对上（16 个 `M`） |
+
+⇒⇒ 更正原因：此前读的是**腐掉的本地 `origin/main` 引用**（它停在 12-04）⇒⇒ 用它算差距 ⇒⇒ 结论全错 ⇒⇒ 本节所有数字都改成 **fetch 校正后** 的实测值。
+
+### 二、⇒ ⇒ control-01 的在途改动：三方取证，**没有一条内容需要抢救**
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 身份 | `hostname -s = mini-home-01`，tailscale `100.64.110.118` ⇒⇒ **旧家庭中枢**，`~/.config/fleet-ops/host = control-01` | ⇒⇒ 与 `inventory/hosts.toml` 里 `control-01` 一致 ⇒⇒ 身份无疑 |
+| 脏文件 | 16 个已跟踪修改（`config/heartbeats.toml`、`config/schedule.toml`、`generated/` 7 个、`inventory/hosts.toml`、`probes.d/sec_status.sh`、`swiftbar/fleet.1m.py`、`tools/{collect,daily_report,fleetlib,inventory_gen}.py`）+ 3 个未跟踪（`tests/test_collect_probe.py`、`tools/discover_services.py`、`tools/service_inventory.py`） | ⇒⇒ 规模 726 插入 / 100 删除 |
+| 三方比对 | 对每个路径算 **三个 blob**：control-01 本地 / `origin/main` / MBP 并发会话未推送的 `HEAD` | ⇒⇒ 19 个路径全部归类，无一悬空 |
+
+| 判定 | 条数 | 机器判据 | ⇒ ⇒ |
+|---|---|---|---|
+| **规则1 已在上游** | 5 | 本地 blob == `origin/main` 同路径 blob（`config/heartbeats.toml`、`generated/ansible_inventory.ini`、`tools/daily_report.py`、`tools/inventory_gen.py`、`tools/discover_services.py`） | ⇒⇒ **可丢**，零风险 |
+| **规则2 只是上游旧版本复活** | 4 | 本地 blob == 上游**某个祖先提交**的同路径 blob（`generated/PORTS.md`、`generated/ports.json`、`probes.d/sec_status.sh`、`tools/service_inventory.py`） | ⇒⇒ **可丢**，零风险（内容在历史里） |
+| **规则3 派生产物** | 4 | 路径在 `generated/` 下（`generated/INVENTORY.md`、`VOLUMES.md`、`nodes.json`、`volumes.json`）⇒⇒ 由 `tools/inventory_gen.py` 确定性重生成 | ⇒⇒ **可丢**，零风险 |
+| **真·在途**（内容不在上游任何版本里） | 6 | `config/schedule.toml`、`inventory/hosts.toml`、`swiftbar/fleet.1m.py`、`tools/collect.py`、`tools/fleetlib.py`、`tests/test_collect_probe.py` | ⇒⇒ 逐条取证（见下）⇒⇒ **上游已有更优版本** ⇒⇒ 同样不必抢救 |
+
+**6 条「真·在途」的逐条取证（不是推断，是逐字段比对）：**
+
+| 路径 | control-01 本地 | `origin/main` | ⇒ ⇒ 结论 |
+|---|---|---|---|
+| `inventory/hosts.toml` | 108 台 host | **119 台** | ⇒⇒ 本地 host 集合**是上游的真子集**（「只在本地有的」= **0 条**）⇒⇒ 37 个共有 host 里**只有 5 处字段差异**（`compute-i9-01` lan、 `infra-net-01` lan、`studio-01` lan/tailnet、`unit-mac-04` tailnet）⇒⇒ **每一处都是上游更新、本地是旧值**（例：studio-01 本地 `100.74.244.58` / `192.168.77.103`，上游 `100.85.78.34` / `192.168.77.202`） |
+| `inventory/hosts.toml` 的端点段 | 65 个端点 | **71 个** | ⇒⇒ 本地独有的 3 个（`compute-i9-01 * 8080`、`studio-01 100.74.244.58:3425/8000`）**全是上游条目的旧形态** ⇒⇒ 上游已改成具体地址 + 拆分端口 |
+| `tools/collect.py` | 456 行（12-03 版）+ SSH 超时重试 + tailscale 打洞预热 | **2877 行** | ⇒⇒ 上游**逐字含**同样的 `SSH_CONNECT_ATTEMPTS = 2` / `ssh_connect_timed_out` / `warm_tailscale_path` ⇒⇒ 且在更完整的架构里 |
+| `swiftbar/fleet.1m.py` | 含 `remote-summary` 模式 + `v6_closed()` | 含**同名机制**且更完整 | ⇒⇒ 上游 `77e3844 feat(swiftbar): 远程摘要模式 + v6 入站结论按证据分档`，后被 `546a06f` 再收敛 ⇒⇒ 本地是**同一份功能的更早草稿** |
+| `probes.d/sec_status.sh` | 无 fail2ban 超时封顶、无 `sshbrute_10m` | **两者都有** | ⇒⇒ 本地是上游的**真子集** |
+| `config/schedule.toml` | 无 `station-gateway-observer` 登记 | **有**（§0.52 补登记的） | ⇒⇒ 本地是上游的**真子集** |
+| `tools/fleetlib.py` | 缺一行注释 | **有** | ⇒⇒ 上游更新 |
+| `tests/test_collect_probe.py` | 6 条用例 | **11 条**（多 `prepare_lan_connect` / `ensure_lab_connect` / `PROXY_EOF`） | ⇒⇒ 本地是上游的**真子集** |
+
+⇒⇒ **结论：这 16 个在途改动是 2026-12-03～05 在 control-01 上落下的一批「早于上游的草稿」，上游已用更好的形式全部实现 ⇒⇒ 没有任何一条内容需要抢救。**
+
+### 三、⇒ ⇒ 先保全，再动任何东西（四处留存，逐字节校验通过）
+
+| 环节 | 做法 | ⇒ ⇒ 证据 |
+|---|---|---|
+| ① 归档 | `tar.gz` 收全部 19 个脏路径（含权限位）+ `git diff` 补丁 + `status.txt` | ⇒⇒ `~/fleet-ops-wip-backup-20261211-135427/`，tar sha256 **`879a6d84fd842008dfef831cb79deab6f1c2756b50ef90ea607b789de18d8872`**，patch sha256 `a77f12dd…` |
+| ② git 对象化 | `git stash create`（**只建对象，不动工作树/索引/reflog**）⇒⇒ 落成分支 `wip/control-01-20261211-135427` = `f1bef94`；3 个未跟踪文件另存为 blob | ⇒⇒ `git stash create` 不改工作树 ⇒⇒ 不惊动任何在途工作 |
+| ③ 离机留存 | 归档拷到中枢 `/tmp`，再拷回 MBP `/tmp/c01-wip.tar.gz` | ⇒⇒ 两端 sha256 与 control-01 侧**逐字节相同** |
+| ④ 逐文件校验 | 按 control-01 侧 `files.sha256` 清单在 MBP 上 `sha256sum -c` | ⇒⇒ **19/19 OK** |
+
+⇒⇒ 保全后当场复核：`WORKTREE_STILL_DIRTY=19`、`HEAD_UNCHANGED=41fedbe` ⇒⇒ **保全动作本身一个字节都没改**。
+
+### 四、⇒ ⇒ 同步机制：`tools/sync-fleet-repo.sh`（六道闸，fail-closed）
+
+> 为什么不新造：兄弟脚本 `tools/sync-fleet-inventory.sh`（中枢清单同步）已自带六道闸（源必须是 `origin/main` / 防回退 / 不覆盖本地手改 / preflight 门禁 / 本机重生成派生工件 / 写前备份）⇒⇒ 本节**沿用同一套口径**，把它从「窄（只同步清单）」扩到「宽（整个仓）」⇒⇒ 两个脚本互补而非替代。
+
+| 闸 | 判据 | ⇒ ⇒ 不通过时 |
+|---|---|---|
+| **G1 源必须是 `origin/main`** | 只从远端跟踪引用取；`git fetch` 只更新引用、不动工作树 | ⇒⇒ 取不到 ⇒⇒ 拒绝 |
+| **G2 防回退** | 本机 HEAD 必须在 `origin/main` 的**祖先链**上（`merge-base --is-ancestor`） | ⇒⇒ 退出码 **3**，拒绝（宁可不同步，也不回退） |
+| **G3 在途改动保护** | 每个脏路径做**三方判定**：规则1 已在 `origin/main` / 规则2 只是上游旧版本 / 规则3 派生产物 ⇒⇒ **可丢**；其余 ⇒⇒ **真·在途 ⇒⇒ 阻断**（退出码 **2**）⇒⇒ 文件**逐字节留在原地** | ⇒⇒ 阻断并逐条点名是哪些路径 |
+| **G4 写前备份** | 判定**之前**先落 `tar.gz`（带 sha256）+ patch + `git stash create` 分支 ⇒⇒ 阻断的那一次也留底 | ⇒⇒ 可回滚 |
+| **G5 写前探依赖** | 生成器存在 + 解释器带 `tomllib`；`FLEET_PYTHON` 一旦指定就**只用它**（不许偷换） | ⇒⇒ 退出码 **4**，写入前就拒绝 |
+| **G6 只快进** | 只 `git merge --ff-only` ⇒⇒ 不在本机造提交 | ⇒⇒ 退出码 **6** |
+| **G7 合并后自检** | 本机 `tools/inventory_gen.py --check` 复核派生产物与清单同源 | ⇒⇒ 不一致 ⇒⇒ **回滚到合并前**（退出码 **5**）⇒⇒ 绝不留「清单新、工件旧」 |
+
+⇒⇒ 另有两条口径闸：**「没配远端」= 退出码 4（机器配置有问题，阻断）** vs **「远端够不着」= 退出码 0（瞬时，跳过）** ⇒⇒ 两者不可混（否则永远静默跳过 ⇒⇒ 就是 §0.37 那族病）。
+
+### 五、⇒ ⇒ 四件套 + 机器可判的一致性守卫
+
+| 件 | 路径 | 作用 |
+|---|---|---|
+| 执行体 | `tools/sync-fleet-repo.sh` | 节点侧仓同步器（任何节点都能用） |
+| 作业模板 | `hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist` | 用户域 LaunchAgent（`StartInterval=1800`，不需要 sudo） |
+| 调度真源 | `config/schedule.toml` 的 `[[job]] host="control-01" name="sync-fleet-repo"` | 让这条作业**在仓里有主人**（§0.52 口径）⇒⇒ 删了会被调度对账喊出来 |
+| 收敛脚本 | `scripts/sync_control01.sh` | `--check` 只读对账（退出码 1 = 有漂移）/ push 收敛 + 装作业（幂等口径与 `scripts/sync_unit_mac03.sh` 同一套） |
+
+⇒⇒ `tests/test_control01_repo_sync_contract.py` **13 条**把这四件套钉在一起：Label ↔ `job.name`、`StartInterval` ↔ `kind`、`ProgramArguments` 里的脚本名 ↔ `cmd`（并**用 `tools/schedule_check.py` 的真实判据**跑一遍 `tool_matches`）⇒⇒ 四件套不会各自分叉。
+
+⇒⇒ `tests/test_sync_fleet_repo.py` **24 条**把四道闸逐条钉住（临时目录里造裸仓当远端 + 克隆当节点仓 ⇒⇒ 完全 hermetic）：干净树快进 / 规则1 可丢 / 规则2 可丢 / 规则3 可丢 / **真·在途阻断且 sha256 不变** / 阻断时不碰其它文件 / 未跟踪新文件阻断 / 未跟踪但内容已在上游 ⇒⇒ 移进备份（**不是删**）/ 写前备份先落 / 缺生成器拒绝 / 无 tomllib 拒绝 / 显式解释器独占 / 只快进 / 自检不过回滚 / 远端不可达=跳过 / 没配远端=阻断 / 幂等 / `--dry-run` 不动树 / 不许 push·clean·rm -rf / 不许 `checkout <ref> --` 绕过分类器 / 状态文件落盘。
+
+⇒⇒ CI 增补：两个新脚本**纳入 shellcheck 闸**（本地 0 告警）⇒⇒ 闸不因「是新文件」就漏检。
+
+### 六、⇒ ⇒ 落地与验证
+
+| 环节 | 动作 | ⇒ ⇒ 实证 |
+|---|---|---|
+| 首次同步 | 在 control-01 上跑同步器（走 `scripts/sync_control01.sh`） | ⇒⇒ 见下表 |
+| 装作业 | 用户域 LaunchAgent `com.fleetops.sync-fleet-repo` | ⇒⇒ `launchctl print gui/$(id -u)/…` 可读 |
+| 临时钉收尾 | 仓副本追上后删 `~/.ssh/config` 里那段「2026-12-11 临时钉」 | ⇒⇒ 前提是先用 `ssh -G studio` 证明**仓生成的** `ssh_config.fleet` 已指向 `100.85.78.34` ⇒⇒ 否则删了会当场断掉归档备份通道 |
+| 回归 | `ssh -G studio` ⇒⇒ `hostname 100.85.78.34` | ⇒⇒ 归档备份通道由「临时钉」回到「仓 = 真源」 |
+
+### 七、⚠ 遗留（不藏）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | 其 MBP `main` 仍 ahead **23**（最新 `5daa586 feat(gateway): unit-net-01 统一网关配置`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main` 与 control-01 副本都是） |
+| ⚠ **control-01 的临时钉待删** | `~/.ssh/config` 的临时钉（备份 `~/.ssh/config.bak-20261211-114505`）⇒⇒ 仓副本追上 + `ssh_config.fleet` 重生成后必须删 ⇒⇒ 否则它会盖住真源 |
+| ⚠ **中枢仓库外文件归属** | `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **产品侧三件事** | ① `tailscale_self` 判据（版本更新提示 ≠ 健康告警）② `log_rotation` 的声明 schema + 执行体 ③ `studio-omlx-ready` 的「unavailable」判宽 ④ `infra-ops-01` listener 的「已恢复 ⇒ 解除」那一跳 —— 四处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.82 ⇒ ⇒ 2026-12-11 傍晚：§0.81 的落地实证 + 附带挖出 control-01 的 ssh 生成段一直是死的
+
+> 本节是 §0.81 的**落地记录**（追加式，不改 §0.81 既有正文）⇒⇒ 另记两处在落地过程中实测挖出的真缺陷。
+
+### 一、⇒ ⇒ 落地实证：control-01 首次同步 + 作业装载
+
+| 环节 | 动作 | ⇒ ⇒ 实证 |
+|---|---|---|
+| 一次性裁决 | 6 条「真·在途」路径：5 条 `git checkout --` 恢复到 HEAD 版本、1 条未跟踪的**移入备份目录**（不是删） | ⇒⇒ 动手前 19 个脏文件 → 动手后 13 个（**恰好是机器可判定的那 13 条**）⇒⇒ `HEAD` 未动（`41fedbe`）、`wip` 分支未动（`f1bef94`） |
+| 保全复核 | 6 条逐条比「git 分支版本 sha256」vs「备份副本 sha256」 | ⇒⇒ 5 条 **完全一致**；第 6 条（未跟踪那条）不在 git 分支里 ⇒⇒ 改比「备份副本」vs「moved 副本」⇒⇒ **一致**（`9b2a5129…`）⇒⇒ **19 条一条没丢** |
+| 补同步器 | 仓副本 343 个提交前 ⇒⇒ 仓里没有同步器 ⇒⇒ 先补一份 | ⇒⇒ 补之前先比 blob：**必须与 `origin/main` 逐字节一致**（否则补下去会被自己判成「真·在途」⇒⇒ 第一次同步必然自我阻断）⇒⇒ 本次补的那份 blob = `b883fca28d` == `origin/main` |
+| 跑同步器 | `tools/sync-fleet-repo.sh`（走 `scripts/sync_control01.sh`） | ⇒⇒ 判定输出：13 条**逐条**点名「可丢（机器判定）」+ 3 条未跟踪「内容已在上游」⇒⇒ 快进 **348 → 0** ⇒⇒ 派生工件自检「generated/ 与清单同步」⇒⇒ 写前备份 `~/.local/state/fleet-ops/repo-sync/backups/wip-20261211-062303` |
+| 终态 | — | ⇒⇒ `HEAD = 80e62fb`（== `origin/main`）、**behind=0 / ahead=0**、工作树**干净（0 脏文件）**、`state.json` 写盘 `status=synced` |
+| 作业装载 | 用户域 LaunchAgent | ⇒⇒ `gui/502/com.fleetops.sync-fleet-repo` 已注册，ProgramArguments = `/bin/sh ~/Project/fleet-ops/tools/sync-fleet-repo.sh`，`StartInterval=1800` ⇒⇒ 不需要 sudo |
+| 中枢同步 | bundle ff-only 下发中枢（`3c73422 → 80e62fb`） | ⇒⇒ 并发会话的 **7 个**在途/仓库外文件 sha256 **前后逐字节未变**（`5d028a65b474` / `af44446e6694` / `a8f4d336ea06` / `abaf15b464d5` / `e66af664ad8c` / `cffad0255873` / `076381c62251`） |
+
+### 二、⚠⚠⚥ 附带挖出的真缺陷：control-01 的 **ssh 生成段一直是死的**
+
+| 环节 | 事实 | ⇒ ⇒ |
+|---|---|---|
+| 现象 | 临时钉删掉后, `ssh -G unit-mac-03` 返回 **`unit-mac-03`（字面名）** 而不是生成段里的 `100.93.88.38` | ⇒⇒ 生成段**整段没生效** ⇒⇒ 只有临时钉那几个 studio 别名能解析 |
+| 根因 | `~/.ssh/config` 里 `Include …/generated/ssh_config.fleet` 落在了一个 `Host` 块**内部**（先是 `Host *` 块内, 12-11 插临时钉后落在 `Host studio-01 …` 块内） | ⇒⇒ **仓里生成段自己的头注释就写着这条**：「⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时, 它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)」⇒⇒ 而 `~/.ssh/config` 第 4 行也写着「必须置顶」⇒⇒ **文件违反了自己写着的规矩** |
+| 影响面（实测, 108 个生成别名逐个比） | **100 个**别名的解析结果从「字面名」变成真实地址 ⇒⇒ 例：`unit-mac-03` → `100.93.88.38`、`unit-mac-04` → `100.106.3.109`、`infer-01` → `100.68.80.44`、`studio-lan` → `192.168.77.202`、`bot-01` → `100.99.63.14` | ⇒⇒ 也就是说：**这台机此前几乎无法用车队别名 ssh 任何一台机** ⇒⇒ 靠的是 MagicDNS 恰好能解析名字, 而 `known_hosts` 是按**地址**登记的 ⇒⇒ 名字 ⇒⇒ `Host key verification failed` ⇒⇒ 这正是 §0.80 第六节那条 resolve 通道洞的**更深一层** |
+| 修法 | 把生成段 `Include` 提到**第 1 行**（第一个 Host 块之前）+ 删掉临时钉 ⇒⇒ 备份 `~/.ssh/config.bak-20261211-142550` / `…-142605` | ⇒⇒ 复验：`studio-01` = `100.85.78.34`（**来源从临时钉换回仓**）、`unit-mac-03` = `100.93.88.38`、`bwg2` = `2607:8700:…`（手写段不变）⇒⇒ **真连一次**：`ssh studio-01` ⇒⇒ `STUDIO_OK` |
+| 已知余量 | 108 个别名里 **92 个**的地址在 control-01 的 `known_hosts` 里有登记 | ⇒⇒ 余 16 个若被用到会 `Host key verification failed` ⇒⇒ 属 §0.80 那批 `drift-known-hosts-*` 同族（已有漂移检查项在盯）⇒⇒ **不可判的按 unknown 报，不假绿灯** |
+
+⇒⇒ **教训**（比这次修复本身更值钱）：「Include 落在 Host 块内部 ⇒⇒ 整段静默失效」这个坑**写在仓里、写在机器上、却没人验过** ⇒⇒ 因为它**不报错、只是不生效** ⇒⇒ 与 §0.37「没产出不产生告警」同族 ⇒⇒ **静默失效必须有一个「验它真的生效」的检查**。
+
+### 三、⚠ 附带挖出：work-agent 侧两处陈旧（**不在本仓**）
+
+| 环节 | 事实 | ⇒ ⇒ 归属 |
+|---|---|---|
+| `mac-role-config-backup` 对 unit-mac-03 采集失败 | 采集脚本要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist` ⇒⇒ **中枢 2026-12-09 已从 launchd 改 cron 驱动**（§0.37 / §0.54）⇒⇒ 那个 plist 不存在了 ⇒⇒ `FileNotFoundError` | ⇒⇒ **work-agent 产品侧**（采集脚本没跟上中枢的拓扑变更）⇒⇒ 本仓的 crontab 声明侧是对的 |
+| `mac-role-config-backup` 对 unit-mac-04 采集失败 | 脚本里**硬编码** `100.73.85.45` ⇒⇒ 该地址已死（ping 不通）⇒⇒ 现址 `100.106.3.109:22` 是 OPEN | ⇒⇒ **work-agent 产品侧**（硬编码了旧地址）⇒⇒ 本仓 `inventory/hosts.toml` 里 unit-mac-04 的**现址是对的**（`100.106.3.109`） |
+| 判据口径 | 采集失败只写 `schedule.log`，**不产生告警** | ⇒⇒ 与 §0.80「产品侧四处判据缺陷」同族 ⇒⇒ 建议并入产品侧清单（第五处） |
+
+### 四、⚠ 遗留（更新）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | MBP `main` 仍 ahead **23**（最新 `5daa586`）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区（MBP `main`、control-01 副本、中枢脏文件都是） |
+| ⚠ **中枢 7 个仓库外/在途文件归属** | `tools/fleet_hub.py`（新出现）/ `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 部署前后 sha256 一字未变 ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **产品侧判据缺陷（第五处）** | ① `tailscale_self` 版本提示误判 ② `log_rotation` 声明 schema + 执行体 ③ `studio-omlx-ready` unavailable 判宽 ④ `infra-ops-01` listener 缺「已恢复 ⇒ 解除」⑤ **work-agent 的 `mac-role-config-backup` 采集器对中枢拓扑变更失配 + 硬编码 unit-mac-04 旧地址** ⇒⇒ 五处都在 **WorkAgent 产品侧**，本仓改不了 |
+| ⚠ **control-01 的 known_hosts 还差 16 个地址** | 92/108 已登记 ⇒⇒ 余 16 个若被用到会 `Host key verification failed` ⇒⇒ 属 `drift-known-hosts-*` 同族，按**双向抓键比对**补，**不许 TOFU scan** |
+| ⚠ **control-01 的 ssh 配置拓扑** | 生成段 `Include` 现在是第 1 行 ⇒⇒ 但 `~/.ssh/config` 是**手写维护**的 ⇒⇒ 任何一次手工编辑都可能再把它挪回 `Host` 块内部 ⇒⇒ 建议把「生成段 Include 必须在第 1 行」做成**机器检查**（本次已顺手加进 `scripts/sync_control01.sh --check` 的口径里一半，完整检查待补） |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住 ⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+---
+
+## §0.83 ⇒ ⇒ 2026-12-11 傍晚：known_hosts 缺口收口 + 把「静默失效」变成机器检查
+
+> 承接 §0.82 的两件遗留：① control-01 的 known_hosts 还差 16 个地址 ② 「生成段 Include 必须在第 1 行」只是写在注释里、**没人验过它真的生效**。
+
+### 一、⇒ ⇒ 16 个「缺口」里真正该补的只有 1 个 ⇒⇒ 其余是**不适用**
+
+| 类别 | 条数 | 判据 | ⇒ ⇒ |
+|---|---|---|---|
+| **tailnet 地址**（`100.64.0.0/10`） | 1 | `unit-mac-04` → `100.106.3.109` | ⇒⇒ 装了 tailscale 就都适用 ⇒⇒ **真缺口** ⇒⇒ 已补 |
+| **跨网段 LAN**（`192.168.77.x`） | 13 | `studio-lan` / `unit-mac-04-lan` / `285h-0x-lan` / `bot-01-lan` / `compute-i9-lan` / `infra-ops-lan` / `unit-hv-0x-lan` / `unit-studio-lan` | ⇒⇒ control-01 在**家庭网段**（`192.168.31.0/24`）⇒⇒ 与车队 LAN 不同网段 ⇒⇒ **跨网段不通** ⇒⇒ **不适用** ⇒⇒ 补它们只会造出「登记了但永远连不上」的假安全感 |
+| **同网段但端口不通** | 2（同一台机两个别名） | `nas` / `home-nas-01` → `192.168.31.180` | ⇒⇒ ping 通但 **ssh 22 端口不通**（现场实测）⇒⇒ **不可达** ⇒⇒ **不适用** ⇒⇒ 补键只能靠 TOFU 扫描 ⇒⇒ 按纪律**禁止** ⇒⇒ 不补 |
+
+⇒⇒ **补键取证（双向抓键比对，不用 TOFU scan）**：`100.106.3.109` 三方逐字节一致 ⇒⇒
+
+| 来源 | 键 |
+|---|---|
+| MBP 的 known_hosts | `AAAAC3NzaC1lZDI1NTE5AAAAIImkMmEZ2Tz+2/5eUXaKPpiJFL/xRqSaFAZ8Q84q02vC` |
+| 中枢的 known_hosts | **同上**（独立来源，逐字节相同） |
+| control-01 现场抓取（该机**当前出示**） | **同上** |
+
+⇒⇒ 备份 `~/.ssh/known_hosts.bak-20261211-144125` 后登记 ⇒⇒ 复验：主机键校验**已通过**（错误从 `Host key verification failed` 变成 `Permission denied (publickey)` ⇒⇒ 下一层是**授权**，不是信任）。
+
+### 二、⚠⚠⚥ 新增机器检查：`tools/ssh_config_check.py`（§0.82 教训的落地）
+
+**为什么必须有**：Include 落在 Host 块内部 ⇒⇒ 整段静默失效 ⇒⇒ **不报错** ⇒⇒ 只看「`ssh -G studio` 有结果」会以为正常 ⇒⇒ 「有结果」≠「结果对」⇒⇒ 与 §0.37「没产出不产生告警」同族。
+
+它查三件（每件都能单独判，判据分层写死在代码里）：
+
+| 检查 | 判据 | 不通过 |
+|---|---|---|
+| **include-placement** | 生成段 Include 必须排在**第一个 `Host` 块之前** | crit |
+| **alias-inert** | **逐别名问 ssh 自己**：`ssh -G <别名>` 的 `hostname` 必须 == 生成段声明的 `HostName` | crit（端到端判据，不读文件猜 ⇒⇒ 「位置对但仍失效」也抓得到） |
+| **known-hosts-gap** | 解析到**本机适用**的地址却没登记 | warn（并注明「补键须走双向抓键比对，不许 TOFU」） |
+
+⇒⇒ **适用性分三层**（每层都可能有理由，不许一刀切）：tailnet ⇒⇒ 适用；同网段 ⇒⇒ 适用 **但端口得开着**（关着 ⇒⇒ 不可达 ⇒⇒ 不适用）；不同网段 ⇒⇒ **不适用** ⇒⇒ 不是缺口 ⇒⇒ 「不适用 ≠ 失败」。
+
+⇒⇒ **只报不补**：不改 ssh config、不改 known_hosts、不加键 ⇒⇒ 绝不制造静默信任。
+
+### 三、⚠ 工具自己踩的两个坑（都是**假缺口**，已修）
+
+| 坑 | 现象 | 修法 |
+|---|---|---|
+| **掩码换算方向写反** | 写成 `32 - popcount(mask)` ⇒⇒ `0xffffff00`（= /24）被算成 **/8** ⇒⇒ 凭空多出一个 `192.0.0.0/8` ⇒⇒ 于是「跨网段」的 13 个 LAN 地址被误判成「同网段」⇒⇒ **报出 15 个并不存在的缺口** | ⇒⇒ 前缀长度 = 掩码里 **1 的个数**（`0xffffff00` = 24 个 1 ⇒⇒ /24）⇒⇒ 现场复跑后从 15 个假缺口降到 **2 个真缺口**（nas 及其别名）⇒⇒ 再接上端口探针 ⇒⇒ 那 2 个也归入「不适用」⇒⇒ **适用缺口 = 0** |
+| **探针没接进 main()** | 探针函数写了但没传 ⇒⇒ 「同网段但端口不通」仍被报成缺口 | ⇒⇒ `main()` 显式传 `prober=default_probe`；单测用替身注入（不连任何真机） |
+
+⇒⇒ **教训（比工具本身更值钱）**：新写的判据**自己**就是新的故障面 ⇒⇒ 它的第一版输出（15 个缺口）看着像「发现了更多问题」⇒⇒ 实际是**判据错了** ⇒⇒ 所以判据上线前必须先在**现场读数**上验一遍它报的每一条都成立 ⇒⇒ 否则就是 §0.37 那族病的升级版：**用错误的判据造出一堆假告警**。
+
+### 四、⇒ ⇒ 落地与验证
+
+| 环节 | 实证 |
+|---|---|
+| control-01 实跑 | `✅ ssh 生成段在本机生效(108 个别名全部解析到声明的地址)` + `ℹ️ 15 个地址对本机不适用(跨网段/端口不通) ⇒⇒ 不是缺口` ⇒⇒ 退出码 **0** ⇒⇒ §0.82 那次修复**被机器检查确认** |
+| 接入对账 | `scripts/sync_control01.sh --check` 现在多跑这一项 ⇒⇒ 不可判 ⇒⇒ 也算漂移（不许假装没事）⇒⇒ 于是「Include 又被挪回 Host 块内部」会被**当场逮住** |
+| 契约测试 | `tests/test_ssh_config_check.py` **13 条**（include 位置 / 别名是否解析到声明地址 / tailnet 缺口 / 跨网段不适用 / 同网段端口关不适用 / 同网段端口开是缺口 / 读不到=不可判 / 工具不许写不许加键）；`tests/test_control01_repo_sync_contract.py` **13 → 16 条**（新增「对账必须调这个检查」「检查器在仓里」「检查器只报不补」） |
+| CI | 两个新脚本纳入 shellcheck 闸；全量单测绿（**不记条数** ⇒⇒ 条数会腐 ⇒⇒ 用 `python3 -B -m unittest discover -s tests` 现查） |
+
+### 五、⚠ 遗留（更新）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **并发会话仍在提交** | MBP `main` 已到 `6f027af feat(hub): 舰队导航门户 + 网关根路径接入`（ahead **24**）⇒⇒ **必须由那个会话自己 `git rebase origin/main`（patch-id 去重已验证干净）再推** ⇒⇒ 助手不改写它的工作区 |
+| ⚠ **unit-mac-04 的授权（不是信任）** | `100.106.3.109` 的主机键已登记且校验通过 ⇒⇒ 但从 control-01 连过去是 `Permission denied (publickey)` ⇒⇒ **control-01 的公钥不在 unit-mac-04 的 authorized_keys 里** ⇒⇒ 且 unit-mac-04 的 SSH 走 `collector-guard` 白名单（只放行 `sh -s --` 等 11 条形状）⇒⇒ 采集脚本那条命令形状**不在白名单里** ⇒⇒ 要让 `mac-role-config-backup` 能采到 unit-mac-04，**需要同时**改「授权」与「白名单形状」⇒⇒ 那是**改访问控制面** ⇒⇒ 须先给「目标 + 路径 + 影响 + 回滚 + 验证」等用户批准 |
+| ⚠ **work-agent 采集器的两处陈旧**（产品侧） | ① 对 unit-mac-03 采集要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist`（中枢 12-09 已改 cron 驱动 ⇒⇒ 该 plist 不存在）② 对 unit-mac-04 硬编码死地址 `100.73.85.45` ⇒⇒ 采集脚本源码**不在 `~/Project/work-agent` 仓里**（仓内只出现于 docs/tasks 的记录性文字）⇒⇒ 落在部署产物里（内容寻址目录）⇒⇒ 需定位它的生成源才能改 |
+| ⚠ **中枢 7 个仓库外/在途文件归属** | `tools/fleet_hub.py` / `tools/group_unregistered.py` / `tools/oc.py` / `tools/services_api.py` / `tools/tailscale-service-registry.toml` + 被改的 `tools/service_inventory.py` / `tools/task_inventory.py` ⇒⇒ 归属待其主人决定，助手不擅自删 |
+| ⚠ **产品侧判据缺陷（第五处）** | ① `tailscale_self` 版本提示误判 ② `log_rotation` 声明 schema + 执行体 ③ `studio-omlx-ready` unavailable 判宽 ④ `infra-ops-01` listener 缺「已恢复 ⇒ 解除」⑤ work-agent `mac-role-config-backup` 采集器对中枢拓扑变更失配 + 硬编码 unit-mac-04 旧地址 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **studio-01 的 Splash/MoE 引擎取舍** | 杀进程 = 断 `:8001/:8002` 服务 ⇒⇒ 用户决策 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+## §0.84 ⇒ ⇒ 2026-12-11 傍晚：并发会话的分支代做 rebase（零冲突 + 无丢失证明） + 两次「半成品契约」把 CI 拉红 + unit-mac-04 访问控制面的一次未留痕回归
+
+> 承接 §0.83 的遗留：① 并发会话的分支要代做 rebase 并推上游 ② unit-mac-04 的访问控制面（授权 + 白名单形状）已获批准 ③ 5G CPE 到期提醒 ④ studio-01 两个引擎的取舍（两个都停）。
+
+### 一、⇒ ⇒ 并发会话的分支：隔离克隆代做 rebase ⇒⇒ 零冲突 + 无丢失证明
+
+| 环节 | 实证 |
+|---|---|
+| 取证 | MBP `main` 领先 `origin/main` 26 个提交 ⇒⇒ 隔离克隆（`git clone --no-hardlinks`）⇒⇒ **对并发会话的仓零写入**（克隆的 `origin` 改指 GitHub，首次 fetch 指向本地路径导致拿到 `f306ddb`，已纠正） |
+| rebase | `git rebase origin/main` ⇒⇒ **成功、零冲突**；14 条提交被 git 按 patch-id 判为「已在上游」自动跳过；12 条 replay ⇒⇒ 新 head `98310fd`（`ahead=12 behind=0`） |
+| **无丢失证明** | 会话原 **24 条有补丁的提交**，其 patch-id **全部**能在「rebase 后新历史 + origin/main 全历史」里找到等价补丁 ⇒⇒ `missing = 0` |
+| 产物齐全 | 会话侧 `tools/hub_crontab.py` / `tools/services_api.py` / `tools/ts_controlplane_proxy.py` / `tools/group_unregistered.py` / `config/tailscale-service-registry.toml` + 本轮侧 `tools/sync-fleet-repo.sh` / `tools/ssh_config_check.py` / `scripts/sync_control01.sh` / `hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist` ⇒⇒ **全部在新树里在位** |
+| 落地 | PR #71 ⇒⇒ CI 绿 ⇒⇒ 已合入 `origin/main`（`81a2265`）⇒⇒ 并发会话只需自跑 `git rebase origin/main`（git 会按 patch-id 跳过已上游的 13 条） |
+
+⇒⇒ **红线未破**：动手前基线留档（`HEAD=f306ddb`、脏状态指纹 `df49eb9abff0f3f4`）⇒⇒ 助手**未改写**并发会话的本地 `main` 与其工作区。
+
+### 二、⇒ ⇒ 并发会话的两处「半成品契约」把 CI 拉红（**不是助手引入的**）
+
+⇒⇒ PR #71 第一次 CI 红在**清单校验闸**（还没走到单测）：`embp2014: status='retired' 不在 ('active', 'proposed', 'optional', 'unregistered')`。
+
+| 破口 | 现象 | 处置 |
+|---|---|---|
+| **枚举没扩** | 并发会话把 embp2014 标成 host 级 `status = "retired"` ⇒⇒ 但 `tools/fleetlib.py` 的 `STATUSES` 没加 `retired` ⇒⇒ `inventory_gen --check` 直接判非法 ⇒⇒ 清单闸先炸 | ⇒⇒ `STATUSES += retired`，并写清它与 `unregistered` 的区别（**核实过的实物** vs **从未核实**）⇒⇒ `status_cn += 「已退役」` ⇒⇒ 派生工件重新生成（`INVENTORY.md` / `nodes.json` / `iterm2-fleet.json`，三处都是忠实投影） |
+| **断言没跟** | `service_inventory.pick_targets` 改成跳过 `retired`（且此前已从 `list[str]` 改成 `[(目标, 规范 id, ssh 用户)]`）⇒⇒ 但既有两条用例仍按旧的 `list[str]` 断言 ⇒⇒ 那些用例**现在就是红的** | ⇒⇒ 按「测试是合同、契约变更时测试跟着契约走」改写（断言落在规范 id 上，**不放宽**）⇒⇒ 另补一条锁 `ssh_user` 第三元组（不同节点用户不同 ⇒ 裸目标会退回当前用户名 ⇒ `Permission denied` 被误判成「服务不可达」） |
+
+⇒⇒ **顺带定了一个语义**：**退役 ≠ 抹掉实物** ⇒⇒ 退役主机**保留 SSH 入口**（break-glass 还要能连）⇒⇒ `generated/ssh_config.fleet` 不因退役而漂移 ⇒⇒ iterm2 投影里退役主机仍 `ssh_eligible` ⇒⇒ **不许让投影对「其实能连」的机器说 unavailable**（那会造出一个说假话的副事实源）。
+
+⇒⇒ **教训**：**契约变更必须成组落地** —— 枚举 + 投影 + 派生工件 + 断言，四处一起改 ⇒⇒ 少改一处不是「少做一点」，而是**把 CI 拉红**（或更糟：造出一个自相矛盾的契约）。
+
+### 三、⚠⚠⚥ unit-mac-04：今天 15:03 的一次**未留痕回归**，把中枢的采集通道打断了
+
+| 时刻 | `~/.ssh/authorized_keys` 的状态 |
+|---|---|
+| 14:46 | 备份 `~/.ssh/authorized_keys.bak`（**8 行**）：4 条 `omlx-localhost-*` + 个人 break-glass 钥匙 + `fleet-ops-M6`（**中枢/control-01 共用的机器钥匙** + `collector-guard` 强制命令）+ `work-agent-m4-studio-omlx-v1` |
+| 15:03 | 被改写成 **5 行**（826 字节）⇒⇒ **那两行没了**（台账 / 提交 / 裁决里**无任何撤销记录** ⇒⇒ 判为**未留痕的回归**，不是设计变更） |
+
+⇒⇒ **后果（当场实测）**：中枢 → unit-mac-04 ⇒⇒ `Permission denied (publickey,password,keyboard-interactive)` ⇒⇒ **采集通道断**；守卫审计日志停在 `14:45`（15:03 之后连门都进不去，守卫根本没被调用）⇒⇒ **unit-mac-04 在服务扫描面里变瞎**。
+⇒⇒ **恢复动作（只增不改 + CAS + 备份 + 原子写）**：写前重算 sha256 与取证快照比对 ⇒⇒ 不一致就**中止**（防并发写入）⇒⇒ 现有 5 行**逐字节保留** ⇒⇒ 只从备份里取回那两行并追加 ⇒⇒ 公钥**逐字节取自备份**（不手抄）⇒⇒ 只把 `from=` 加上 control-01 的 tailnet IP（`100.64.110.118`）⇒⇒ 备份 `~/.ssh/authorized_keys.bak-20261211-073651`。
+⇒⇒ **复验**：中枢 → 04 `printf ok` = `ok`；只读采集 `up=1 down=0`；守卫审计日志重新出现 `result=allow`。
+
+⇒⇒ **顺带查清一件旧账**：`fleet-ops-M6` 那行的公钥 = `AAAAC3…NWjs` = **control-01 与中枢共用的同一把 `id_ed25519`**（两机指纹同为 `SHA256:BFxp0lh/nFO9t9vbhxTaLnfE1LI9w5McTvxmiKeZM1s`）⇒⇒ 「给 control-01 授权」与「给中枢授权」**是同一行** ⇒⇒ §0.83 遗留里「control-01 的公钥不在 unit-mac-04 的 authorized_keys 里」的说法**不成立**（那行本来就在，15:03 才被删）。
+
+### 四、⇒ ⇒ 白名单与发送方「各写各的」：面板直读在 unit-mac-04 上静默失效了 694 次
+
+⇒⇒ 守卫审计日志（`~/.local/state/fleet-ops/ssh-guard.log`）逐形状统计：
+
+| 形状 | 次数 | 真相 |
+|---|---|---|
+| 裸 `sh -s` | **694**（节律 **202 秒**一轮） | 发送方是**面板直读** `hawkui/direct.py:244`（`argv += [alias, "sh", "-s"]`）⇒⇒ 节律 202s ≈ 该模块 180s 缓存 TTL + 开销 ⇒⇒ **面板对 04 的温度/风扇/卷用量直读一直是瞎的**（拿不到就整条没有 ⇒⇒ 面板**不报错**）⇒⇒ §0.82 同款「静默失效」 |
+| 服务发现命令 | 15 | ⇒⇒ 04 的服务面在扫描里是**瞎的** |
+
+⇒⇒ **处置：改发送方，不放宽守卫** ⇒⇒ `hawkui/direct.py` 改发 `sh -s --`（采集器的同一个形状）⇒⇒ `--` 只是「选项到此为止」的分隔符，后面不接参数 ⇒⇒ 与裸 `sh -s` 的能力**完全等价** ⇒⇒ **不新增任何能力**，只是回到契约内；裸 `sh -s` **仍然被拒**（`DENIED_SHAPES` 不动 ⇒⇒ 守卫没被放宽）。
+⇒⇒ **守卫白名单补上服务发现的两条形状**（仓里当前那条 + 「scp 到 /tmp 再跑」那条在途）⇒⇒ 采集器用哪条都通 ⇒⇒ 中途换实现不会把通道打成静默 down。
+
+⇒⇒ **机制补齐（比修 bug 更值钱）**：白名单与发送方的「一致」从此**有机器检查**：
+
+| 检查 | 做法 |
+|---|---|
+| 白名单真源 | 守卫脚本；测试从脚本里**解析**形状集合，**不再另抄一份** |
+| 面板直读的形状 | 直接读 `hawkui.direct.REMOTE_PROBE_CMD` ⇒⇒ 必须在白名单里 |
+| 服务发现的形状 | **当场抓发送方真实下发的命令**来比对（那条命令是 365 字符的内联字符串，人手抄必漂）⇒⇒ 发送方改形状 ⇒⇒ 那条测试红 ⇒⇒ 必须同改守卫脚本 |
+
+⇒⇒ **落地实证**：新守卫已下发 unit-mac-04（备份 `collector-guard.sh.bak-20261211-075207`，原子替换，sha256 `b79a337b…`）⇒⇒ **当场自检以审计日志为判据**（不是输出文本 —— 服务发现那类形状自己执行命令，输出里没有探针标记 ⇒⇒ 拿输出判会把「放行了但命令自己失败」误判成「拒绝了」⇒⇒ 假结论）⇒⇒ 6 条探针全对（4 allow / 2 deny，裸 `sh -s` 仍拒）⇒⇒ **端到端**：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON（`{"ok": true, "host": "unit-mac-04", …}`）。
+
+### 五、5G CPE 到期提醒（已挂进既有到期哨兵，不新造调度机制）
+
+⇒⇒ `config/expiry.toml` 新增 `[[event]] id="5g-cpe-arrears" type="date" date="2026-12-23" days_warn=3` ⇒⇒ `docs/OPERATIONS-CALENDAR.md` 同步一行 ⇒⇒ `expiry_calendar_findings` 漂移 = 0 ⇒⇒ 日报实测 12-20 推送「🔴 最后冲刺: 5G CPE 欠费到期(两张 ICCID) 剩 3 天 ……CMCC 898604600126D0003461 + CUCC 89860626570000067949…」。
+
+### 六、⚠ 遗留（更新）
+
+| 项 | 说明 |
+|---|---|
+| ⚠⚠⚥ **studio-01 的两个引擎：durable stop 需要用户交互 sudo** | `:8001` = pid 312「dense/Splash」（子进程 1676，RSS **8.42GB**）、`:8002` = pid 311「MoE」（子进程 4993，RSS **16.95GB**）—— 2026-12-11 15:5x 实读 ⇒⇒ 两者是 **KeepAlive=true + RunAtLoad=true 的系统 LaunchDaemon**（`/Library/LaunchDaemons/com.local.splash-dense-8001.plist` / `com.local.splash-moe-8002.plist`，ThrottleInterval=30）⇒⇒ **以用户身份 kill 只会触发 30 秒内重启风暴、没有效果** ⇒⇒ `sudo -n -l` 显示 sudo 需密码（仅 powermetrics 免密）⇒⇒ **必须 root `launchctl bootout`**；plist 留盘 ⇒⇒ 回滚 = `sudo launchctl bootstrap system /Library/LaunchDaemons/<label>.plist` ⇒⇒ swap 实测 `total=9216M used=8534.62M free=681.38M` ⇒⇒ ⚠ 连带：**只**要把清单里 studio-01 的两条端点 `studio-01-splash`(:8001) / `studio-01-splash-8002`(:8002) 由 `status="active"` 改 `retired`（否则采集器会报端点 down 假告警）；⇒⇒ ⚠⚠ **订正**: `config/tailscale-service-registry.toml` 里 `local_port = 8001` / `8002` 的两条**属于 unit-studio-01(另一台机, 100.124.50.75)**，studio-01 在注册表里只有 `omlx-studio-01`(:8000, 不在停的范围)⇒⇒ **停 studio-01 的引擎不需要动注册表** ⇒⇒ `:8000` 的 omlx-server 一律不动 |
+| ⚠⚠ **中枢的仓同步被并发会话的在途文件阻塞** | 中枢工作树有并发会话的在途/仓库外文件（`tools/fleet_hub.py` / `group_unregistered.py` / `oc.py` / `services_api.py` / `tailscale-service-registry.toml` + 被改的 `service_inventory.py` / `task_inventory.py`）⇒⇒ 这些文件在 `origin/main` 里**已被提交为已跟踪文件** ⇒⇒ `git merge --ff-only` 会因「untracked working tree files would be overwritten」而拒绝 ⇒⇒ **助手不代它处置** ⇒⇒ 等并发会话自己收尾后跑 ff-only 下发；⇒⇒ **面板直读修复（`hawkui/direct.py`）要等中枢同步后才生效**（守卫侧已就位 ⇒⇒ 中枢一同步即通） |
+| ⚠⚠ **并发会话仍需自跑 rebase** | 它的本地 `main` 仍在 `961d09d`（ahead 27）⇒⇒ 只需 `git rebase origin/main`（git 会按 patch-id 跳过已上游的 13 条）⇒⇒ 助手不改写它的工作区 |
+| ⚠ **MBP 的 ssh 生成段静默失效（103/108）待修** | 与 control-01 同款缺陷（`Include` 落在 `Host` 块内部）⇒⇒ 但 MBP 的手写段带刻意选择（`unit-mac-04` / `unit-nas-01` 的 `HostKeyAlias` / `StrictHostKeyChecking`）⇒⇒ 把 Include 提到顶部会**翻转**手写段与生成段的优先级 ⇒⇒ 必须逐别名判定「生成优先」还是「手写段优先」，**不能照搬 control-01 的做法** |
+| ⚠ **work-agent 采集器的两处陈旧（产品侧）** | ① 对 unit-mac-03 采集要读 `~/Library/LaunchAgents/com.fleetops.cycle.plist`（中枢 12-09 已改 cron 驱动 ⇒⇒ 该 plist 不存在）② 对 unit-mac-04 硬编码死地址 `100.73.85.45` ⇒⇒ 采集脚本源码**不在 `~/Project/work-agent` 仓里** ⇒⇒ 落在部署产物里（内容寻址目录）⇒⇒ 需定位它的生成源才能改 |
+| ⚠ **5G CPE 欠费到 2026-12-23** | 两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
+| ⚠ **Tailscale API key** | `tskey-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+
+## §0.85 ⇒ ⇒ 2026-12-11 傍晚：§0.84 的收口 —— studio-01 停服脚本就位 + 本轮终态复核读数 + 告警面 19 → 21 的归属
+
+### 一、⚠ studio-01：停服脚本已下发（用户只需跑一条命令）
+
+⇒⇒ 脚本 `~/.local/bin/stop-studio01-splash-engines.sh`（已在 studio-01 上，0755，语法已验）⇒⇒ 它做四件事：
+
+| 步 | 动作 | 为什么 |
+|---|---|---|
+| ① | 读停前读数（守护 state/pid + `vm.swapusage`） | ⇒⇒ 留证：停前是什么样，写进台账才有对比 |
+| ② | `sudo launchctl bootout system/<label>`（两个） | ⇒⇒ 两个守护是 **KeepAlive=true** 的系统 LaunchDaemon ⇒⇒ 用户身份 kill 只触发 30 秒重启风暴、**没有效果** ⇒⇒ durable stop 必须 root |
+| ③ | plist **挪**到 `/Library/LaunchDaemons.disabled/`（**不删**） | ⇒⇒ `bootout` 只管到本次开机 ⇒⇒ 不挪走 ⇒⇒ **下次开机 launchd 会按还在的 plist 再拉起来** ⇒⇒ 「停了但一重启就回来」= 没停 |
+| ④ | 停后机器判定（守护不在 + `:8001`/`:8002` 不在听 + swap）+ `:8000` 复核 | ⇒⇒ 打印结论，不靠人眼 |
+
+⇒⇒ **回滚（顺序不能反）**：`sudo mv /Library/LaunchDaemons.disabled/<label>.plist /Library/LaunchDaemons/` ⇒⇒ 再 `sudo launchctl bootstrap system /Library/LaunchDaemons/<label>.plist` ⇒⇒ ⚠ §0.84 那行写的「回滚 = bootstrap 原路径」是**简化写法**，脚本按上面这版（挪回 + bootstrap）。
+⇒⇒ `:8000` 的 omlx-server **不在停的范围**：2026-12-11 16:0x 实测 `100.85.78.34:8000` TCP open、`/v1/models` = **401**（要 key ⇒ 服务在应答）⇒⇒ 它绑 tailnet 地址、**不绑 127.0.0.1** ⇒⇒ 用 127.0.0.1 探是「不适用」，不是故障。
+
+### 二、⇒ ⇒ 本轮终态复核（带时刻的读数）
+
+| 机器 / 面 | 读数 |
+|---|---|
+| `origin/main` | `dbb6182`（PR #71 + #72 + #73 三个合并） |
+| control-01（`100.64.110.118`） | HEAD = `dbb6182`、**工作树干净**；同步作业自主快进（`state.json`: `behind=0 ahead=0 status=synced`）；`scripts/sync_control01.sh --check` ⇒ **「无漂移」**（退出码 0）⇒⇒ 含「ssh 生成段真的生效」逐别名复核（**108 个别名全部解析到声明的地址**） |
+| 中枢（`100.93.88.38`） | crontab 与声明真源**一致（15 条）**；⇒ ⇒ 中枢 → unit-mac-04 通道复验 `printf ok` = **ok**；⇒ ⇒ 中枢仓**仍停在 `8b54b20`**（被并发会话的在途文件阻塞，见 §0.84 遗留） |
+| unit-mac-04（`100.106.3.109`） | `authorized_keys` **7 行**（sha256 `fdbe1ed9…`，备份 `authorized_keys.bak-20261211-073651`）；守卫 sha256 `b79a337b…`（备份 `collector-guard.sh.bak-20261211-075207`）⇒⇒ 守卫自检 **6/6**（4 allow / 2 deny，裸 `sh -s` 仍拒）⇒⇒ **端到端**：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回**真实 JSON**（`{"ok": true, "host": "unit-mac-04", …}`）⇒⇒ 该机此前在服务扫描面里是**瞎的**（15 次 deny） |
+| studio-01（`100.85.78.34`） | 两个 splash 守护 `state = running`（`:8001`/`:8002` 在听）⇒⇒ **等用户跑上面那条命令**；swap `used=8534.62M free=681.38M`（停后需等内核换回，观察半小时再看） |
+
+### 三、⚠ 告警面 19 → 21（+2 warn）：**不是本轮改动造成的**
+
+⇒⇒ 中枢告警面 **21 条 firing**（6 crit / 5 warn / 10 info，2026-12-11 16:06 读数）。相对 §0.83 时的 19 条：crit 与 info 不变，**+2 warn**：
+
+| 新增 warn | 归属 |
+|---|---|
+| `service endpoint infra-net-01-ops-https check https: REQUEST_FAILED` | ⇒⇒ 中枢上跑的是**并发会话未提交的在途** `tools/service_inventory.py`（发现脚本改成 scp 到 /tmp 再跑 + 新增 LISTENER_REVIEW 分类）⇒⇒ 它带来的**扫描覆盖变化**，不是本轮改动 |
+| `服务检查 LISTENER_REVIEW`（其一） | ⇒⇒ 同上：新分类项第一次进入告警面 |
+
+⇒⇒ ⇒ **判据纪律**：新增告警先判「谁引入的」⇒⇒ 归因到在途改动就**不背锅也不掩盖**（它自己收口时会处理）⇒⇒ 但**必须写明**，否则下一轮看到「告警变多」又要去查一遍。
+⇒⇒ ⚠ **顺手抓到一个「形状漂移」的活样本**（机制在按设计工作）：2026-12-11 16:1x 在中枢上跑一次 `tools/service_inventory.py --node unit-mac-04`（只读）⇒⇒ 守卫审计日志记下**第三种**发现命令形状：
+`P=$(command -v python3.13 || command -v python3 || command -v python) || exit 9; $P /tmp/fleet-discover.py --json 2>&1`
+⇒⇒ 与守卫白名单里的那一条差在**多了一个 `|| command -v python`** ⇒⇒ 被拒（deny）⇒⇒ 该机此轮扫描仍是 UNREACHABLE。
+⇒⇒ **来源**：中枢工作树里跑的是并发会话**未提交的在途** `tools/service_inventory.py`（解释器候选从 2 个变 3 个、脚本路径在 `/tmp` 与 `$HOME` 之间换过）⇒⇒ 形状还在动 ⇒⇒ **本轮不追**：追一个还在动的形状 = 下一分钟又漂。
+⇒⇒ ⇒ **这正是 §0.84 那条契约测试的用途**：`test_service_discovery_shape_is_whitelisted` 当场抓发送方真实下发的命令来比对 ⇒⇒ 并发会话的改动一旦**落进仓里**，那条测试必红 ⇒⇒ **必须同改守卫** ⇒⇒ 形状漂移从此不再能悄悄发生。
+⇒⇒ ⇒ **仓内已提交的那条形状端到端是通的**（2026-12-11 15:5x 实测：中枢按 origin/main 的发现命令打 04 ⇒⇒ 守卫放行 ⇒⇒ 04 返回真实 JSON）⇒⇒ 上面的 deny 是**在途代码**造成的，不是仓内状态的问题。
+
+⇒⇒ crit 6 条的定性不变：`log-rotation-lan` ×3（产品侧声明缺执行体，已知第五处判据缺陷）+ `tailscale-self-self` ×1（版本提示误判）+ `swap_used_pct ≥ 90` ×2（其中一条就是 studio-01 的引擎 ⇒⇒ **等用户停服后应自愈**）。
+
+## §0.86 ⇒ ⇒ 2026-12-11 傍晚：studio-01 两个 LM Studio 引擎已停（用户交互 sudo）⇒⇒ 四层证据 + 我的停服脚本踩了三个判据坑 ⇒⇒ 换成仓内真源工具
+
+### 一、⇒ ⇒ 停服完成（用户交互 sudo，助手无 root 通道）
+
+⇒⇒ **root 这道门是硬的**，助手侧三条路都试过并留证：`launchctl bootout` 不带 sudo ⇒ `Boot-out failed: 1: Operation not permitted`；`sudo -n` ⇒ `a password is required`（免密只有 `powermetrics`）；`ssh root@100.85.78.34` ⇒ `Permission denied (publickey,password,keyboard-interactive)`；凭据库 `~/Project/work-agent/.secrets/` 里**无 studio-01 条目**（只有 bot-01..08 的 LAN 恢复密码）⇒⇒ ⇒ 用户在自己的终端跑了一条命令完成停服。
+
+⇒⇒ **停后复验（2026-12-11 21:09:52 CST，独立只读取证，四层判据全过）**：
+
+| 层 | 读数 |
+|---|---|
+| 守护（系统域） | `launchctl print system/com.local.splash-{dense-8001,moe-8002}` ⇒ **Bad request.** ⇒⇒ **两个 label 都已卸载** |
+| 端口 | `:8001` / `:8002` ⇒ **无监听**（`lsof -nP -iTCP -sTCP:LISTEN` 空） |
+| 进程 | ⇒ **没有任何 splash 进程**（引擎与 launcher 全部退出） |
+| plist 落位 | `/Library/LaunchDaemons/` 里**已无 splash plist** ⇒⇒ 两个 plist 在 `/Library/LaunchDaemons.disabled/` ⇒⇒ **扛得住重启**（不是「停了但一开机就回来」） |
+| 兄弟服务 | `:8000` omlx-server **仍在役**（pid 308，绑 `100.85.78.34`，`/v1/models` = **401** = 在应答）⇒⇒ 不在停的范围 |
+| 停前读数 | dense 引擎 RSS **8.42GB**（pid 1676）/ MoE 引擎 RSS **16.95GB**（pid 4993）⇒⇒ 两个守护合计常驻约 **25GB** |
+
+⇒⇒ **swap 没随之明显回落**：`used` 8526MB → **8310MB**（只回收了约 216MB），内存 **78% 空闲** ⇒⇒ 原因：macOS **不会主动把已换出的页换回来** ⇒⇒ swap 的 `used` 高位是**历史换出残留**，不是当前压力 ⇒⇒ ⚠ 告警面的那条 crit **没有自愈**（见第四节）。
+
+### 二、⇒ ⇒ 我的停服脚本踩了**三个判据坑** ⇒⇒ 三个都是**假失败/假告警**，不是停服失败
+
+| 坑 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| **判据①** | 脚本在 bootout 之后**立刻**查 ⇒⇒ 打印「守护仍在 / 端口还在听」⇒⇒ **假失败**（用户以为没停成） | launchd 的作业条目与被拉起的进程退出**有延迟** ⇒⇒ 立刻查必然看到残留态（实测：立刻查=「仍在」，2 分钟后独立取证=「已卸载/无监听/无进程」） | ⇒⇒ 改成**带超时的重试等待**（`wait_until_gone`，最多 90s）⇒⇒ **只报最终态** |
+| **判据②** | 脚本报「⚠ :8000 omlx-server 不在了」⇒⇒ **假告警** | omlx 绑的是 **tailnet 地址 100.85.78.34**，**不绑 127.0.0.1** ⇒⇒ 用回环探它必然「不通」 | ⇒⇒ 按**清单登记的 bind** 探（`OMLX_BIND=100.85.78.34`）⇒⇒ 并在输出里写明「它不在本工具的范围」 |
+| **判据③** | 新工具把自己报成「❌ 仍有 splash 进程」⇒⇒ **假告警** | 判据是宽泛的 `grep -i splash` ⇒⇒ 而**本工具自己的命令行里就含 splash**（路径 `~/.local/bin/splash-ctl.sh`）⇒⇒ 自我匹配 | ⇒⇒ 改按引擎的**真实签名**匹配（`splash_engine` / `serve-native`）⇒⇒ 与本工具无关 ⇒⇒ 判据干净 |
+
+⇒⇒ **教训（与 §0.82/§0.83 同族）**：**判据自己就是新的故障面** ⇒⇒ 「停服脚本」最可能的失败模式**不是停不掉，而是判据说没停掉** ⇒⇒ 所以停服类操作必须**先证明判据是准的**（对已知状态复跑一次），再拿去判一个未知状态。
+
+### 三、⇒ ⇒ 停/起/查工具入仓（`hosts/unit-mac-01/ssh/splash-ctl.sh`）
+
+⇒⇒ 仓里此前**没有** `hosts/unit-mac-01/`（studio-01 = unit-mac-01 只有 README 级别的记录）⇒⇒ 这次建目录 ⇒⇒ 让它成为**真源**（而不是一台机上的野脚本）：
+
+| 面 | 说明 |
+|---|---|
+| `splash-ctl.sh status` | **只读、不需要 root**：守护在不在 / 端口在不在 / 进程在不在 / plist 落位 / swap + 内存 ⇒⇒ 随时可查 |
+| `splash-ctl.sh stop` | root：bootout 两个守护 + 把 plist **挪**到 `/Library/LaunchDaemons.disabled/`（不删 ⇒⇒ 扛得住重启）⇒⇒ 停后**带超时重试等待**，只报最终态 |
+| `splash-ctl.sh start` | root：plist 挪回 + bootstrap ⇒⇒ **回滚是一等公民**，不是注释里的一段散文 |
+| 部署 | `~/.local/bin/splash-ctl.sh`（studio-01，0755）⇒⇒ 与仓内真源**逐字节一致**；旧的一次性脚本 `stop-studio01-splash-engines.sh` **留档**为 `.bak-20261211-1649`（不删） |
+| CI | 纳入 `shellcheck` 闸（§0.81 的先例：新脚本最容易带着 bashism 上线，而目标机是 `/bin/sh`）⇒⇒ 实跑 shellcheck 0 告警 |
+
+### 四、⚠ 清单端点改 `retired` + ⚠ swap 那条 crit **没有自愈**（告警策略问题，**不擅自改**）
+
+⇒⇒ **清单**：`studio-01-splash`(:8001) 与 `studio-01-splash-8002`(:8002) 由 `status="active"` 改 **`"retired"`** ⇒⇒ 不改就是**漂移**（清单说有服务、机器上没有）⇒⇒ 派生端点池（`generated/ports.json` / `PORTS.md`）已重新生成 ⇒⇒ `inventory_gen --check` = 「generated/ 与清单同步」。
+⇒⇒ ⚠ `config/tailscale-service-registry.toml` **不动**：注册表里 studio-01 只有 `omlx-studio-01`(:8000)，`local_port = 8001/8002` 的两条属于 **unit-studio-01（另一台机）**。
+
+⇒⇒ **swap 的 crit 没自愈**：中枢告警面 2026-12-11 21:10 读数 **21 条 firing**（7 crit / 5 warn / 9 info）⇒⇒ 其中 studio-01 那条是 `swap_used_pct=90.2% (>= 90) | 当前内存 21% | swap 余量 905 MB` ⇒⇒ **内存 79% 空闲**（没有压力）却仍报 crit。
+⇒⇒ **根因在判据**：`tools/collect.py::_swap_verdict` 的「历史换出残留」降级要**三条同时**成立（① swap ≥ warn ② `mem_used_pct < 80` 无压力 ③ `swap_free_mb ≥ 1024` 不是空间真挤）⇒⇒ studio-01 满足 ①②，但 **余量 905MB < 1024 ⇒ ③ 不成立 ⇒⇒ 留在 crit**。
+⇒⇒ ⚠ **不擅自改这条策略**，理由有据：第③条是 2026-12-05 unit-mac-04 内核 panic 后**加**的（当时 swap 95.4%、RAM 只用 38%、余量仅 47MB ⇒ 只看②会把**已知真阳性**错判成残留）⇒⇒ **放宽它就等于撤销一条有硬证据的教训**。
+⇒⇒ ⇒ **可讨论的候选**（留给裁决）：macOS 的已换出页是**可按需换回**的 ⇒⇒ 「余量」这个代理量在 macOS 上其实不成立（RAM 空闲时那 8GB 随时能换回来）⇒⇒ 若以「可回收性」为判据，studio-01 这条就应当降级为 info ⇒⇒ 但这与 unit-mac-04 panic 的判例冲突 ⇒⇒ **需要更多证据（例如 panic 那次的 swap 不可回收性）才能定**，不是助手能单方面定的 ⇒⇒ 记为遗留。

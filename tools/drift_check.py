@@ -23,10 +23,16 @@
                 ⇒ ⇒ 必须 crit(只在中枢上查)
   cron-entries   crontab 里引用的 com.fleetops.* 必须有归属, 且引用的仓内脚本必须存在
                 ⇒ ⇒ 引用了不存在的脚本 = 这条 cron 每次都失败 = 静默无效(只在中枢上查)
+  hub-crontab    中枢 crontab ↔ config/hub-crontab.toml 的**双向**对账(§0.54)
+                ⇒ ⇒ 声明了但实机没有 = 那条作业已经死了(crit)
+                ⇒ ⇒ 实机在跑但仓里没主人 = 没人管它(warn)⇒ ⇒ 这正是要治的病
+                ⇒ ⇒ 同一「命令身份」出现两次 = 它会跑两遍(warn)
+                (只在中枢上查)
   station-gateway 站网关(第三层)不可达 ⇒ ⇒ **判据裁定凭据存在且证据齐全**才纳入告警面
                 ⇒ ⇒ 凭据不存在 = 有意未裁定 ⇒ ⇒ 不报 finding(零噪声), 但报告写明「未纳入告警面」
                 ⇒ ⇒ 连续 confirm 个样本都不可达才 crit; 判不了 ⇒ ⇒ warn, 绝不报「可达」
-                (只在中枢上查; 台账 §0.31 / §0.49 / §0.50)
+                ⇒ ⇒ 同一检查项还盯**数据源**: 观测器多久没出样本(§0.52)⇒ ⇒ 停了会喊
+                (只在中枢上查; 台账 §0.31 / §0.49 / §0.50 / §0.52)
 
 结果写 <state>/drift.json,供 sync-drift.py 或 SwiftBar 读取;--notify 时用 notify 去重发出,
 问题消失后自动恢复。只读,不改任何机器。
@@ -41,7 +47,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import notify
@@ -52,7 +58,7 @@ from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_t
 # ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT)。
 try:
     from station_gateway_criterion import (DECISION_FILE, evaluate_criterion_state,
-                                           validate_decision)
+                                           parse_sample_ts, validate_decision)
 except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ 报「不可判」, 不报「正常」
     DECISION_FILE = "station-gateway-criterion.json"
     _STATION_IMPORT_ERROR = str(_exc)
@@ -62,8 +68,22 @@ except ImportError as _exc:  # ⚠ fail-closed: 判据模块读不到 ⇒ ⇒ �
 
     def evaluate_criterion_state(samples, criteria, confirm=2):  # type: ignore[misc]
         return {"state": "undeterminable", "why": f"判据模块导入失败: {_STATION_IMPORT_ERROR}"}
+
+    def parse_sample_ts(ts):  # type: ignore[misc]
+        return None
 else:
     _STATION_IMPORT_ERROR = None
+
+# ⚠ 中枢 crontab 的声明化清单(§0.54)⇒ ⇒ 判据逻辑住在 tools/hub_crontab.py 里
+#   ⇒ ⇒ 这里**只取用**它, 不另写一套对账口径(SSOT)。
+#   ⚠ 导入失败 ⇒ ⇒ fail-closed: 报「不可判」, 绝不报「一致」。
+try:
+    import hub_crontab as _hub_crontab
+except ImportError as _hub_exc:  # noqa: E402
+    _hub_crontab = None
+    _HUB_CRONTAB_IMPORT_ERROR = str(_hub_exc)
+else:
+    _HUB_CRONTAB_IMPORT_ERROR = None
 
 STALE_DAYS = 30
 KEY_EXPIRY_WARN_DAYS = 30
@@ -841,6 +861,62 @@ def cron_entries_findings_from_disk() -> list[dict]:
     return cron_entries_findings(text, jobs, excluded, manifest_err)
 
 
+def hub_crontab_findings(crontab_text: str, entries: list[dict]) -> list[dict]:
+    """中枢 crontab ↔ config/hub-crontab.toml 的**双向**对账(§0.54)。
+
+    ⚠ 为什么是**双向**(实测): 中枢 crontab 曾有 13 条条目, 仓里只有 3 条有主人
+      ⇒ ⇒ 另外 4 条**完全没人管** ⇒ ⇒ 条目被删/被改/换盘重装时没有任何东西会喊
+      ⇒ ⇒ 与 §0.37「8 个观测作业静默死亡」同形。
+    ⇒ ⇒ 只报「声明了但实机没有」是不够的 ⇒ ⇒ 「实机在跑但仓里没主人」也必须报。
+
+    ⚠ 判据逻辑住在 tools/hub_crontab.py ⇒ ⇒ 这里**只取用**它(SSOT), 不另写一套。
+    """
+    findings: list[dict] = []
+    d = _hub_crontab.diff(entries, crontab_text)
+    for m in d["missing"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"missing:{m['name']}", "severity": "crit",
+            "msg": (f"清单声明的 cron 条目 {m['name']} 在实机不见了 ⇒ ⇒ 这条作业已经死了 "
+                    f"(§0.37 同族: 没产出 ⇒ 不产生告警)⇒ ⇒ 装回去: "
+                    f"python3 -B tools/hub_crontab.py --install")})
+    for m in d["mismatched"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"mismatched:{m['name']}", "severity": "warn",
+            "msg": (f"cron 条目 {m['name']} 的调度/重定向与清单不符 ⇒ ⇒ 实机 {m['live']} "
+                    f"⇒ ⇒ 声明 {m['expected']}")})
+    for m in d["duplicated"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"duplicated:{m['name']}", "severity": "warn",
+            "msg": (f"cron 条目 {m['name']} 在实机出现了 {m['count']} 次 ⇒ ⇒ 它会**跑两遍** "
+                    f"⇒ ⇒ 装回去可收敛回一条")})
+    for m in d["undeclared"]:
+        findings.append({
+            "kind": "hub-crontab", "key": f"undeclared:{m.get('body') or m['line']}",
+            "severity": "warn",
+            "msg": (f"实机 crontab 里有仓里没主人的条目 ⇒ ⇒ {m['line']} ⇒ ⇒ "
+                    f"请登记进 config/hub-crontab.toml")})
+    return findings
+
+
+def hub_crontab_findings_from_disk() -> list[dict]:
+    """从中枢的 crontab 与仓里的清单对账(只在中枢上有意义)。"""
+    if _hub_crontab is None:
+        return [{"kind": "hub-crontab", "key": "module", "severity": "warn",
+                 "msg": (f"hub_crontab 模块导入失败 ⇒ ⇒ 无法对账中枢 crontab 与清单: "
+                         f"{_HUB_CRONTAB_IMPORT_ERROR}")}]
+    try:
+        entries = _hub_crontab.load_entries()
+    except ValueError as exc:
+        return [{"kind": "hub-crontab", "key": "manifest", "severity": "warn",
+                 "msg": f"中枢 crontab 清单读不到 ⇒ ⇒ 无法对账: {exc}"}]
+    text, err = crontab_text()
+    if err and not text:
+        # 读不到 crontab ⇒ ⇒ 不可判定 ⇒ ⇒ 绝不报「一致」(读不到 ≠ 没有)
+        return [{"kind": "hub-crontab", "key": "crontab", "severity": "warn",
+                 "msg": f"crontab 读不到 ⇒ ⇒ 无法对账中枢 crontab 与清单: {err}"}]
+    return hub_crontab_findings(text, entries)
+
+
 def obs_jobs_findings_from_disk() -> list[dict]:
     """中枢上核对作业归属。只在中枢上有意义(作业装在那台机器上)。"""
     try:
@@ -860,7 +936,7 @@ def obs_jobs_findings_from_disk() -> list[dict]:
 
 def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
                               samples: list[dict] | None, samples_err: str | None,
-                              confirm: int = 2) -> tuple[list[dict], dict]:
+                              confirm: int = 2, *, samples_warn: bool = True) -> tuple[list[dict], dict]:
     """第三层: 「站网关不可达」(§0.31 / §0.49)。
 
     ⚠ 这条检查项的**唯一开关**是「判据裁定凭据」(由 station_gateway_criterion.py --decide
@@ -870,10 +946,15 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
       ⇒ ⇒ 免得每天多一条噪声; 但报告里会写明「站网关状态**未纳入**告警面」。
     ⚠ 读不到 ≠ 没有: 凭据在但读不出来 / 证据不足 ⇒ ⇒ warn(明确说「没纳入告警面」);
       凭据有效但样本读不到 ⇒ ⇒ warn(说「判不了」, 绝不报「可达」)。
+    ⚠ samples_warn=False ⇒ ⇒ 「样本读不到」**不在这条报** ⇒ ⇒ 留给观测器那条统一报
+      ⇒ ⇒ 一个根因只出一声(§0.52)。
     """
     findings: list[dict] = []
+    # ⚠ 「是否纳入告警面」是**独立字段** ⇒ ⇒ 不要把它塞进 why 里 ⇒ ⇒
+    #   否则人读输出里会出现「未纳入告警面」重复两遍(改过一次, 记在这里)。
     report: dict = {"state": "undecided", "criterion": None, "why": "",
-                    "in_alert_surface": False}
+                    "in_alert_surface": False,
+                    "alert_surface_note": "「站网关不可达」**未纳入**告警面"}
 
     if artifact_err:
         report.update({"state": "credential-unreadable", "why": artifact_err})
@@ -882,7 +963,7 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
         return findings, report
     if artifact is None:
         report.update({"state": "undecided",
-                       "why": "判据尚未裁定 ⇒ ⇒ 「站网关不可达」**未纳入**告警面(有意为之, §0.31/§0.49)"})
+                       "why": "判据尚未裁定(有意为之, §0.31/§0.49)"})
         return findings, report
 
     ok, why = validate_decision(artifact)
@@ -897,11 +978,14 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
     report.update({"state": "decided", "criterion": artifact.get("criterion"),
                    "label": artifact.get("label"), "criteria": criteria,
                    "decided_at": artifact.get("decided_at"),
-                   "in_alert_surface": True})
+                   "in_alert_surface": True,
+                   "alert_surface_note": (f"「站网关不可达」**已纳入**告警面"
+                                          f"(判据: {artifact.get('label') or criteria})")})
     if samples_err:
         report.update({"state": "undeterminable", "why": samples_err})
-        findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
-                         "msg": f"站网关样本读不到 ⇒ ⇒ 判不了站网关是否不可达: {samples_err}"})
+        if samples_warn:
+            findings.append({"kind": "station-gateway", "key": "samples", "severity": "warn",
+                             "msg": f"站网关样本读不到 ⇒ ⇒ 判不了站网关是否不可达: {samples_err}"})
         return findings, report
 
     verdict = evaluate_criterion_state(samples or [], criteria, confirm)
@@ -919,8 +1003,74 @@ def station_gateway_findings(artifact: dict | None, artifact_err: str | None,
     return findings, report
 
 
-def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
-    """从状态目录读判据凭据与样本, 跑第三层检查。"""
+def station_gateway_observer_findings(samples: list[dict] | None, max_age_min: int,
+                                      now: datetime | None = None,
+                                      samples_err: str | None = None,
+                                      armed: bool = False) -> tuple[list[dict], dict]:
+    """第三层的**数据源**还活着吗?(台账 §0.52)
+
+    ⚠ 为什么要有这条(§0.37 的同族教训): 观测器是 24h 窗口的**唯一数据源** ⇒ ⇒
+      它一停, 窗口就永远填不满 ⇒ ⇒ 判据永远定不出来 ⇒ ⇒ 第三层永远上不了告警面
+      ⇒ ⇒ 而「没产出」**不产生任何告警**⇒ ⇒ 盲区自己不会喊。
+      ⇒ ⇒ 所以这里查的是「最近还有没有新样本」⇒ ⇒ 停了就会喊, 不靠人记得。
+    ⚠ 读不到 ≠ 没有: 样本读不出来 / 时间戳解析不了 ⇒ ⇒ warn(说判不了), **绝不**说它活着。
+    ⚠ armed(凭据有效 ⇒ ⇒ 第三层**已在**告警面): 这时数据源死了 = **告警面瞎了**
+      ⇒ ⇒ 升级成 crit ⇒ ⇒ 噪声与暴露面成正比(还没装上时只是 warn)。
+    """
+    report: dict = {"state": "unknown", "samples": 0, "last_sample": None, "age_min": None,
+                    "armed": armed}
+    sev = "crit" if armed else "warn"
+    extra = ("⇒ ⇒ 第三层**已在**告警面, 现在数据源死了 ⇒ ⇒ 告警面**瞎了**"
+             if armed else "⇒ ⇒ 第三层还没上告警面(判据未裁定)")
+    if samples_err:
+        report.update({"state": "unreadable", "why": samples_err})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关样本读不到 ⇒ ⇒ 判不了观测器是否还活着, 也判不了站网关是否不可达: "
+                         f"{samples_err} ⇒ ⇒ 24h 窗口可能永远填不满 {extra}")}], report
+    rows = samples or []
+    report["samples"] = len(rows)
+    if not rows:
+        report.update({"state": "no-samples"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": ("站网关观测器**一个样本都没产出** ⇒ ⇒ 24h 窗口永远填不满 "
+                         f"⇒ ⇒ 第三层的判据永远定不出来 ⇒ ⇒ 查 cron 条目与脚本 {extra}")}], report
+    last_ts = rows[-1].get("ts")
+    report["last_sample"] = last_ts
+    parsed = parse_sample_ts(last_ts)
+    if parsed is None:
+        report.update({"state": "undeterminable", "why": f"最后一条样本的 ts 解析不了: {last_ts!r}"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": ("站网关最后一条样本的时间戳解析不了 ⇒ ⇒ 判不了观测器是否还活着 "
+                         f"⇒ ⇒ 绝不据此说它活着: {last_ts!r} {extra}")}], report
+    now = now or datetime.now(timezone.utc)
+    age_min = round((now - parsed).total_seconds() / 60, 1)
+    report["age_min"] = age_min
+    if age_min < 0:
+        # ⚠ 负数年龄 = 样本时间戳在**未来** ⇒ ⇒ 要么机器时钟错了, 要么这份读数不可信
+        #   ⇒ ⇒ 不能据此说它活着(与「读不到 ≠ 正常」同一条纪律: 不可信 ⇒ 不可判)。
+        report.update({"state": "undeterminable", "why": f"最后一条样本的时间戳在未来({age_min} 分钟)"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关最后一条样本的时间戳在**未来**({age_min} 分钟) ⇒ ⇒ 读数不可信"
+                         f" ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 绝不据此说它活着 {extra}")}], report
+    if age_min > max_age_min:
+        report.update({"state": "stale"})
+        return [{"kind": "station-gateway", "key": "observer", "severity": sev,
+                 "msg": (f"站网关观测器**{age_min} 分钟没有新样本**(阈值 {max_age_min} 分钟)"
+                         f" ⇒ ⇒ 24h 窗口永远填不满 ⇒ ⇒ 第三层的判据永远定不出来"
+                         f" ⇒ ⇒ 查 cron 条目与脚本 {extra}")}], report
+    report.update({"state": "alive"})
+    return [], report
+
+
+def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15,
+                              now: datetime | None = None) -> tuple[list[dict], dict]:
+    """从状态目录读判据凭据与样本, 跑第三层检查。
+
+    ⚠ 样本**总是**读(哪怕凭据还没裁定)⇒ ⇒ 因为「观测器还活着吗」与「判据裁没裁」
+      **无关**⇒ ⇒ 数据源死了必须有人喊(§0.52 的教训: §0.37 那次「没产出 ⇒ ⇒
+      不产生告警 ⇒ ⇒ 盲区自己不会喊」)。
+    ⚠ max_age_min 读不到/不合法 ⇒ ⇒ **不判**观测器死活(不能确认就不判)⇒ ⇒ warn 一次。
+    """
     d = state_dir()
     artifact_path = d / DECISION_FILE
     artifact: dict | None = None
@@ -936,7 +1086,11 @@ def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
     samples: list[dict] = []
     samples_err: str | None = None
     sample_path = d / "station-gateway.jsonl"
-    if artifact is not None:
+    if not sample_path.exists():
+        # ⚠ 文件**不存在** ≠ 读不出来 ⇒ ⇒ 它就是「一个样本都没产出」⇒ ⇒ 交给观测器那条
+        #   按「no-samples」说(更可行动: 查 cron 条目与脚本)⇒ ⇒ 别混成「读不出来」。
+        samples = []
+    else:
         try:
             for line in sample_path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
@@ -950,7 +1104,29 @@ def station_gateway_from_disk(confirm: int = 2) -> tuple[list[dict], dict]:
                     samples.append(row)
         except OSError as exc:
             samples_err = f"{exc.__class__.__name__}: {exc}"
-    return station_gateway_findings(artifact, artifact_err, samples, samples_err, confirm)
+
+    findings: list[dict] = []
+    # ⚠ 先判凭据(要知道第三层**是不是已经在告警面上**)⇒ ⇒ 再判数据源
+    #   ⇒ ⇒ 数据源死了时, 已在告警面 ⇒ ⇒ crit(告警面瞎了); 还没上 ⇒ ⇒ warn。
+    cred_findings, report = station_gateway_findings(
+        artifact, artifact_err, samples, samples_err, confirm, samples_warn=False)
+    armed = report.get("in_alert_surface") is True
+    if not isinstance(max_age_min, int) or max_age_min < 1:
+        # 阈值读不到 ⇒ ⇒ 判不了观测器是否还活着 ⇒ ⇒ 不能确认就不判(不能拿默认值蒙过去)
+        obs_report = {"state": "no-threshold", "armed": armed,
+                      "why": "thresholds.toml 缺 [station_gateway].max_sample_age_min"}
+        findings.append({"kind": "station-gateway", "key": "threshold", "severity": "warn",
+                         "msg": "thresholds.toml 的 [station_gateway].max_sample_age_min 读不到 "
+                                "⇒ ⇒ 判不了站网关观测器是否还活着(不能确认就不判)"})
+    else:
+        obs_findings, obs_report = station_gateway_observer_findings(
+            samples, max_age_min, now=now, samples_err=samples_err, armed=armed)
+        findings += obs_findings
+
+    # ⚠ 「样本读不到」由**观测器那条**统一报(它说得更全: 既判不了观测器, 也判不了站网关)
+    #   ⇒ ⇒ 这里不让凭据那条重复报 ⇒ ⇒ 一个根因只出一声。
+    report["observer"] = obs_report
+    return findings + cred_findings, report
 
 
 def run(*, notify_on: bool = False) -> dict:
@@ -981,6 +1157,9 @@ def run(*, notify_on: bool = False) -> dict:
         # 中枢专属: crontab 里的条目也要有归属, 且引用的仓内脚本必须存在(§0.43)
         #   ⇒ ⇒ §0.37 那次事故就是 cron 迁移 ⇒ ⇒ 只查 launchd plist 抓不到同一类坑
         findings += cron_entries_findings_from_disk()
+        # 中枢专属: crontab ↔ 声明清单的**双向**对账(§0.54)
+        #   ⇒ ⇒ 声明了却没了 = 那条作业死了(crit); 实机在跑却没主人 = 没人管它(warn)
+        findings += hub_crontab_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():
@@ -1002,15 +1181,18 @@ def run(*, notify_on: bool = False) -> dict:
         # 第三层: 「站网关不可达」(§0.31/§0.49)⇒ ⇒ **判据裁定凭据存在且证据齐全**
         #   才纳入告警面 ⇒ ⇒ 阈值也读不到就不喊(不能确认就不喊)⇒ ⇒ fail-closed。
         #   ⚠ 复用上面那一次 thresholds 读取 ⇒ ⇒ 免得同一份文件读两遍、两遍结论不一致。
-        sg_confirm = (thr.get("station_gateway") or {}).get("confirm")
+        sg_group = thr.get("station_gateway") or {}
+        sg_confirm = sg_group.get("confirm")
+        sg_max_age = sg_group.get("max_sample_age_min")
         if thr_err or not isinstance(sg_confirm, int) or sg_confirm < 1:
             station_gateway = {"state": "no-threshold", "in_alert_surface": False,
+                               "alert_surface_note": "「站网关不可达」**未纳入**告警面",
                                "why": thr_err or "thresholds.toml 缺 [station_gateway].confirm"}
             findings.append({"kind": "station-gateway", "key": "threshold", "severity": "warn",
                              "msg": "thresholds.toml 的 [station_gateway].confirm 读不到 ⇒ ⇒ "
                                     "「站网关不可达」**未纳入**告警面(不能确认就不喊)"})
         else:
-            sg_findings, station_gateway = station_gateway_from_disk(sg_confirm)
+            sg_findings, station_gateway = station_gateway_from_disk(sg_confirm, sg_max_age)
             findings += sg_findings
     out = {"ts": time.time(), "findings": findings,
            "tailnet_names": tailnet_name_readings(peers, hosts),
@@ -1021,17 +1203,29 @@ def run(*, notify_on: bool = False) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     prev_path = d / "drift.json"
     try:
-        prev = {(f["kind"], f["key"]) for f in json.loads(prev_path.read_text()).get("findings", [])}
+        prev_doc = json.loads(prev_path.read_text())
     except (OSError, ValueError):
-        prev = set()
+        prev_doc = {}
+    prev = {(f["kind"], f["key"]) for f in prev_doc.get("findings", [])}
+    # ⚠⚠⚥ 已**通知到告警面**的 finding 集合(单独记, 不靠 findings 推断)
+    #   为什么必须单独记: 「问题消失 ⇒ ⇒ 发 resolve」的集合原先取自**上一版 drift.json 的
+    #   findings** ⇒⇒ 而**不带 --notify 的只读跑也会覆写 drift.json** ⇒⇒ finding 在两次
+    #   通知之间消失时, 它的键就被只读跑抹掉了 ⇒⇒ 下一轮 --notify 永远等不到它
+    #   ⇒⇒ **告警永远不 resolved**(实测: 两条 hub-crontab undeclared 成了孤儿, firing 赖着不走)
+    #   ⇒⇒ 所以这里把「已通知集合」单独持久化, 只读跑**原样带过去**。
+    prev_notified = {(str(k[0]), str(k[1])) for k in prev_doc.get("notified", []) if len(k) == 2}
     now_set = {(f["kind"], f["key"]) for f in findings}
+    # ⇒⇒ 只读跑不动告警面 ⇒⇒ 「已通知集合」原样带过去(不许缩)
+    out["notified"] = sorted([list(t) for t in (now_set if notify_on else prev_notified)])
     tmp = d / "drift.tmp"
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=2))
     tmp.replace(prev_path)
     if notify_on:
         for f in findings:
             notify.send("fleet", f"drift-{f['kind']}-{f['key']}", f["severity"], f["msg"])
-        for kind, key in prev - now_set:  # 问题消失 → 恢复
+        # ⇒⇒ 解除集合 = 「上一版 findings」∪「已通知集合」- 「这一版的 findings」
+        #   ⇒⇒ 两个来源都取 ⇒⇒ 只读跑抹掉的键也照样等得到 resolve
+        for kind, key in (prev | prev_notified) - now_set:  # 问题消失 → 恢复
             notify.resolve("fleet", f"drift-{kind}-{key}")
     return out
 
@@ -1050,8 +1244,9 @@ def render_lines(out: dict) -> list[str]:
         lines.append(f"[{f['severity']}] {f['kind']}: {f['msg']}")
     sg = out.get("station_gateway") or {}
     if sg.get("in_alert_surface") is False:
-        lines.append(f"[info] 站网关(第三层): {sg.get('why') or sg.get('state')}"
-                     f" ⇒ ⇒ 「站网关不可达」**未纳入**告警面 ⇒ ⇒ 这**不等于**「站网关正常」")
+        lines.append(f"[info] 站网关(第三层): {sg.get('alert_surface_note') or '未纳入告警面'}"
+                     f" ⇒ ⇒ {sg.get('why') or sg.get('state')}"
+                     f" ⇒ ⇒ 这**不等于**「站网关正常」")
     return lines
 
 

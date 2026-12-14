@@ -31,6 +31,7 @@ REQUIRED = {
     "panic_count_24h": "内核崩溃计数(崩溃取证的第一入口)",
     "omlx_loaded_gb": "oMLX 权重占用",
     "omlx_loading_models": "oMLX 同时加载模型数",
+    "omlx_machine_ceiling_gb": "机侧 oMLX 内存上限漂移哨兵(§0.58)",
     "sshkey_perm_bad": "SSH 授权层权限/属主哨兵",
     "ts_gui_only": "Tailscale 形态哨兵(只有应用进程、没有守护进程)",
     "VPS_OBSERVER_TARGETS": "VPS 固定观察者目标表",

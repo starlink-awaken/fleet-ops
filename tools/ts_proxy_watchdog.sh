@@ -101,6 +101,29 @@ log() {
   printf '%s [ts-proxy-watchdog] %s\n' "$(date '+%F %T')" "$*"
 }
 
+# ── 退役标记 ──────────────────────────────────────────────────────────────
+# 看门狗的职责是「把该活的东西救活」; 但代理一旦被**刻意**停掉(退役 / 换实现),
+# 再被看门狗拉起来就是**制造黑洞**。
+# ⚠⚠⚥ 2026-12-10 真机事故(unit-ops-01 / 192.168.77.31):
+#   那台机上跑着一个旧构建的代理实例, **没有任何上游** —— 它声明的上游 SOCKS 端口
+#   (17891/17893) 从来没真正监听过(隧道 unit 显示 active, 实际 SSH 一直
+#   「connect to host 10.200.77.1 port 22: Connection timed out」⇒ 站点无 WAN)
+#   ⇒ 端口开着但一律 000 ⇒ **纯黑洞**。把它 stop+disable 之后, 本机的
+#   ts-proxy-watchdog.timer(每 2 分钟)又把它拉了起来 ⇒ 站点有一半机器指着它
+#   ⇒ 集体掉线。⇒ 根因不是「停错了」, 而是**看门狗不懂「退役」**。
+# ⇒ 退役必须留下**机器可读**的标记: 看门狗见到标记就什么都不做并正常退出。
+#   · 标记路径默认 /etc/ts-controlplane-proxy.retired, 可用 TS_PROXY_RETIRED_MARKER 覆盖
+#     (测试与多实例场景用);
+#   · **放行即生效, 删除即恢复** —— 退役与恢复都是显式动作, 不靠 systemd 的
+#     enabled/disabled 状态去猜(实测 v1 看门狗就是靠「inactive 就重启」把代理复活了)。
+RETIRED_MARKER="${TS_PROXY_RETIRED_MARKER:-/etc/ts-controlplane-proxy.retired}"
+
+# ⚠ 这个判定必须排在**所有**自愈动作之前: 退役机上的代理、隧道、WG 一律不动。
+if [[ -f "$RETIRED_MARKER" ]]; then
+  log "RETIRED 本机代理已退役(标记 ${RETIRED_MARKER})⇒ 看门狗不拉起任何代理/隧道/WG"
+  exit 0
+fi
+
 # 健康码: 200/301/302/307/308
 is_healthy_code() {
   [[ "$1" == "200" || "$1" == "301" || "$1" == "302" || "$1" == "307" || "$1" == "308" ]]
@@ -333,6 +356,9 @@ fi
 
 # 代理进程本身不活跃 => 直接重启。
 # 依据: 代理是本机进程, 重启没有对外副作用, 与隧道那条「不敢乱重启」的策略不同。
+# ⚠⚠⚥ 但这条正是 2026-12-10 事故里**复活黑洞代理**的那一刀(v1 看门狗在 .31 上
+#   每 2 分钟把被刻意停掉的代理拉回来)⇒ 本机代理一旦退役, 脚本在上面的
+#   「退役标记」段就已经 exit 0 ⇒ **永远走不到这里**。别删那个标记判定。
 if ! systemctl is-active --quiet ts-controlplane-proxy.service; then
   log "ts-controlplane-proxy.service inactive; restarting"
   systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
@@ -439,6 +465,7 @@ else
   write_counter "$PROXY_FAIL_FILE" "$curr"
   log "WARN ts-controlplane-proxy.service (e2e HTTP ${proxy_code}) consecutive_failures=${curr}/${FAIL_THRESHOLD}"
   if (( curr >= FAIL_THRESHOLD )); then
+    # ⚠ 同上: 退役机走不到这里(脚本在「退役标记」段已 exit 0)。
     log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
     systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
     rm -f "$PROXY_FAIL_FILE"

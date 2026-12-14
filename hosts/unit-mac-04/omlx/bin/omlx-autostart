@@ -27,7 +27,9 @@ except Exception as _exc:                       # pragma: no cover - 只在文�
     DEFAULT_BUDGET_GB = 0.0
     print(f"[omlx-autostart] ⚠ 加载预算守卫缺失({_exc!r}) —— 拒绝加载", flush=True)
 
-# 权重预算(GB)。默认与机侧 oMLX 的 memory_guard_custom_ceiling_gb=80 对齐。
+# 权重预算(GB)。⚠ 2026-12-10 重标定: 默认值来自 omlx_loadplan.DEFAULT_BUDGET_GB
+#   (由「机侧上限 80 GB - 8 GB 余量」÷ 实测占用比 1.70 换算 ⇒⇒ 42 GB)
+#   ⇒⇒ 两道闸门同一把尺子(总占用口径)⇒⇒ 不再是 72。
 LOAD_BUDGET_GB = float(os.environ.get("OMLX_LOAD_BUDGET_GB", str(DEFAULT_BUDGET_GB)))
 
 conf = json.load(open(CONF))

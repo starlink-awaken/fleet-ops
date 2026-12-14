@@ -31,6 +31,10 @@ REQUIRED_CHECKS = {
     "cron-entries": "cron_entries_findings",
     # 第三层: 站网关不可达(§0.50)⇒ ⇒ 判据裁定凭据放行的告警面
     "station-gateway": "station_gateway_findings",
+    # §0.52: 连**数据源**(观测器)也要归入机器管辖 ⇒ ⇒ 它停了也得有人喊
+    "station-gateway-observer": "station_gateway_observer_findings",
+    # §0.54: 中枢 crontab 的声明化 ⇒ ⇒ 双向对账(声明了却没了 / 在跑却没主人)
+    "hub-crontab": "hub_crontab_findings",
 }
 
 # run() 里实际调用的名字(有些检查项在 run() 里走的是内部助手)
@@ -39,7 +43,15 @@ WIRED_NAMES = {
     "obs-jobs": {"obs_jobs_findings", "obs_jobs_findings_from_disk"},
     "observer-refusal": {"observer_refusal_findings", "observer_refusal_findings_from_disk"},
     "cron-entries": {"cron_entries_findings", "cron_entries_findings_from_disk"},
+    "hub-crontab": {"hub_crontab_findings", "hub_crontab_findings_from_disk"},
     "station-gateway": {"station_gateway_findings", "station_gateway_from_disk"},
+}
+
+# ⚠ 必须在**本文件某处**被调用的名字(不要求 run() 直接调)⇒ ⇒
+#   观测器检查是由 station_gateway_from_disk 调的 ⇒ ⇒ 不在 WIRED_NAMES 里,
+#   但「函数存在」不等于「有人用它」⇒ ⇒ 这档单独盯。
+CALLED_ANYWHERE = {
+    "station-gateway-observer": {"station_gateway_observer_findings"},
 }
 
 
@@ -71,6 +83,18 @@ class ChecksMustExist(unittest.TestCase):
         for kind, names in WIRED_NAMES.items():
             self.assertTrue(names & called,
                             f"{kind} 检查项没被 run() 调用 ⇒ ⇒ 等于没做(找了 {names})")
+
+    def test_helpers_are_called_somewhere(self):
+        """⚠ 「函数存在」不等于「有人用它」⇒ ⇒ 这档盯「本文件某处被调用」。
+
+        (观测器检查由 station_gateway_from_disk 调用 ⇒ ⇒ 不在 run() 里直接调。)
+        """
+        tree = ast.parse(drift_check_source())
+        called = {n.func.id for n in ast.walk(tree)
+                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        for kind, names in CALLED_ANYWHERE.items():
+            self.assertTrue(names & called,
+                            f"{kind} 检查项的函数没被任何地方调用 ⇒ ⇒ 等于没做(找了 {names})")
 
     def test_no_drift_check_shrink(self):
         """⚠ 粗粒度护栏: drift_check 曾被重写式删掉 520 行 ⇒ ⇒ 盯住规模。"""

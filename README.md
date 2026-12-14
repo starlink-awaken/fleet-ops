@@ -21,7 +21,16 @@
 | 查"该跑的任务有没有在跑" | `tools/heartbeat.py check [--notify]` |
 | 查 IPv6 是否暴露到公网 | `tools/v6_exposure.py [--notify]` |
 | 推基线到 Linux | `ansible/`(先 `--check --diff`,见 `docs/RUNBOOK-linux-baseline.md`) |
-| 跑测试 | `make test` |
+| 跑测试 | `make test`（unittest 主体 + pytest 纯函数风格模块，见[测试入口](#测试入口)） |
+
+## 测试入口
+
+`make test` 是仓内**唯一**的测试入口，与 `.github/workflows/ci.yml` 的两步逐字对应：
+
+1. `uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v` —— unittest 主体（`TestCase` 子类）。
+2. `uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v` —— pytest 风格的纯函数模块。**unittest 只收 `TestCase` 子类 ⇒ 这两个模块在 unittest 入口下收集到 0 个用例**，必须显式再跑一次 pytest，否则它们从未被跑过（CI 绿 ≠ 跑过）。
+
+只跑第 2 步：`make test-pytest`。两个模块已改为 hermetic（真仓路径不可达时落到仓内 fixture，fixture 由守卫用例与真仓逐字段对账），故 CI runner 上没有本机绝对路径也能真跑。
 
 ## 设计原则(详见 `docs/ARCHITECTURE.md`)
 

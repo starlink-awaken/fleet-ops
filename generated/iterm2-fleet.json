@@ -102,10 +102,10 @@
       "id": "embp2014",
       "legacy_profile_alias": "embp2014",
       "os": "macos",
-      "ssh_access_state": "unavailable",
+      "ssh_access_state": "generated",
       "ssh_alias": "embp2014-ts",
-      "ssh_eligible": false,
-      "ssh_target": null,
+      "ssh_eligible": true,
+      "ssh_target": "home-mac-02",
       "status": "retired",
       "zone": "home"
     },

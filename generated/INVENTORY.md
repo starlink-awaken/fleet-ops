@@ -8,7 +8,7 @@
 | 统一访问名 / 显示名 | 稳定 id | 别名 | 域 | 角色 | 节点类型 | 层级 | 系统 | 状态 | 可达方式 | 地址 | 原 SSH 入口 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `home-mac-01` / 家庭中枢 Mac mini | `control-01` | mini, mini-ts, mac-mini-brew, Mac-mini, macmini, mini-home, mini-home-01 | 家庭 | hub | 管理、算力、存储 | T0 | macos | 在役 | tailnet 直连 | 100.64.110.118 | `xiamingxing@mini-ts` |
-| `home-mac-02` / 家庭备用 MacBook Pro | `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | 应用 | T2 | macos | retired | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
+| `home-mac-02` / 家庭备用 MacBook Pro | `embp2014` | embp2014-ts, macbook-pro-2, mbp-backup | 家庭 | workstation | 应用 | T2 | macos | 已退役 | tailnet 直连 | 100.65.44.118 | `xiamingxing@embp2014-ts` |
 | `home-nas-01` / 家庭 NAS | `nas` | — | 家庭 | nas | 存储 | T2 | unknown | 可选/可离线 | 同网段直连 | 192.168.31.180 | `?@nas` |
 | `home-pc-01` / 家庭 Windows PC | `y7000p` | xia-y7000p, win-y7000p, win-y7000p-01 | 家庭 | compute | 算力 | T2 | windows | 可选/可离线 | tailnet 直连 | 100.64.43.36 | `xia@y7000p` |
 | `unit-hv-01` / 单位虚拟化宿主 01 · 285H | `285h-01` | 285H-01 | 单位/实验 | hypervisor | 算力、应用 | T1 | linux | 在役 | tailnet 直连 + 同网段直连(unit-hv-01-lan, 285h-01-lan) | 100.101.117.120 | `root@285h-01` |
@@ -36,7 +36,7 @@
 | `unit-vm-02` / 单位浏览器虚拟机 02 | `vm-browser-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.105.210.103 (经 exec-host-01) | `root@vm-browser-01` |
 | `unit-vm-01` / 单位代码虚拟机 01 | `vm-code-01` | — | 单位/实验 | worker | Bot、应用 | T2 | linux | 在役 | 经跳板 | 100.112.151.95 (经 exec-host-01) | `root@vm-code-01` |
 | `mobile-mac-01` / 随身 MacBook Pro | `infer-01` | mbp, mbp-ts, macbook-pro-brew, mbp-master | 随身 | workstation | 算力、管理、应用 | T1 | macos | 在役 | tailnet 直连 | 100.68.80.44 | `xiamingxing@mbp-ts` |
-| `mobile-mac-02` / MBP 5 (rex) | `mbp-5-rex` | — | 随身 | workstation | 算力 | T2 | macos | retired | tailnet 直连 | 100.67.160.30 | `?@mbp-5-rex` |
+| `mobile-mac-02` / MBP 5 (rex) | `mbp-5-rex` | — | 随身 | workstation | 算力 | T2 | macos | 已退役 | tailnet 直连 | 100.67.160.30 | `?@mbp-5-rex` |
 | `cloud-vps-05` / 云端 VPS 05 | `aly` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 100.103.168.72 | `root@aly` |
 | `cloud-vps-06` / 云端 VPS 06 | `bd-bj` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.72.90.8 | `root@bd-bj` |
 | `cloud-vps-04` / 云端 VPS 04 | `bj-aly` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.105.22.93 | `root@bj-aly` |
@@ -52,11 +52,11 @@
 |---|---|---|
 | 家庭 | 在役 | 1 |
 | 家庭 | 可选/可离线 | 2 |
-| 家庭 | retired | 1 |
+| 家庭 | 已退役 | 1 |
 | 单位/实验 | 在役 | 22 |
 | 单位/实验 | 设计中 | 2 |
 | 随身 | 在役 | 1 |
-| 随身 | retired | 1 |
+| 随身 | 已退役 | 1 |
 | 云 | 在役 | 6 |
 | 云 | 可选/可离线 | 2 |
 

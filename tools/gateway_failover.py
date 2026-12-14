@@ -52,8 +52,17 @@ upstream ops_console_be {
     # backup = 平时不接流量，只有主全挂才用
     server %(stb)s:18634 max_fails=2 fail_timeout=30s backup;
 }
-# ⚠ hawkui 不做主备：备用机 3000 只绑回环（无防火墙白名单路径），
-#   网关探不到 ⇒ 只有一个后端，upstream 无意义，保持直连。
+# ⚠ hawkui 不做主备：备用机 3000 是 Grafana（端口冲突），见 §11.6。
+#
+# 2026-12-14 新增：services-api / fleet-hub 已部署到备用机（系统 python3 + 绑 tailnet IP）
+upstream services_api_be {
+    server %(hub)s:18636 max_fails=2 fail_timeout=30s;
+    server %(stb)s:18636 max_fails=2 fail_timeout=30s backup;
+}
+upstream fleet_hub_be {
+    server %(hub)s:18637 max_fails=2 fail_timeout=30s;
+    server %(stb)s:18637 max_fails=2 fail_timeout=30s backup;
+}
 ''' % {"hub": HUB, "stb": STB}
 
 
@@ -81,6 +90,102 @@ def check(conf: str) -> dict:
         "console_points_to_hub": "proxy_pass http://%s:18634/" % HUB in conf,
         "hawkui_points_to_hub": "proxy_pass http://%s:3000/" % HUB in conf,
     }
+
+
+def _ensure_upstreams(conf: str) -> str:
+    """幂等补入所有 upstream 块（已有则不重复插）。"""
+    missing = [blk for name, blk in _upstream_blocks() if name not in conf]
+    if not missing:
+        return conf
+    idx = conf.find("    server {")
+    if idx < 0:
+        idx = conf.find("server {")
+    if idx < 0:
+        return conf
+    indent = "    " if conf[idx:idx + 4] == "    " else ""
+    block = "\n".join(
+        (indent + ln) if ln.strip() else ln
+        for ln in "\n".join(missing).splitlines())
+    return conf[:idx] + block + "\n\n" + conf[idx:]
+
+
+def _upstream_blocks():
+    """返回 [(upstream 名, 文本)]，供幂等检查。"""
+    import re as _re
+    for m in _re.finditer(r"^upstream (\w+) \{", UPSTREAMS, _re.M):
+        name = m.group(1)
+        start = m.start()
+        # 找该块结尾
+        depth, i = 0, m.end() - 1
+        while i < len(UPSTREAMS):
+            if UPSTREAMS[i] == "{":
+                depth += 1
+            elif UPSTREAMS[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        yield name, UPSTREAMS[start:i]
+
+
+def _rewrite_locations(conf: str) -> str:
+    """把硬编码后端改为走 upstream；主动切换指令**幂等**（每 location 至多一份）。
+
+    实现要点（踩过两次坑）：
+    1 不能用 `pat.sub(func)` + `head[:m.start()]` 拼接 —— 那会让每个匹配
+      重建整份文本，多次匹配就**指数级重复**（实测 location 从 15 变 134）。
+    2 必须**逐行**处理：见到 proxy_pass 就改后端名，并确保该 location
+       内已有 NEXT 三行（缺哪行补哪行）。
+    """
+    import re as _re
+
+    NEXT = {
+        "proxy_next_upstream": "        proxy_next_upstream error timeout "
+                               "http_502 http_503 http_504;",
+        "proxy_next_upstream_tries": "        proxy_next_upstream_tries 2;",
+        "proxy_connect_timeout": "        proxy_connect_timeout 3s;",
+    }
+    PATS = [
+        (_re.compile(r"proxy_pass http://[\d.]+:18634(/[\w/-]*)?;"), "ops_console_be"),
+        (_re.compile(r"proxy_pass http://[\d.]+:18636(/[\w/-]*)?;"), "services_api_be"),
+        (_re.compile(r"proxy_pass http://[\d.]+:18637(/[\w/-]*)?;"), "fleet_hub_be"),
+    ]
+
+    lines = conf.splitlines(keepends=True)
+    # 找出所有需要改的行及其所属 location 的起始行
+    targets = []
+    for i, ln in enumerate(lines):
+        for pat, up in PATS:
+            m = pat.search(ln)
+            if m:
+                targets.append((i, up, m.group(1) or ""))
+                break
+
+    if not targets:
+        return conf
+
+    # 每个 target 往上找最近的 "location" 行；若无则整个文件起点
+    def block_start(idx: int) -> int:
+        for j in range(idx, -1, -1):
+            if "location " in lines[j]:
+                return j
+        return 0
+
+    out_lines = list(lines)
+    # 逆序处理，避免行号漂移
+    for i, up, path in sorted(targets, key=lambda x: -x[0]):
+        bs = block_start(i)
+        block = "".join(out_lines[bs:i])
+        indent = " " * (len(out_lines[i]) - len(out_lines[i].lstrip()))
+        # 该块缺失的 NEXT 行（按顺序补在 proxy_pass 之前）
+        missing = [v for k, v in NEXT.items() if k not in block]
+        new_pass = f"{indent}proxy_pass http://{up}{path};"
+        out_lines[i] = new_pass + ("\n" if out_lines[i].endswith("\n") else "")
+        if missing:
+            ins = "\n".join(missing) + "\n"
+            out_lines.insert(i, ins)
+    return "".join(out_lines)
 
 
 def _add_probe(conf: str) -> str:
@@ -130,7 +235,10 @@ def render(conf: str) -> str:
             "        proxy_connect_timeout 3s;\n"
             "        proxy_pass http://ops_console_be/;", 1)
 
-        return _add_probe(out)   # 早返回：否则会重复插 upstream
+        # 早返回也要补齐后来新增的 upstream 与 location 改写（幂等）
+        out = _ensure_upstreams(out)
+        out = _rewrite_locations(out)
+        return _add_probe(out)
     new = conf
     # 1) 在 http {} 内最前面插 upstream。找第一个 "server {" 之前插。
     idx = new.find("    server {")
@@ -157,6 +265,22 @@ def render(conf: str) -> str:
 
     # 3) 探活端点由 _add_probe 统一处理（见下）
     # hawkui **不改**：upstream 已移除，保持直连中枢
+    # 4) services-api 六个路径 + fleet-hub 一处：改走各自 upstream 主备
+    #    并补主动切换指令（与 /console/ 同口径：只配 backup 不配
+    #    proxy_next_upstream 就永远不切，实测过）。
+    import re as _re
+    for pat, up in (
+        (_re.compile(r"proxy_pass http://[\d.]+:18636(/[\w/-]*);"), "services_api_be"),
+        (_re.compile(r"proxy_pass http://[\d.]+:18637;"), "fleet_hub_be"),
+    ):
+        def _sub(m, up=up):
+            path = m.group(1) if m.groups() else ""
+            return ("proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+                    "        proxy_next_upstream_tries 2;\n"
+                    "        proxy_connect_timeout 3s;\n"
+                    f"        proxy_pass http://{up}{path};")
+        new = pat.sub(_sub, new)
+
     return _add_probe(new)
 
 

@@ -64,6 +64,15 @@ ensure world-observatory 18633 "$REPO" \
 ensure ops-console 18634 "$REPO" \
   "exec ./.venv-obs/bin/python tools/ops_console.py --port 18634"
 
+# 2026-12-14 纳入：这两个此前不归看门狗管，挂了只能靠人发现。
+# services-api = 服务清单/告警面 API（运维台的数据库）；fleet-hub = 任务对账。
+# 它们都已是网关 upstream 的主后端 ⇒ 主挂时网关虽会切备用，但
+# **主不自动恢复**会让"切换"变成永久降级，所以必须由看门狗拉起。
+ensure services-api 18636 "$REPO" \
+  "exec /opt/homebrew/bin/python3.13 -B tools/services_api.py --port 18636"
+ensure fleet-hub 18637 "$REPO" \
+  "exec /opt/homebrew/bin/python3.13 -B tools/fleet_hub.py --port 18637"
+
 # 采集器：用 state.json 的 age 判断，超过 15 分钟视为停滞。
 python3 - "$STATE/state.json" <<'PYEOF' >> "$LOG" 2>&1
 import json, subprocess, sys, time

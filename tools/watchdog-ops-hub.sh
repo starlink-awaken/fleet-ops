@@ -27,13 +27,23 @@ esac
 
 ensure() {
   _name="$1"; _port="$2"; _cwd="$3"; _cmd="$4"
+  # ⚠ lsof 可能因权限看不到在跑的进程（2026-12-14 实测）：
+  #   服务实际在跑（pid 存在），但 lsof 那一刻为空 ⇒ 误判"无监听"
+  #   ⇒ 试图拉起 ⇒ **Address already in use** ⇒ 误报"自动恢复失败" crit。
+  #   （实测 events.jsonl 里 5 个服务 count=47、age=0，全在跑却全报失败）
+  # 修法：lsof 看不到时用 **TCP 探测兜底**（与 SERVICE-OPS §11.3 同思路）。
   if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
     return 0   # 已在跑
+  fi
+  if nc -z -w 1 127.0.0.1 "$_port" >/dev/null 2>&1; then
+    echo "$(stamp) [note] $_name (port $_port) lsof 不可见但 TCP 可连 ⇒ 视为在跑" >> "$LOG"
+    return 0
   fi
   echo "$(stamp) [restart] $_name (port $_port 无监听)" >> "$LOG"
   ( cd "$_cwd" && nohup sh -c "$_cmd" > "$LOG_DIR/$_name.out" 2>&1 & )
   sleep 3
-  if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
+  if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1 \
+     || nc -z -w 1 127.0.0.1 "$_port" >/dev/null 2>&1; then
     echo "$(stamp) [ok] $_name 已拉起" >> "$LOG"
     # 恢复成功则清除可能存在的历史告警
     # ⚠ codex 第二轮 2.5：recover 失败原先被 `|| true` 完全吞掉。

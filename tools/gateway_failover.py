@@ -52,7 +52,12 @@ upstream ops_console_be {
     # backup = 平时不接流量，只有主全挂才用
     server %(stb)s:18634 max_fails=2 fail_timeout=30s backup;
 }
-# ⚠ hawkui 不做主备：备用机 3000 是 Grafana（端口冲突），见 §11.6。
+# 2026-12-14：hawkui 主备已可用 —— 备用机跑在 **3001**（3000 被 Grafana 占），
+# 并在 ACL 的 `tag:net → tag:hub` 里加了 `tcp:3001`（实测网关可直连 200）。
+upstream hawkui_be {
+    server %(hub)s:3000 max_fails=2 fail_timeout=30s;
+    server %(stb)s:3001 max_fails=2 fail_timeout=30s backup;
+}
 #
 # 2026-12-14 新增：services-api / fleet-hub 已部署到备用机（系统 python3 + 绑 tailnet IP）
 upstream services_api_be {
@@ -150,6 +155,7 @@ def _rewrite_locations(conf: str) -> str:
         (_re.compile(r"proxy_pass http://[\d.]+:18634(/[\w/-]*)?;"), "ops_console_be"),
         (_re.compile(r"proxy_pass http://[\d.]+:18636(/[\w/-]*)?;"), "services_api_be"),
         (_re.compile(r"proxy_pass http://[\d.]+:18637(/[\w/-]*)?;"), "fleet_hub_be"),
+        (_re.compile(r"proxy_pass http://[\d.]+:3000(/[\w/-]*)?;"), "hawkui_be"),
     ]
 
     lines = conf.splitlines(keepends=True)

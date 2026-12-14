@@ -39,9 +39,14 @@ ensure() {
     # ⚠ codex 第二轮 2.5：recover 失败原先被 `|| true` 完全吞掉。
     #   若 recover 一直失败，服务虽被拉起但**历史告警永不清** ⇒ 告警面长期脏。
     #   改为失败写进 watchdog 日志（该日志是运维查证入口）。
-    if ! /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" recover \
+    # ⚠ 2026-12-14 修复：`notify.py recover` **不接受 --host/--check**
+    #   （它的用法只有 `recover` 一个子命令，内部走 events 的恢复机制）。
+    #   原来传 --host/--check 会直接 argparse 报错 ⇒ 退出非零 ⇒
+    #   被 `|| true` 咽掉 ⇒ **历史告警永远不清**（实测残留 5 条 ops-hub crit）。
+    # 正确做法：用 `resolve --host --check`（与 selfcheck 的清告警同口径）。
+    if ! /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" resolve \
          --host "$ME_HOST" --check "ops-hub:$_name" >/dev/null 2>&1; then
-      echo "$(stamp) [WARN] $_name 已拉起，但告警 recover 失败（历史告警可能仍挂）" >> "$LOG"
+      echo "$(stamp) [WARN] $_name 已拉起，但告警 resolve 失败（历史告警可能仍挂）" >> "$LOG"
     fi
     return 0
   fi

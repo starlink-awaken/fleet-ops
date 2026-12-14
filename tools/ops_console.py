@@ -425,6 +425,7 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             # expected="stopped" 表示该服务按设计日常停服（如 T1 备用中枢）。
             # 探测不到时标 STOPPED_DESIGN 而非 DOWN：这不是故障，不该进"需关注"。
             "expected": s.get("expected"),
+            "vip": s.get("vip"),
             "state": "UNKNOWN",
             "http": None,
             "latency_ms": None,
@@ -444,10 +445,20 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             host_part = "127.0.0.1"
         elif s.get("expose") == "native":
             host_part = s.get("address")
+        elif s.get("vip"):
+            # VIP 服务：对外名是 `svc:<name>` ⇒ 探 `<name>.starling-lungfish.ts.net`
+            # 例 alerts 的 vip="svc:alerts" ⇒ alerts.starling-lungfish.ts.net
+            # （2026-12-14 codex 复核 2.4 连带发现：此前探 host 名 + local_port，
+            #   与真实对外路径不符 ⇒ 假 DOWN）
+            host_part = s["vip"].removeprefix("svc:") + ".starling-lungfish.ts.net"
         else:
             hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
             host_part = f"{hostname}.starling-lungfish.ts.net"
-        url = f"{scheme}://{host_part}:{s.get('local_port')}{s.get('health_path','/')}"
+        # ⚠ VIP 服务要用 **VIP 端口**，不是 local_port（codex 复核 2.4 连带发现）：
+        #   例：alerts 的 local_port=9210 只绑 127.0.0.1，对外是 vip_port=80
+        #   ⇒ 拿 local_port 去探跨机必然 DOWN（假阳性）。
+        probe_port = s.get("vip_port") or s.get("local_port")
+        url = f"{scheme}://{host_part}:{probe_port}{s.get('health_path','/')}"
         items.append(item)
         pending.append((item, url))
 
@@ -483,8 +494,13 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
                 #       （观察受限），而不是 DOWN。
                 name = type(exc).__name__
                 reason = str(getattr(exc, "reason", "") or exc).lower()
-                blind = name == "URLError" and any(
-                    k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
+                # VIP 服务的探测失败**一律**按观测受限处理（2026-12-14）：
+                # VIP 名走 tailscaled 内部路由，能否解析/连上取决于**观测点**的
+                # ACL 与 MagicDNS 状态，与后端服务健康无关。
+                # 实测：alerts 从 MBP 探 200，从枢纽(tag:hub) 探 URLError。
+                is_vip = bool(item.get("vip"))
+                blind = is_vip or (name == "URLError" and any(
+                    k in reason for k in ("refused", "timed out", "timeout", "unreachable")))
                 # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
                 #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
                 #   为什么不直接把 state 改成 OBSERVER_BLIND：

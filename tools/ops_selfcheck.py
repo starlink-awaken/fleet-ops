@@ -163,10 +163,17 @@ def main() -> int:
                       f'f="$HOME/.local/state/fleet-ops/{fn}"; '
                       f'[ -f "$f" ] && echo $(( ( $(date +%s) - $(stat -f %m "$f") ) / 60 )) || echo MISSING')
         v = out.strip().splitlines()[-1] if out.strip() else "ERR"
+        # ⚠ fail-closed（codex 复核 2.4 指出）：原来 `ERR` 既不等于 MISSING
+        #   也不是数字 ⇒ **静默跳过**，SSH 失败时自检照样报 OK。
+        #   宁可误报也不能漏报：读不到新鲜度本身就是问题。
         if v == "MISSING":
             problems.append(f"{fn} 不存在")
+        elif v == "ERR":
+            problems.append(f"{fn} 新鲜度读取失败（SSH 不通或无输出）")
         elif v.isdigit() and int(v) > limit_min:
             problems.append(f"{fn} 已 {v} 分钟未更新（阈值 {limit_min}）")
+        elif not v.isdigit():
+            problems.append(f"{fn} 新鲜度返回异常值 {v!r}")
 
     # 3) serve 条目 / 4) VIP
     ports, vips = expected_from_registry()
@@ -329,6 +336,14 @@ def main() -> int:
         down = sum(1 for x in items if x.get("state") == "DOWN")
         real_down = down - blind
         infos.append(f"服务观测: 共 {len(items)} 项 · DOWN {down}（其中观测受限 {blind}，真 DOWN {real_down}）")
+        # ⚠ fail-closed（codex 复核 2.4 指出）：真 DOWN 原先只进 infos，
+        #   自检照样报 OK 并 resolve 告警 ⇒ "问题还在但告警消失"。
+        #   真 DOWN（=DOWN 且未标 observer_blind）必须进 problems。
+        if real_down > 0:
+            names = [x.get("name") for x in items
+                     if x.get("state") == "DOWN" and not x.get("observer_blind")]
+            problems.append(
+                f"真 DOWN {real_down} 个（非观测受限）: {', '.join(str(n) for n in names[:4])}")
         # 观测受限超过一半 => 观测点权限明显不足，看台数据不可信
         if items and blind > len(items) * 0.5:
             problems.append(

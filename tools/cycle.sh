@@ -26,7 +26,13 @@ step() {
   # 都以 rc=127 失败，而 `|| true` 把它咽掉 ⇒ jobs.jsonl 停写 13 小时
   # 却毫无迹象，task_inventory 于是把 15 个正常作业全判成 STALLED。
   # ⇒ 用绝对路径 python3.13（与 collect/serve_guard 一致），失败也留痕。
-  /opt/homebrew/bin/python3.13 -B tools/events.py emit "$_job" "$_st" --duration "$_dt" --rc "$_rc" >/dev/null 2>&1 || true
+  # ⚠ fail-closed（codex 第三轮 2.5）：原来 stdout/stderr 全丢弃 + `|| true`
+  #   ⇒ 事件写入失败无声缺失，jobs.jsonl 可静默停写（曾因此 15 个作业误判 STALLED）。
+  #   修法：保留"不阻断主任务，返回原 rc"，但写入失败时把错误写 stderr。
+  #   cycle 的 cron redirect 是 >>cycle.log 2>&1，stderr 会落盘可见。
+  if ! /opt/homebrew/bin/python3.13 -B tools/events.py emit "$_job" "$_st" --duration "$_dt" --rc "$_rc" >/dev/null; then
+    echo "$(stamp) [WARN] 事件写入失败 job=$_job st=$_st rc=$_rc ⇒ jobs.jsonl 可能缺记录，任务健康判定失真" >&2
+  fi
   return "$_rc"
 }
 

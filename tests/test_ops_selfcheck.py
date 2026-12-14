@@ -120,5 +120,67 @@ class HttpCodeParsingTest(unittest.TestCase):
         self.assertEqual(self._parse("000"), "000")
 
 
+class ObservationFailClosedTest(unittest.TestCase):
+    """观测面 /api/observe 的 fail-closed 判据（codex 第三轮 2.4）。
+
+    实测回归：ob 非空但 services_registry.items=[] 时，原逻辑
+    blind/down/degraded 全为 0、if items and ... 不触发 ⇒ 零 problems
+    ⇒ verdict=OK ⇒ run-selfcheck 调 resolve 清掉告警 —— 即"观测数据全空
+    却报健康"。与空对象 {} 的 fail-closed 保护必须一致。
+    """
+
+    def _verdict_with_observe(self, payload):
+        import io
+        import json
+        from unittest import mock
+        import time as _t
+
+        def fake_ssh(host, cmd, timeout=25):
+            if '/api/observe' in cmd:
+                return 0, payload
+            if 'crontab -l' in cmd and 'grep -vE' in cmd:
+                return 0, ''
+            if '$HOME/.local/state/fleet-ops' in cmd and 'tail -1' in cmd:
+                return 0, json.dumps({'ts': _t.time()})
+            if '$HOME/.local/state/fleet-ops' in cmd:
+                return 0, '1'
+            if 'serve status' in cmd:
+                return 0, '{}'
+            if '/v1/alerts' in cmd:
+                return 0, '{"firing": [], "firing_count": 0}'
+            if '/console-health' in cmd or '/readiness' in cmd or '/healthz' in cmd:
+                return 0, '200'
+            if '100.106.3.109' in cmd:
+                return 0, '200'
+            return 0, ''
+
+        buf = io.StringIO()
+        with mock.patch.object(sc, 'ssh', side_effect=fake_ssh), \
+             mock.patch.object(sc, 'expected_from_registry', return_value=(set(), set())), \
+             mock.patch.object(sc, 'http_code', return_value='200'), \
+             mock.patch.object(sc, 'get_json', return_value={}), \
+             mock.patch('sys.argv', ['x', '--json']), \
+             mock.patch('sys.stdout', buf):
+            sc.main()
+        return json.loads(buf.getvalue())
+
+    def test_empty_dict_is_issues(self):
+        r = self._verdict_with_observe('{}')
+        self.assertEqual(r['verdict'], 'ISSUES')
+        self.assertTrue(any('观测面' in p for p in r['problems']))
+
+    def test_empty_items_list_is_issues(self):
+        """回归：非空 JSON 但 items=[] —— 必须 fail-closed，不能 OK。"""
+        r = self._verdict_with_observe('{"services_registry": {"items": []}}')
+        self.assertEqual(r['verdict'], 'ISSUES',
+                         f'空 items 必须 fail-closed，实际 problems={r["problems"]}')
+        self.assertTrue(any('观测面' in p for p in r['problems']),
+                        f'必须给出观测面无有效数据的 problem: {r["problems"]}')
+
+    def test_missing_services_registry_key_is_issues(self):
+        r = self._verdict_with_observe('{"other": 1}')
+        self.assertEqual(r['verdict'], 'ISSUES')
+        self.assertTrue(any('观测面' in p for p in r['problems']))
+
 if __name__ == "__main__":
     unittest.main()

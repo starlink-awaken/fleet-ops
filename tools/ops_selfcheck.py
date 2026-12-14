@@ -336,7 +336,18 @@ def main() -> int:
             f"观测面 /api/observe 无有效数据（rc={rc_o}）"
             f" ⇒ 服务健康完全不可知，不能据此判 OK")
     else:
-        items = (ob.get("services_registry") or {}).get("items") or []
+        # ⚠ fail-closed（codex 第三轮 2.4）：拿到合法 JSON 但服务列表为空，
+        #   仍被判 OK（实测 CASE {"services_registry":{"items":[]}} RC 0）。
+        #   `items = ... or []` 把"字段缺失"和"列表为空"都压成空列表后静默通过
+        #   ⇒ 列表面被篡改/接口降级返回空对象时，自检照样 OK 并 resolve 告警。
+        #   必须区分：configured=true 却零条目 ⇒ 不可信，进 problems。
+        sr = ob.get("services_registry") or {}
+        sr_configured = bool(sr.get("configured"))
+        items = sr.get("items") or []
+        if not items:
+            problems.append(
+                f"观测面 /api/observe 的 services_registry.items 为空"
+                f"（configured={sr_configured}）⇒ 服务健康列表不可知，不能据此判 OK")
         # observer_blind 是 DOWN 上的**附加标记**（连接确实失败，但可能是 ACL 而非宕机）
         blind = sum(1 for x in items if x.get("observer_blind"))
         down = sum(1 for x in items if x.get("state") == "DOWN")

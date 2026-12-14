@@ -39,7 +39,14 @@ GOOD_FILE="$STATE_DIR/last-good.conf"
 LOG="/var/log/fleet-gateway-reload.log"
 LOCK="/run/fleet-gateway-reload.lock"
 
-log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG" 2>/dev/null || true; }
+# ⚠ fail-closed（codex 第三轮 2.5）：原来写日志失败 `2>/dev/null || true` 全吞 ⇒
+#   网关重载这种关键动作，日志写不进去却没有任何迹象。改为失败时 stderr 留痕
+#   （systemd timer 的输出进 journal），仍不阻断主流程。
+log() {
+  if ! printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$LOG"; then
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "[WARN] 日志写入失败($LOG): $*" >&2
+  fi
+}
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 
 if [[ "${1:-}" == "--status" ]]; then
@@ -86,7 +93,14 @@ APPLIED=$(cat "$HASH_FILE" 2>/dev/null || echo "")
 [[ -f "$GOOD_FILE" ]] || cp "$STAGED" "$GOOD_FILE" 2>/dev/null || true
 
 BACKUP="$STATE_DIR/pre-apply.conf"
-cp "$CONF" "$BACKUP" 2>/dev/null || true
+# ⚠ fail-closed（codex 第三轮 2.5）：原来 `cp ... 2>/dev/null || true` 把备份失败吞掉，
+#   但下面 nginx -t 失败时回滚 **依赖这份备份**（line 99）。备份失败还继续装新配置
+#   ⇒ 坏配置一旦校验失败将无备份可回滚。改为：备份失败则**装配置前就阻断**。
+if ! cp "$CONF" "$BACKUP"; then
+    log "FAIL 无法备份当前配置到 $BACKUP，拒绝安装新配置（避免校验失败时无回滚）"
+    echo "无法备份 $CONF → $BACKUP，中止（无回滚保护）" >&2
+    exit 6
+fi
 
 # 关键：只替换这一个文件，然后校验整份配置
 if ! install -m 0644 -o root -g root "$STAGED" "$CONF" 2>/dev/null; then

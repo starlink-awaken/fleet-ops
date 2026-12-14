@@ -75,7 +75,7 @@ note = "SLO 监控(独立 venv: .venv-obs)⇒ ⇒ 命令里带绝对解释器路
 [[entry]]
 name = "daily-report"
 schedule = "0 8 * * *"
-command = "$HOME/.local/bin/uv run --script $REPO/tools/daily_report.py"
+command = "/opt/homebrew/bin/python3.13 -B $REPO/tools/daily_report.py"   # 2026-12-14: 中枢无 uv ⇒ 原命令天天 rc=127 静默失败；与 cycle.sh 其它 step 统一用绝对路径解释器
 redirect = ">> $HOME/Library/Logs/fleet-ops/daily-report.log 2>&1"
 note = "日报推手机(可用率/告警Top/暴破/磁盘水位; 12月含到期哨兵)。"
 

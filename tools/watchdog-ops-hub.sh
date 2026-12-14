@@ -36,12 +36,12 @@ ensure() {
   if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
     echo "$(stamp) [ok] $_name 已拉起" >> "$LOG"
     # 恢复成功则清除可能存在的历史告警
-    uv run --script "$REPO/tools/notify.py" recover --host "$ME_HOST" --check "ops-hub:$_name" >/dev/null 2>&1 || true
+    /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" recover --host "$ME_HOST" --check "ops-hub:$_name" >/dev/null 2>&1 || true
     return 0
   fi
   echo "$(stamp) [FAIL] $_name 拉起失败（见 $LOG_DIR/$_name.out）" >> "$LOG"
   # 自监控告警：看门狗本身恢复失败时, 必须让人知道——否则整个中枢静默失效。
-  uv run --script "$REPO/tools/notify.py" send \
+  /opt/homebrew/bin/python3.13 -B "$REPO/tools/notify.py" send \
     --host "$ME_HOST" --check "ops-hub:$_name" --severity crit \
     --msg "运维中枢服务 $_name (:$_port) 自动恢复失败，需人工介入。详见 $LOG_DIR/$_name.out" \
     >/dev/null 2>&1 || echo "$(stamp) [warn] 告警发送失败" >> "$LOG"

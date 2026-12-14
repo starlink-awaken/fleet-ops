@@ -2240,8 +2240,11 @@ def main() -> int:
             if h.get("status") not in ("active", "optional") and h.get("id"):
                 try:
                     notify.resolve(h["id"], "reach")
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    # resolve 失败本身不该阻断采集，但**必须留痕**：
+                    # 静默成功会掩盖"告警一直挂着没人清"（本轮踩过同类坑）
+                    print(f"  [warn] resolve {h['id']}/reach 失败: "
+                          f"{type(exc).__name__}", file=sys.stderr)
 
     def _probe(h):
         return probe_collected_host(h, me, hub)

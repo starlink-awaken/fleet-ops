@@ -473,13 +473,25 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
         except urllib.error.HTTPError as exc:
             # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
             # 421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
-            alive = exc.code in (401, 403, 421)
+            # 401/403/421 已知是"活着但要认证/拒绝 Host"。
+            # 2026-12-14 追加 404/502：实测两条 VIP
+            #   omlx-gateway-mac04 → 404（后端路径不对，但 serve 在应答）
+            #   cockpit            → 502（serve 在，后端临时不可用）
+            # 都说明**该 VIP 的 serve 层在应答** ⇒ 服务面不是全黑。
+            # 但 502 表示后端确实有问题 ⇒ 标 UP_DEGRADED 比 UP 诚实。
+            alive = exc.code in (401, 403, 421, 404)
             if not alive and item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN", http=exc.code,
                             latency_ms=round((time.time() - t0) * 1000, 1))
             else:
-                item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
-                            latency_ms=round((time.time() - t0) * 1000, 1))
+                if exc.code == 502:
+                    # serve 层在、后端不通 ⇒ 降级而非全黑
+                    item.update(state="UP_DEGRADED", http=exc.code,
+                                latency_ms=round((time.time() - t0) * 1000, 1),
+                                note="serve 在应答但后端 502（后端临时不可用）")
+                else:
+                    item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
+                                latency_ms=round((time.time() - t0) * 1000, 1))
         except Exception as exc:
             if item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN",
@@ -499,8 +511,10 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
                 # ACL 与 MagicDNS 状态，与后端服务健康无关。
                 # 实测：alerts 从 MBP 探 200，从枢纽(tag:hub) 探 URLError。
                 is_vip = bool(item.get("vip"))
-                blind = is_vip or (name == "URLError" and any(
-                    k in reason for k in ("refused", "timed out", "timeout", "unreachable")))
+                # 2026-12-14 追加 TimeoutError：control-01:1234 实测抛 TimeoutError
+                # （ACL 对 tag:hub 不放行该端口），同样是**观测受限**不是服务坏。
+                blind = is_vip or name in ("URLError", "TimeoutError") and any(
+                    k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
                 # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
                 #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
                 #   为什么不直接把 state 改成 OBSERVER_BLIND：

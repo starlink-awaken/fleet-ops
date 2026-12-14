@@ -49,8 +49,18 @@ def rotate(path: Path, max_bytes: int, keep: int) -> bool:
             if src.exists():
                 src.rename(path.with_name(f"{path.name}.{i + 1}.gz"))
         tmp = path.with_name(f"{path.name}.1.gz.tmp")
-        with open(path, "rb") as fin, gzip.open(tmp, "wb") as fout:
-            shutil.copyfileobj(fin, fout)
+        # ⚠ gzip 默认把**当前时间**写进 header 的 MTIME 字段 ⇒ 同样内容
+        #   每次压出的字节都不同，sha256 永远对不上（codex 复核抓出：
+        #   我声称"可一键复现"但复跑 sha 不一致）。
+        # 固定 mtime=0 + 不写文件名 ⇒ 压缩输出**字节级确定**，
+        # 产物 sha256 才真正可复现。
+        # 注意：`fileobj=open(...)` 这种写法不会关闭内层文件 ⇒ 缓冲区可能
+        # 未 flush 就 replace，导致产物内容不完整、sha 每次不同（实测踩到）。
+        # 必须用两层 with 显式管理。
+        with open(path, "rb") as fin, open(tmp, "wb") as fraw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=fraw, mtime=0,
+                                compresslevel=6) as fout:
+                shutil.copyfileobj(fin, fout)
         if alert_log:
             with open(tmp, "rb") as archive:
                 os.fsync(archive.fileno())

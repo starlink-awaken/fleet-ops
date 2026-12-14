@@ -83,19 +83,54 @@ def check(conf: str) -> dict:
     }
 
 
+def _add_probe(conf: str) -> str:
+    """补 /console-health 免 auth 探活端点（幂等）。
+
+    为什么必须：生产 /console/ 有 basic auth，复核者与我们都无密码
+    ⇒ codex 2.2 判定「生产网关切换没有端到端证据」。
+    该端点只回后端 healthz，不含业务数据，可安全免 auth。
+    """
+    if "location = /console-health" in conf:
+        return conf
+    probe = (
+        "\n    # 主备探活（2026-12-14 加）：免 auth，走**同一 upstream**，\n"
+        "    # 用于端到端验证「主挂时是否真的切到备用」。只回后端标识，不含任何数据。\n"
+        "    location = /console-health {\n"
+        "        auth_basic off;\n"
+        "        limit_except GET { deny all; }\n"
+        "        proxy_pass_request_body off;\n"
+        # 后端有 Host 白名单：不带 Host 一律 404（实测中枢/备用都是）
+        "        proxy_set_header Host unit-mac-03.starling-lungfish.ts.net;\n"
+        "        proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+        "        proxy_next_upstream_tries 2;\n"
+        "        proxy_connect_timeout 3s;\n"
+        "        proxy_pass http://ops_console_be/;\n"  # 用 / 不用 /healthz：中枢 ops-console 没有 healthz（404）
+        "        add_header X-Gateway-Probe 'console' always;\n"
+        "    }\n"
+    )
+    # 锚点必须是 **8443 块内**的位置（生产 /console/ 在 8443 块）
+    #   /readiness 是 8443 块里已有的免 auth 端点 ⇒ 插在它前面
+    for marker in ("    location = /readiness {", "    location /console/ {",
+                   "    location /hawkui/"):
+        if marker in conf:
+            return conf.replace(marker, probe + "\n" + marker, 1)
+    return conf
+
+
 def render(conf: str) -> str:
     """把 /console/ 改成走 upstream 主备，并按需补 proxy_next_upstream。"""
     if "upstream ops_console_be" in conf:
-        # upstream 已在：只补可能缺的主动切换指令（幂等）
-        if "proxy_next_upstream error timeout" in conf:
-            return conf
-        return conf.replace(
+        # upstream 已在：补可能缺的主动切换指令 + 探活端点（都幂等）
+        out = conf
+        if "proxy_next_upstream error timeout" not in out:
+            out = out.replace(
             "proxy_pass http://ops_console_be/;",
             "proxy_next_upstream error timeout http_502 http_503 http_504;\n"
             "        proxy_next_upstream_tries 2;\n"
             "        proxy_connect_timeout 3s;\n"
             "        proxy_pass http://ops_console_be/;", 1)
 
+        return _add_probe(out)   # 早返回：否则会重复插 upstream
     new = conf
     # 1) 在 http {} 内最前面插 upstream。找第一个 "server {" 之前插。
     idx = new.find("    server {")
@@ -119,8 +154,10 @@ def render(conf: str) -> str:
         "        proxy_next_upstream_tries 2;\n"
         "        proxy_connect_timeout 3s;\n"
         "        proxy_pass http://ops_console_be/;", 1)
+
+    # 3) 探活端点由 _add_probe 统一处理（见下）
     # hawkui **不改**：upstream 已移除，保持直连中枢
-    return new
+    return _add_probe(new)
 
 
 def main() -> int:

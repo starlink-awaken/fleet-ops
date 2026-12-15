@@ -22,6 +22,7 @@ import math
 import os
 import shlex
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -46,6 +47,15 @@ DEFAULT_STATE_DIR = Path("~/.local/state/doc-backup").expanduser()
 HOME = Path.home()
 
 LOG_TAIL_LINES = 20
+# unit-nas-01 的 UGREEN rsync server 拒绝 argv 路径（invalid path），改用 NAS 本机
+# rsync daemon 作为接收端；模块按 job 名生成，指向 job 的 dest 根目录。
+RSYNC_DAEMON_PORT = 18730
+RSYNC_CLIENT_ALLOW = "100.68.80.44"
+
+
+def rsync_bin() -> str:
+    brew = Path("/opt/homebrew/bin/rsync")
+    return str(brew) if brew.exists() else "rsync"
 
 
 # ── 路径 / 配置 ────────────────────────────────────────────────────────
@@ -291,6 +301,84 @@ def ssh_exec(host: str, command: str) -> tuple[int, str, str]:
     return p.returncode, p.stdout, p.stderr
 
 
+def ssh_write(host: str, command: str, data: str) -> tuple[int, str, str]:
+    p = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
+        input=data, capture_output=True, text=True, timeout=120,
+    )
+    return p.returncode, p.stdout, p.stderr
+
+
+def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
+    """确保 host 上的 rsync daemon 运行，且包含 cfg 中所有指向该 host 的 job 模块。"""
+    modules: list[tuple[str, str]] = []
+    for job in cfg.get("jobs", []):
+        jhost, base = split_dest(job["dest"])
+        if jhost == host:
+            modules.append((job["name"], base.rstrip("/")))
+    if not modules:
+        return
+
+    rc, out, err = ssh_exec(host, 'printf %s "$HOME"')
+    if rc != 0 or not out.strip():
+        raise RuntimeError(f"无法获取 {host} 的 HOME: {(err or out).strip()[:300]}")
+    rhome = out.strip()
+    conf_path = f"{rhome}/.config/doc-backup/rsyncd.conf"
+    pid_path = f"{rhome}/.local/state/doc-backup-rsyncd.pid"
+    log_path = f"{rhome}/.local/state/doc-backup-rsyncd.log"
+    try:
+        addr = socket.gethostbyname(host)
+    except OSError as exc:
+        raise RuntimeError(f"无法解析 {host} 地址: {exc}") from exc
+
+    lines = [
+        f"pid file = {pid_path}",
+        f"port = {RSYNC_DAEMON_PORT}",
+        f"address = {addr}",
+        "use chroot = no",
+        f"log file = {log_path}",
+        "max connections = 2",
+    ]
+    for name, base in modules:
+        lines.extend([
+            "",
+            f"[{name}]",
+            f"path = {base}",
+            "read only = no",
+            f"hosts allow = {RSYNC_CLIENT_ALLOW}",
+        ])
+    conf_text = "\n".join(lines) + "\n"
+
+    # 停旧 daemon（pid 文件），写配置，再启动新 daemon
+    stop_cmd = (
+        f"mkdir -p {shlex.quote(rhome + '/.config/doc-backup')} "
+        f"{shlex.quote(rhome + '/.local/state')} && "
+        f"if [ -f {shlex.quote(pid_path)} ]; then "
+        f"kill $(cat {shlex.quote(pid_path)}) 2>/dev/null || true; "
+        f"rm -f {shlex.quote(pid_path)}; fi"
+    )
+    rc, out, err = ssh_write(
+        host, stop_cmd + f" && cat > {shlex.quote(conf_path)}", conf_text)
+    if rc != 0:
+        raise RuntimeError(f"写入 {host} rsyncd 配置失败: {(err or out).strip()[:300]}")
+
+    rc, out, err = ssh_exec(host, f"/usr/bin/rsync --daemon --config={shlex.quote(conf_path)}")
+    if rc != 0:
+        raise RuntimeError(f"启动 {host} rsync daemon 失败: rc={rc} {(err or out).strip()[:300]}")
+
+    ready = False
+    for _ in range(40):
+        try:
+            with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
+                ready = True
+                break
+        except OSError:
+            time.sleep(0.25)
+    if not ready:
+        raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} rsync daemon 未就绪")
+    logger.log(f"rsync daemon 就绪: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
+
+
 def remote_list_snapshots(host: str | None, base: str) -> list[str]:
     if host is None:
         snaps = Path(base) / "snapshots"
@@ -350,15 +438,19 @@ def backup_sqlite_file(src: Path, dst: Path) -> None:
 
 
 def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: str,
-                 prev_snapshot: str | None, exclude_file: Path, logger: RunLogger) -> int:
-    dest_root = f"{base}/snapshots/{ts_name}/{subdir}"
+                 prev_snapshot: str | None, exclude_file: Path, logger: RunLogger,
+                 job_name: str) -> int:
     if host is None:
-        dest_arg = dest_root
+        dest_arg = f"{base}/snapshots/{ts_name}/{subdir}"
         link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
+        cmd = [rsync_bin(), "-a", "--numeric-ids"]
     else:
-        dest_arg = f"{host}:{dest_root}"
-        link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
-    cmd = ["rsync", "-a", "--numeric-ids"]
+        dest_arg = (f"rsync://{host}:{RSYNC_DAEMON_PORT}/{job_name}/"
+                    f"snapshots/{ts_name}/{subdir}")
+        # daemon 把文件写成 0600 且以模块根为基准解析 link-dest；用 --no-perms
+        # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
+        link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
+        cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
     if link_dest:
         cmd.append(f"--link-dest={link_dest}")
     cmd.append(f"--exclude-from={exclude_file}")
@@ -417,7 +509,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
             excl.write_text("\n".join(patterns) + ("\n" if patterns else ""), encoding="utf-8")
             logger.log(f"[{name}] rsync {src} -> {host or ''}{snap_root}/{subdir} "
                        f"(excludes={len(patterns)}, prev={prev})")
-            rc = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger)
+            rc = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name)
             if rc != 0:
                 rc_total = rc
 
@@ -432,9 +524,13 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                 logger.log(f"[{name}] sqlite 备份失败 {db}: {exc}")
                 rc_total = rc_total or 1
                 continue
-            dest_root = f"{base_norm}/snapshots/{ts_name}/_sqlite"
-            dest_arg = f"{host}:{dest_root}/{db.name}" if host else f"{dest_root}/{db.name}"
-            cmd = ["rsync", "-a", "--numeric-ids", str(local_copy), dest_arg]
+            rel_sqlite = f"snapshots/{ts_name}/_sqlite/{db.name}"
+            if host:
+                dest_arg = f"rsync://{host}:{RSYNC_DAEMON_PORT}/{name}/{rel_sqlite}"
+                cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids", str(local_copy), dest_arg]
+            else:
+                dest_arg = f"{base_norm}/{rel_sqlite}"
+                cmd = [rsync_bin(), "-a", "--numeric-ids", str(local_copy), dest_arg]
             p = run_cmd(cmd, logger)
             if p.returncode != 0:
                 logger.log(f"[{name}] sqlite rsync 失败 {db.name}: {p.stderr.strip()[:500]}")
@@ -500,6 +596,7 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
         return 3
     logger = RunLogger(state_dir)
     rc = 0
+    daemon_ready: set[str] = set()
     try:
         for job in selected:
             name = job["name"]
@@ -515,6 +612,10 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
             })
             logger.log(f"[{name}] 开始备份")
             try:
+                job_host, _job_base = split_dest(job["dest"])
+                if job_host and job_host not in daemon_ready:
+                    ensure_rsync_daemon(job_host, cfg, logger)
+                    daemon_ready.add(job_host)
                 result = run_job(job, state_dir, logger)
             except Exception as exc:  # noqa: BLE001
                 logger.log(f"[{name}] 异常: {exc}")

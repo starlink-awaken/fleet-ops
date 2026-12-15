@@ -50,6 +50,9 @@ tier = "T2"
 zone = "home"
 os = "unknown"
 status = "optional"
+collect = "skip"   # 2026-12-15：家庭小米 NAS，长期离线且 SSH 从未开放
+#   （登记 notes：2026-11-08 实测 80/443/5000/445/22 全 closed + ping 100% 丢包）。
+#   每轮扫描只会产生一条 UNREACHABLE 噪音 ⇒ 跳过。实物确认后再移除本行。
 expected_offline = true   # 2026-12-03: 家庭小米 NAS 长期关机且 22 端口从未开放(见 notes)⇒ 不可达属预期, 不作为故障呈现
 reach = "lan"
 lan_ip = "192.168.31.180"

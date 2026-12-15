@@ -4,6 +4,16 @@
 tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106.3.109`）
 `tailscale serve --service=svc:doc-backup --bg --http=80 http://100.68.80.44:18500` 对外代理。
 
+服务端 `[server] bind = "100.68.80.44"`：只监听本机 tailnet IPv4，不监听 LAN/0.0.0.0；
+这样 service host `unit-mac-04` 能经 tailnet 反代到 `100.68.80.44:18500`，同时不把端口暴露到局域网。
+
+> 反代路径：mac04 的 `tailscale serve` 远程 dial `100.68.80.44:18500` 时源地址会落到 LAN IP
+> （`192.168.77.204`）而非 utun0，导致 TCP 卡在 `SYN_SENT`。因此改用 SSH 反向隧道：
+> MBP 运行 LaunchAgent `com.fleetops.doc-backup-tunnel`（`ssh -N -o ExitOnForwardFailure=yes -R
+> 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@unit-mac-04`），在 mac04 侧监听
+> `127.0.0.1:18500`；mac04 的 `tailscale serve` target 改为 `http://127.0.0.1:18500`
+> （与其它 svc 的本地代理模式一致）。
+
 ## 组件
 
 | 路径 | 作用 |
@@ -11,8 +21,15 @@ tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106
 | `bin/doc-backup` | 单脚本：`run [--job NAME]` / `status [--json]` / `serve` |
 | `conf/doc-backup.toml` | 部署到 `~/.config/fleet-ops/doc-backup.toml`（`documents` + `ai-history` 两个 job） |
 | `launchd/com.fleetops.doc-backup-run.plist.tmpl` | 每日 04:35 定时备份 |
-| `launchd/com.fleetops.doc-backup-server.plist.tmpl` | HTTP 服务（127.0.0.1:18500，KeepAlive） |
-| `~/../../scripts/sync_infer01.sh` | 仓库内 `scripts/sync_infer01.sh`：幂等部署脚本 |
+| `launchd/com.fleetops.doc-backup-server.plist.tmpl` | HTTP 服务（仅监听 tailnet IPv4 `100.68.80.44:18500`，KeepAlive） |
+| `launchd/com.fleetops.doc-backup-tunnel.plist.tmpl` | SSH 反向隧道到 `unit-mac-04` 的 `127.0.0.1:18500`（KeepAlive） |
+| `scripts/sync_infer01.sh` | 仓库内 `scripts/sync_infer01.sh`：幂等部署脚本 |
+
+> 传输说明：`unit-nas-01` 的 UGREEN rsync server 模式拒绝 argv 路径（`invalid path`），
+> 因此 `doc-backup` 会在 NAS 上按需启动用户态 rsync daemon（`~/.config/doc-backup/rsyncd.conf`，
+> 监听 `100.78.228.91:18730`，`hosts allow = 100.68.80.44`，模块按 job 名生成）。
+> daemon 会把文件写成 0600，故远端 rsync 使用 `--no-perms --numeric-ids` 保证 `--link-dest`
+> 硬链接生效（不保留权限位元数据）。客户端优先 `/opt/homebrew/bin/rsync`（存在时），否则 `rsync`。
 
 ## 部署
 
@@ -27,13 +44,13 @@ bash scripts/sync_infer01.sh          # 或 --check 只比对
 ## 验证
 
 ```bash
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18500/healthz     # 首轮成功前 503
-curl -s http://127.0.0.1:18500/api/status | python3 -m json.tool
+curl -s -o /dev/null -w '%{http_code}\n' http://100.68.80.44:18500/healthz     # 首轮成功前 503
+curl -s http://100.68.80.44:18500/api/status | python3 -m json.tool
 curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
   http://doc-backup.starling-lungfish.ts.net/healthz
 # 触发（token 从文件读）
 curl -s -X POST -H "Authorization: Bearer $(cat ~/.config/fleet-ops/doc-backup-token)" \
-  http://127.0.0.1:18500/api/v1/run
+  http://100.68.80.44:18500/api/v1/run
 ```
 
 状态文件 `~/.local/state/doc-backup/state.json`，日志 `~/.local/state/doc-backup/run.log`。

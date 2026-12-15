@@ -5,6 +5,7 @@
 #   hosts/infer-01/bin/doc-backup                  -> ~/.local/bin/doc-backup (755)
 #   hosts/infer-01/conf/doc-backup.toml            -> ~/.config/fleet-ops/doc-backup.toml
 #   hosts/infer-01/launchd/*.plist.tmpl (__HOME__) -> ~/Library/LaunchAgents/*.plist
+#     （含 server / run / tunnel 三个用户域 LaunchAgent）
 #
 # 幂等契约：内容一致的文件不重写（mtime 不变）；plist 内容一致且已加载则不动
 #           launchd 作业。--check 只比对漂移，不写任何东西（退出码 1 = 有漂移）。

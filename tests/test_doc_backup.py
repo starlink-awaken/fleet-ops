@@ -22,6 +22,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 BIN = Path(__file__).resolve().parent.parent / "hosts" / "infer-01" / "bin" / "doc-backup"
 _loader = importlib.machinery.SourceFileLoader("doc_backup_mod", str(BIN))
@@ -35,6 +37,8 @@ def _write_config(tmp: Path, token_file: Path) -> Path:
     p.write_text(
         f"""
 [server]
+bind = "100.68.80.44"
+port = 18500
 token_file = "{token_file}"
 max_age_hours = 26
 
@@ -76,7 +80,7 @@ class ConfigTest(unittest.TestCase):
             tmp = Path(td)
             cfg_path = _write_config(tmp, tmp / "token")
             cfg = doc_backup.load_config(cfg_path)
-            self.assertEqual(cfg["server"]["bind"], "127.0.0.1")
+            self.assertEqual(cfg["server"]["bind"], "100.68.80.44")
             self.assertEqual(cfg["server"]["port"], 18500)
             self.assertEqual(cfg["server"]["max_age_hours"], 26)
             self.assertEqual([j["name"] for j in cfg["jobs"]], ["alpha", "beta"])
@@ -110,6 +114,62 @@ class ExcludeTest(unittest.TestCase):
     def test_recent_file_excludes_disabled_or_missing(self):
         self.assertEqual(doc_backup.recent_file_excludes("/nonexistent/path", 3600), [])
         self.assertEqual(doc_backup.recent_file_excludes("/nonexistent/path", 0), [])
+
+    def test_stat_is_dataless_flag(self):
+        self.assertTrue(doc_backup.stat_is_dataless(SimpleNamespace(st_flags=0x40000000)))
+        self.assertTrue(doc_backup.stat_is_dataless(SimpleNamespace(st_flags=0x40000060)))
+        self.assertFalse(doc_backup.stat_is_dataless(SimpleNamespace(st_flags=0x40)))
+        self.assertFalse(doc_backup.stat_is_dataless(SimpleNamespace(st_flags=0)))
+
+    def test_scan_source_excludes_skips_dataless_and_counts(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            src.mkdir()
+            normal = src / "normal.txt"
+            dataless = src / "icloud-placeholder.md"
+            normal.write_text("ok")
+            dataless.write_text("placeholder")
+            old = time.time() - 7200
+            os.utime(normal, (old, old))
+            os.utime(dataless, (old, old))
+            orig_lstat = os.lstat
+
+            def fake_lstat(path, *args, **kwargs):
+                st = orig_lstat(path, *args, **kwargs)
+                if str(path) == str(dataless):
+                    return SimpleNamespace(st_flags=0x40000060, st_mtime=st.st_mtime)
+                return SimpleNamespace(st_flags=getattr(st, "st_flags", 0), st_mtime=st.st_mtime)
+
+            with mock.patch.object(doc_backup.os, "lstat", side_effect=fake_lstat):
+                patterns, skipped = doc_backup.scan_source_excludes(str(src), 3600)
+            self.assertEqual(skipped, 1)
+            self.assertIn("/icloud-placeholder.md", patterns)
+            self.assertNotIn("/normal.txt", patterns)
+
+    def test_scan_source_excludes_dedups_recent_and_dataless(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td)
+            f = src / "both.txt"
+            f.write_text("x")
+            os.utime(f, (time.time(), time.time()))
+            orig_lstat = os.lstat
+
+            def fake_lstat(path, *args, **kwargs):
+                st = orig_lstat(path, *args, **kwargs)
+                if str(path) == str(f):
+                    return SimpleNamespace(st_flags=0x40000000, st_mtime=st.st_mtime)
+                return SimpleNamespace(st_flags=0, st_mtime=st.st_mtime)
+
+            with mock.patch.object(doc_backup.os, "lstat", side_effect=fake_lstat):
+                patterns, skipped = doc_backup.scan_source_excludes(str(src), 3600)
+            self.assertEqual(skipped, 1)
+            self.assertEqual(patterns, ["/both.txt"])
+
+    def test_build_exclude_patterns_accepts_preresolved(self):
+        job = {"excludes": [".DS_Store"], "sqlite": ["~/x.sqlite"], "min_age_seconds": 0}
+        patterns = doc_backup.build_exclude_patterns(
+            job, "/nonexistent", scanned_excludes=["/skip-me"])
+        self.assertEqual(patterns, [".DS_Store", "*.sqlite*", "/skip-me"])
 
     def test_build_exclude_patterns_adds_sqlite_glob(self):
         with tempfile.TemporaryDirectory() as td:

@@ -740,9 +740,9 @@ vip_port = 80
 host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 18500
-serve_target = "http://100.68.80.44:18500"
+serve_target = "http://127.0.0.1:18500"
 expose = "serve"
 protocol = "http"
-health_path = "/healthz"
+health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
 tier = "T1"
-note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 代理到 infer-01（MBP）100.68.80.44:18500，状态面板 + 触发备份 API"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API"

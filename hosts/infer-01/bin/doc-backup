@@ -18,7 +18,6 @@ import fcntl
 import hmac
 import http.server
 import json
-import math
 import os
 import shlex
 import shutil
@@ -239,44 +238,66 @@ def _escape_filter_line(path: str) -> str:
     return out
 
 
-def recent_file_excludes(source: str, min_age_seconds: int, now: float | None = None) -> list[str]:
-    """返回该源内最近 min_age_seconds 秒内被修改的文件（rsync anchored filter）。
+DATALESS_FLAG = 0x40000000
 
-    用 find -mmin 做实际遍历；目录不存在时返回空列表。
+
+def stat_is_dataless(st: os.stat_result) -> bool:
+    """macOS iCloud「优化存储」占位文件：UF_DATALESS (0x40000000) 置位。"""
+    return bool(getattr(st, "st_flags", 0) & DATALESS_FLAG)
+
+
+def scan_source_excludes(
+    source: str, min_age_seconds: int, now: float | None = None
+) -> tuple[list[str], int]:
+    """同一趟遍历生成排除清单：最近修改文件 + dataless 占位文件。
+
+    返回 (rsync anchored filter 列表, skipped_dataless 数量)。
     """
     src = Path(os.path.expanduser(source))
-    if min_age_seconds <= 0 or not src.exists():
-        return []
-    minutes = max(1, int(math.ceil(min_age_seconds / 60.0)))
-    cmd = ["find", str(src), "-type", "f", "-mmin", f"-{minutes}", "-print0"]
-    try:
-        p = subprocess.run(cmd, capture_output=True, timeout=600)
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    if p.returncode != 0 and not p.stdout:
-        return []
-    excludes = []
+    if not src.exists():
+        return [], 0
+    now_ts = time.time() if now is None else now
     root = str(src)
-    for raw in p.stdout.split(b"\0"):
-        if not raw:
-            continue
-        fpath = raw.decode("utf-8", "surrogateescape")
-        if fpath.startswith(root + os.sep):
-            rel = fpath[len(root) + 1:]
-        else:
+    excludes: set[str] = set()
+    dataless_count = 0
+    for dirpath, _dirnames, filenames in os.walk(src):
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            try:
+                st = os.lstat(fpath)
+            except OSError:
+                continue
             rel = os.path.relpath(fpath, root)
-        excludes.append("/" + _escape_filter_line(rel.replace(os.sep, "/")))
-    return sorted(set(excludes))
+            if stat_is_dataless(st):
+                dataless_count += 1
+                excludes.add("/" + _escape_filter_line(rel.replace(os.sep, "/")))
+            elif min_age_seconds > 0 and (now_ts - st.st_mtime) < min_age_seconds:
+                excludes.add("/" + _escape_filter_line(rel.replace(os.sep, "/")))
+    return sorted(excludes), dataless_count
 
 
-def build_exclude_patterns(job: dict, source: str, home: Path = HOME) -> list[str]:
+def recent_file_excludes(source: str, min_age_seconds: int, now: float | None = None) -> list[str]:
+    """返回该源内需要排除的文件（最近 min_age_seconds 秒内修改 + dataless）。
+
+    目录不存在时返回空列表。
+    """
+    excludes, _skipped = scan_source_excludes(source, min_age_seconds, now)
+    return excludes
+
+
+def build_exclude_patterns(
+    job: dict, source: str, home: Path = HOME, scanned_excludes: list[str] | None = None
+) -> list[str]:
     patterns: list[str] = []
     for pat in job.get("excludes", []) or []:
         patterns.append(str(pat))
     if job.get("sqlite"):
         patterns.append("*.sqlite*")
-    patterns.extend(recent_file_excludes(source, int(job.get("min_age_seconds", 0) or 0)))
-    return patterns
+    if scanned_excludes is None:
+        patterns.extend(recent_file_excludes(source, int(job.get("min_age_seconds", 0) or 0)))
+    else:
+        patterns.extend(scanned_excludes)
+    return list(dict.fromkeys(patterns))
 
 
 def plan_retention(snapshots: list[str], keep: int) -> tuple[list[str], list[str]]:
@@ -326,6 +347,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     conf_path = f"{rhome}/.config/doc-backup/rsyncd.conf"
     pid_path = f"{rhome}/.local/state/doc-backup-rsyncd.pid"
     log_path = f"{rhome}/.local/state/doc-backup-rsyncd.log"
+    lock_path = f"{rhome}/.local/state/doc-backup-rsyncd.lock"
     try:
         addr = socket.gethostbyname(host)
     except OSError as exc:
@@ -337,6 +359,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         f"address = {addr}",
         "use chroot = no",
         f"log file = {log_path}",
+        f"lock file = {lock_path}",
         "max connections = 2",
     ]
     for name, base in modules:
@@ -349,7 +372,19 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         ])
     conf_text = "\n".join(lines) + "\n"
 
-    # 停旧 daemon（pid 文件），写配置，再启动新 daemon
+    def port_open() -> bool:
+        try:
+            with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
+                return True
+        except OSError:
+            return False
+
+    # 配置相同且 daemon 在跑时不动它（避免频繁重启导致端口竞争）
+    rc, cur_conf, _err = ssh_exec(host, f"cat {shlex.quote(conf_path)} 2>/dev/null || true")
+    if rc == 0 and cur_conf == conf_text and port_open():
+        logger.log(f"rsync daemon 已在运行: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
+        return
+
     stop_cmd = (
         f"mkdir -p {shlex.quote(rhome + '/.config/doc-backup')} "
         f"{shlex.quote(rhome + '/.local/state')} && "
@@ -362,18 +397,27 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     if rc != 0:
         raise RuntimeError(f"写入 {host} rsyncd 配置失败: {(err or out).strip()[:300]}")
 
-    rc, out, err = ssh_exec(host, f"/usr/bin/rsync --daemon --config={shlex.quote(conf_path)}")
+    # 等旧进程退出并释放端口，再启动新 daemon
+    for _ in range(40):
+        if not port_open():
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} 旧 rsync daemon 未退出")
+
+    rc, out, err = ssh_exec(
+        host,
+        f"nohup /usr/bin/rsync --daemon --config={shlex.quote(conf_path)} "
+        f"</dev/null >/dev/null 2>&1 & echo started")
     if rc != 0:
         raise RuntimeError(f"启动 {host} rsync daemon 失败: rc={rc} {(err or out).strip()[:300]}")
 
     ready = False
     for _ in range(40):
-        try:
-            with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
-                ready = True
-                break
-        except OSError:
-            time.sleep(0.25)
+        if port_open():
+            ready = True
+            break
+        time.sleep(0.25)
     if not ready:
         raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} rsync daemon 未就绪")
     logger.log(f"rsync daemon 就绪: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
@@ -500,15 +544,24 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
         remote_mkdir(host, f"{snap_root}/_sqlite")
 
     rc_total = 0
+    skipped_dataless_total = 0
     tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
     try:
-        # 2. 每个 source 分别 rsync（列出最近修改文件作为排除清单）
+        # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
         for src, subdir in present_sources:
-            patterns = build_exclude_patterns(job, str(src))
+            scanned, skipped = scan_source_excludes(
+                str(src), int(job.get("min_age_seconds", 0) or 0))
+            skipped_dataless_total += skipped
+            patterns = build_exclude_patterns(job, str(src), scanned_excludes=scanned)
             excl = tmp_root / (subdir.replace("/", "_") + ".exclude")
             excl.write_text("\n".join(patterns) + ("\n" if patterns else ""), encoding="utf-8")
+            logger.log(f"[{name}] 扫描 {src}: skipped_dataless={skipped}")
             logger.log(f"[{name}] rsync {src} -> {host or ''}{snap_root}/{subdir} "
-                       f"(excludes={len(patterns)}, prev={prev})")
+                       f"(excludes={len(patterns)}, skipped_dataless={skipped}, prev={prev})")
+            try:
+                update_job_state(state_dir, name, {"skipped_dataless": skipped_dataless_total})
+            except Exception:  # noqa: BLE001
+                pass
             rc = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name)
             if rc != 0:
                 rc_total = rc
@@ -548,6 +601,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
             "duration_s": duration,
             "exit": rc_total,
             "error": f"rsync/sqlite exited {rc_total}",
+            "skipped_dataless": skipped_dataless_total,
             "log_tail": list(logger.tail),
         }
 
@@ -571,6 +625,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
         "duration_s": duration,
         "exit": 0,
         "error": None,
+        "skipped_dataless": skipped_dataless_total,
         "log_tail": list(logger.tail),
     }
 

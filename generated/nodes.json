@@ -773,6 +773,27 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-ops-02",
+      "aliases": [
+        "genesis-obs-01"
+      ],
+      "display_name": "Genesis 观测服务主实例 · genesis-obs-01",
+      "id": "genesis-obs-01",
+      "lan_ip": "192.168.77.214",
+      "node_types": [
+        "ops",
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "infra-ops",
+      "status": "active",
+      "tailnet_ip": "100.108.26.53",
+      "tailnet_name": "genesis-obs-01",
+      "tier": "T0",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-net-01",
       "aliases": [
         "unit-node-02"

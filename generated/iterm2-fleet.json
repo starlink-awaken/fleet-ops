@@ -573,6 +573,22 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-ops-02",
+      "aliases": [
+        "genesis-obs-01"
+      ],
+      "display_name": "Genesis 观测服务主实例 · genesis-obs-01",
+      "id": "genesis-obs-01",
+      "legacy_profile_alias": "genesis-obs-01",
+      "os": "linux",
+      "ssh_access_state": "unavailable",
+      "ssh_alias": "genesis-obs-01",
+      "ssh_eligible": false,
+      "ssh_target": null,
+      "status": "active",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-net-01",
       "aliases": [
         "unit-node-02"

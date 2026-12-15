@@ -527,6 +527,13 @@ Host unit-mac-04-lan
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host genesis-obs-01 unit-ops-02
+    HostName 100.108.26.53
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host infra-net-01 unit-node-02 unit-net-01
     HostName 100.127.82.84
     User ops

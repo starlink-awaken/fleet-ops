@@ -15,7 +15,7 @@
 # 关联：DEC-20261210-04（L4 评估授权）
 
 schema = 1
-updated_at = "2026-12-13"
+updated_at = "2026-12-15"
 
 # ── 中枢面板（T0，已有 serve）─────────────────────────────────────────
 [[service]]
@@ -581,64 +581,64 @@ note = "cockpit L3 入口层——闭包组(omo+agora+cockpit) 2026-12-12 迁 ma
 name = "genesis-prometheus"
 vip = "svc:genesis-prometheus"
 vip_port = 9090
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "genesis-obs-01"
+address = "100.108.26.53"
 local_port = 9090
 expose = "serve"
 vip_service = "svc:genesis-prometheus"
 protocol = "http"
 health_path = "/-/healthy"
-manage = "launchd:com.genesis.prometheus"
+manage = "systemd:genesis-prometheus.service"
 tier = "T0"
-note = "指标采集/告警规则；VIP via serve --service；basic auth(genesis)"
+note = "指标采集/告警规则；VIP via serve --service；basic auth(genesis)；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
 
 [[service]]
 
 name = "genesis-grafana"
 vip = "svc:genesis-grafana"
 vip_port = 3000
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "genesis-obs-01"
+address = "100.108.26.53"
 local_port = 3000
 expose = "serve"
 vip_service = "svc:genesis-grafana"
 protocol = "http"
 health_path = "/api/health"
-manage = "launchd:com.genesis.grafana"
+manage = "systemd:genesis-grafana.service"
 tier = "T0"
-note = "可视化；admin 密码轮换"
+note = "可视化；admin 密码轮换；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
 
 [[service]]
 
 name = "genesis-alertmanager"
 vip = "svc:genesis-alertmanager"
 vip_port = 9093
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "genesis-obs-01"
+address = "100.108.26.53"
 local_port = 9093
 expose = "serve"
 vip_service = "svc:genesis-alertmanager"
 protocol = "http"
 health_path = "/-/healthy"
-manage = "launchd:com.genesis.alertmanager"
+manage = "systemd:genesis-alertmanager.service"
 tier = "T0"
-note = "告警路由；basic auth"
+note = "告警路由；basic auth；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
 
 [[service]]
 
 name = "genesis-loki"
 vip = "svc:genesis-loki"
 vip_port = 3100
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "genesis-obs-01"
+address = "100.108.26.53"
 local_port = 3100
 expose = "serve"
 vip_service = "svc:genesis-loki"
 protocol = "http"
 health_path = "/ready"
-manage = "launchd:com.genesis.loki"
+manage = "systemd:genesis-loki.service"
 tier = "T1"
-note = "日志聚合；grants 限定具体设备 IP"
+note = "日志聚合；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
 
 [[service]]
 
@@ -661,16 +661,16 @@ note = "节点/launchd 指标；grants 限定具体设备 IP"
 name = "genesis-alert-sink"
 vip = "svc:genesis-alert-sink"
 vip_port = 9099
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "genesis-obs-01"
+address = "100.108.26.53"
 local_port = 9099
 expose = "serve"
 vip_service = "svc:genesis-alert-sink"
 protocol = "http"
 health_path = "/health"
-manage = "launchd:com.genesis.alert-sink"
+manage = "systemd:genesis-alert-sink.service"
 tier = "T1"
-note = "告警审计落盘；grants 限定具体设备 IP"
+note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
 
 [[service]]
 

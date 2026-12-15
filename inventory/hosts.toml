@@ -786,6 +786,26 @@ ssh_key = "id_ed25519"
 notes = "Mac Studio M5 Max / 128GB，序列 JCXF2YW002，平台 UUID 109326CA-E336-5114-AF2F-A23E6854A105。MBP 与 M6 已通过相同主机公钥核验 Tailnet SSH。en0 当前为飞鱼星 DHCP 租约，有线救援先核地址与主机密钥。普通节点监控。 ⚠⚠⚥ 2026-12-08 10:45 订正(追加式, 不改上文正文): ⚠⚠⚥ 2026-12-08 当天本站点出了两次四台集体故障, 本机两次都在场, 且是**第一台自起的机器**。① 集体停机(09:58 自起): 本机 `sysctl -n kern.boottime` = 09:58:30, 与 unit-mac-03 的 09:58:32 / 02 的 09:58:35 / 01 的 09:58:40 相差仅 10 秒 ⇒ ⇒ 一次协调动作, 不是四次独立崩溃; `last` 里 Dec 8 **只有 `reboot time` 没有 `shutdown time`** ⇒ ⇒ 不是 `shutdown` 命令发的(对照本机 Dec 5 23:47 的正常关机是 `shutdown time` + `reboot time` 配对); 本机 `~/.local/bin`、`/Library/LaunchDaemons`、`~/Library/LaunchAgents`、`~/Project/fleet-ops/{tools,scripts}` 全盘无含 shutdown/reboot/poweroff 的脚本, `pmset -g sched` 为空, crontab 无重启项, 无 launchd reboot/shutdown 作业, `/Library/Logs/DiagnosticReports/*.panic` 不存在, `profiles status -type enrollment` = `No MDM enrollment`, `nvram com.apple.system.shutdownCause` 与 `sysctl kern.shutdowncause` 均空 ⇒ ⇒ 不是断电/不是 panic/不是 MDM/不是本机计划任务; ⚠ 本机 `~/.zsh_history` mtime = 2026-12-06 21:06:54 ⇒ ⇒ 本次**未被打入命令历史**; ⚠ 本机 `last` 有一条 MBP 来源会话 `xiamingxing ttys000 100.68.80.44 Tue Dec 8 09:27 - crash (00:31)` ⇒ ⇒ 关机窗口内确有来自 MBP 的会话存在。② 集体失联(10:20 前后, **不是重启**): 10:32 复测 `sysctl -n kern.boottime` 仍是 09:58:30, `uptime` = `up 33 mins` ⇒ ⇒ 没有第二次重启; 根因是 exec-host-01 上的控制面代理 `192.168.77.10:17890`(`ts-controlplane-proxy.service`)连接级 stall ⇒ ⇒ 4 台同时掉出 tailnet ⇒ ⇒ SSH 全超时; 鉴别测试 `nc -z -G 5 -w 5 100.106.3.109 22` = OPEN ⇒ ⇒ **不是 ACL**; 本机 `/var/log/tailscaled.log` 有 `10:24:30 read tcp 192.168.77.204:49233->192.200.0.109:443: read: no route to host`。③ 本机网关面正面结论: `launchctl print system/com.omlx.gateway` = `state = running`(由 launchd 托管), 4 个监听 127.0.0.1 的 4000 / 9000 / 8082 / 8083; 经 `http://unit-mac-04.starling-lungfish.ts.net:4000/v1/chat/completions` 复测 5 条路由 **5/5 PASS** 且 `system_fingerprint` 逐条正确(mini-chat = google/gemma-4-e4b T=4.54s / ocr = glm-ocr T=0.16s / vision-lite = qwen/qwen3-vl-4b T=0.20s / fast = qwen/qwen3.5-9b T=7.60s / mid = google/gemma-4-12b-qat T=9.26s)⇒ ⇒ ⚠ **复测必须核对 `system_fingerprint`**, 只看 HTTP 200 会漏判静默回落到错误模型(LM Studio 对「已知但未加载」的 id 不报 400, 直接用当时唯一在池的模型应答); ⚠ 直连 IP 访问 `http://100.106.3.109:4000` 返 `404 page not found` 是 `tailscale serve` 的正常行为(只认 FQDN), **不是网关故障**。⚠ 遗留: 本机 fanout-watch 无 supervisor, 重启后未恢复(`pgrep -fl fanout-watch` 为空)。⚠ 详见 fleet-ops docs/PLAN-2026-12-05-unit-site-reliability.md 的 §0.17。 ⚠⚠⚥ 2026-12-08 15:45 订正(追加式, 不改上文正文): ⚠⚠⚥ 2026-12-08 网关侧「静默回落到错误模型」的表现与修复后复测(完整归案见 fleet-ops docs/PLAN-2026-12-05-unit-site-reliability.md 的 §0.19)。① 现象: 本机 litellm 网关(端口 4000)的 mini-chat 与 vision-lite 两条路由返回 **HTTP 200** 但 system_fingerprint 是 glm-ocr(一个 OCR 模型) ⇒ ⇒ 按 system_fingerprint 才看得出来, 光看 HTTP 200 会漏判; 同一时刻逐条实测 = mini-chat fp=glm-ocr / ocr fp=glm-ocr / vision-lite fp=glm-ocr / fast fp=qwen/qwen3.5-9b / mid fp=google/gemma-4-12b-qat ⇒ ⇒ 三条中枢路由全部指向同一个模型; 仓内 hosts/unit-mac-04/omlx/gateway/litellm-config.template.yaml 第 182/191/196 行的 api_base 全是 http://100.93.88.38:1234/v1(= 中枢 LM Studio)⇒ ⇒ 网关配置本身没问题, 故障在中枢模型池(见 unit-mac-03 条)。② 修复后复测 5/5 PASS 且 fingerprint 逐条正确 = mini-chat fp=google/gemma-4-e4b / ocr fp=glm-ocr / vision-lite fp=qwen/qwen3-vl-4b / fast fp=qwen/qwen3.5-9b / mid fp=google/gemma-4-12b-qat ⇒ ⇒ 静默回落已消除。③ ⚠ 判读口径(勿再踩): 复测**必须核对 system_fingerprint**, 只看 HTTP 200 会漏判「静默回落到错误模型」(LM Studio 对已知但未加载的 id 不报 400, 直接用当时唯一在池的模型应答)⇒ ⇒ 与 §0.17 / §0.18 同一口径。④ ⚠ 关联事故: 15:27 时中枢 tailscaled 进程消失 ⇒ 走中枢的 mini-chat 无响应(fast/mid 走对端仍正常), 本机实测 http://192.168.77.203:1234/v1/models 仍 HTTP 200 ⇒ ⇒ 掉的是控制面不是推理服务; 详见 §0.19 事故三与 unit-mac-03 条。"
 
 
+# ───────────────────────── Genesis 观测服务（2026-12-15 自 unit-mac-04 迁出）─────────────────────────
+
+[[host]]
+id = "genesis-obs-01"
+access_name = "unit-ops-02"
+display_name = "Genesis 观测服务主实例 · genesis-obs-01"
+aliases = ["genesis-obs-01"]
+role = "infra-ops"
+node_types = ["ops", "app"]
+tier = "T0"
+zone = "lab"
+os = "linux"
+status = "active"
+role_deployed = true
+reach = "tailnet"
+tailnet_name = "genesis-obs-01"
+tailnet_ip = "100.108.26.53"
+lan_ip = "192.168.77.214"
+notes = "2026-12-15 自 unit-mac-04 迁出的观测中心栈主实例（Prometheus/Grafana/Alertmanager/Loki/alert-sink）。PVE LXC 100 on 285h-01，4C/8G/100G，systemd 托管；Tailscale tagged device tag:genesis-svc。管理经 285h-01 pct exec，无独立 SSH 入口；旧 mac04 launchd 实例保留为本地仅回环备用。"
+
 [[endpoint]]
 id = "control-01-clash-mixed"
 host = "control-01"

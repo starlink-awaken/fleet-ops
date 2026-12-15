@@ -1,24 +1,36 @@
+# ⚠ 解释器探测（2026-12-14）：中枢机器**没有 uv**，原先所有 `uv run` 都失败。
+#   优先级：uv（若装了）> /opt/homebrew/bin/python3.13 > python3。
+#   `test` 那条需要 pytest/pyyaml，只有 uv 能自动装 ⇒ 无 uv 时明确报错而非静默失败。
+UV := $(shell command -v uv 2>/dev/null)
+PY313 := /opt/homebrew/bin/python3.13
+RUN := $(if $(UV),$(UV) run --script, $(if $(wildcard $(PY313)),$(PY313) -B, python3 -B))
+
 .PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
 
 test: norm
 	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
 	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
 	# --with pytest: 仓内已有 pytest 风格测试；--with pyyaml: world_observatory 读 YAML 配置。
+	@if [ -z "$(UV)" ]; then \
+	  echo '[SKIP] make test 需要 uv（自动装 pytest/pyyaml）；本机无 uv。' >&2; \
+	  echo '       可改用：/opt/homebrew/bin/python3.13 -m unittest discover -s tests' >&2; \
+	  exit 2; \
+	fi
 	uv run --python 3.12 --with pytest --with pyyaml python -m unittest discover -s tests -v
 
 gen:
-	uv run --script tools/inventory_gen.py --write
+	$(RUN) tools/inventory_gen.py --write
 
 check:
-	uv run --script tools/inventory_gen.py --check
+	$(RUN) tools/inventory_gen.py --check
 
 drift:
-	uv run --script tools/drift_check.py
+	$(RUN) tools/drift_check.py
 
 # 服务运维规范校验（harness/SERVICE-OPS.md 的可机器判定部分）。
 # 新增/修改服务登记后必须先跑这个再提交；违规会以非零码退出。
 norm:
-	uv run --script tools/norm_check.py
+	$(RUN) tools/norm_check.py
 
 sync-iterm2:
 	@DP="$(HOME)/Library/Application Support/iTerm2/DynamicProfiles"; \

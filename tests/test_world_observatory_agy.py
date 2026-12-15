@@ -456,6 +456,155 @@ console.log(JSON.stringify({ dom_xss_regression_passed: true, rendered_elements:
     assert res["dom_xss_regression_passed"] is True and res["rendered_elements"] >= 4
 
 
+def test_cockpit_fixture_is_not_rendered_as_healthy_production_knowledge():
+    """A reachable bridge backed only by fixtures must not look production-healthy."""
+    js_path = REPO_ROOT / "world_observatory/web/world.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const els = new Map();
+function getEl(id) {
+  if (!els.has(id)) els.set(id, { id, innerHTML: '', textContent: '', value: '', addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} } });
+  return els.get(id);
+}
+const ctx = {
+  document: { getElementById: getEl, querySelectorAll: () => [], addEventListener: () => {} },
+  fetch: async () => { throw new Error('no network in unit test'); },
+  console, String, Number, Array, Object, Date, Math, JSON, encodeURIComponent,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+ctx.__WORLD_OBSERVATORY_RENDER__.renderViewE({ live_interfaces: {
+  cockpit_memory_bridge: {
+    state: 'NORMAL', state_label: '正常', note: 'Cockpit memory bridge healthy',
+    data: { data_mode: 'fixture', neo4j_available: false, neo4j_recall: false, live_backends: [] },
+  },
+} });
+let html = getEl('knowledge-interfaces').innerHTML;
+if (html.includes('data-state="NORMAL"') || html.includes('健康') || html.includes('healthy') || !html.includes('仅演示数据') || !html.includes('生产召回未就绪') || !html.includes('接口状态 正常')) {
+  throw new Error('fixture-only memory bridge was presented as healthy: ' + html);
+}
+ctx.__WORLD_OBSERVATORY_RENDER__.renderViewE({ live_interfaces: {
+  cockpit_memory_bridge: {
+    state: 'NORMAL', state_label: '正常', note: 'Cockpit memory bridge healthy',
+    data: { data_mode: 'live', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] },
+  },
+} });
+html = getEl('knowledge-interfaces').innerHTML;
+if (!html.includes('data-state="NORMAL"') || !html.includes('健康')) {
+  throw new Error('live-backed memory bridge lost its healthy state: ' + html);
+}
+console.log(JSON.stringify({ fixture_honesty_passed: true }));
+"""
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout)["fixture_honesty_passed"] is True
+
+
+def test_cockpit_mixed_or_backend_degraded_modes_are_not_rendered_as_healthy():
+    """mixed 模式（部分后端 fixture）与 live+后端不可用都必须降级，不得渲染为健康。"""
+    js_path = REPO_ROOT / "world_observatory/web/world.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const els = new Map();
+function getEl(id) {
+  if (!els.has(id)) els.set(id, { id, innerHTML: '', textContent: '', value: '', addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} } });
+  return els.get(id);
+}
+const ctx = {
+  document: { getElementById: getEl, querySelectorAll: () => [], addEventListener: () => {} },
+  fetch: async () => { throw new Error('no network in unit test'); },
+  console, String, Number, Array, Object, Date, Math, JSON, encodeURIComponent,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+function render(data) {
+  ctx.__WORLD_OBSERVATORY_RENDER__.renderViewE({ live_interfaces: {
+    cockpit_memory_bridge: {
+      state: 'NORMAL', state_label: '正常', note: 'Cockpit memory bridge healthy',
+      data,
+    },
+  } });
+  return getEl('knowledge-interfaces').innerHTML;
+}
+function assertDegraded(html, label, mustMention) {
+  if (html.includes('data-state="NORMAL"') || html.includes('健康') || html.includes('healthy')
+      || !html.includes('仅演示数据') || !html.includes('生产召回未就绪')
+      || !html.includes('接口状态 正常') || !html.includes(mustMention)) {
+    throw new Error(label + ' memory bridge was presented as healthy: ' + html);
+  }
+}
+// mixed + neo4j 不可用：与 fixture 分支同语义
+assertDegraded(render({ data_mode: 'mixed', neo4j_available: false, neo4j_recall: false, live_backends: [] }),
+  'mixed+backend-unavailable', 'mixed 数据（部分后端 fixture）');
+// mixed + neo4j 自报可用：mos 仍声明非生产数据，部分后端仍是 fixture，必须降级
+assertDegraded(render({ data_mode: 'mixed', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }),
+  'mixed+partial-backends', 'mixed 数据（部分后端 fixture）');
+// live + neo4j 显式不可用：保留候选的“生产召回未就绪”降级
+let html = render({ data_mode: 'live', neo4j_available: false, neo4j_recall: false, live_backends: [] });
+if (html.includes('data-state="NORMAL"') || html.includes('健康') || !html.includes('生产召回未就绪') || !html.includes('生产知识召回不可用')) {
+  throw new Error('live+backend-unavailable memory bridge was presented as healthy: ' + html);
+}
+console.log(JSON.stringify({ mixed_mode_honesty_passed: true }));
+"""
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout)["mixed_mode_honesty_passed"] is True
+
+
+def test_cockpit_unknown_non_live_mode_degrades_and_missing_or_nonstring_mode_stays_baseline():
+    """任意未知非 live 非空字符串同样降级；data_mode 缺省或非字符串不触发新增模式判定。"""
+    js_path = REPO_ROOT / "world_observatory/web/world.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const els = new Map();
+function getEl(id) {
+  if (!els.has(id)) els.set(id, { id, innerHTML: '', textContent: '', value: '', addEventListener() {}, classList: { toggle() {}, add() {}, remove() {} } });
+  return els.get(id);
+}
+const ctx = {
+  document: { getElementById: getEl, querySelectorAll: () => [], addEventListener: () => {} },
+  fetch: async () => { throw new Error('no network in unit test'); },
+  console, String, Number, Array, Object, Date, Math, JSON, encodeURIComponent,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+function render(data) {
+  ctx.__WORLD_OBSERVATORY_RENDER__.renderViewE({ live_interfaces: {
+    cockpit_memory_bridge: {
+      state: 'NORMAL', state_label: '正常', note: 'Cockpit memory bridge healthy',
+      data,
+    },
+  } });
+  return getEl('knowledge-interfaces').innerHTML;
+}
+function assertUnknownNonLiveDegraded(html, mode) {
+  if (html.includes('data-state="NORMAL"') || html.includes('健康') || html.includes('healthy')
+      || !html.includes('仅演示数据') || !html.includes('生产召回未就绪')
+      || !html.includes(mode + ' 数据') || !html.includes('接口状态 正常')) {
+    throw new Error('unknown non-live mode ' + mode + ' was presented as healthy: ' + html);
+  }
+}
+// 其他非空非 live 取值（已知外的 staging / 任意未知字符串）同样降级，即便 neo4j 自报可用
+assertUnknownNonLiveDegraded(render({ data_mode: 'staging', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'staging');
+assertUnknownNonLiveDegraded(render({ data_mode: 'some-unknown-mode', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'some-unknown-mode');
+function assertBaselineHealthy(html, label) {
+  if (!html.includes('data-state="NORMAL"') || !html.includes('健康')
+      || !html.includes('Cockpit memory bridge healthy')
+      || html.includes('仅演示数据') || html.includes('生产召回未就绪')) {
+    throw new Error(label + ' deviated from baseline healthy rendering: ' + html);
+  }
+}
+// data_mode 缺省 / 非字符串（数字、null）：不触发新增模式判定，健康路径与基线一致
+assertBaselineHealthy(render({ neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'missing data_mode');
+assertBaselineHealthy(render({ data_mode: 42, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'numeric data_mode');
+assertBaselineHealthy(render({ data_mode: null, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'null data_mode');
+console.log(JSON.stringify({ unknown_mode_and_baseline_semantics_passed: true }));
+"""
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    assert json.loads(proc.stdout)["unknown_mode_and_baseline_semantics_passed"] is True
+
+
 # --- 7. Provenance, Preflight, Negative Age, Malformed JSON, View B/C & Experience Reuse ---
 
 def test_freshness_negative_age_future_ts_and_file_states(tmp_path: Path):

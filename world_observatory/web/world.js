@@ -380,6 +380,18 @@
     const kos = li.kos || {};
     const ag = li.agora_bos_memory || {};
     const ck = li.cockpit_memory_bridge || {};
+    const ckData = ck.data || {};
+    const ckDataMode = typeof ckData.data_mode === "string" ? ckData.data_mode : "";
+    const ckFixtureOnly = ckDataMode === "fixture";
+    const ckMixedMode = ckDataMode === "mixed";
+    const ckNonLiveMode = ckDataMode !== "" && ckDataMode !== "live";
+    const ckProductionRecallUnavailable = ckData.neo4j_available === false || ckData.neo4j_recall === false;
+    const ckKnowledgeDegraded = ckNonLiveMode || ckProductionRecallUnavailable;
+    const ckDegradedReason = ckFixtureOnly
+      ? "fixture 数据 · 生产召回未就绪"
+      : (ckMixedMode
+        ? "mixed 数据（部分后端 fixture）· 生产召回未就绪"
+        : (ckNonLiveMode ? `${ckDataMode} 数据 · 生产召回未就绪` : "生产知识召回不可用"));
     const app = e.applied_experience_demo || {};
 
     document.getElementById("knowledge-interfaces").innerHTML = [
@@ -397,9 +409,11 @@
       },
       {
         label: "Cockpit Memory Bridge (8090)",
-        state: ck.state,
-        val: ck.state === "NORMAL" ? "健康" : (ck.state_label || "异常"),
-        meta: ck.note || "",
+        state: ckKnowledgeDegraded ? "ANOMALY" : ck.state,
+        val: ckNonLiveMode ? "仅演示数据" : (ckProductionRecallUnavailable ? "生产召回未就绪" : (ck.state === "NORMAL" ? "健康" : (ck.state_label || "异常"))),
+        meta: ckKnowledgeDegraded
+          ? `接口状态 ${ck.state_label || ck.state || "UNKNOWN"} · ${ckDegradedReason}`
+          : (ck.note || ""),
       },
       {
         label: "AGY-03 经验实证门 (preflight)",

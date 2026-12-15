@@ -149,6 +149,9 @@ tier = "T2"
 zone = "home"
 os = "windows"
 status = "optional"
+collect = "skip"   # 2026-12-15：discover_services.py 有 13 处 Linux 专用
+#   命令(/proc、lsof、ss)，Windows 无法运行。支持需另写 PowerShell 分支，
+#   当前不做 ⇒ 跳过扫描，避免每次 UNREACHABLE 噪音。
 reach = "tailnet"
 tailnet_name = "home-pc-01"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
 tailnet_ip = "100.64.43.36"
@@ -580,6 +583,7 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "optional"  # 2026-12-04: 按 12-02 裁决(降级 optional + 留档止噪)落到字段; 四路实测不可达
+collect = "skip"   # 2026-12-15 实测：LAN IP 不通、DNS NXDOMAIN、tailnet 无此机 ⇒ 不参与扫描（避免持续 UNREACHABLE 噪音）
 reach = "alias"
 # 2026-11-07 22:1x: via→alias —— 生成段(v4+ProxyJump tencent-sv)会遮蔽各机手写 v6 主路(MBP: v6+ProxyJump mini; mini: v6 直连)。
 # 主路交还各机手写段管; tencent-sv 跳板路(2026-11-05 采集绕行)需要时手动 ssh -J tencent-sv。

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -73,6 +74,21 @@ NOISE_PROCS = {
 # 各占两个 4xxxx-6xxxx 端口，每轮变化），登记它们没有意义。
 EPHEMERAL_MIN_PORT = 40000
 EPHEMERAL_PROCS = {"lm-studio", "llama-server", "python"}
+
+
+def _tcp_probe(addr: str | None, port: int, timeout: float = 3.0) -> bool:
+    """目标地址的端口是否可 TCP 连上（兜底 lsof 因权限看不见的情况）。
+
+    实测 infra-net-01:9443 由 root 的 work-agent nginx 监听，
+    ops 的 lsof 不可见但 curl 得 421（在应答）⇒ 用 lsof 判 MISSING 会误报。
+    """
+    if not addr:
+        return False
+    try:
+        with socket.create_connection((addr, int(port)), timeout=timeout):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def is_noise(svc: dict) -> bool:
@@ -242,6 +258,17 @@ def reconcile(discoveries: list[dict], registry: dict,
                         "status": "NOT_EXPOSED_UNSEEN",
                         "expose": "none",
                         "note": "不对外；lsof 不可见（可能 TUN/userspace），不判故障",
+                    })
+                    continue
+                # lsof 不可见 ≠ 没监听：MISSING 前先做一次 TCP 探测兜底
+                _addr = reg.get("address") or reg.get("tailnet_ip")
+                if _tcp_probe(_addr, port):
+                    rows.append({
+                        "node": node, "port": port, "name": reg.get("name"),
+                        "status": "LISTENING_UNSEEN",
+                        "expose": reg.get("expose"),
+                        "expected": expected,
+                        "note": "lsof 不可见但 TCP 可连（可能 root 进程/其他用户）",
                     })
                     continue
                 rows.append({

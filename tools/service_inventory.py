@@ -164,9 +164,15 @@ def discover_on(node: str, user: str | None = None,
     try:
         _script = DISCOVER.read_text(encoding="utf-8")
         if legacy_py36:
-            import re as _re
-            _script = _re.sub(r"^from __future__ import annotations\n", "",
-                              _script, flags=_re.M)
+            # 完整 3.6 降级：future 行 + 内建泛型注解 + capture_output/text。
+            # 只影响推送内容，不改远端命令形状（collector-guard 逐字节匹配）。
+            try:
+                from py36_compat import downgrade
+                _script = downgrade(_script)
+            except Exception:  # noqa: BLE001
+                import re as _re
+                _script = _re.sub(r"^from __future__ import annotations\n", "",
+                                  _script, flags=_re.M)
     except OSError:
         _script = None
     rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script)
@@ -378,8 +384,8 @@ def main() -> int:
     if args.max_nodes:
         targets = targets[:args.max_nodes]
     # cid -> notes（判断老解释器用）
-    _legacy_notes = {x.get("id"): (x.get("notes") or "")
-                     for x in (hosts_cfg.get("host") or []) if x.get("id")}
+    _legacy_meta = {x.get("id"): x
+                    for x in (hosts_cfg.get("host") or []) if x.get("id")}
 
     disc = []
     local_ip = _local_tailnet_ip()
@@ -396,8 +402,11 @@ def main() -> int:
                 disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
         # legacy_py36：按清单 notes 判断是否老解释器（目前只有 aly 是 CentOS8/Py3.6）
-        _notes = str(_legacy_notes.get(cid, "")).lower()
-        _legacy = "centos" in _notes or "3.6" in _notes
+        # 显式字段优先（legacy_python = "3.6"），否则退回 notes 关键词
+        _meta = _legacy_meta.get(cid) or {}
+        _lp = str(_meta.get("legacy_python") or "")
+        _notes = str(_meta.get("notes") or "").lower()
+        _legacy = _lp.startswith("3.6") or "centos" in _notes or "python 3.6" in _notes
         d = discover_on(target, user=ssh_user, legacy_py36=_legacy)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)

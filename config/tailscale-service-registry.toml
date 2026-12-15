@@ -70,6 +70,8 @@ expose = "serve"
 protocol = "http"
 health_path = "/v1/healthz"
 tier = "T0"
+vip = "svc:services-api"
+vip_port = 80
 note = """服务管理面（/v1/services /gaps /tasks /alerts /usage /standby）。
 2026-12-12 实测教训：它的 serve 条目曾**静默丢失**，导致网关的 /services
 /v1/usage /v1/standby 全 504，而本机自检仍 200 —— 只有跨机访问才暴露。
@@ -86,6 +88,8 @@ expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T0"
+vip = "svc:fleet-hub"
+vip_port = 80
 note = """舰队导航门户（网关根路径 /）。2026-12-12 实测：它的 serve 条目丢失
 时，网关根路径 / 返回 504，而 /services 正常 —— 差异只在 / 走 18637。
 登记后 serve_guard 会守护。"""

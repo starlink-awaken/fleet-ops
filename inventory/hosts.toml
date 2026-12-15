@@ -548,6 +548,7 @@ tier = "T2"
 zone = "cloud"
 os = "linux"
 status = "optional"
+legacy_python = "3.6"   # CentOS 8 的 /usr/bin/python3；推送时自动降级
 notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。 2026-12-03 加固完成(用户授权): ① fail2ban —— 此前只有空元包(rpmdb 有 fail2ban 记录, 但 fail2ban-server/firewalld 子包从未安装 ⇒ 暴破零自动封禁), 已装齐并起 sshd jail (ignoreip 豁免 127.0.0.1/8 ::1 100.64.0.0/10 192.168.31.0/24 192.168.77.0/24 10.0.0.0/8, maxretry 5 / findtime 600 / bantime 86400, banaction firewallcmd-ipset); ② 密码认证本就为 no(实测 /usr/sbin/sshd -T), 30 天内密码登录成功 0 次 ⇒ 无入侵痕迹, 暴破计数是【被拒尝试】而非可入侵面; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200 (限流+半开握手快速丢弃, 抬高并发上限以免扫描洪峰丢弃自家采集连接); 注: 本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加; ④ 待办(需云控制台权限): 安全组收口 22 端口来源段"
 reach = "alias"
   tailnet_name = "cloud-vps-05"

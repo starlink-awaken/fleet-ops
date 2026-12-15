@@ -799,6 +799,7 @@ tier = "T0"
 zone = "lab"
 os = "linux"
 status = "active"
+collect = "skip"   # 无独立 SSH 入口（经 285h-01 pct exec 管理）
 role_deployed = true
 reach = "tailnet"
 tailnet_name = "genesis-obs-01"

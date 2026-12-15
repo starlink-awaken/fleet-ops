@@ -102,8 +102,19 @@ def ts(tsbin: str, sock: str | None, *args: str) -> tuple[int, str, str]:
         return 1, "", str(exc)
 
 
-def expected_vips() -> dict[str, int]:
-    """从注册表读声明的 VIP：{svc:name -> 端口}。"""
+def local_tailnet_ip(tsbin: str, sock: str | None) -> str | None:
+    rc, out, _err = ts(tsbin, sock, "ip", "-4")
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        candidate = line.strip()
+        if candidate:
+            return candidate
+    return None
+
+
+def expected_vips(my_ip: str | None = None) -> dict[str, int]:
+    """从注册表读本机地址声明的 VIP：{svc:name -> 端口}。"""
     if tomllib is None or not REGISTRY.exists():
         return {}
     try:
@@ -114,6 +125,8 @@ def expected_vips() -> dict[str, int]:
     for s in cfg.get("service", []):
         name = s.get("vip")
         if not name:
+            continue
+        if my_ip and s.get("address") and s.get("address") != my_ip:
             continue
         out[name] = int(s.get("vip_port") or 80)
     return out
@@ -177,9 +190,13 @@ def main() -> int:
         return 0
     sock = resolve_socket()
 
-    want = expected_vips()
+    my_ip = local_tailnet_ip(tsbin, sock)
+    if not my_ip:
+        print("[skip] 无法确定本机 tailnet IPv4，跳过 VIP 守护", file=sys.stderr)
+        return 0
+    want = expected_vips(my_ip)
     if not want:
-        print("[skip] 注册表里没有声明任何 vip 字段（未启用 VIP 守护）")
+        print("[skip] 注册表里没有本机地址声明的 vip 字段")
         return 0
 
     have = actual_vips(tsbin, sock)

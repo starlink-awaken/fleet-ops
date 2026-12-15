@@ -96,12 +96,18 @@ def load_toml(path: Path) -> dict:
 
 
 def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
-            user: str | None = None) -> tuple[int, str, str]:
+            user: str | None = None,
+            stdin_data: str | None = None) -> tuple[int, str, str]:
+    """在远端执行命令。stdin_data 非空时作为远端 stdin（用于推送脚本）。"""
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", dest, remote_cmd],
+            # LogLevel=ERROR：抑制 "Permanently added ..." 之类，避免污染 stdout JSON
+            # （早前在 ops_selfcheck 踩过同一坑）
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+             "-o", "LogLevel=ERROR", dest, remote_cmd],
             capture_output=True, text=True, timeout=timeout,
+            input=stdin_data,
         )
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -112,13 +118,24 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
 
 def discover_on(node: str, user: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
-    remote = (f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
+    # LC_ALL=C：远端如果是 UTF-8 locale 缺失的 Linux，bash 会往 stderr 打
+    # "setlocale: LC_ALL: cannot change locale" ⇒ 污染错误判定（实测 4 台）。
+    remote = (f"export LC_ALL=C 2>/dev/null; "
+              f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
+              # 缺脚本时**推过去**（原实现只 mkdir，从不推送 ⇒ 28 台永远
+              # MISSING_SCRIPT。这是半成品，2026-12-15 补全）。
               f"if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
-              f"mkdir -p ~/Project/fleet-ops/tools; fi; "
+              f"mkdir -p ~/Project/fleet-ops/tools && "
+              f"cat > ~/Project/fleet-ops/tools/discover_services.py; fi; "
               f"cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
               f"if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
               f"P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json")
-    rc, out, err = ssh_run(node, remote, user=user)
+    # 只在远端缺脚本时才有用；多传一点 stdin 无副作用（cat 不执行就丢弃）。
+    try:
+        _script = DISCOVER.read_text(encoding="utf-8")
+    except OSError:
+        _script = None
+    rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script)
     if rc != 0 or not out.strip().startswith("{"):
         return {"ok": False, "node": node, "error": (err or out).strip()[:160] or f"rc={rc}"}
     try:
@@ -279,6 +296,13 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         # retired: 创造者已裁决不再纳入运维（如 embp2014 旧机）——
         # 扫描它会持续产生 UNREACHABLE 噪声，掩盖真实缺口。
         if h.get("status") in ("unregistered", "proposed", "retired"):
+            continue
+        # ⚠ `collect = "skip"`：显式声明"该机无独立 SSH 入口、不参与扫描"。
+        #   为什么不用 retired：它仍是 active 的生产观测实例，只是管理路径
+        #   是 pct exec 而非 SSH（实测 22 端口 OPEN 但 publickey 被拒）。
+        #   标 retired 会歪曲事实；标 skip 只表达"采不到"。
+        #   否则每次扫描都产生 UNREACHABLE 噪声，掩盖真实缺口（见上条注释同理）。
+        if h.get("collect") == "skip":
             continue
         cid = h.get("id")
         if not cid:

@@ -135,7 +135,8 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
         return 1, "", str(exc)
 
 
-def discover_on(node: str, user: str | None = None) -> dict:
+def discover_on(node: str, user: str | None = None,
+                legacy_py36: bool = False) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
     # LC_ALL=C：远端如果是 UTF-8 locale 缺失的 Linux，bash 会往 stderr 打
     # "setlocale: LC_ALL: cannot change locale" ⇒ 污染错误判定（实测 4 台）。
@@ -155,8 +156,17 @@ def discover_on(node: str, user: str | None = None) -> dict:
         'P=$(command -v python3.13 || command -v python3 || command -v python) && '
         'exec "$P" "$HOME/fleet-discover.py" --json 2>&1'
     )
+    # 老解释器兼容（2026-12-15）：aly = CentOS8 / Python 3.6.8，
+    # `from __future__ import annotations` 在 3.6 是 SyntaxError。
+    # 实测去掉该行后 3.6 语法完全兼容（ast.parse feature_version=(3,6) 通过），
+    # 因为脚本注解本就只按字符串求值。**只在推送内容里剔**，
+    # 不改远端命令形状（collector-guard 逐字节匹配，改形状会 deny）。
     try:
         _script = DISCOVER.read_text(encoding="utf-8")
+        if legacy_py36:
+            import re as _re
+            _script = _re.sub(r"^from __future__ import annotations\n", "",
+                              _script, flags=_re.M)
     except OSError:
         _script = None
     rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script)
@@ -367,6 +377,9 @@ def main() -> int:
     targets = pick_targets(hosts_cfg, registry, args.node)
     if args.max_nodes:
         targets = targets[:args.max_nodes]
+    # cid -> notes（判断老解释器用）
+    _legacy_notes = {x.get("id"): (x.get("notes") or "")
+                     for x in (hosts_cfg.get("host") or []) if x.get("id")}
 
     disc = []
     local_ip = _local_tailnet_ip()
@@ -382,7 +395,10 @@ def main() -> int:
             except Exception as exc:
                 disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
-        d = discover_on(target, user=ssh_user)
+        # legacy_py36：按清单 notes 判断是否老解释器（目前只有 aly 是 CentOS8/Py3.6）
+        _notes = str(_legacy_notes.get(cid, "")).lower()
+        _legacy = "centos" in _notes or "3.6" in _notes
+        d = discover_on(target, user=ssh_user, legacy_py36=_legacy)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)
 

@@ -56,7 +56,11 @@ class Manifest(unittest.TestCase):
 
     def test_real_manifest_loads(self):
         entries = hc.load_entries()
-        self.assertEqual(len(entries), 15, "中枢 crontab 的 15 条都必须在清单里")
+        # 条目数是**钉住的快照**, 不是"至少": 清单多一条少一条都意味着有 cron 条目
+        # 没人管或清单凭空多一条。改动清单时必须同步改这里, 并在 commit message 写明
+        # 新增/删除的是哪几条(2026-12-15 由 15 改 19: L4 主备工作线新增
+        # selfcheck / serve-guard / standby-uptime / vip-guard 四条, 旧 15 条全在)。
+        self.assertEqual(len(entries), 19, "中枢 crontab 的 19 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",

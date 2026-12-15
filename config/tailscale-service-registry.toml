@@ -727,3 +727,18 @@ health_path = "/"
 manage = "launchd:com.fleetops.ops-console"
 tier = "T2"
 note = "本机副本仅本地；对外 svc:ops-console 由 L3 记录的其它主机代理"
+
+[[service]]
+
+name = "doc-backup"
+vip = "svc:doc-backup"
+vip_port = 80
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 18500
+serve_target = "http://100.68.80.44:18500"
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 代理到 infer-01（MBP）100.68.80.44:18500，状态面板 + 触发备份 API"

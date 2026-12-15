@@ -212,7 +212,7 @@ def main() -> int:
         serves = current_serves(ssh_target, ts)
         for s in items:
             name, port, expose = s["name"], s["local_port"], s["expose"]
-            proxy_target = f"http://127.0.0.1:{port}"
+            proxy_target = s.get("serve_target") or f"http://127.0.0.1:{port}"
 
             if expose == "none":
                 print(f"  [none] {name:<28} 按策略不暴露")

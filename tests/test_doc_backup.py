@@ -1,0 +1,331 @@
+"""doc-backup 的单元测试（全部使用临时目录，不碰真实路径）。
+
+覆盖：
+  - 配置解析（[server] 默认值 + [[job]]）
+  - 最近修改文件排除清单生成（find -mmin）
+  - 快照保留策略与快照名格式
+  - /healthz 健康逻辑（全 ok 新鲜 -> 200；过期/失败/未跑 -> 503）
+  - HTTP API 鉴权与状态码（401/404/409/202）及 /api/status、/ HTML 仪表盘
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+BIN = Path(__file__).resolve().parent.parent / "hosts" / "infer-01" / "bin" / "doc-backup"
+_loader = importlib.machinery.SourceFileLoader("doc_backup_mod", str(BIN))
+_spec = importlib.util.spec_from_loader("doc_backup_mod", _loader)
+doc_backup = importlib.util.module_from_spec(_spec)
+_loader.exec_module(doc_backup)
+
+
+def _write_config(tmp: Path, token_file: Path) -> Path:
+    p = tmp / "doc-backup.toml"
+    p.write_text(
+        f"""
+[server]
+token_file = "{token_file}"
+max_age_hours = 26
+
+[[job]]
+name = "alpha"
+sources = ["~/Documents"]
+dest = "unit-nas-01:/tmp/backups/alpha"
+keep = 2
+min_age_seconds = 3600
+excludes = [".DS_Store"]
+sqlite = ["~/x.sqlite"]
+
+[[job]]
+name = "beta"
+sources = ["~/.codex"]
+dest = "unit-nas-01:/tmp/backups/beta"
+keep = 3
+min_age_seconds = 3600
+""",
+        encoding="utf-8",
+    )
+    return p
+
+
+def _http(url: str, method: str = "GET", headers: dict | None = None,
+          body: bytes | None = None) -> tuple[int, str, dict]:
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8"), dict(resp.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8"), dict(exc.headers)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_load_config_defaults_and_jobs(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg_path = _write_config(tmp, tmp / "token")
+            cfg = doc_backup.load_config(cfg_path)
+            self.assertEqual(cfg["server"]["bind"], "127.0.0.1")
+            self.assertEqual(cfg["server"]["port"], 18500)
+            self.assertEqual(cfg["server"]["max_age_hours"], 26)
+            self.assertEqual([j["name"] for j in cfg["jobs"]], ["alpha", "beta"])
+            self.assertEqual(cfg["jobs"][0]["keep"], 2)
+            self.assertIsNotNone(doc_backup.get_job(cfg, "beta"))
+            self.assertIsNone(doc_backup.get_job(cfg, "nope"))
+
+    def test_invalid_job_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "bad.toml"
+            p.write_text('[[job]]\nname = "x"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                doc_backup.load_config(p)
+
+
+class ExcludeTest(unittest.TestCase):
+    def test_recent_file_excludes(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            (src / "sub").mkdir(parents=True)
+            old = src / "old.txt"
+            fresh = src / "sub" / "fresh file.txt"
+            old.write_text("old")
+            fresh.write_text("new")
+            now = time.time()
+            os.utime(old, (now - 7200, now - 7200))
+            os.utime(fresh, (now, now))
+            excludes = doc_backup.recent_file_excludes(str(src), 3600)
+            self.assertEqual(excludes, ["/sub/fresh\\ file.txt"])
+
+    def test_recent_file_excludes_disabled_or_missing(self):
+        self.assertEqual(doc_backup.recent_file_excludes("/nonexistent/path", 3600), [])
+        self.assertEqual(doc_backup.recent_file_excludes("/nonexistent/path", 0), [])
+
+    def test_build_exclude_patterns_adds_sqlite_glob(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td)
+            (src / "a.sqlite").write_text("x")
+            job = {"excludes": [".DS_Store"], "sqlite": ["~/x.sqlite"], "min_age_seconds": 0}
+            patterns = doc_backup.build_exclude_patterns(job, str(src))
+            self.assertIn(".DS_Store", patterns)
+            self.assertIn("*.sqlite*", patterns)
+
+    def test_source_subdir(self):
+        self.assertEqual(doc_backup.source_subdir("~/Documents"), "Documents")
+        self.assertEqual(doc_backup.source_subdir("~/.codex"), ".codex")
+        self.assertEqual(doc_backup.source_subdir("~/.local/share/opencode"),
+                         ".local/share/opencode")
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_snapshot_name_format(self):
+        name = doc_backup.snapshot_name(datetime(2026, 12, 15, 4, 35, 0, tzinfo=timezone.utc))
+        self.assertEqual(name, "20261215T043500Z")
+        self.assertRegex(doc_backup.snapshot_name(), r"^\d{8}T\d{6}Z$")
+
+    def test_plan_retention_keeps_latest_n(self):
+        snaps = ["20260101T000000Z", "20260102T000000Z", "20260103T000000Z"]
+        kept, deleted = doc_backup.plan_retention(snaps, 2)
+        self.assertEqual(kept, ["20260102T000000Z", "20260103T000000Z"])
+        self.assertEqual(deleted, ["20260101T000000Z"])
+
+    def test_plan_retention_fewer_than_keep(self):
+        kept, deleted = doc_backup.plan_retention(["20260101T000000Z"], 7)
+        self.assertEqual(kept, ["20260101T000000Z"])
+        self.assertEqual(deleted, [])
+
+
+class HealthTest(unittest.TestCase):
+    def _cfg(self):
+        return {"server": {"max_age_hours": 26},
+                "jobs": [{"name": "alpha"}, {"name": "beta"}]}
+
+    def _iso(self, hours_ago: float) -> str:
+        return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+
+    def test_all_ok_fresh_is_healthy(self):
+        state = {"jobs": {
+            "alpha": {"status": "ok", "last_run": self._iso(1)},
+            "beta": {"status": "ok", "last_run": self._iso(2)},
+        }}
+        health = doc_backup.compute_health(self._cfg(), state)
+        self.assertTrue(health["healthy"])
+        self.assertEqual(health["failing"], [])
+
+    def test_stale_marks_unhealthy(self):
+        state = {"jobs": {
+            "alpha": {"status": "ok", "last_run": self._iso(30)},
+            "beta": {"status": "ok", "last_run": self._iso(1)},
+        }}
+        health = doc_backup.compute_health(self._cfg(), state)
+        self.assertFalse(health["healthy"])
+        self.assertEqual([f["job"] for f in health["failing"]], ["alpha"])
+
+    def test_error_and_never_run_unhealthy(self):
+        state = {"jobs": {"alpha": {"status": "error", "last_run": self._iso(0.1)}}}
+        health = doc_backup.compute_health(self._cfg(), state)
+        self.assertFalse(health["healthy"])
+        self.assertEqual(sorted(f["job"] for f in health["failing"]), ["alpha", "beta"])
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.td.name)
+        self.token = "test-token-123"
+        self.token_file = self.tmp / "token"
+        self.token_file.write_text(self.token + "\n", encoding="utf-8")
+        self.cfg_path = _write_config(self.tmp, self.token_file)
+        self.cfg = doc_backup.load_config(self.cfg_path)
+        self.state_dir = self.tmp / "state"
+        self.state_dir.mkdir()
+
+        self._orig_spawn = doc_backup.spawn_run
+        self.spawned: list[tuple] = []
+        doc_backup.spawn_run = lambda config_path, state_dir, job=None: (
+            self.spawned.append((config_path, state_dir, job)) or None
+        )
+        self.server = doc_backup.make_server(self.cfg, self.state_dir,
+                                             bind="127.0.0.1", port=0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        doc_backup.spawn_run = self._orig_spawn
+        self.td.cleanup()
+
+    def _set_state(self, jobs: dict):
+        doc_backup.save_state(self.state_dir, {"jobs": jobs})
+
+    def _now(self):
+        return datetime.now(timezone.utc).isoformat()
+
+    def test_healthz_empty_then_ok(self):
+        code, body, _ = _http(self.base + "/healthz")
+        self.assertEqual(code, 503)
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(sorted(x["job"] for x in data["failing"]), ["alpha", "beta"])
+
+        self._set_state({
+            "alpha": {"status": "ok", "last_run": self._now()},
+            "beta": {"status": "ok", "last_run": self._now()},
+        })
+        code, body, _ = _http(self.base + "/healthz")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+
+    def test_healthz_stale_is_503(self):
+        old = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        self._set_state({
+            "alpha": {"status": "ok", "last_run": old},
+            "beta": {"status": "ok", "last_run": self._now()},
+        })
+        code, body, _ = _http(self.base + "/healthz")
+        self.assertEqual(code, 503)
+        self.assertEqual([f["job"] for f in json.loads(body)["failing"]], ["alpha"])
+
+    def test_status_and_dashboard(self):
+        self._set_state({
+            "alpha": {"status": "ok", "last_run": self._now(), "snapshot": "20261215T000000Z",
+                      "duration_s": 3.2, "snapshot_count": 2, "log_tail": ["line1"]},
+        })
+        code, body, _ = _http(self.base + "/api/status")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertEqual([j["name"] for j in data["jobs"]], ["alpha", "beta"])
+        self.assertNotIn(self.token, body)
+        self.assertTrue(data["healthy"] is False)  # beta 未跑
+
+        code, html, headers = _http(self.base + "/")
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertIn("doc-backup", html)
+        self.assertIn("立即备份", html)
+        self.assertNotIn("https://cdn", html)
+
+    def test_post_auth_401(self):
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", body=b"")
+        self.assertEqual(code, 401)
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST",
+                           headers={"Authorization": "Bearer wrong"}, body=b"")
+        self.assertEqual(code, 401)
+        self.assertEqual(self.spawned, [])
+
+    def test_post_unknown_job_404(self):
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST",
+                           headers={"Authorization": f"Bearer {self.token}",
+                                    "Content-Type": "application/json"},
+                           body=json.dumps({"job": "nope"}).encode())
+        self.assertEqual(code, 404)
+
+    def test_post_conflict_409_when_running(self):
+        self._set_state({"alpha": {"status": "running", "last_run": self._now()}})
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST",
+                           headers={"Authorization": f"Bearer {self.token}"}, body=b"")
+        self.assertEqual(code, 409)
+
+    def test_post_conflict_409_when_lock_held(self):
+        lock = doc_backup.RunLock(self.state_dir)
+        self.assertTrue(lock.acquire())
+        try:
+            code, _, _ = _http(self.base + "/api/v1/run", method="POST",
+                               headers={"Authorization": f"Bearer {self.token}"}, body=b"")
+            self.assertEqual(code, 409)
+        finally:
+            lock.release()
+
+    def test_post_accepted_202_all_and_specific_job(self):
+        self._set_state({
+            "alpha": {"status": "ok", "last_run": self._now()},
+            "beta": {"status": "ok", "last_run": self._now()},
+        })
+        code, body, _ = _http(self.base + "/api/v1/run", method="POST",
+                              headers={"Authorization": f"Bearer {self.token}"}, body=b"")
+        self.assertEqual(code, 202)
+        self.assertEqual(json.loads(body), {"accepted": True, "job": "all"})
+        self.assertEqual(self.spawned[-1][2], None)
+
+        code, body, _ = _http(self.base + "/api/v1/run", method="POST",
+                              headers={"Authorization": f"Bearer {self.token}",
+                                       "Content-Type": "application/json"},
+                              body=json.dumps({"job": "alpha"}).encode())
+        self.assertEqual(code, 202)
+        self.assertEqual(json.loads(body), {"accepted": True, "job": "alpha"})
+        self.assertEqual(self.spawned[-1][2], "alpha")
+        self.assertEqual(self.spawned[-1][0], str(self.cfg_path))
+        self.assertEqual(self.spawned[-1][1], self.state_dir)
+
+    def test_post_bad_json_400(self):
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST",
+                           headers={"Authorization": f"Bearer {self.token}"}, body=b"{not json")
+        self.assertEqual(code, 400)
+
+
+class StateTest(unittest.TestCase):
+    def test_update_job_state_atomic_merge(self):
+        with tempfile.TemporaryDirectory() as td:
+            sd = Path(td)
+            doc_backup.update_job_state(sd, "a", {"status": "running", "exit": None})
+            doc_backup.update_job_state(sd, "a", {"status": "ok", "exit": 0})
+            state = doc_backup.load_state(sd)
+            self.assertEqual(state["jobs"]["a"], {"status": "ok", "exit": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

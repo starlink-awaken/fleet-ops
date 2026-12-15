@@ -153,9 +153,11 @@ def actual_vips(tsbin: str, sock: str | None) -> dict[str, list[int]]:
     return found
 
 
-def advertise(tsbin: str, sock: str | None, svc: str, port: int, local: int) -> bool:
+def advertise(tsbin: str, sock: str | None, svc: str, port: int, local: int,
+              target: str | None = None) -> bool:
+    url = target or f"http://127.0.0.1:{local}"
     rc, out, err = ts(tsbin, sock, "serve", f"--service={svc}", "--bg",
-                      f"--http={port}", f"http://127.0.0.1:{local}")
+                      f"--http={port}", url)
     if rc != 0:
         print(f"[FAIL] 广告失败 {svc}: {(err or out).strip()[:200]}", file=sys.stderr)
         return False
@@ -245,9 +247,10 @@ def main() -> int:
         if not local:
             print(f"[FAIL] {svc} 在注册表里没有 local_port，无法自动修复", file=sys.stderr)
             continue
-        if advertise(tsbin, sock, svc, want[svc], int(local)):
+        target = s.get("serve_target") or f"http://127.0.0.1:{local}"
+        if advertise(tsbin, sock, svc, want[svc], int(local), target):
             fixed += 1
-            print(f"[fixed] {svc} -> 127.0.0.1:{local}")
+            print(f"[fixed] {svc} -> {target}")
 
     if fixed:
         print(f"[done] 修复 {fixed} 个 VIP")

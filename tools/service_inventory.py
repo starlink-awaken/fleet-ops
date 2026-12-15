@@ -106,8 +106,11 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
             # （早前在 ops_selfcheck 踩过同一坑）
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
              "-o", "LogLevel=ERROR", dest, remote_cmd],
+            # errors="replace"：Windows 节点（y7000p）的 ssh 输出是 GBK/CP936，
+            #   默认 UTF-8 严格解码会抛 UnicodeDecodeError ⇒ 整台被判不可达（实测）。
+            #   替换非法字节即可继续解析（JSON 本身是 ASCII/UTF-8）。
             capture_output=True, text=True, timeout=timeout,
-            input=stdin_data,
+            input=stdin_data, errors="replace",
         )
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -120,17 +123,22 @@ def discover_on(node: str, user: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
     # LC_ALL=C：远端如果是 UTF-8 locale 缺失的 Linux，bash 会往 stderr 打
     # "setlocale: LC_ALL: cannot change locale" ⇒ 污染错误判定（实测 4 台）。
-    remote = (f"export LC_ALL=C 2>/dev/null; "
-              f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
-              # 缺脚本时**推过去**（原实现只 mkdir，从不推送 ⇒ 28 台永远
-              # MISSING_SCRIPT。这是半成品，2026-12-15 补全）。
-              f"if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
-              f"mkdir -p ~/Project/fleet-ops/tools && "
-              f"cat > ~/Project/fleet-ops/tools/discover_services.py; fi; "
-              f"cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
-              f"if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
-              f"P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json")
-    # 只在远端缺脚本时才有用；多传一点 stdin 无副作用（cat 不执行就丢弃）。
+    # 形状与 hosts/unit-mac-04/ssh/collector_guard.sh 的允许项**逐字节一致**
+    # （守卫注释：发送方改形状必须同步改那里，否则 04 的服务面再次变瞎）。
+    # 关键点：
+    #   · 脚本推到 $HOME/fleet-discover.py（不是仓库目录）
+    #   · 用 `cat >` 接 stdin，再 exec 执行
+    #   · LC_ALL=C 抑制远端 locale 警告；2>&1 让错误可见
+    # ⚠ 必须与守卫允许项**逐字节一致**（守卫是按完整字符串匹配的）：
+    #   'cat > "$HOME/fleet-discover.py" && P=$(command -v python3.13 || command -v python3 || command -v python) && exec "$P" "$HOME/fleet-discover.py" --json 2>&1'
+    # 所以这里**不能**加 export LC_ALL 前缀或改 2>&1 位置 —— 一旦不一致，
+    # unit-mac-04 的强制命令会直接 deny（实测踩到）。
+    # locale 污染改由本机侧解析容错吸收（见 ssh_run 的 errors="replace"）。
+    remote = (
+        'cat > "$HOME/fleet-discover.py" && '
+        'P=$(command -v python3.13 || command -v python3 || command -v python) && '
+        'exec "$P" "$HOME/fleet-discover.py" --json 2>&1'
+    )
     try:
         _script = DISCOVER.read_text(encoding="utf-8")
     except OSError:

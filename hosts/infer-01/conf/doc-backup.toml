@@ -1,0 +1,33 @@
+# doc-backup 配置（部署目标：~/.config/fleet-ops/doc-backup.toml）
+# 新增备份集只需追加 [[job]] 块，不改代码。
+
+[server]
+bind = "127.0.0.1"
+port = 18500
+token_file = "~/.config/fleet-ops/doc-backup-token"
+max_age_hours = 26
+
+[[job]]
+name = "documents"
+sources = ["~/Documents"]
+dest = "unit-nas-01:/home/xiamingxing/backups/doc-backup/documents"
+keep = 7
+min_age_seconds = 3600
+excludes = [".DS_Store", "*.tmp", "*.swp"]
+
+[[job]]
+name = "ai-history"
+sources = [
+  "~/.codex",
+  "~/.claude",
+  "~/.local/share/opencode",
+  "~/.gemini",
+]
+dest = "unit-nas-01:/home/xiamingxing/backups/doc-backup/ai-history"
+keep = 7
+min_age_seconds = 3600
+excludes = [".DS_Store", "*.tmp", "*.swp"]
+sqlite = [
+  "~/.codex/state_5.sqlite",
+  "~/.codex/thread_history_1.sqlite",
+]

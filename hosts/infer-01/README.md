@@ -1,0 +1,50 @@
+# hosts/infer-01 — doc-backup 通用文档备份服务
+
+本机 infer-01（随身 MacBook Pro，tailnet IP `100.68.80.44`）是 `doc-backup` 后端与执行者；
+tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106.3.109`）
+`tailscale serve --service=svc:doc-backup --bg --http=80 http://100.68.80.44:18500` 对外代理。
+
+## 组件
+
+| 路径 | 作用 |
+|---|---|
+| `bin/doc-backup` | 单脚本：`run [--job NAME]` / `status [--json]` / `serve` |
+| `conf/doc-backup.toml` | 部署到 `~/.config/fleet-ops/doc-backup.toml`（`documents` + `ai-history` 两个 job） |
+| `launchd/com.fleetops.doc-backup-run.plist.tmpl` | 每日 04:35 定时备份 |
+| `launchd/com.fleetops.doc-backup-server.plist.tmpl` | HTTP 服务（127.0.0.1:18500，KeepAlive） |
+| `~/../../scripts/sync_infer01.sh` | 仓库内 `scripts/sync_infer01.sh`：幂等部署脚本 |
+
+## 部署
+
+```bash
+cd ~/Project/fleet-ops
+# token（首次）
+test -f ~/.config/fleet-ops/doc-backup-token || \
+  (umask 077 && openssl rand -hex 24 > ~/.config/fleet-ops/doc-backup-token)
+bash scripts/sync_infer01.sh          # 或 --check 只比对
+```
+
+## 验证
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18500/healthz     # 首轮成功前 503
+curl -s http://127.0.0.1:18500/api/status | python3 -m json.tool
+curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' \
+  http://doc-backup.starling-lungfish.ts.net/healthz
+# 触发（token 从文件读）
+curl -s -X POST -H "Authorization: Bearer $(cat ~/.config/fleet-ops/doc-backup-token)" \
+  http://127.0.0.1:18500/api/v1/run
+```
+
+状态文件 `~/.local/state/doc-backup/state.json`，日志 `~/.local/state/doc-backup/run.log`。
+NAS 目标根 `/home/xiamingxing/backups/doc-backup/<job>/snapshots/<UTC ts>/`，`latest` 指向最新成功快照。
+保留最近 7 个快照，`min_age_seconds=3600` 排除最近修改中的文件（避免拷贝活动大文件）。
+
+## 回滚
+
+```bash
+launchctl bootout gui/$(id -u)/com.fleetops.doc-backup-server || true
+launchctl bootout gui/$(id -u)/com.fleetops.doc-backup-run || true
+rm -f ~/Library/LaunchAgents/com.fleetops.doc-backup-{server,run}.plist
+rm -f ~/.local/bin/doc-backup ~/.config/fleet-ops/doc-backup.toml
+```

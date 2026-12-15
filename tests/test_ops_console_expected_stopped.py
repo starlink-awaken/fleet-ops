@@ -73,13 +73,19 @@ class ServiceHealthExpectedStoppedTest(unittest.TestCase):
         self.assertEqual(items["normal-svc"]["state"], "DOWN")
 
     def test_stopped_service_http_502_is_not_down(self):
-        """HTTP 502（serve 后端不可达）+ expected=stopped ⇒ STOPPED_DESIGN。"""
+        """HTTP 502（serve 在应答、后端不可达）+ expected=stopped ⇒ STOPPED_DESIGN。
+
+        普通服务同形 502 报 UP_DEGRADED, 不是 DOWN —— serve 层在应答, 全黑会说错
+        (口径见 tools/ops_console.py 的 502 分支与 tools/ops_selfcheck.py 的
+        「UP_DEGRADED 底层诚实、消费面掩盖」注)。控制项要证明的是**口径只对声明者
+        生效**: 普通服务不得被报成 STOPPED_DESIGN。
+        """
         err = urllib.error.HTTPError(
             "http://x", 502, "Bad Gateway", hdrs=None, fp=io.BytesIO(b"")
         )
         items = self._run(err)
         self.assertEqual(items["stopped-svc"]["state"], "STOPPED_DESIGN")
-        self.assertEqual(items["normal-svc"]["state"], "DOWN")
+        self.assertEqual(items["normal-svc"]["state"], "UP_DEGRADED")
 
     def test_expected_stopped_but_running_is_up(self):
         """expected=stopped 的服务若意外在跑，如实报 UP（不掩盖）。"""

@@ -795,11 +795,13 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
         except Exception as exc:  # noqa: BLE001
             logger.log(f"[{name}] 删除旧快照失败 {old}: {exc}")
 
+    # 剪枝完成后重新统计实际保留的快照（删除失败/目录残留也能如实反映）
+    remaining = remote_list_snapshots(host, base_norm)
     return {
         "last_run": datetime.now(timezone.utc).isoformat(),
         "status": "ok",
         "snapshot": ts_name,
-        "snapshot_count": len(kept),
+        "snapshot_count": len(remaining),
         "duration_s": duration,
         "exit": 0,
         "error": None,

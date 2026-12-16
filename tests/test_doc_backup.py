@@ -263,6 +263,34 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(kept, ["20260102T000000Z", "20260103T000000Z"])
         self.assertEqual(deleted, ["20260101T000000Z"])
 
+    def test_run_job_snapshot_count_recounts_after_prune(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            src.mkdir()
+            (src / "f.txt").write_text("x")
+            base = Path(td) / "dest"
+            snaps = base / "snapshots"
+            snaps.mkdir(parents=True)
+            for old in ("20260101T000001Z", "20260101T000002Z", "20260101T000003Z"):
+                (snaps / old).mkdir()
+            state_dir = Path(td) / "state"
+            logger = doc_backup.RunLogger(state_dir)
+            job = {
+                "name": "alpha",
+                "sources": [str(src)],
+                "dest": str(base),
+                "keep": 2,
+                "min_age_seconds": 0,
+            }
+            # 模拟 prune 失败（目录实际未删除）：返回的 snapshot_count 必须按剪枝后
+            # 实际目录数统计，而不是 prune 前的 len(kept)。
+            with mock.patch.object(doc_backup, "remote_rm_rf") as rm_mock:
+                result = doc_backup.run_job(job, state_dir, logger)
+            self.assertEqual(result["status"], "ok")
+            self.assertTrue(rm_mock.called)
+            self.assertEqual(result["snapshot_count"], 4)
+            self.assertEqual(result["snapshot_count"], len(list(snaps.iterdir())))
+
     def test_plan_retention_fewer_than_keep(self):
         kept, deleted = doc_backup.plan_retention(["20260101T000000Z"], 7)
         self.assertEqual(kept, ["20260101T000000Z"])

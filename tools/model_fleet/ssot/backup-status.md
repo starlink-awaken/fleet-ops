@@ -29,7 +29,7 @@
 
 ## 未冷备（原因）
 
-- **unit-mac-04 的 25 个独有模型（551G）——链路已打通（2026-12-16）**：创造者授权后，已将 u04 专用公钥 `genesis-backup-to-nas` 追加到 NAS `authorized_keys`（追加前备份，未动现有 5 条），并在 u04 `~/.ssh/config` 配置 `unit-nas-01` 别名（IdentityFile=genesis_nas_ed25519, HostKeyAlias=100.78.228.91）。`ssh unit-nas-01` 实测免密登录 OK。tar-over-ssh 端到端验证：bge-m3-mlx-4bit 321M → NAS 18 文件/322M 完整落盘（BACKUP_OK）。551G 全量冷备可分批执行（tar-over-ssh 单模型约 1-7 分钟，视大小）。
+- **unit-mac-04 的 30 个独有模型（548.4G）——链路打通但吞吐受阻（2026-12-16）**：创造者授权后已将 u04 公钥 `genesis-backup-to-nas` 加入 NAS `authorized_keys`（追加前备份，未动现有 5 条），u04 `~/.ssh/config` 配 `unit-nas-01` 别名，免密登录 OK。端到端验证 bge-m3 321M→NAS 322M 完整落盘。**但实测 u04→NAS tar-over-ssh 吞吐仅 ~0.4MB/s**（whisper 464M 传 6.5 分钟才 150M，已中断并清理残缺副本）。按此速度 548G 需数百小时，**不具可行性**。结论：冷备须走**物理盘直拷**（把 NAS USB 盘接到 u04 本地挂载后用 `ditto`/`cp`，或反向从 u04 外置盘拷到 NAS 盘），不再走 tar-over-ssh。链路/公钥已就绪，待物理盘到位即可执行。
 - **MBP primary 的 2 个（Qwythos GGUF 6.16G + Qwen3-Coder-Next 41.8G）**：本机到 NAS 链路仅 ~5MB/s（41.8G 需 2.3h）。bge-m3 已从本机测试性冷备（计入上表）。
 - 其余跨机重复模型：按 SSOT primary 去重，由各 primary 节点负责，不重复冷备。
 

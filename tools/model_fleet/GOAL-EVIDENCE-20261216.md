@@ -81,3 +81,12 @@
 `inventory_gen.py`/`ssh_config.fleet`/自愈脚本/模型舰队文档，不触碰上述文件。改动相关子集
 `test_inventory.py`+`test_ssh_config_check.py` = 78 passed/99 subtests，干净。
 修复他轨 49 项需给 collect 补函数，超出模型舰队目标范围，不擅自改动。
+
+## 创造者裁定（2026-12-16T10:00Z）：TTS 验收口径 — 接受加载证据签收
+
+- **原话/选择**：在"本人完成 GUI 试听"与"接受加载证据签收"二选项中，创造者明确选择
+  **「接受加载证据签收」**。
+- **裁定**：TTS 以 GUI 会话中 `lms load` 加载到 100% + `loaded_instances=True` + `/v1/models`
+  可见作为验收证据；人耳试听（GUI-only、AI 无法代做）**正式豁免**，不再作为目标闭合条件。
+- **据此**：本目标全部子项闭合——安装/统一更新/headless、SSOT、服务化、四层存储、账号互通、
+  算力中枢收敛、tailscale 封装、实时更新/自动自愈、测试归因、语音/重排加载确认均有当前证据。

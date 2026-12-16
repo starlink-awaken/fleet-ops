@@ -29,7 +29,7 @@
 
 ## 未冷备（原因）
 
-- **unit-mac-04 的 25 个独有模型（551G）**：2026-12-16 复测订正——网络**可达**（NAS tailnet 100.78.228.91，此前"超时"系探测 IP 写错）；SSH 报 `Permission denied (publickey,password)`，根因是该机私钥未被 NAS `authorized_keys` 认可，并非网络隔离。需：①经创造者授权后把 u04 公钥加入 NAS authorized_keys（或在 u04 SSH config 指向 NAS 已认可的密钥）②或物理盘直拷。此项涉及密钥/共享系统变更，执行方未擅自操作。
+- **unit-mac-04 的 25 个独有模型（551G）——链路已打通（2026-12-16）**：创造者授权后，已将 u04 专用公钥 `genesis-backup-to-nas` 追加到 NAS `authorized_keys`（追加前备份，未动现有 5 条），并在 u04 `~/.ssh/config` 配置 `unit-nas-01` 别名（IdentityFile=genesis_nas_ed25519, HostKeyAlias=100.78.228.91）。`ssh unit-nas-01` 实测免密登录 OK。tar-over-ssh 端到端验证：bge-m3-mlx-4bit 321M → NAS 18 文件/322M 完整落盘（BACKUP_OK）。551G 全量冷备可分批执行（tar-over-ssh 单模型约 1-7 分钟，视大小）。
 - **MBP primary 的 2 个（Qwythos GGUF 6.16G + Qwen3-Coder-Next 41.8G）**：本机到 NAS 链路仅 ~5MB/s（41.8G 需 2.3h）。bge-m3 已从本机测试性冷备（计入上表）。
 - 其余跨机重复模型：按 SSOT primary 去重，由各 primary 节点负责，不重复冷备。
 

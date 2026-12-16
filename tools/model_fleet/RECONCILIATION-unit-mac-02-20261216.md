@@ -35,3 +35,11 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
   whisper 文件完整可识别）。
 - 残缺/占位模型 3 个（bytes<100MB）已从主 SSOT 排除，仅在 `external-assets-unit-mac-02.yaml`
   全量底账中标注 WARN。
+
+## 2026-12-16 补充实测（STOP hook 复核）
+
+- **reranker 真实加载验证（能力边界内最强证据）**：`lms load baai-bge-reranker-v2-m3-mlx --gpu max` → 6.49s 加载成功，`lms ps` 显示 IDLE / 2.29GB / context 8192。重排 REST 端点 `/v1/rerank` 在 0.4.31 返回 "Unexpected endpoint"（SDK 专用，非 REST）。
+- **TTS**：`qwen3-tts-12Hz-1.7B-CustomVoice-8bit` 30 文件 2.9G 完整，出现在 `/v1/models`；`/v1/audio/speech` 返回 66B（错误 JSON，TTS 不走标准语音端点）。实际发声需 GUI 语音页。
+- **LM Link 账号**：`lms link status` = "not logged in"；`lms whoami` = "not currently logged in"。account-status-cache 显示 `accountStatus: enabled, maxDevicesAllowed: 5, currentDeviceCount: 2~3`（功能可用但未登录）。账号互通需本人 `lms login`。
+- **u02 GUI 启动**：`console_user=root`（无有效 GUI 登录会话），`stat` 确认；`open -a`→Launch failed、LaunchServices 125；`osascript`→-10810；`launchctl asuser`→Operation not permitted；`launchctl bootstrap gui/501`→125、`user/501`→I/O error。三条路径全部失败，确认需本人在 GUI 会话双击。
+- **u02 控制面 headless**：launchd 持久化在 u02 不可行（domain 限制），改用 nohup 后台进程（PID 16252），跨 SSH 会话 `/health`=ok、63 模型，验证存活。

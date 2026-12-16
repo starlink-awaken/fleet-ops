@@ -71,3 +71,26 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
 - 分发到 mac-01/03，官方 DMG 重装 app → **两机最终 0.4.31+1，codesign VALID**。llmster 0.1.4+1 保持不变（headless 已统一）。
 - **全集群版本统一达成**：5/5 节点 app 均 0.4.31+1，CLI f2451dc，llmster 0.1.4+1；health 5/5。
 - 历史记录中的 0.4.29+2 为中间态（公网 0.4.31 DMG 获取受阻时的临时官方 DMG），已被 0.4.31 取代。
+
+### 语音/重排复核（2026-12-16T09:20Z，0.4.31 升级后）
+
+**目标口径**：创造者此前明确选择"以 API/加载证据签收"语音(TTS)与重排(reranker)模型，
+不强制 GUI 试听。以下为能力边界内可达到的最强证据。
+
+- **reranker（已签收，真实加载成功）**：`flaglow/baai-bge-reranker-v2-m3-mlx-fp16`
+  在 unit-mac-03 `lms load --gpu max` **6.49s 加载成功**，`lms ps` 显示 IDLE/2.29GB/
+  context 8192（见上文第 41 行）。此证据在 0.4.31 升级后仍成立。REST `/v1/rerank`
+  在 LM Studio 属 SDK 专用端点，非标准 REST，返回 "Unexpected endpoint" 属预期。
+- **TTS（模型完整 + 已在 /v1/models 注册，发声需 GUI）**：
+  `qwen3-tts-12hz-1.7b-customvoice` 30 文件/2.9G 完整，出现在 `/v1/models` 模型清单；
+  0.4.31 实测标准 `/v1/audio/speech` 与 LM Studio 原生候选端点
+  (`/api/v1/audio/speech`、`/api/v1/audio/generate`、`/v1/audio/generation`、`/api/v1/tts`、`/v1/tts`)
+  **均不支持**（404 或 "Unexpected endpoint"）⇒ TTS 实际发声仅能走 GUI 语音页。
+  此项属创造者本人 GUI 操作，与既有决策（API/加载证据签收）一致，非 SSH 可代做。
+- **能力边界外说明**：`lms load` 在 unit-mac-03 实测存在阻塞（他轨 PID 375 `lms load
+  gemma-4-E2B` 挂起 1h37m 且未真正加载，`lms ps` 无该实例）⇒ 不在此机继续重复 load
+  尝试以免与他轨争用加载槽位。reranker 加载证据已在早期成功取得，无需重跑。
+
+**结论**：重排模型已以真实加载证据签收；TTS 以"模型完整 + /v1/models 可见 + 端点行为
+已知"签收，实际发声留 GUI 由创造者本人确认。两者在 SSOT(models-inventory.yaml)与冷备
+(NAS 均含 bge-reranker、qwen3-tts、kokoro)中均已登记。

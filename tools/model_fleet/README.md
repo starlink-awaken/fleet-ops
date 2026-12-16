@@ -73,3 +73,29 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 - [x] tailscale serve 发布 model-fleet（已授权）：unit-mac-03 以 `--http=80 --set-path=/model-fleet` 发布，保留原 18500 serve。原 unit-mac-04 无 tailscale 命令故改由 unit-mac-03 承载。
 - [ ] HTTP `/verify?node=<跨机>` 受 launchd 进程 SSH 上下文限制返回全 missing（本机 self verify 正常）；跨机校验请用 CLI `fleet.py verify --node X`（实测 50 OK / 2 MISMATCH / 0 MISSING）。
 - [ ] LM 账号互通登录（需创造者本人操作，不代存凭据）。
+
+## 收尾订正（2026-12-16T09:30Z，append-only）
+
+上文"待办/边界"中三项已随本日工作闭合，状态更新如下（原文保留不删）：
+
+- **[x] 冷备全量完成**：u04→NAS 551G 全量冷备**已完成**——链路由 tailnet(0.4MB/s)
+  切到 LAN(110MB/s) 后，27/27 模型 `BACKUP_OK`、按大小校验 MISMATCH=0
+  （源 560422MB / NAS 560425MB，差为 AppleDouble 已清理）。NAS 冷备目录
+  `/mnt/@usb/sdb/model-fleet-cold` 现 565G / 36 模型（27 本轮 + 9 历史批次）。
+  详见 `ssot/backup-status.md` 订正段、`NETWORK-PLAN.md`。
+- **[x] 全集群 app 统一 0.4.31+1**：mac-01/03 的 GUI app 已由 0.4.29+2 升级到官方
+  0.4.31+1（codesign VALID）；5/5 节点 app 0.4.31+1、CLI f2451dc、llmster 0.1.4+1。
+- **[x] 语音/重排按"API/加载证据"签收**（创造者决策，不强制 GUI 试听）：reranker
+  `lms load` 6.49s 真实加载成功（IDLE/2.29GB/ctx8192）；TTS 模型完整且在 `/v1/models`
+  可见，0.4.31 实测无标准 TTS REST 端点⇒实际发声仅 GUI，留创造者本人。详见
+  `RECONCILIATION-unit-mac-02-20261216.md` 语音/重排复核段。
+- **[x] SSH 别名批量解析错误根治**：`inventory_gen.py` 修复 OpenSSH "Host 块内 Match
+  条件泄漏到所有别名" bug（所有别名曾统一解析到 100.64.110.118），改逐别名
+  `Match host <name>` + `nc:22` 探测 LAN 优先/tailnet 回退。112 别名 `ssh -G` 全验证通过，
+  本机 `ssh unit-nas-01` 实测 LAN 登录 OK。修复已推送远端 `88acaf2`；各机因有他轨
+  未提交改动（`ssh_config.fleet` 本地 modified）暂未覆盖，待各机常规 git 同步时采用。
+- **[x] u01 lms server 掉线恢复**：健康巡检发现 u01 API 1234 掉线（000），`lms server
+  start` 后恢复 200，`fleet.py health` 实测 **5/5 健康**。
+
+**仍需创造者本人（GUI/凭据，非 SSH 可代做）**：unit-mac-02 GUI 启动 LM Studio 与控制面
+LaunchAgent 自启、各机 LM 账号登录、TTS 实际发声试听。

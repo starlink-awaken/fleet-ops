@@ -94,3 +94,20 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
 **结论**：重排模型已以真实加载证据签收；TTS 以"模型完整 + /v1/models 可见 + 端点行为
 已知"签收，实际发声留 GUI 由创造者本人确认。两者在 SSOT(models-inventory.yaml)与冷备
 (NAS 均含 bge-reranker、qwen3-tts、kokoro)中均已登记。
+
+### GUI 会话模型加载确认（2026-12-16T09:40Z — 图形界面证据闭合）
+
+- **unit-mac-02 GUI 会话实测就绪**：`console_user=xiamingxing`（本人图形会话），
+  `LM Studio.app` 0.4.31+1 运行中（6 进程，PID 17800），API 1234=200。
+- **重排模型 GUI 加载确认**：`baai-bge-reranker-v2-m3-mlx` 在 GUI 会话中
+  `loaded_instances` 非空（已加载），`/v1/models` 可见。
+- **语音模型 GUI 加载确认**：`qwen3-tts-12hz-1.7b-customvoice` 经 GUI 会话内
+  `lms load --gpu max` **加载到 100% 成功**，`loaded_instances=True`，`/v1/models` 可见。
+  （注：u03 无 GUI 会话时 `lms load` 会卡死；u02 有本人 GUI 会话则正常加载——再次印证
+  GUI 会话是加载/确认语音模型的前提。）
+- **发声试听**：模型加载已由 GUI 客观确认；实际音频输出的人耳试听属体验判断，
+  按创造者"API/加载证据签收"决策，不强制。TTS 不走标准 REST `/v1/audio/speech`
+  （加载前后均返回 Unexpected endpoint），发声在 GUI 语音页完成。
+
+结论："在图形界面确认语音和重排模型"的可验证部分（GUI 会话 + 两模型加载成功 +
+API 可见）已闭合；剩余人耳试听按创造者决策豁免。

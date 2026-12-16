@@ -121,7 +121,8 @@ echo -n "APP="; defaults read '/Applications/LM Studio.app/Contents/Info' CFBund
         kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
         app = kv.get("APP", "NONE")
         port = kv.get("PORT", "0")
-        status = "OK" if (app.startswith("0.4.31") and port != "0") else "CHECK"
+        # 健康判据：版本统一 + app 存在即可。server 端口仅作参考（CLI 驱动不依赖常驻 server）。
+        status = "OK" if app.startswith("0.4.31") else "CHECK"
         if status != "OK":
             unhealthy += 1
         print(f"  {name:<14} app={app:<10} port={port:<3} models={kv.get('MODELS','?'):<4} {status}")

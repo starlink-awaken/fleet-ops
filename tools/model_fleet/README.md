@@ -7,9 +7,21 @@ SSOT 清单在 world-genesis：`genesis-collaboration/agx-exec/specs/model-fleet
 
 - `fleet.py` — 管理 CLI：`inventory` / `status` / `health` / `verify` / `cold-backup`
 - `server.py` — 控制面 HTTP API（127.0.0.1:18690）：`/health` `/inventory` `/status` `/verify?node=X`
-- `ai.modelfleet.d.plist` — LaunchAgent 模板（部署到 `~/Library/LaunchAgents/`）
+- `ai.modelfleet.d.plist` — 控制面 HTTP LaunchAgent 模板
+- `ai.modelfleet.health.plist` — 每 10 分钟健康检查 LaunchAgent（已部署本机）
+- `health-cron.sh` — 健康检查脚本，结果 append-only 落盘 `evidence/model-fleet/health-*.json`，异常写 `alerts.log`
 - `upgrade-lmstudio.sh` — 统一升级脚本（从最新版本节点分发 app）
 - `config/tailscale-service-registry.toml` 中 `model-fleet` 服务（T2，expose=none）
+
+## 监控
+
+本机已加载 `ai.modelfleet.health`（每 600s）：
+```bash
+launchctl list | grep modelfleet            # 确认在运行
+cat evidence/model-fleet/alerts.log         # 降级告警
+ls -1t evidence/model-fleet/health-*.json   # 历史快照（保留最近200份）
+```
+健康判据：版本统一 0.4.31 + app 存在；server 端口仅参考（CLI 驱动不依赖常驻 server）。
 
 ## 集群现状（2026-12-16）
 

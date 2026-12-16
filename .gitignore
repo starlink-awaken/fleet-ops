@@ -25,3 +25,6 @@ hawkui/health.json
 skills-lock.json
 # 手工备份的心跳声明文件(改 config/heartbeats.toml 前的留底)
 config/.heartbeats.before-*.toml
+
+# model-fleet 健康检查运行产物(append-only落盘,不入仓)
+evidence/model-fleet/

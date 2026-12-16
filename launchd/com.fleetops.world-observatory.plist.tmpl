@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.fleetops.world-observatory</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{{REPO}}/.venv-obs/bin/python</string>
+		<string>-m</string>
+		<string>world_observatory.server</string>
+		<string>--port</string>
+		<string>18633</string>
+		<string>--genesis-root</string>
+		<string>{{GENESIS_ROOT}}</string>
+		<string>--allow-host</string>
+		<string>{{TAILSCALE_HOST}}:18633</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>{{REPO}}</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>{{HOME}}/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>PYTHONPATH</key>
+		<string>{{REPO}}</string>
+		<key>LC_ALL</key>
+		<string>en_US.UTF-8</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>{{HOME}}/.local/state/fleet-ops/world-observatory/stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>{{HOME}}/.local/state/fleet-ops/world-observatory/stderr.log</string>
+</dict>
+</plist>

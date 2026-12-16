@@ -117,20 +117,53 @@ class CollectTests(unittest.TestCase):
         self.assertIsNone(collect.breaches({"pwauth": 0}, {})["pwauth"])
 
     def test_zone_outages(self):
-        """群体失联: 同 zone active 全灭才报, 部分灭/小 zone/optional 不报"""
+        """群体失联(2026-12-10 放宽, 台账 §0.31 第一层): 旧口径是「同 zone 全灭才报」。
+
+        ⚠ 口径变更(有意): 现在是「失联数 ≥ min_down **且** 失联率 ≥ min_ratio」⇒ ⇒
+        「大面积失联但没全灭」也能报出来 ⇒ ⇒ 「3/4 台失联」现在**会**报(旧口径不报)。
+        ⚠ 用「且」而不是「或」: 「或」会把「3 台真的坏了」也升成域级 crit ⇒ ⇒ 宁可漏报。
+        """
         zo = collect.zone_outages
-        host = lambda z, s="active": {"zone": z, "status": s}
+        thr = {"zone_outage": {"min_down": 3, "min_ratio": 60}}
         up, dn = {"state": "up"}, {"state": "down"}
+
+        def hosts(zone, n, status="active"):
+            return [{"zone": zone, "status": status, "id": f"{zone}-{i}"} for i in range(n)]
+
         # lab 全灭(13 台取样 4) → 报
-        self.assertEqual(zo([host("lab")] * 4, [dn] * 4), {"lab": 4})
-        # 部分灭 → 不报
-        self.assertEqual(zo([host("lab")] * 4, [dn, dn, dn, up]), {})
+        row = zo(hosts("lab", 4), [dn] * 4, thr)["lab"]
+        self.assertEqual((row["down"], row["total"], row["ratio"]), (4, 4, 100.0))
+        self.assertEqual(row["hosts"], ["lab-0", "lab-1", "lab-2", "lab-3"])
+        # 大面积但没全灭(3/4 = 75%) → **现在报**(旧口径不报)⇒ ⇒ 这正是放宽要补的洞
+        row = zo(hosts("lab", 4), [dn, dn, dn, up], thr)["lab"]
+        self.assertEqual((row["down"], row["total"], row["ratio"]), (3, 4, 75.0))
+        self.assertEqual(row["hosts"], ["lab-0", "lab-1", "lab-2"])
+        # 台数不够(2/4)→ 不报
+        self.assertEqual(zo(hosts("lab", 4), [dn, dn, up, up], thr), {})
+        # 比例不够(3/22 = 14%)→ 不报(3 台真坏了不算域级事件)
+        self.assertEqual(zo(hosts("lab", 22), [dn] * 3 + [up] * 19, thr), {})
         # optional 不参与: 剩 0 台 active → 不报
-        self.assertEqual(zo([host("lab", "optional")] * 4, [dn] * 4), {})
+        self.assertEqual(zo(hosts("lab", 4, "optional"), [dn] * 4, thr), {})
         # <3 台的小 zone 全灭 → 不报(统计意义不足)
-        self.assertEqual(zo([host("home")] * 2, [dn, dn]), {})
+        self.assertEqual(zo(hosts("home", 2), [dn, dn], thr), {})
         # noaccess 也算失联形态
-        self.assertEqual(zo([host("lab")] * 3, [dn, {"state": "noaccess"}, dn]), {"lab": 3})
+        row = zo(hosts("lab", 3), [dn, {"state": "noaccess"}, dn], thr)["lab"]
+        self.assertEqual(row["down"], 3)
+        # 阈值组缺失 → 用保守缺省(全灭才报), 不乱报
+        self.assertEqual(zo(hosts("lab", 4), [dn, dn, dn, up], {}), {})
+
+    def test_zone_outage_message(self):
+        """域级键文案: 全灭 ⇒ 「网段断电/出口故障」; 部分 ⇒ 台数/比例 + 清单。"""
+        full = collect.zone_outage_message("lab", {"down": 4, "total": 4, "ratio": 100.0,
+                                                   "hosts": ["a", "b", "c", "d"]})
+        self.assertIn("全员失联", full)
+        self.assertIn("网段断电", full)
+        part = collect.zone_outage_message("lab", {"down": 3, "total": 4, "ratio": 75.0,
+                                                   "hosts": ["a", "b", "c"]})
+        self.assertIn("3/4", part)
+        self.assertIn("75%", part)
+        self.assertIn("a, b, c", part)
+        self.assertNotIn("网段断电", part)
 
     def test_ssh_failure_classification(self):
         c = collect.classify_failure

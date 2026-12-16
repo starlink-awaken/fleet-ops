@@ -98,7 +98,7 @@
       "os": "macos",
       "reach": "tailnet",
       "role": "workstation",
-      "status": "active",
+      "status": "retired",
       "tailnet_ip": "100.67.160.30",
       "tailnet_name": "mbp-5-rex",
       "tier": "T2",
@@ -146,7 +146,7 @@
       "reach": "tailnet",
       "role": "workstation",
       "ssh_alias": "embp2014-ts",
-      "status": "optional",
+      "status": "retired",
       "tailnet_ip": "100.65.44.118",
       "tailnet_name": "home-mac-02",
       "tier": "T2",
@@ -375,6 +375,22 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-node-03",
+      "aliases": [],
+      "display_name": "单位 X99 · Proxmox VE",
+      "id": "unit-node-03",
+      "lan_ip": "192.168.77.239",
+      "node_types": [
+        "compute"
+      ],
+      "os": "linux",
+      "reach": "lan",
+      "role": "hypervisor",
+      "status": "proposed",
+      "tier": "T2",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-hv-02",
       "aliases": [
         "um870"
@@ -450,6 +466,8 @@
       "role": "vps",
       "ssh_alias": "tencent-sv",
       "status": "active",
+      "tailnet_ip": "100.74.71.119",
+      "tailnet_name": "cloud-vps-01",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -467,6 +485,8 @@
       "role": "vps",
       "ssh_alias": "hk-vm",
       "status": "active",
+      "tailnet_ip": "100.102.71.17",
+      "tailnet_name": "cloud-vps-02",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -483,6 +503,8 @@
       "role": "vps",
       "ssh_alias": "tencent-sh",
       "status": "active",
+      "tailnet_ip": "100.84.129.26",
+      "tailnet_name": "cloud-vps-03",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -499,6 +521,8 @@
       "role": "vps",
       "ssh_alias": "bj-aly",
       "status": "active",
+      "tailnet_ip": "100.105.22.93",
+      "tailnet_name": "cloud-vps-04",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -515,6 +539,8 @@
       "role": "vps",
       "ssh_alias": "aly",
       "status": "optional",
+      "tailnet_ip": "100.103.168.72",
+      "tailnet_name": "cloud-vps-05",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -532,6 +558,8 @@
       "role": "vps",
       "ssh_alias": "bd-bj",
       "status": "active",
+      "tailnet_ip": "100.72.90.8",
+      "tailnet_name": "cloud-vps-06",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -565,6 +593,8 @@
       "role": "vps",
       "ssh_alias": "bwg3",
       "status": "active",
+      "tailnet_ip": "100.104.110.44",
+      "tailnet_name": "cloud-vps-08",
       "tier": "T2",
       "zone": "cloud"
     },

@@ -27,6 +27,7 @@ MAPPING = {
     'exec-host-01': 'unit-hv-02', 'vm-code-01': 'unit-vm-01',
     'vm-browser-01': 'unit-vm-02', 'unit-studio-01': 'unit-mac-02',
     'compute-i9-01': 'unit-node-04', 'infra-net-01': 'unit-net-01',
+    'unit-node-03': 'unit-node-03',   # 2026-12-10: X99 PVE 纳管（status=proposed, reach=lan）
     'unit-nas-01': 'unit-nas-01',
     'unit-mac-03': 'unit-mac-03',
     'unit-mac-04': 'unit-mac-04',

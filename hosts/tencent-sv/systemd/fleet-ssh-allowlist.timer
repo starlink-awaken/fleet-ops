@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodically maintain the fleet SSH allowlist rule
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+Unit=fleet-ssh-allowlist.service
+
+[Install]
+WantedBy=timers.target

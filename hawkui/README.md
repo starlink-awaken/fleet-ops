@@ -17,21 +17,36 @@ uv run server.py # → http://localhost:3000
 开机自启(可选,默认不加载):
 
 ```bash
-cp launchd/com.local.hawkui-fleet.plist ~/Library/LaunchAgents/
+# 模板化路径（Track-A MEDIUM 整改：原 plist 硬编码 checkout 路径，换工作树/机器即失效）
+sed -e "s|{{REPO}}|$HOME/Project/fleet-ops|g" \
+    -e "s|{{HOME}}|$HOME|g" \
+    launchd/com.local.hawkui-fleet.plist.tmpl > ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 launchctl load ~/Library/LaunchAgents/com.local.hawkui-fleet.plist
 ```
+
+> ⚠️ 无人值守机器请改用 cron 方案（见仓库根 `docs/OPS-HUB-RUNBOOK.md`）：
+> macOS LaunchAgent 仅在该用户有 GUI 登录会话时运行，登录窗口状态下会静默停止。
 
 ## 页面
 
 | Tab | 功能 |
 |---|---|
-| **总览** | 舰队摘要条(在线/不可达/越阈值/采集新鲜度/T0/站点) → **需要关注**(异常机器优先,严重度排序,默认只铺最严重 6 台,可展开) → 舰队 24h 趋势(p50/p95 + 采样台数) → **观测链路状态带**(8 段 chip,点开右侧抽屉看明细) → 工具条(状态/分组/搜索/更多筛选) → 机器墙(可按站点或层级分组,卡片带阈值刻度与新鲜度);点击卡片 → 单机详情(9 项 KPI + 阈值上下文 + CPU/内存/负载/网络 4 张历史趋势图 + 区间切换 6h/24h/48h + ←/→ 换机) |
-| **拓扑** | Tailnet 可用时为力导向连线图(hub 居中、直连实线/中继虚线);**Tailnet 未接入时自动降级为站点分布树图**(瓦片填充=状态、描边=站点),上方站点分布条给出每站点在线/异常计数并可点击筛选;点击节点 → 右侧 inspector |
-| **管理** | 三段式:① 危险操作(远程命令执行,独立红标 + 三层授权状态条)② 告警处置(按严重度分组,host 为主、check 为次)③ 告警阈值配置(保存即生效并广播) |
+| **总览** | 顶栏**大读数**(在线/待处理,等宽字) + **机队心跳横梁**(每机一格、zone 图例、加载逐格点亮) → 摘要卡(在线环形读数 + 故障/越阈值/新鲜度/T0) → **需要关注**(严重度排序,默认铺最严重 6 台) → 舰队 24h 趋势(拖选缩放) → 观测链路带 → 机器墙(**三柱微图**: 高度=占用、色=状态、虚线=阈值;按站点/层级分组) → 点击卡片 → 单机详情(9 项 KPI 大读数+mini 条 + 4 张历史图 + 区间切换 + ←/→ 换机) |
+| **观察** | 三域(算力/存储/网络) × 状态分组(异常/关注/未采集/正常)。**指标按告警置顶排序**(crit→warn→…),crit/warn 指标自成色块+数字放大;**正常组收瓦片**(名签三行扫完,指标只属于出事的机器);卡内短名层+title 全名悬浮;容量预测卡 |
+| **拓扑** | 双视图:**站点泳道**(每机一格,节点条"正常维度色/越线状态色"双层语义)或**连通图**;上方**现场网络设施层**(网段摘要 + ARP/路由/管理口四路交叉的设备表,无响应行降噪);中继分布比例条;点击节点 → inspector |
+| **管理** | 三段式:① 危险操作(远程命令执行,独立红标 + 三层授权状态条)② 告警处置(严重度分组,次数徽章分级 ×N/×NN/×100+)③ 告警阈值配置(色点语义,写回 hub) |
+
+### 设计语言(2026-12-10 重设计)
+
+**亮色主题**:雾蓝白底 `#eef2f7`(非纯白——纯白让状态色失去参照),状态色加深一档保 ≥4.5:1 对比,柔影。**读数层**:全部数字等宽 tabular-nums(SF Mono),跳动不抖、自带仪表感;KPI/大读数 19-21px。**布局铁律**:正常是背景,异常是前景——在线卡边框降淡、观察正常组瓦片化、零值哨兵降淡;告警指标置顶+块化。资源由 server 发 `Cache-Control: no-cache`,改版秒生效。
+
+### 键盘
+
+`/` 聚焦搜索 · `1`-`4` 切 tab · 模态内 `←`/`→` 上一台/下一台 · `Esc` 关模态/抽屉(输入框内打字时只放行 Esc)。图表**拖框放大**细看异常时段(不劫持滚轮)。
 
 ### 深链
 
-`?tab=overview|topology|admin` · `?host=<稳定ID>`(直接打开单机详情)· `?range=6|24|48`(历史区间)· `?focus=attention`(仅看异常)· `?group=zone|tier`。切页/开机器会回写 query,刷新后位置不丢。
+`?tab=overview|topology|domains|admin` · `?host=<稳定ID>`(直接打开单机详情)· `?range=6|24|48`(历史区间)· `?focus=attention`(仅看异常)· `?group=zone|tier` · `?dom=compute|storage|network`(观察域) · `?obs=1`(直接开观测抽屉)。切页/开机器会回写 query,刷新后位置不丢。
 
 ### 颜色语义
 
@@ -145,8 +160,9 @@ Base URL: `http://localhost:3000` — 全部 JSON;WS 与 HTTP 并存。
   "unavailable_metrics": ["disk_used_pct", "net_tx_kbps"]   // history.jsonl 确实没有这两项
 }
 ```
-> `history.jsonl` 只采集 CPU/内存/负载/下载四项 —— 磁盘与上传**没有历史样本**,端点用
-> `unavailable_metrics` 显式声明,前端据此显示"磁盘与上传历史未采集",不画空曲线。
+> `history.jsonl` 的字段集由 `config/metrics.toml` 各段 `history = true` 驱动(加趋势指标不改代码)。
+> 2026-12-10 起:CPU/内存/磁盘/负载/Swap/温度/↓↓都在采集——**Swap/温度/上传从该日下轮起积累**(老样本无此字段);
+> 端点仍用 `unavailable_metrics` 显式声明缺项,前端不画空曲线。
 
 ### `GET /api/history?host=<id>&hours=<n>`
 历史序列(上限 48h,来自 history.jsonl)。
@@ -160,11 +176,15 @@ Base URL: `http://localhost:3000` — 全部 JSON;WS 与 HTTP 并存。
 Tailscale 拓扑(fleet inventory × tailscale peers 融合,60s 服务端缓存)。
 ```jsonc
 { "type": "topology", "hub": "control-01", "tailnet_peers": 9,
+  "tailnet_state": "ok", "reason": "",
   "nodes": [ {"id": "control-01", "zone": "home", "tier": "T0", "role": "hub",
               "status": "up", "on_tailnet": true, "online": true,
               "peer_rx": 12345, "peer_tx": 6789} ... ],
   "links": [ {"source": "control-01", "target": "studio-01", "relay": "direct"} ... ] }
 ```
+`tailscale` 不可用(命令缺失/超时/输出不含自机信息)时:`tailnet_state="unavailable"`、
+`reason` 给出原因、`tailnet_peers=null`(**读不到 ≠ 没有**,不折成 0 peer),
+`hub` 回退到约定的 `control-01`。
 
 ### `GET /api/alerts-config` / `PUT /api/alerts-config`
 读/写阈值。PUT body: `{"thresholds": [...]}`;metric 限 `cpu_used_pct|mem_used_pct|disk_used_pct|load_per_core|swap_used_pct|net_rx_kbps|net_tx_kbps|probe_ms`,op 限 `>|<`。保存后立即重评估并 WS 广播。

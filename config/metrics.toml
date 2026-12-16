@@ -50,7 +50,7 @@ order = 10
 [metrics.temp_c]
 type = "int"
 render = "{v}°"          # None(mac/未装sensors)自动不渲染
-history = false
+history = true           # 2026-12-10 开历史: 温度趋势(老样本无此字段)
 order = 15
 
 [metrics.fan_rpm]
@@ -73,7 +73,7 @@ history = false
 [metrics.swap_used_pct]
 type = "float"
 render = ""              # 子菜单固定显示
-history = false
+history = true           # 2026-12-10 开历史: 单机详情 Swap 趋势需要序列(⚠ 老样本无此字段, 从下轮采集起积累)
 
 [metrics.net_rx_kbps]
 type = "int"
@@ -83,7 +83,7 @@ history = true
 [metrics.net_tx_kbps]
 type = "int"
 render = ""
-history = false
+history = true           # 2026-12-10 开历史: ↑上传趋势(老样本无此字段)
 
 [metrics.uptime_s]
 type = "int"
@@ -149,6 +149,18 @@ type = "float"
 render = ""
 history = false
 
+# omlx_machine_ceiling_gb: 机侧 oMLX 的内存上限(**总占用**口径, GB)
+#   ⚠ 2026-12-10 加: 仓内/README/脚本都写着 80, 而线上实值是 **0.0 + tier=balanced**
+#     ⇒⇒ 2026-12-06 09:14 设过 80, 09:16 被 app 重启重写回默认 ⇒⇒ 四天没人知道。
+#   ⇒ ⇒ 这一条就是那道「机器管辖」的哨兵: 读不到就不输出(不拿 0 冒充「没上限」),
+#     读到了但不是声明值 ⇒ ⇒ 采集面报漂移。
+# ⚠ 只有 oMLX 主机(unit-mac-04)产出这个键; 别的机器上「没有」是正常的, 不是 0。
+
+[metrics.omlx_machine_ceiling_gb]
+type = "float"
+render = ""
+history = false
+
 # ---- 安全角(2026-11-04 probes.d/sec_status.sh 采集) ----
 
 [metrics.sshbrute_today]
@@ -178,12 +190,12 @@ history = false
 
 [metrics.derp_bj_fail]
 type = "int"
-render = ""           # DERP 北京中继 TCP 拨测故障(0=健康; 2026-12-03 起探 derp-bj2/bd-bj); 不进主行, 告警走 thresholds
+render = ""           # DERP **倒备**中继(bd-bj/derp-bj2)的 TCP 拨测故障(0=健康; 2026-12-09 起 901 已切到 derp.fshwjw.top, 本机退为倒备); 不进主行, 告警走 thresholds
 history = true
 
 [metrics.derp_sh_fail]
 type = "int"
-render = ""           # DERP 上海中继; TLS 层校验由 hub 侧 derp-probe.sh 分层负责
+render = ""           # DERP **在役**中继(derp.fshwjw.top; 2026-12-09 起同时承载 region 900 与 901); TLS 层校验由 hub 侧 derp-probe.sh 分层负责
 history = true
 
 [metrics.dns_poison_fail]

@@ -14,7 +14,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from hawkui import network
 from hawkui.network import (
     _netmask_to_prefix, _normalize_mac, assign_segments, classify, default_gateways,
     facility_index, inventory_index, load_facilities, mac_index, offline_facilities,
@@ -167,6 +169,34 @@ def _scene():
     segs = site_segments(parse_ifconfig(IFCONFIG), default_gateways(parse_routes(ROUTES)))
     gws = default_gateways(parse_routes(ROUTES))
     return segs, gws, parse_arp(ARP)
+
+
+class FetchNetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unseen_facility_is_counted_in_its_segment(self):
+        bundle = f"{IFCONFIG}\n###ARP###\n{ARP}\n###ROUTES###\n{ROUTES}"
+        with (
+            patch.object(network, "_cache", {"at": 0, "data": None}),
+            patch.object(network, "_sweep", {"at": 0}),
+            patch.object(network, "_candidates", set()),
+            patch.object(network, "_ssh_run", side_effect=[bundle, "", ""]),
+        ):
+            result = await network.fetch_network("unit-mac-03", {}, facilities=FACILITIES)
+
+        switch = next(d for d in result["devices"] if d["facility_id"] == "unit-switch-01")
+        office_lan = next(row for row in result["segments"] if row["iface"] == "en0")
+        self.assertEqual(switch["kind"], "facility_offline")
+        self.assertEqual(switch["segment"], office_lan["cidr"])
+        self.assertEqual(office_lan["neighbors"], 6)
+        self.assertEqual(office_lan["facilities"], 2)
+        self.assertEqual(office_lan["facilities_offline"], 1)
+
+    def test_invalid_registered_address_is_ignored(self):
+        segments, _, _ = _scene()
+        entry = dict(FACILITIES[1], lan_ips=["invalid", "192.168.77.201"])
+        self.assertEqual(
+            [d["ip"] for d in offline_facilities([entry], [], segments)],
+            ["192.168.77.201"],
+        )
 
 
 class FacilityCrossCheck(unittest.TestCase):

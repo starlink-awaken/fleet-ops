@@ -56,9 +56,22 @@ class ResetSuspicionTests(unittest.TestCase):
 class ScheduleCheckTests(unittest.TestCase):
     """声明 vs plist 对账: 一致/缺失/漂移三态 + parse_kind 语法。"""
 
+    def setUp(self):
+        # 本机 crontab 里可能有 cycle.sh。用户域用例必须看到空 crontab，否则结果随宿主变。
+        self._crontab = mock.patch.object(schedule_check, "read_user_crontab", return_value="")
+        self._crontab.start()
+
+    def tearDown(self):
+        self._crontab.stop()
+
     @staticmethod
     def _loader(plists):
         return lambda p: plists.get(p.name)
+
+    @staticmethod
+    def _cycle_job():
+        return {"host": "me", "name": "cycle", "domain": "user",
+                "kind": "interval:300", "cmd": "sh tools/cycle.sh"}
 
     def test_parse_kind_three_syntaxes(self):
         self.assertEqual(schedule_check.parse_kind("interval:300"), {"StartInterval": 300})
@@ -89,6 +102,46 @@ class ScheduleCheckTests(unittest.TestCase):
         jobs = [{"host": "other", "name": "cycle", "kind": "interval:300", "cmd": "sh tools/cycle.sh"}]
         self.assertEqual(schedule_check.check_host(jobs, "me", plist_loader=self._loader({})), [])
 
+    def test_disabled_agent_without_crontab_is_disabled_not_drift(self):
+        plists = {"com.fleetops.cycle.plist": {
+            "Disabled": True,
+            "StartInterval": 999,
+            "ProgramArguments": ["/bin/sh", "tools/cycle.sh"],
+        }}
+        findings = schedule_check.check_host(
+            [self._cycle_job()], "me", plist_loader=self._loader(plists),
+            crontab_reader=lambda: "# leftover tools/cycle.sh\n",
+        )
+        self.assertEqual([item["kind"] for item in findings], ["schedule-disabled"])
+
+    def test_disabled_agent_with_crontab_line_has_no_findings(self):
+        plists = {"com.fleetops.cycle.plist": {
+            "Disabled": True,
+            "StartInterval": 300,
+            "ProgramArguments": ["/bin/sh", "tools/cycle.sh"],
+        }}
+        findings = schedule_check.check_host(
+            [self._cycle_job()], "me", plist_loader=self._loader(plists),
+            crontab_reader=lambda: "*/5 * * * * /bin/sh /repo/tools/cycle.sh\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_missing_plist_with_crontab_line_has_no_findings(self):
+        findings = schedule_check.check_host(
+            [self._cycle_job()], "me", plist_loader=self._loader({}),
+            crontab_reader=lambda: "0 8 * * * uv run --script tools/daily_report.py\n"
+                                   "*/5 * * * * /bin/sh tools/cycle.sh\n",
+        )
+        self.assertEqual(findings, [])
+
+    def test_cycle_crontab_does_not_cover_an_unrelated_user_job(self):
+        job = {"host": "me", "name": "logrotate", "domain": "user",
+               "kind": "daily:3:40", "cmd": "run --script tools/rotate_logs.py"}
+        findings = schedule_check.check_host(
+            [job], "me", plist_loader=self._loader({}),
+            crontab_reader=lambda: "*/5 * * * * /bin/sh tools/cycle.sh\n",
+        )
+        self.assertEqual([item["kind"] for item in findings], ["schedule-missing"])
 
 
 class SystemScheduleCheckTests(unittest.TestCase):

@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import inventory_gen  # noqa: E402
 from fleetlib import (  # noqa: E402
     CANONICAL_ROLES,
+    active,
     endpoint_reach,
     load_endpoints,
     load_inventory,
@@ -201,7 +202,7 @@ class EndpointLedger(unittest.TestCase):
             "infer-01-omlx-tunnel-unit": ("infer-01", 18081, "127.0.0.1", "active"),
             "infer-01-lmlink-co": ("infer-01", 39855, "*", "active"),
             "exec-host-01-pve-web-ui": ("exec-host-01", 8006, "192.168.77.10", "active"),
-            "compute-i9-01-lb-worker": ("compute-i9-01", 8080, "*", "active"),
+            "compute-i9-01-lb-worker": ("compute-i9-01", 8080, "100.99.19.109", "active"),
             # ⚠ 2026-11-10 06:27 实测订正: code-server 只绑 tailnet 地址(不是全接口)
             #    ⇒ lsof 实测 node PID 78519 TCP 100.124.50.75:3000 LISTEN
             #    ⇒ ⚠ 同一台机的 3000 【端口在但 HTTP 0 字节】(A-D30 二次复现)⇒ 见端点 note
@@ -519,6 +520,49 @@ class Rendering(unittest.TestCase):
     def test_render_is_deterministic(self):
         hs = load_inventory()
         self.assertEqual(inventory_gen.render(hs), inventory_gen.render(copy.deepcopy(hs)))
+
+
+class RetiredHostStatus(unittest.TestCase):
+    """主机级 status="retired"(2026-12-11 引入)的契约。
+
+    背景:embp2014 退役(创造者裁决「先不用管」)⇒ 它退出服务扫描与告警面,
+    但它仍是**已核实**的实物 ⇒ 与 unregistered(从未核实)不是同一件事, 不能混为一谈。
+    ⚠ 端点侧另有 ENDPOINT_STATUSES(active/planned/retired), 那是端点状态, 不是主机状态。
+    """
+
+    def retired_host(self, **kw):
+        base = dict(id="a-02", access_name="unit-node-02", status="retired", os="macos",
+                    reach="tailnet", tailnet_ip="100.64.0.2", ssh_alias="a-02-ts", ssh_user="root")
+        base.update(kw)
+        return host(**base)
+
+    def test_retired_is_a_legal_host_status(self):
+        self.assertEqual(validate([self.retired_host()]), [])
+
+    def test_retired_host_is_not_counted_as_managed(self):
+        # 退役 ≠ 在役 ⇒ 不进「已纳管」台数(退役的机器不该占在役面)。
+        hosts = [host(id="a-01", access_name="unit-node-01", status="active"), self.retired_host()]
+        self.assertEqual([h["id"] for h in active(hosts)], ["a-01"])
+
+    def test_retired_host_keeps_its_ssh_entry(self):
+        # 退役 = 退出运维面, 不等于抹掉实物 ⇒ break-glass 还要能连 ⇒ SSH 入口保留。
+        text = inventory_gen.ssh_config([self.retired_host()])
+        self.assertIn("Host a-02 a-02-ts", text)
+        self.assertIn("HostName 100.64.0.2", text)
+
+    def test_retired_host_stays_connectable_in_the_iterm_projection(self):
+        # 投影不许对「其实能连」的机器说 unavailable ⇒ 必须与 ssh_config 的取舍一致,
+        # 否则 iterm2-fleet.json 就成了一个说假话的副事实源。
+        row = json.loads(inventory_gen.iterm2_fleet_json([self.retired_host()]))["hosts"][0]
+        self.assertTrue(row["ssh_eligible"])
+        self.assertEqual(row["ssh_access_state"], "generated")
+        self.assertEqual(row["status"], "retired")
+
+    def test_retired_host_is_not_projected_as_unverified(self):
+        # unregistered 的投影要写「待核」(从未核实); retired 是核实过的 ⇒ 不许带「待核」。
+        md = inventory_gen.inventory_md([self.retired_host()])
+        self.assertIn("已退役", md)
+        self.assertNotIn("待核", md)
 
 
 if __name__ == "__main__":

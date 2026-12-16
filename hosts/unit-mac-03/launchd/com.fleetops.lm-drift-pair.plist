@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  自然漂移的「成对证据」采集器(中枢 unit-mac-03)。
+
+  为什么需要它: §0.23 的遗留项要求「等下一次自然漂移时, 看 lms-resident.log 与
+  fleet-ops 守护的 event=shape_drift 是否**成对出现**」⇒ ⇒ 成对 = 纠正链路闭环。
+  ⚠⚠ 但自然漂移**没有固定时刻**(gemma 的默认形状 JIT 加载可能一天来几次, 也可能几天不来)
+  ⇒ ⇒ 人盯着不现实 ⇒ ⇒ 必须**无人值守**地持续采集。
+
+  它做什么: 扫两个日志(守护的 UTC 时间戳 + lms-resident 的本地时间戳)⇒ ⇒ 按 identifier
+  + 时间窗配对 ⇒ ⇒ 成对了就把**两份原文 + 时间差**落进证据文件; 没配上也照样入档
+  (「纠正链路没闭环」本身就需要证据)。
+
+  ⚠ 它**只读日志 + 只写自己的证据文件** ⇒ ⇒ 绝不碰 LM Studio、绝不加载/卸载模型
+    ⇒ ⇒ **绝不在生产制造漂移**(制造它会让网关在窗口里落到错模型 = §0.19 的事故模式)。
+
+  ⚠ 周期 StartInterval=300 秒: 比纠正方(120 s)慢是**故意的** ⇒ ⇒ 一次漂移的
+    观测面与纠正面两侧记录都会落盘之后才扫 ⇒ ⇒ 不会「只看到一半」。
+    兜底 ThrottleInterval=60。
+
+  落点: ~/.local/bin/lm-drift-pair.py
+  证据: ~/.local/share/fleet-ops/lm-drift-pair-evidence.log
+  模板占位符 __HOME__ / __USER__ 由 scripts/sync_unit_mac03.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fleetops.lm-drift-pair</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>__HOME__/.local/bin/lm-drift-pair.py</string>
+    <string>--once</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+
+  <key>StartInterval</key>
+  <integer>300</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>USER</key>
+    <string>__USER__</string>
+    <key>PATH</key>
+    <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- ⚠⚠ 纠正方日志写的是**它自己那台机的本地时间**(中枢 = CST = UTC+8)
+         ⇒ ⇒ 显式钉住偏移 ⇒ ⇒ 采集器不依赖运行机时区(换机器/换时区也不会错配 8 小时)。 -->
+    <key>LOCAL_TZ_OFFSET</key>
+    <string>28800</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/lm-drift-pair.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/lm-drift-pair.err</string>
+</dict>
+</plist>

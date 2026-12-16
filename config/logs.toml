@@ -84,3 +84,16 @@ note = "Codex(MBP 实测 602MB)与 mimocode 每会话一个日志(各 ~84MB)"
 host = "control-01"
 paths = ["~/.local/state/fleet-ops/history.jsonl"]
 note = "300KB/天, max_mb=5/keep=3 约 45 天"
+
+# ── unit-mac-04（此前未声明，告警 fleet:log-rotation-lan 的直接成因）──
+[[log]]
+host = "unit-mac-04"
+paths = ["~/Library/Logs/fleet-ops/*.log", "~/Library/Logs/WorkAgent/*.log",
+         "~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl",
+         "~/.local/state/fleet-ops/jobs-all.jsonl"]
+
+# ── unit-studio-01(=unit-mac-02)（此前未声明；WorkAgent 日志实测 8.1M）──
+[[log]]
+host = "unit-studio-01"
+paths = ["~/Library/Logs/WorkAgent/*.log", "~/Library/Logs/fleet-ops/*.log",
+         "~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl"]

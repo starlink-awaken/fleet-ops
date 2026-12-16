@@ -1,7 +1,10 @@
-.PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
+.PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
 
-test:
-	uv run --python 3.12 python -m unittest discover -s tests -v
+test: norm
+	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
+	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
+	# --with pytest: 仓内已有 pytest 风格测试；--with pyyaml: world_observatory 读 YAML 配置。
+	uv run --python 3.12 --with pytest --with pyyaml python -m unittest discover -s tests -v
 
 gen:
 	uv run --script tools/inventory_gen.py --write
@@ -11,6 +14,11 @@ check:
 
 drift:
 	uv run --script tools/drift_check.py
+
+# 服务运维规范校验（harness/SERVICE-OPS.md 的可机器判定部分）。
+# 新增/修改服务登记后必须先跑这个再提交；违规会以非零码退出。
+norm:
+	uv run --script tools/norm_check.py
 
 sync-iterm2:
 	@DP="$(HOME)/Library/Application Support/iTerm2/DynamicProfiles"; \

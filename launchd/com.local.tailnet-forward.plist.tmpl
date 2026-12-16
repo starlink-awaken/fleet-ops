@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Tailnet 端口转发器（MBP 模型服务）——{{HOME}}/Library/LaunchAgents/com.local.tailnet-forward.plist
+
+  背景：tailscaled 1.104.5 的 serve 在 macOS 上存在启动竞态（handler 与监听地址
+  IPv4/IPv6 不一致，tailnet 请求稳定 404/502），已排除代理/Host/后端因素。
+  改用直绑 tailnet IPv4 的透明转发（omlx-router 的 4000/9290 即此范式，实测可达）。
+
+  依赖：tailnet_forward.py 会等待 tailscaled 分配 IPv4，地址消失时退出交由 launchd 重启。
+  这不是 LaunchDaemon：绑定 100.x 地址不需要 root，用户级 LaunchAgent 即可，
+  且能随登录会话恢复；模型服务本身也是用户级。
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.local.tailnet-forward</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>{{HOME}}/Project/fleet-ops/tools/tailnet_forward.py</string>
+        <string>--ports</string>
+        <string>8000,1234,11434,18080</string>
+    </array>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
+
+    <key>StandardOutPath</key>
+    <string>{{HOME}}/.local/log/tailnet-forward.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>{{HOME}}/.local/log/tailnet-forward.err.log</string>
+</dict>
+</plist>

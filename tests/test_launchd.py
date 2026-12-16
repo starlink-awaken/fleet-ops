@@ -7,8 +7,18 @@ LAUNCHD = Path(__file__).resolve().parent.parent / "launchd"
 
 
 class Templates(unittest.TestCase):
+    # 模板占位符全集。渲染时统一替换为可解析的假值, 保证 plist 仍可被 plistlib 解析。
+    PLACEHOLDERS = {
+        "{{REPO}}": "/r",
+        "{{HOME}}": "/h",
+        "{{GENESIS_ROOT}}": "/g",
+        "{{TAILSCALE_HOST}}": "node.example.ts.net",
+    }
+
     def render(self, p: Path) -> dict:
-        text = p.read_text().replace("{{REPO}}", "/r").replace("{{HOME}}", "/h")
+        text = p.read_text()
+        for token, value in self.PLACEHOLDERS.items():
+            text = text.replace(token, value)
         return plistlib.loads(text.encode())
 
     def test_templates_parse_and_have_label_matching_filename(self):
@@ -25,8 +35,10 @@ class Templates(unittest.TestCase):
             self.assertNotIn("LimitLoadToSessionType", f.read_text(), f.name)
 
     def test_all_placeholders_are_known(self):
+        known = {token.strip("{}") for token in self.PLACEHOLDERS}
         for f in LAUNCHD.glob("*.plist.tmpl"):
-            self.assertEqual(set(re.findall(r"\{\{(\w+)\}\}", f.read_text())) - {"REPO", "HOME"}, set(), f.name)
+            found = set(re.findall(r"\{\{(\w+)\}\}", f.read_text()))
+            self.assertEqual(found - known, set(), f.name)
 
 
 if __name__ == "__main__":

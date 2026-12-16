@@ -51,6 +51,32 @@ scripts/sync_vps_observer.sh --apply --host bd-bj
 
 主机清单来自 `inventory/hosts.toml`，不在脚本里另抄一份。
 
+## ⚠⚠⚥ 前置条件：云端 VPS 必须能解析【中枢的 home DERP】
+
+观察者通道走的是 **tailnet**，而 tailnet 的中继路径要求**双向**：
+
+- 正向腿：中枢 → 对端 home DERP（`tailscale ping` 走的就是这条 ⇒ ⇒ **ping 通**）
+- 反向腿：对端 → 中枢 home DERP（中枢的家 = region 901 `bjc` = `derp.fshwjw.top:8443`）
+
+⇒⇒ **ping 通但 TCP(22) 不通**，就是这个前置条件没满足的**指纹**（不是中继抖动，也不是机器宕机）。
+
+⚠⚠⚥ 阿里云 ECS 特别容易踩：它的内网 DNS 是 `100.100.100.100` —— 落在 `100.64.0.0/10` 里，
+而 Tailscale 把整段 `100.64.0.0/10` 路由到 `tailscale0` ⇒⇒ 那台机器**所有公网域名**都解析不了
+（实测 `aly` / `bj-aly`：`dig @223.5.5.5` 正常，但系统解析器一个都用不上）⇒⇒ tailscaled 连不上
+`derp.fshwjw.top` ⇒⇒ 反向腿断 ⇒⇒ 观察者 SSH 探针超时。
+
+⇒⇒ 修法：在那台机器的 `/etc/hosts` 钉一行 `43.142.115.242 derp.fshwjw.top`（只影响这一个名字，
+不动解析器、不动路由 ⇒⇒ 影响面 = 一行 hosts 记录）。
+
+```bash
+scripts/sync_derp_dns_pin.sh --check      # 只查不写：谁解析不了、谁的钉子过期了
+scripts/sync_derp_dns_pin.sh --apply       # 装钉子（备份 /etc/hosts + 幂等 + 只动那一行）
+```
+
+⇒⇒ 主机名**从 `config/derp_map.toml` 派生**（不另抄名单），IP 在**本机**用公网 DNS 解析
+（不写死）⇒⇒ DERP 换 IP 时钉子会漂移并被 `--check` 抓到。
+⇒⇒ 新接入的云 VPS 由 `tools/onboard-cloud-vps-tailscale.sh` **当场**装好。
+
 ## 现场差异（2026-12-05 实测）
 
 - `read-security` 的 `sshd -T` **必须带 `-C` 连接测试参数**：带 `Match User` 段的配置

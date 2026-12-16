@@ -69,6 +69,29 @@ class HawkNaming(unittest.TestCase):
         self.assertEqual(row.get('name'), '单位节点 01')
         self.assertEqual(row.get('access_name'), 'unit-node-01')
 
+    def test_topology_hub_falls_back_when_tailnet_unavailable(self):
+        """tailscale 不可用时 hub 必须回退 control-01。
+
+        回归：旧实现用 "" == "" 去比 tailnet_name，导致清单里第一个"空 tailnet 名"
+        的主机被误判成 hub（实测曾把 hub 认成 nas）。
+        """
+        proc = type('Proc', (), {'communicate': AsyncMock(return_value=(b'{}', b''))})()
+        fake_asyncio = type('Asyncio', (), {'create_subprocess_exec': AsyncMock(return_value=proc),
+                      'subprocess': asyncio.subprocess, 'wait_for': staticmethod(asyncio.wait_for),
+                      'TimeoutError': asyncio.TimeoutError})
+        inventory = {
+            'nas-id': dict(id='nas-id', access_name='home-nas-01', display_name='家庭 NAS',
+                            zone='home', tier='T2', role='nas', aliases=[]),
+            'control-01': dict(id='control-01', access_name='home-mac-01', display_name='家庭中枢',
+                               zone='home', tier='T0', role='hub', aliases=[]),
+        }
+        env = server_functions('build_topology', INVENTORY=inventory,
+               read_state=lambda: copy.deepcopy(self.state), _topo_cache={'at': 0, 'data': None})
+        env['asyncio'] = fake_asyncio
+        topology = asyncio.run(env['build_topology']())
+        self.assertEqual(topology['hub'], 'control-01')
+        self.assertEqual(topology['links'], [])
+
     def test_template_renders_names_but_exec_selects_stable_id(self):
         text = (ROOT / 'hawkui/web/index.html').read_text()
         self.assertIn(':value="h.id">{{ hostLabel(h) }}', text)

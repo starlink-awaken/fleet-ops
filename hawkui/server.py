@@ -16,6 +16,19 @@
 
 from __future__ import annotations
 
+# ── Python 3.9 兼容 shim（2026-12-14）──────────────────────────────
+# 备用机必须用 /usr/bin/python3（3.9，唯一在 macOS 应用防火墙入站白名单里的
+# 解释器）才能绑 tailnet IP 让网关直连。而 3.9 没有 tomllib ⇒ 用 tomli 代替。
+# 注入到 sys.modules 后，其它模块的 `import tomllib` 会拿到 tomli，
+# 无需逐个改 domains.py / network.py 等文件。
+import sys as _sys
+try:
+    import tomllib  # noqa: F401  (3.11+)
+except ModuleNotFoundError:
+    import tomli as _tomli
+    _sys.modules["tomllib"] = _tomli
+
+
 import asyncio
 import base64
 import fnmatch
@@ -308,7 +321,9 @@ INVENTORY = load_inventory()
 # 连续失败未达 confirm ⇒ 单轮采样失败, 只是"抖动", 不叫故障; 达 confirm ⇒ 真实故障。
 # 分层判定放在服务端, 前端不二次推断 —— 避免客户端/服务端两套标准。
 
-UNREACHABLE_STATUSES = ("down", "noaccess", "timeout")
+# ⚠⚠⚥ relay_unreachable(节点在线但数据面不通, 台账 §0.73)也是**够不着** ⇒ ⇒ 必须算故障
+#   ⇒ ⇒ 不许漏在 UNREACHABLE_STATUSES 外面 ⇒ ⇒ 否则它会被算成 "ok"。
+UNREACHABLE_STATUSES = ("down", "noaccess", "timeout", "relay_unreachable")
 
 
 def reach_confirm() -> int:
@@ -482,6 +497,10 @@ async def build_topology() -> dict:
     if _topo_cache["data"] is not None and now - _topo_cache["at"] < 60:
         return _topo_cache["data"]
     peers, self_info = {}, {}
+    # tailnet 事实的可信度: 真的 `tailscale status --json` 一定带 Self。
+    # 拿不到自机信息 = 这份输出不可用 —— "读不到 ≠ 没有" ⇒ peer 数必须显式 unknown,
+    # 不许折成 0(0 peer 会被读成"tailnet 上没人", 与事实相反)。
+    tailnet_state, tailnet_reason = "unavailable", ""
     try:
         proc = await asyncio.create_subprocess_exec(
             "tailscale", "status", "--json",
@@ -489,10 +508,14 @@ async def build_topology() -> dict:
         )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
         data = json.loads(out.decode() or "{}")
-        peers = data.get("Peer", {})
-        self_info = data.get("Self", {}) or {}
-    except (OSError, json.JSONDecodeError, asyncio.TimeoutError):
-        pass
+        peers = data.get("Peer") or {}
+        self_info = data.get("Self") or {}
+        if self_info:
+            tailnet_state = "ok"
+        else:
+            tailnet_reason = "tailscale 未返回自机信息(本机不在 tailnet 上或输出不完整)"
+    except (OSError, json.JSONDecodeError, asyncio.TimeoutError) as exc:
+        tailnet_reason = "tailscale 不可用(%s)" % type(exc).__name__
 
     # fleet 机器 → tailnet peer 匹配(tailnet_name / tailnet_ip / 直接从 state.json 读)
     def match_peer(inv: dict) -> dict | None:
@@ -512,9 +535,14 @@ async def build_topology() -> dict:
 
     state = read_state()
     nodes, links, matched = [], [], set()
+    self_dns = (self_info.get("DNSName") or "").rstrip(".")
+    self_host = self_info.get("HostName") or ""
+    # 为什么两边都要非空才比: tailscale 不可用时 self_info 是空的, 旧实现拿 "" == ""
+    # 去比 tailnet_name ⇒ 清单里第一个"没有 tailnet 名"的主机被误判成 hub
+    # (实测曾把 hub 认成 nas)。没有自机证据 ⇒ 不猜, 回退到约定的 control-01。
     self_id = next((hid for hid, inv in INVENTORY.items()
-                    if inv.get("tailnet_name", "").rstrip(".") == self_info.get("DNSName", "").rstrip(".")
-                    or self_info.get("HostName") in (inv.get("aliases") or [])), None)
+                    if (self_dns and (inv.get("tailnet_name") or "").rstrip(".") == self_dns)
+                    or (self_host and self_host in (inv.get("aliases") or []))), None)
     hub_id = self_id or "control-01"
 
     for hid, inv in INVENTORY.items():
@@ -552,7 +580,8 @@ async def build_topology() -> dict:
             links.append({"source": hub_id, "target": nid, "relay": p.get("Relay") or "direct"})
 
     topo = {"type": "topology", "hub": hub_id, "nodes": nodes, "links": links,
-            "tailnet_peers": len(peers), "ts": now}
+            "tailnet_peers": len(peers) if tailnet_state == "ok" else None,
+            "tailnet_state": tailnet_state, "reason": tailnet_reason, "ts": now}
     _topo_cache.update(at=now, data=topo)
     return topo
 
@@ -931,6 +960,17 @@ async def h_index(request):
 # ───────────────────────── 启动 ─────────────────────────
 
 
+@web.middleware
+async def _static_no_cache(request, handler):
+    """静态资源 no-cache(2026-12-10): 浏览器对无缓存头资源做启发式缓存,
+    改版后用户侧持续吃到旧 app.js/style.css —— revalidate 每次发生, 改动秒生效。"""
+    resp = await handler(request)
+    path = request.path
+    if path == "/" or path.startswith(("/app.js", "/style.css", "/vendor")):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 def make_app(*, config_path: Path | None = None, state_path: Path | None = None) -> web.Application:
     global CONFIG, CONFIG_PATH, FLEET_STATE
     if config_path is not None:
@@ -940,7 +980,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     CONFIG = load_config()
     _cache.update(state_mtime=0.0, state=None)
     _topo_cache.update(at=0.0, data=None)
-    app = web.Application()
+    app = web.Application(middlewares=[_static_no_cache])
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)
     app.router.add_get("/api/history", h_history)
@@ -963,9 +1003,16 @@ async def main():
     app = make_app()
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", CONFIG["port"])
+    # 2026-12-14：绑定地址/端口可用环境变量覆盖（默认行为不变）。
+    # 为什么需要：备用机要把 hawkui 跑在 3001（3000 被 Grafana 占用），
+    # 且要绑 tailnet IP 才能被网关 upstream 直连（否则主备做不了）。
+    # 用环境变量而非 CLI 参数：不改动既有调用方式（watchdog 仍是裸 exec）。
+    import os as _os
+    _host = _os.environ.get("HAWKUI_HOST", "127.0.0.1")
+    _port = int(_os.environ.get("HAWKUI_PORT", CONFIG["port"]))
+    site = web.TCPSite(runner, _host, _port)
     await site.start()
-    print(f" HawkUI-Fleet  http://localhost:{CONFIG['port']}"
+    print(f" HawkUI-Fleet  http://{_host}:{_port}"
           f"  (exec={'on' if CONFIG['exec']['enabled'] else 'OFF'})", flush=True)
     asyncio.create_task(observation_warm_loop())
     await watcher_loop()

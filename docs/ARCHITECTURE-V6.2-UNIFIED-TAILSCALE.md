@@ -112,3 +112,66 @@
 | 沙箱与跳板例外 | `unit-vm-01/02` | 沙箱 VM 保留 `--shields-up` 与 `ProxyJump unit-hv-02` + PVE `sandboxvms` 隔离（`unit-nas-01` 已完成 Docker TS 与 `UG_SSH_INPUT` 放行并解除跳板依赖） |
 | 后续新增规划 | 1 台已落地 · 余 4 台待装机 | `unit-nas-01` 已上线 `100.78.228.91`；待装机推进 X99（`unit-hv-05`）、2× Mac mini 2011（`unit-bot-09/10`）、单位国产化电脑（本地独立非密办公 Agent），详见 [`PLAN-five-node-onboarding.md`](PLAN-five-node-onboarding.md) |
 | 客户端与看板收敛 | 已对齐 | `collect.py` 注入来源/`timeout`、`fleet.1m.py` 含地址与物理寻机、`cluster.10s.py` 动态读取 `nodes.json`、`make sync-iterm2` 同步 |
+
+
+---
+
+## 七、Tailscale 服务暴露机制（2026-12-10 增量 · V6.3 候选）
+
+> 本节补上 V6.2 未覆盖的一层：**服务如何从本机暴露到 tailnet**。
+> 依据：`reports/运维中枢-L4成熟度评估-20261210.md` §6.10、`reports/运维中枢-L4差距分析与规划-20261210.md`。
+
+### 7.1 三层模型
+
+```
+L3 注册表（唯一策略源）   config/tailscale-service-registry.toml
+        │ 按本机 tailnet IPv4 匹配 address 派生
+   ┌────┴────┐
+   ▼         ▼
+L2a serve   L2b forward
+（tailscaled 内建）  （tailnet_forward.py 直绑 IPv4）
+   └────┬────┘
+        ▼
+L1 应用绑定层（127.0.0.1 默认 / 直接绑 tailnet IP）
+```
+
+**原则**：
+
+1. **注册表是唯一策略源**：新增服务只改注册表，不把端口散进脚本。
+2. **`expose` 字段决定机制**：`serve` → L2a；`native` → L2b；`none` → 不暴露。
+3. **应用不动**：转发层透明，应用继续绑 `127.0.0.1`，不因暴露需求改应用行为。
+4. **可回切**：serve 上游修复后，把 `expose` 改回 `serve` 即可，转发器可停。
+
+### 7.2 为什么需要 L2b（serve 在 macOS 的实测缺陷）
+
+**C 级事实（可复现）**：`tailscaled 1.104.5` 在 macOS 上存在 **handler 创建与监听地址不一致**的竞态：
+
+- 配置可见（`serve status` 正确），但 tailnet 请求稳定返回 **404**（handler 未注册）或 **502**（handler 注册但反代失败）。
+- 用**纯 `python3 -m http.server`** 做对照（无认证/无 Host 校验/无业务逻辑）**同样 502** ⇒ 排除后端因素。
+- 同一版本在 `unit-mac-03` 上正常 ⇒ 不是版本级 bug，是**该机环境下的时序竞态**。
+- 日志可见 `listening on [IPv6]:端口` 与 IPv4 不一致；`force-netmap-update` / `clear-netmap-cache` 均无效。
+- **serve 的 handler 只在 tailscaled 启动时从 state 加载**，运行时 POST 只写配置不注册 handler ⇒ 任何"改了配置不重启"的操作都看不到效果。
+
+**因此**：依赖 serve 做唯一暴露机制，在 macOS 节点上不可靠。L2b 是**工程设计上的兜底**，不是临时 hack。
+
+### 7.3 选择规则
+
+| 节点类型 | 推荐机制 | 理由 |
+|---|---|---|
+| Linux（PVE / VPS / bot） | `serve` | 官方机制，实测稳定；无需额外进程 |
+| macOS（单位机 / 随身机） | `native` + forwarder | serve 有竞态；forwarder 直绑 tailnet IPv4 实测可靠 |
+| 内部/敏感（代理、VPN、备份） | `none` | 不进注册表暴露面 |
+
+**判据不是"哪个更好"，是"哪个在该节点上可靠"。**
+
+### 7.4 运维要点
+
+- **新增 serve 服务必须重启 tailscaled 才生效**；`tools/serve_guard.py` 只保证配置存在且正确，**不保证 handler 生效**——这也是它评 **L3** 而非 L4 的原因。
+- **转发器用用户级 LaunchAgent**（`com.local.tailnet-forward`），绑定 `100.x` 地址不需要 root；地址消失时自动退出、由 launchd 拉起。
+- **反向代理 target 必须写 `127.0.0.1`**，不能写 `localhost`——macOS 会把 `localhost` 解析到 `::1`，而多数本地模型服务只监听 IPv4 ⇒ 502。
+- **多机副本**：观察台读**本机** `REPO/config/tailscale-service-registry.toml`，改策略后必须同步到中枢机，否则面板与实际不一致且**不报错**。
+
+### 7.5 已知未解（U 级）
+
+- serve 该竞态是否为上游已知问题、是否在新版本修复 —— **未验证**，不假设"升级即可"。
+- 回切到 serve 的条件：需先在目标机实测 serve 恢复正常，再改 `expose` 字段。

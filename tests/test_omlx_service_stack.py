@@ -134,7 +134,10 @@ class LoadPlanCliTests(unittest.TestCase):
     def setUpClass(cls):
         cls.lp = _load_module("omlx_loadplan_under_test", LOADPLAN)
 
-    def _run(self, key, budget=72.0, loaded=None, models=None, run_dir=None):
+    def _run(self, key, budget=None, loaded=None, models=None, run_dir=None):
+        # 默认预算**从模块派生** —— 别在测试里再写死一份(2026-12-10 订正, 台账 §0.58)
+        if budget is None:
+            budget = self.lp.DEFAULT_BUDGET_GB
         argv = ["--models", str(models or MODELS_JSON), "--key", key,
                 "--budget-gb", str(budget)]
         if loaded is not None:
@@ -163,8 +166,19 @@ class LoadPlanCliTests(unittest.TestCase):
         self.assertEqual(self._run("coding", models=pathlib.Path("/nope/models.json")), 2)
 
     def test_budget_comes_from_the_shared_default(self):
-        """CLI 的默认预算必须与纯函数模块的默认值同源, 不能各写一份。"""
-        self.assertEqual(self.lp.DEFAULT_BUDGET_GB, 72.0)
+        """CLI 的默认预算必须与纯函数模块的默认值同源, 不能各写一份。
+
+        ⚠ 2026-12-10 重标定(台账 §0.58 / W7-F21): 72 → 42
+          ⇒⇒ 由「机侧上限 80 GB - 8 GB 余量」除以实测占用比 1.70 换算而来
+          ⇒⇒ 两个工具(加载预算 / 机侧上限)从此**同一把尺子**(总占用口径)。
+        """
+        self.assertEqual(self.lp.DEFAULT_BUDGET_GB, 42.0)
+        self.assertEqual(
+            self.lp.DEFAULT_BUDGET_GB,
+            round((self.lp.MACHINE_CEILING_GB - self.lp.FOOTPRINT_MARGIN_GB)
+                  / self.lp.OCCUPANCY_RATIO),
+            "加载预算必须**由**机侧上限换算而来 ⇒⇒ 不许再写死一个数",
+        )
 
     def test_cli_accounts_for_loading_models(self):
         """CLI 的「已加载」集合必须包含**正在加载**的模型(pid 文件)⇒ 加载期也占预算。
@@ -200,6 +214,16 @@ class ResidentGuardTests(unittest.TestCase):
         """用的是仓内真源那份守卫, 不是脚本里另写一套算账逻辑。"""
         self.assertIn("omlx_loadplan.py", self.src)
         self.assertIn("--budget-gb", self.src)
+
+    def test_resident_does_not_hardcode_a_second_budget(self):
+        """⚠ 2026-12-10 订正(台账 §0.58): 原来这里**写死 72** ⇒⇒ 与模块默认值成了**两份**
+        ⇒⇒ 改了模块这边不跟着改 ⇒⇒ 口径分叉(与「CRON_BACKED_SCRIPTS 硬编码」同族的病)
+        ⇒⇒ 而且重标定后(72 → 42)它会**悄悄用回旧值**。
+        ⇒ ⇒ 预算必须**只**来自 omlx_loadplan.DEFAULT_BUDGET_GB。"""
+        self.assertNotIn("OMLX_LOAD_BUDGET_GB:-72", self.src,
+                         "常驻守护不许再写死一份预算 ⇒⇒ 只认模块的 DEFAULT_BUDGET_GB")
+        self.assertIn("omlx_loadplan.DEFAULT_BUDGET_GB", self.src,
+                      "预算必须从模块默认值派生")
 
     def test_resident_relies_on_health_exit_code(self):
         """保活/回收两个分支都靠 health 的**退出码** ⇒ 依赖 cmd_health 说实话。"""
@@ -358,11 +382,206 @@ class DaemonHygieneTests(unittest.TestCase):
         self.assertIn("BrokenPipeError", src)
         self.assertIn("_safe_proxy", src)
 
+
+def _extract_shell_function(src: str, name: str) -> str:
+    """从 shell 脚本里取出**一个函数定义**(到顶格 '}' 为止) —— 用来真跑它。"""
+    out, capturing = [], False
+    for line in src.splitlines():
+        if line.startswith(f"{name}() {{"):
+            capturing = True
+        if capturing:
+            out.append(line)
+            if line == "}":
+                break
+    if not out:
+        raise AssertionError(f"脚本里找不到函数 {name}")
+    return "\n".join(out)
+
+
+class ResidentExitCodeContractTests(unittest.TestCase):
+    """⚠ 常驻守护的**退出码**就是 launchd 的「还要不要拉我」的信号(台账 §0.58)。
+
+    作业的 KeepAlive 是 **KeepAlive{SuccessfulExit=false}** ⇒⇒
+    **退出码 0 = 「正常结束」⇒⇒ launchd 从此不再拉起它**; 非 0 ⇒⇒ 会退避后继续拉。
+
+    ⚠⚠⚥ 2026-12-10 18:0x 实测踩过的坑: 重启守护时, 新实例撞上**还没退场的旧实例**
+      ⇒⇒ 旧分支以 0 退出 ⇒⇒ launchd 认定「正常结束」⇒⇒ **不再拉**;
+      旧实例随后自己退场 ⇒⇒ 结果**一个守护都没在跑**, 只能靠人工 kickstart 救回。
+    ⇒⇒ 所以「**我不是那个在跑的守护**」的分支一律必须退**非 0**;
+      唯一保留退 0 的是「卷没挂载」—— 那是**刻意**等 WatchPaths 再触发的正常退出。
+
+    本测试**真跑**脚本(不是文本断言)⇒⇒ 退出码是实测的, 不是推断的。
+    """
+
+    SCRIPT = LAUNCHD_DIR / "run-resident.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = cls.SCRIPT.read_text(encoding="utf-8")
+
+    def _run_function(self, func: str, lock_dir: str, timeout: int = 20):
+        """把某个函数单独喂给 sh 跑一遍 ⇒⇒ 返回 (rc, stdout)。"""
+        body = _extract_shell_function(self.src, func)
+        script = f"{body}\nLOCK_DIR={lock_dir}\n{func}\n"
+        proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                              timeout=timeout)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_lock_held_by_a_live_pid_exits_non_zero(self):
+        """锁被**活着的** pid 占着 ⇒⇒ 我不是那个守护 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            lock = os.path.join(td, "lock.d")
+            os.mkdir(lock)
+            # 本测试进程自己的 pid 一定是"活着的" ⇒ 走「已有实例在跑」那条分支
+            with open(os.path.join(lock, "pid"), "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+            rc, out = self._run_function("acquire_single_instance", lock)
+        self.assertNotEqual(rc, 0,
+                            f"锁被占着却退 0 ⇒⇒ launchd 会认为「正常结束」⇒⇒ "
+                            f"守护永久变暗; 输出={out!r}")
+        self.assertIn("已有实例在跑", out)
+
+    def test_lock_acquisition_failure_exits_non_zero(self):
+        """锁取不到(mkdir 一直失败)⇒⇒ 我不是那个守护 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            # LOCK_DIR 指向一个**普通文件** ⇒ mkdir 必然失败(ENOTDIR)⇒⇒
+            # 走到「取锁失败」那条分支(与 root 无关, 不靠权限制造失败)。
+            lock = os.path.join(td, "not-a-dir")
+            with open(lock, "w", encoding="utf-8") as f:
+                f.write("x")
+            rc, out = self._run_function("acquire_single_instance", lock)
+        self.assertNotEqual(rc, 0,
+                            f"取锁失败却退 0 ⇒⇒ 同上, launchd 会永久放弃这个作业; 输出={out!r}")
+        self.assertIn("取锁失败", out)
+
+    def test_volume_not_mounted_still_exits_zero(self):
+        """「卷没挂载」是**刻意**的正常退出 ⇒⇒ 必须**保持退 0**。
+
+        这条是本组用例的另一半: 把所有分支都改成非 0 是过度修正 ——
+        卷没挂载时 launchd 不该反复拉(该由 WatchPaths 在盘回来时再触发)。
+        """
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["OMLX_ROOT"] = os.path.join(td, "no-such-volume")
+            env["OMLX_LOAD_BUDGET_GB"] = "42"
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        self.assertEqual(proc.returncode, 0,
+                         f"卷没挂载应当退 0(等 WatchPaths 再触发); 实际 {proc.returncode}; "
+                         f"输出={(proc.stdout + proc.stderr)[:400]!r}")
+
+    def test_plist_keepalive_is_the_contract_this_rests_on(self):
+        """把 launchd 那一侧的契约也钉住: SuccessfulExit=false ⇒⇒ 退出码 0 = 不再拉。
+
+        ⚠ 若哪天有人把 KeepAlive 改成 true(或删掉 SuccessfulExit),
+          「退出码 = 还要不要拉我」这个前提就变了 ⇒⇒ 本组用例的语义要跟着重写。
+        """
+        plist = (DAEMON_DIR / "com.omlx.resident.plist").read_bytes()
+        parsed = plistlib.loads(plist)
+        self.assertEqual(parsed["KeepAlive"], {"SuccessfulExit": False},
+                         "作业的 KeepAlive 契约变了 ⇒⇒ 退出码语义要重新对齐")
+
+
     def test_proxy_keeps_streaming_semantics(self):
         """别把断连处理改成"吞掉真正的错误"。"""
         src = (OMLX_DIR / "bin" / "omlx-autostart").read_text(encoding="utf-8")
         self.assertIn("except (BrokenPipeError, ConnectionResetError):", src)
         self.assertIn('f"http://{HOST}:{port}/{rest}"', src)
+
+
+class GatewayExitCodeContractTests(unittest.TestCase):
+    """⚠ 网关守护的**退出码**就是 launchd 的「还要不要拉我」的信号(台账 §0.58 / §0.60)。
+
+    作业 com.omlx.gateway 的 KeepAlive 是 **KeepAlive{SuccessfulExit=false}** ⇒⇒
+    → **退出码 0 = 「正常结束」⇒⇒ launchd 从此不再拉起它**; 非 0 ⇒⇒ 会退避后继续拉(30 s)。
+
+    ⚠⚠⚥ 为什么网关也必须守同一条契约(2026-12-10 实测与推演同源):
+      「我不是那个在跑的守护」/「我起不来」的分支退 0 ⇒⇒ 等于**骗 launchd 说「没事」**
+      ⇒⇒ 网关作业**永久变暗**, 而且 WatchPaths 只盯 conf/models.json、**不盯网关配置**
+      ⇒⇒ 没有第二次触发 ⇒⇒ 只能靠人工 kickstart 救回。
+    ⇒⇒ 唯一保留退 0 的是「卷没挂载」—— 那是**刻意**等 WatchPaths 再触发的正常退出。
+
+    本测试**真跑**脚本(不是文本断言)⇒⇒ 退出码是实测的。
+    ⚠ 为不碰真机: PATH 里塞 `lsof` 替身(不输出)⇒ 脚本就不会去 kill 真的 :4000 监听者;
+      `litellm` 用一个假二进制替身 ⇒ 不会真的起网关。
+    """
+
+    SCRIPT = LAUNCHD_DIR / "run-gateway.sh"
+
+    def _sandbox(self, td, *, with_config=True, ps_says_one=False):
+        """搭一个假的 OMLX_ROOT + PATH 替身 ⇒⇒ 返回 (env, 替身目录)。"""
+        root = pathlib.Path(td) / "volume"
+        (root / "gateway" / "venv" / "bin").mkdir(parents=True, exist_ok=True)
+        if with_config:
+            (root / "gateway" / "litellm-config.yaml").write_text("model_list: []\n",
+                                                                 encoding="utf-8")
+        fake_litellm = root / "gateway" / "venv" / "bin" / "litellm"
+        fake_litellm.write_text("#!/bin/sh\necho FAKE-LITELLM-STARTED\nexit 0\n",
+                                encoding="utf-8")
+        fake_litellm.chmod(0o755)
+        shim = pathlib.Path(td) / "shim"
+        shim.mkdir()
+        # ⚠ lsof 替身: 不输出 ⇒ 脚本认为没有残留 :4000 ⇒ 不会 kill 任何真进程
+        (shim / "lsof").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (shim / "lsof").chmod(0o755)
+        if ps_says_one:
+            # ⚠ ps 替身: 让脚本以为自己是孤儿(父进程=1)
+            (shim / "ps").write_text("#!/bin/sh\necho 1\n", encoding="utf-8")
+            (shim / "ps").chmod(0o755)
+        env = dict(os.environ)
+        env["PATH"] = f"{shim}:{env.get('PATH', '')}"
+        env["OMLX_ROOT"] = str(root)
+        return env, root
+
+    def test_orphan_branch_exits_non_zero(self):
+        """⚠⚠ 孤儿分支(父进程=1)⇒⇒ 我不是那个在跑的 ⇒⇒ 必须退**非 0**。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td, ps_says_one=True)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("孤儿", out, f"没走到孤儿分支; 输出={out!r}")
+        self.assertNotEqual(proc.returncode, 0,
+                            f"孤儿分支退 0 ⇒⇒ launchd 认定「正常结束」⇒⇒ 网关永久变暗; 输出={out!r}")
+
+    def test_missing_gateway_config_exits_non_zero(self):
+        """⚠⚠ 缺网关配置 ⇒⇒ 我起不来 ⇒⇒ 必须退**非 0**(WatchPaths 不盯它, 退 0 就是永久变暗)。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td, with_config=False)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("缺网关配置", out, f"输出里没看到缺配置的分支; 输出={out!r}")
+        self.assertNotEqual(proc.returncode, 0,
+                            f"缺配置却退 0 ⇒⇒ launchd 不再拉 ⇒⇒ 网关永久变暗; 输出={out!r}")
+
+    def test_volume_not_mounted_still_exits_zero(self):
+        """「卷没挂载」是**刻意**的正常退出 ⇒⇒ 必须**保持退 0**(等 WatchPaths 再触发)。"""
+        with tempfile.TemporaryDirectory() as td:
+            env = dict(os.environ)
+            env["OMLX_ROOT"] = os.path.join(td, "no-such-volume")
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        self.assertEqual(proc.returncode, 0,
+                         f"卷没挂载应当退 0; 实际 {proc.returncode}; "
+                         f"输出={(proc.stdout + proc.stderr)[:400]!r}")
+
+    def test_normal_path_actually_starts_the_gateway(self):
+        """⚠ 正控: 正常路径必须真的把网关拉起来 ⇒⇒ 否则上面几条可能只是「提前退 0」。"""
+        with tempfile.TemporaryDirectory() as td:
+            env, _ = self._sandbox(td)
+            proc = subprocess.run(["sh", str(self.SCRIPT)], capture_output=True,
+                                  text=True, timeout=60, env=env)
+        out = proc.stdout + proc.stderr
+        self.assertIn("FAKE-LITELLM-STARTED", out,
+                      f"正常路径没有真的起网关(可能提前退了); 输出={out!r}")
+
+    def test_plist_keepalive_is_the_contract_this_rests_on(self):
+        """把 launchd 那一侧的契约也钉住: SuccessfulExit=false ⇒⇒ 退出码 0 = 不再拉。"""
+        plist = (DAEMON_DIR / "com.omlx.gateway.plist").read_bytes()
+        parsed = plistlib.loads(plist)
+        self.assertEqual(parsed["KeepAlive"], {"SuccessfulExit": False},
+                         "网关作业的 KeepAlive 契约变了 ⇒⇒ 退出码语义要重新对齐")
 
 
 class SyncScriptTests(unittest.TestCase):
@@ -371,6 +590,25 @@ class SyncScriptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.src = SYNC.read_text(encoding="utf-8")
+
+    def test_check_mode_also_compares_the_home_runner_scripts(self):
+        """⚠⚠⚥ check 模式必须**也比对**那三个 runner(2026-12-10 补)。
+
+        为什么: 三个 runner 装在**家目录**(launchd 能读 home, 但读不了外接卷)
+        ⇒⇒ 它们不在卷上的 FILES 清单里 ⇒⇒ 以前 push 会写、**check 从不查**
+        ⇒⇒ 结果「run-resident.sh 里写死了 72」这个漂移能**潜伏四天没人知道**。
+        ⇒⇒ **只写不查 = 假的声明化** ⇒⇒ check 与 push 必须是同一份清单。
+        """
+        for runner in ("run-autostart.sh", "run-gateway.sh", "run-resident.sh"):
+            self.assertIn(runner, self.src, runner)
+        # 清单必须被 check 与 push **共用**(同一个 RUNNERS 数组), 不能各写一份
+        self.assertIn("RUNNERS=(", self.src)
+        self.assertIn('for r in "${RUNNERS[@]}"', self.src)
+        # check 模式里也要出现它 ⇒⇒ 断言它在 check 分支内
+        check_branch = self.src.split('if [ "$MODE" = "check" ]; then', 1)[-1].split(
+            "\nfi\n", 1)[0]
+        self.assertIn('${RUNNERS[@]}', check_branch,
+                      "runner 的漂移比对必须落在 check 分支里")
 
     def test_sync_fixes_log_dir_ownership(self):
         """日志目录属主必须被设成作业的 UserName。

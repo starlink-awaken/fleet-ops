@@ -20,16 +20,16 @@ action = "同 bwg2(重种 known_hosts + 同步 config); 注: KiwiVM 面板凭据
 [[event]]
 id = "tencent-light-expiry"
 type = "date"
-date = "2026-12-15"
+date = "2027-12-15"
 days_warn = 14
 title = "tencent-light-01 轻量机到期"
-action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删、ACL 903 已移除、mini 看门狗切 tencent-sv,bd-bj。✅ 2026-12-04 CF 侧补齐: DNS derp-light 已删(1.1.1.1 已 NXDOMAIN)、dns_cf 令牌轮换为 dns_cf-acme-fleet-20261204(zone 级 fshwjw.top·仅 DNS Edit)并分发 tencent-sh/bd-bj(域 conf CF_Token + account.conf SAVED_CF_Token 双落)、旧令牌「编辑区域 DNS」与孤儿 work-agent-acme-fshwjw 已在 CF 撤销、bj-aly 旧副本回收(aly 残留一枚早已失效的死令牌值, 无害未动)。⏳ 12-15 实例到期退租"
+action = "✅ 2026-12-03 撤收已执行: derper 停+cron 清+凭据/证书删、ACL 903 已移除、mini 看门狗切 tencent-sv,bd-bj。✅ 2026-12-04 CF 侧补齐: DNS derp-light 已删(1.1.1.1 已 NXDOMAIN)、dns_cf 令牌轮换为 dns_cf-acme-fleet-20261204(zone 级 fshwjw.top·仅 DNS Edit)并分发 tencent-sh/bd-bj(域 conf CF_Token + account.conf SAVED_CF_Token 双落)、旧令牌「编辑区域 DNS」与孤儿 work-agent-acme-fshwjw 已在 CF 撤销、bj-aly 旧副本回收(aly 残留一枚早已失效的死令牌值, 无害未动)。✅ 2026-12-09 订正: 用户口报「已续费一年」⇒ ⇒ 到期日由 2026-12-15 顺延至 2027-12-15, 退租同步顺延; 同日实测 82.156.154.76:22 TCP OPEN(实例仍在线)。⚠ 撤收已完成项不变(derper 停/cron 清/ACL 903 移除/DNS 删/凭据 shred)⇒ ⇒ 但空实例在 2027-12-15 前仍在线计费, 待裁决: 作冷备(DERP 倒备候选/看门狗第四宿主/跳板)还是提前退租"
 
 [[event]]
 id = "derp-le-certs"
 type = "note"
 title = "LE 证书 derp(12-22)/derp-bj(12-23)/aly.cer(12-20) acme.sh 自动续"
-note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警。2026-12-03 撤收订正: derp-light 续期 cron 已清(light); derp-bj(bj-aly)已停, 901 现役 derp-bj2(bd-bj, acme 2026-12-02 新签)由 bd-bj 本机 --cron 续"
+note = "2026-11-08 核实三证书自动续全部有效(notAfter 基线已记)——仅记录不告警。2026-12-03 撤收订正: derp-light 续期 cron 已清(light); derp-bj(bj-aly)已停, 901 现役 derp-bj2(bd-bj, acme 2026-12-02 新签)由 bd-bj 本机 --cron 续。2026-12-09 订正(901 切走之后): 901 现役 = derp.fshwjw.top(tencent-sh 宿主)⇒ ⇒ 该证书由 tencent-sh 本机 acme.sh 续期(notAfter 2027-02-21, raw sha256 bd17d60d…58b3, 证书名 CN=derp.fshwjw.top); bd-bj 的 derp-bj2 证书退为倒备(续期仍在跑, 但已不承载 901), 故 901 的证书续期责任现在在 tencent-sh 那一侧"
 
 [[event]]
 id = "domain-fshwjw"
@@ -46,3 +46,11 @@ date = "2027-09-22"
 days_warn = 30
 title = "tencent-sv / tencent-sh 实例到期"
 action = "续费或迁移。2026-11-09 用户控制台口报 2027-09-22(两台同批; 若控制台显示不同日请纠正)。sv 是四职机器(代理主力+跳板+看门狗+v6点), 到期前按 NETWORK-ARCHITECTURE §6 #5 预案分流。"
+
+[[event]]
+id = "5g-cpe-arrears"
+type = "date"
+date = "2026-12-23"
+days_warn = 3
+title = "5G CPE 欠费到期(两张 ICCID)"
+action = "到期当天两张 ICCID 一起查 10086(CMCC 898604600126D0003461 + CUCC 89860626570000067949)+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测。当前靠路由器改路顶住(中枢出口已恢复)⇒ ⇒ 欠费到 12-23 为止。⚠ 2026-12-11 15:5x 实测: studio-01 的两个 LM Studio 引擎(:8001 dense 8.42GB / :8002 MoE 16.95GB)是 KeepAlive 系统 LaunchDaemon ⇒ ⇒ 内存占用与该 CPE 无关, 别混为一谈。"

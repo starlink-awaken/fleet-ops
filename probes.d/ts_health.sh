@@ -40,26 +40,32 @@
 # 输出: ts_running(0/1) / ts_mode(daemon|app|none) / ts_gui_only(0/1)
 case "$(uname -s)" in
   Linux|Darwin)
-    _pt="${TMPDIR:-/tmp}/.fleet-ts-$$"
-    # 封顶范式(照 probes.d/vol_usage.sh): 后台起 ps + (sleep 5; kill -TERM) + wait。
+    # ⚠ 竞态修复(2026-12-16): 旧范式 ${TMPDIR}/.fleet-ts-$$ + 孤儿看门狗在 PID 复用时
+    #   误杀后续进程 ⇒ 改 mktemp 唯一文件 + 看门狗校验文件仍在(完成已 rm ⇒ 不误杀)。
+    # 封顶范式(照 probes.d/_template.sh): 后台起 ps + 看门狗 + wait。
     # ⚠ 外面套一层子 shell 并把它的 stderr 丢掉: 看门狗/作业通知随 shell 而异
     #   (bash / dash / POSIX sh 的作业通知行为各不相同, 具体会不会出现"Terminated: 15"
     #   取决于 shell 与竞态, 无法一概而论), 统一丢弃最省事 ——
     #   采集器把 stderr 当失败原因, 作业通知混进采集通道会被当成探针的诊断噪音。
     # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
     #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
-    _rc=0
-    if ! (
-      ps -Ao comm= >"$_pt" 2>/dev/null &
-      _pp=$!
-      ( sleep 5; kill -TERM "$_pp" 2>/dev/null ) >/dev/null 2>&1 &
-      _pk=$!
-      wait "$_pp" 2>/dev/null
-      _prc=$?                    # ← 必须先抓住: 后面的 kill 会覆盖 $?
-      kill -TERM "$_pk" 2>/dev/null
-      [ "$_prc" = 0 ]
-    ) 2>/dev/null; then
-      _rc=1
+    _pt=$(mktemp "${TMPDIR:-/tmp}/.fleet-ts.XXXXXX" 2>/dev/null)
+    _rc=1
+    if [ -n "$_pt" ] && [ -f "$_pt" ]; then
+      if ! (
+        ps -Ao comm= >"$_pt" 2>/dev/null &
+        _pp=$!
+        ( sleep 5; [ -f "$_pt" ] && kill -TERM "$_pp" 2>/dev/null ) >/dev/null 2>&1 &
+        _pk=$!
+        wait "$_pp" 2>/dev/null
+        _prc=$?                  # ← 必须先抓住: 后面的 kill 会覆盖 $?
+        kill -TERM "$_pk" 2>/dev/null
+        [ "$_prc" = 0 ]
+      ) 2>/dev/null; then
+        _rc=1
+      else
+        _rc=0
+      fi
     fi
     _ps=$(cat "$_pt" 2>/dev/null)
     rm -f "$_pt" 2>/dev/null

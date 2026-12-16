@@ -48,7 +48,9 @@ case "$(uname -s)" in
     #   后果不是小数点问题: 阈值组 [panic_count_24h] 是 warn=0.5 / crit=2,
     #   ⇒ 真崩了 1 次(应判 warn)会被抬成 2 ⇒ 判 crit("反复崩溃")。
     #   实测: 24 小时内真崩溃 3 次, 探针报 4。
-    _mt="${TMPDIR:-/tmp}/.fleet-mem-$$"
+    # ⚠ 竞态修复(2026-12-16): 旧范式 ${TMPDIR}/.fleet-mem-$$ 在循环中多目录共用同一
+    #   文件, 叠加孤儿看门狗(sleep 5; kill)在 PID 复用时误杀 ⇒ 改每轮 mktemp 唯一文件
+    #   + 看门狗校验文件仍在(正常完成已 rm ⇒ 不误杀)。
     _n=0
     _ok=1
     _pd=""
@@ -74,23 +76,26 @@ case "$(uname -s)" in
       #   采集器把 stderr 当失败原因, 作业通知混进去会被当成探针的诊断噪音。
       # ⚠ 子 shell 只用"成功/失败"表达结果(最后一条是 [ ... ]), 不用退出语句 ——
       #   片段按字母序拼进同一段远端 sh, 退出语句会吞掉后面所有片段。
+      _mt=$(mktemp "${TMPDIR:-/tmp}/.fleet-mem.XXXXXX" 2>/dev/null)
+      [ -n "$_mt" ] && [ -f "$_mt" ] || { _ok=0; continue; }
       if ! (
         find "$_d" -name '*.panic' ! -name '.contents.panic' -mtime -1 >"$_mt" 2>/dev/null &
         _mp=$!
-        ( sleep 5; kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
+        ( sleep 5; [ -f "$_mt" ] && kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
         _mk=$!
         wait "$_mp" 2>/dev/null
         _mrc=$?                   # ← 必须先抓住: 后面的 kill 会覆盖 $?
         kill -TERM "$_mk" 2>/dev/null
         [ "$_mrc" = 0 ]
       ) 2>/dev/null; then
+        rm -f "$_mt" 2>/dev/null
         _ok=0                     # 读不到/超时 ⇒ 跳过该目录的计数, 不当 0 个 panic
         continue
       fi
       _mc=$(wc -l <"$_mt" 2>/dev/null | tr -d ' \t')
       if [ -n "$_mc" ]; then _n=$((_n + _mc)); fi
+      rm -f "$_mt" 2>/dev/null
     done
-    rm -f "$_mt" 2>/dev/null
     if [ "$_ok" = 1 ]; then echo "panic_count_24h=$_n"; fi
     ;;
 esac

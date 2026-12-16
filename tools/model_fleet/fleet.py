@@ -119,6 +119,7 @@ echo -n "VER="; ~/.lmstudio/bin/lms --version 2>/dev/null | head -1
 echo -n "PORT="; lsof -nP -iTCP:1234 -sTCP:LISTEN 2>/dev/null | grep -c LISTEN || echo 0
 echo -n "MODELS="; find -L ~/.lmstudio/models -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' '
 echo -n "APP="; defaults read '/Applications/LM Studio.app/Contents/Info' CFBundleShortVersionString 2>/dev/null || echo NONE
+echo -n "LLMSTER="; find -L ~/.lmstudio/llmster -maxdepth 3 -name llmster -type f 2>/dev/null | head -1 | xargs -n1 basename 2>/dev/null || echo NONE
 """
     unhealthy = 0
     for name, target in NODES.items():
@@ -126,11 +127,14 @@ echo -n "APP="; defaults read '/Applications/LM Studio.app/Contents/Info' CFBund
         kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
         app = kv.get("APP", "NONE")
         port = kv.get("PORT", "0")
-        # 健康判据：版本统一 + app 存在即可。server 端口仅作参考（CLI 驱动不依赖常驻 server）。
-        status = "OK" if app.startswith("0.4.31") else "CHECK"
+        llmster = kv.get("LLMSTER", "NONE")
+        # 健康判据：app 0.4.31 或 llmster headless daemon 存在且 API 端口在听，二者任一即 OK。
+        # 新版 CLI(f2451dc) 依赖 llmster；官方 DMG 新装 app 首次需 GUI 初始化，但 llmster 可 headless 服务。
+        headless_ok = llmster != "NONE" and port != "0"
+        status = "OK" if (app.startswith("0.4.31") or headless_ok) else "CHECK"
         if status != "OK":
             unhealthy += 1
-        print(f"  {name:<14} app={app:<10} port={port:<3} models={kv.get('MODELS','?'):<4} {status}")
+        print(f"  {name:<14} app={app:<10} llmster={llmster:<10} port={port:<3} models={kv.get('MODELS','?'):<4} {status}")
     print("=== NAS 冷备盘 ===")
     rc, out, _ = run(ssh_cmd(NAS_HOST, "df -h /mnt/@usb/sdb | tail -1"), timeout=30)
     print("  ", out.strip() if rc == 0 else "UNREACHABLE")

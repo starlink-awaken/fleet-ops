@@ -10,7 +10,7 @@ SSOT 清单在 world-genesis：`genesis-collaboration/agx-exec/specs/model-fleet
 - `ai.modelfleet.d.plist` — 控制面 HTTP LaunchAgent 模板
 - `ai.modelfleet.health.plist` — 每 10 分钟健康检查 LaunchAgent（已部署本机）
 - `health-cron.sh` — 健康检查脚本，结果 append-only 落盘 `evidence/model-fleet/health-*.json`，异常写 `alerts.log`
-- `upgrade-lmstudio.sh` — 统一升级脚本（从最新版本节点分发 app）
+- `upgrade-lmstudio.sh` — 统一维护脚本：`check`（状态）/ `llmster`（headless daemon 分发+启动 API）/ `dmg`（官方 DMG 安装 app）。**注意：app 禁用 tar/ditto 跨机分发（破坏签名），必须每机官方 DMG 安装；headless 能力靠独立的 llmster daemon，可 tar 分发。**
 - `config/tailscale-service-registry.toml` 中 `model-fleet` 服务（T2，expose=http，tailnet only）
 - 控制面经 tailscale serve 发布：`http://unit-mac-03/model-fleet`（`/health`、`/inventory` 实测 200）
 
@@ -58,15 +58,17 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 ## 关键技术决策
 
 - **冷备用 tar-over-ssh**，不用 rsync/scp：NAS 的旧 SFTP 实现与 macOS rsync 3.5/scp SFTP 模式不兼容（实测报 invalid path / Unknown status），tar 流可靠。
-- **分发用 tar + 从最新节点拉**：公网 LM Studio CDN 仅 ~0.05-0.9 MB/s（696MB 要数小时），而机间 LAN 90-117 MB/s。
-- **CLI 依赖运行中的 app**：tar 拷贝的 app 丢失代码签名 → 启动崩溃（Killed 9 / load RC134）。新装机器必须用官方 DMG（保留签名），不能只拷 app。
+- **app 禁用跨机分发（2026-12-16 订正）**：tar/ditto 拷贝 LM Studio.app 会破坏代码签名 → CLI 报 "No valid installation found"、API server 不开、GUI 崩溃（Killed 9 / RC134）。**app 必须每机用官方 DMG 安装**（`hdiutil attach` + `ditto` 从挂载点装，codesign VALID）。公网 CDN ~0.05MB/s，DMG 要数小时，尽量复用已验证的 brew 缓存 DMG。
+- **headless 靠独立 llmster daemon**：新版 CLI(f2451dc) 依赖 `~/.lmstudio/llmster/<ver>/llmster`，缺它则报 "No valid installation found"（与 app 版本无关）。llmster 是独立二进制+runtime（codesign VALID），**可 tar 从已装节点分发**到同架构节点，写 `~/.lmstudio/.internal/llmster-install-location.json`，再 `lms server start` 即可 headless 开 API（1234）。用 `upgrade-lmstudio.sh llmster <源> <目标...>` 执行。
 
 ## 待办 / 边界
 
 - [x] 8T 固态"存储中枢"确认 = **unit-mac-02**（外置 5 卷合计约 8.1TB：MODEL-STORE 2T / Data 2T / MOVESPEED+SHAREDWORK+SHAREDMODEL 4.1T），温备主库 SHAREDMODEL 已软链暴露并纳入 SSOT。
 - [ ] **unit-mac-02 GUI 启动 LM Studio**：官方 DMG 已装（0.4.31、签名完好、CLI 可用），温备库软链已就位；但 macOS 无法从 SSH/launchd 会话启动 GUI app（LaunchServices "Domain does not support specified action"）。需创造者在本机图形界面双击启动 LM Studio 一次，之后 CLI 才能连上。这是 headless 的硬约束，非安装问题。
 - [ ] **unit-mac-02 控制面 LaunchAgent 自启**：`ai.modelfleet.d.plist` 已部署到该机 `~/Library/LaunchAgents/`，但 SSH 会话 `launchctl bootstrap/load` 均返回 "Domain does not support specified action"；前台直跑 `server.py` 实测 `/health`=ok、63 模型。需创造者在本机 GUI 会话 `launchctl load -w ~/Library/LaunchAgents/ai.modelfleet.d.plist` 一次（或双击 plist）。
-- [ ] 冷备扩展：unit-mac-04 的 551G 模型库（无 NAS 公钥 + 网络隔离，需先修复互信或走物理盘）。
+- [x] **unit-mac-01/03 headless 恢复（2026-12-16）**：两机 app 物理丢失（旧进程持有已删除 inode）。官方 DMG 重装 app（0.4.29+2，codesign VALID）+ 从 mac-04 分发 llmster 0.1.4+1 并写 install-location.json。`lms server start` 后 API 1234 = HTTP 200，`lms ls` 正常列模型；mac-01 reranker 实测加载成功。全集群 health 恢复 5/5。
+- [ ] unit-mac-01/03 的 GUI app 为 0.4.29+2（低于目标 0.4.31+1）。headless(llmster 0.1.4+1) 已与集群一致、实测可用；app 升级需官方 0.4.31 DMG，可在各机 GUI 内用 app 自动更新完成。
+- [ ] 冷备扩展：u04→NAS 链路已打通（公钥已授权加入，bge-m3 322M 验证落盘）；551G 全量冷备待分批 tar-over-ssh 执行。
 - [ ] 语音/TTS 与重排模型的 GUI 实际确认（执行方无 GUI 访问能力；CLI 加载受 LM Studio 机制限制，文件完整且 API 可见）。
 - [x] tailscale serve 发布 model-fleet（已授权）：unit-mac-03 以 `--http=80 --set-path=/model-fleet` 发布，保留原 18500 serve。原 unit-mac-04 无 tailscale 命令故改由 unit-mac-03 承载。
 - [ ] HTTP `/verify?node=<跨机>` 受 launchd 进程 SSH 上下文限制返回全 missing（本机 self verify 正常）；跨机校验请用 CLI `fleet.py verify --node X`（实测 50 OK / 2 MISMATCH / 0 MISSING）。

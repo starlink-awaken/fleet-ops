@@ -1,0 +1,30 @@
+# 冷备状态（2026-12-16 实测）
+
+冷备目标：`unit-nas-01:/mnt/@usb/sdb/model-fleet-cold`（13T USB 盘，当前 16G 已用）
+
+## 已冷备（7 个模型，16G，逐项校验通过）
+
+| 模型 | 大小 | 文件数 | 来源 |
+|---|---|---|---|
+| flaglow/BAAI-bge-reranker-v2-m3-mlx-fp16 | 2.2G | 7 | unit-mac-03 |
+| ggml-org/GLM-OCR-GGUF | 1.4G | 4 | unit-mac-03 |
+| lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit | 2.9G | 28 | unit-mac-03 |
+| lmstudio-community/gemma-4-E4B-it-GGUF | 5.9G | 4 | unit-mac-03 |
+| mlx-community/Kokoro-82M-bf16 | 372M | 120 | unit-mac-03 |
+| mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit | 2.9G | 30 | unit-mac-03 |
+| mlx-community/bge-m3-mlx-4bit | 322M | 9 | unit-mac-03（曾因超时残缺2文件，已重传修复） |
+
+## 未冷备（原因）
+
+- **unit-mac-04 的 25 个独有模型（551G）**：该机到 NAS 无 SSH 公钥 + 网络隔离（tailnet IP 超时），无法直连冷备。需：①分发公钥 ②修复主机名 ③或物理盘直拷。
+- **MBP primary 的 2 个（Qwythos GGUF 6.16G + Qwen3-Coder-Next 41.8G）**：本机到 NAS 链路仅 ~5MB/s（41.8G 需 2.3h）。bge-m3 已从本机测试性冷备（计入上表）。
+- 其余跨机重复模型：按 SSOT primary 去重，由各 primary 节点负责，不重复冷备。
+
+## 冷备方法
+
+tar-over-ssh（rsync/scp 与 NAS 旧 SFTP 不兼容）：
+```bash
+ssh <源机> "cd ~/.lmstudio/models/<pub> && tar cf - <model> | \
+  ssh -o BatchMode=yes unit-nas-01 'cd /mnt/@usb/sdb/model-fleet-cold/<pub> && tar xf -'"
+```
+或用 `fleet.py cold-backup --node <primary> --apply`。

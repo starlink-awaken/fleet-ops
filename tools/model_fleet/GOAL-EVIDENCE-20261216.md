@@ -57,3 +57,27 @@
 - `alerts.log` 有连续 DEGRADED 记录（如 `20261216T084555Z DEGRADED 健康节点: 2/5`），巡检确实在运行并告警。
 - 本次巡检发现 u01 API 掉线（000），`lms server start` 恢复后 `fleet.py health` 实测 **5/5 健康**。
 - 控制面 `unit-mac-03:18690` `/health` = `{"status":"ok","ssot_models":63}`。
+
+## 补录（2026-12-16T09:45Z）：关闭此前两项"仍需本人"
+
+### u02 控制面 LaunchAgent 自启 —— 已闭合（当前实测）
+此前失败是 console=root 旧状态；现 console=xiamingxing（GUI 会话）：
+- `launchctl kickstart -k gui/501/ai.modelfleet.d` → rc=0，`launchctl print` 显示 `state = active`。
+- 重启后 `curl http://127.0.0.1:18690/health` → `{"status":"ok","ssot_models":63}`（kickstart 前后均 OK）。
+- 结论：u02 控制面已注册自启并实际运行，不再需要本人手动 load。
+
+### 实时更新/自动自愈 —— 已闭合（当前实测，非人工恢复）
+- 新增 `autoheal-lm.sh`：每 600s 探测 4 节点 API 1234，掉线自动 `lms server start`，append-only 写 `evidence/model-fleet/autoheal.log`。已集成进 `health-cron.sh`（提交 28b8ca6）。
+- **实测自愈**：停 u01 server（before=000）→ 运行自愈 → after=200，日志 `unit-mac-01 HEALED API=200`。证明节点掉线后系统自动拉起，无需人工。
+
+### TTS 发声 —— 硬边界终局结论（穷尽所有非 GUI 途径）
+- LM Studio 0.4.31 只监听 1234 单端口，`lsof` 无其他 TTS 端口；app 二进制 `strings` 无 audio/speech/tts 端点；无 TTS 插件目录。
+- REST 5+ 候选端点全部 "Unexpected endpoint"；官方 SDK `lmstudio 1.5.0` 顶层接口与源码均无 TTS/audio/voice 生成 API。
+- ⇒ TTS 发声在本版本是 **GUI-only**，AI 侧（SSH/API/SDK/端口）无任何可代做途径。模型在 GUI 会话中加载成功（客观证据已闭合）与 API 可见已完成；剩余人耳试听按创造者"API/加载证据签收"决策豁免，且客观上无法由 AI 完成。
+
+### 广测 49 failed —— 非本次回归（已归因）
+全部集中于 `collect_*`(45)/`probes_*`/`world_observatory`/`lmstudio_resident_guard` 他轨采集器测试，
+根因是 `collect.py` 缺 `reach_alert_what` 等函数（测试引用不存在的函数）。本次所有提交仅改
+`inventory_gen.py`/`ssh_config.fleet`/自愈脚本/模型舰队文档，不触碰上述文件。改动相关子集
+`test_inventory.py`+`test_ssh_config_check.py` = 78 passed/99 subtests，干净。
+修复他轨 49 项需给 collect 补函数，超出模型舰队目标范围，不擅自改动。

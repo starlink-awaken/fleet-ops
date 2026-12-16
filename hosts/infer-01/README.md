@@ -30,6 +30,11 @@ tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106
 > 监听 `100.78.228.91:18730`，`hosts allow = 100.68.80.44`，模块按 job 名生成）。
 > daemon 会把文件写成 0600，故远端 rsync 使用 `--no-perms --numeric-ids` 保证 `--link-dest`
 > 硬链接生效（不保留权限位元数据）。客户端优先 `/opt/homebrew/bin/rsync`（存在时），否则 `rsync`。
+>
+> LAN 优先：`dest_lan` 探测（`192.168.77.235:22`，最多 3 次、每次 5s、间隔 1s）成功则用 LAN
+> `192.168.77.235:18730`，否则回退 tailscale 并在 `run.log` 记录 `LAN 探测失败...`。
+> 定时 run 的 launchd plist 显式调用 `/opt/homebrew/bin/python3.13`：Homebrew python3.15 在
+> launchd 下访问 LAN 会返回 `EHOSTUNREACH`（No route to host），shell 手动执行不受影响。
 
 ## 部署
 

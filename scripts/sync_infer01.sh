@@ -93,7 +93,16 @@ for tmpl in "$ROOT"/hosts/infer-01/launchd/*.plist.tmpl; do
     fi
   elif [ "$changed" = "1" ] || [ "$loaded" = "0" ]; then
     launchctl bootout "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
-    if launchctl bootstrap "gui/$UID_NUM" "$dst"; then
+    # bootout 后 launchd 可能尚未摘除旧作业，立即 bootstrap 偶发 EIO；短暂重试。
+    loaded_ok=0
+    for attempt in 1 2 3 4 5; do
+      if launchctl bootstrap "gui/$UID_NUM" "$dst" 2>/dev/null; then
+        loaded_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$loaded_ok" = "1" ]; then
       say "[load] $label"
     else
       say "[FAIL] launchctl bootstrap 失败: $label（可能需要在图形登录会话里手动执行）" >&2

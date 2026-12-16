@@ -6,6 +6,8 @@
 	<string>com.fleetops.doc-backup-run</string>
 	<key>ProgramArguments</key>
 	<array>
+		<!-- 显式用 python3.13：launchd 下 Homebrew python3.15 访问 LAN 会报 No route to host -->
+		<string>/opt/homebrew/bin/python3.13</string>
 		<string>__HOME__/.local/bin/doc-backup</string>
 		<string>run</string>
 	</array>

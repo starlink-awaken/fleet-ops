@@ -230,7 +230,7 @@ def split_dest(dest: str) -> tuple[str | None, str]:
         return host, path
     raise ValueError(f"dest 需要 host:/abs/path 或 /abs/path 形式: {dest}")
 
-def resolve_job_dest(job: dict) -> tuple[dict, str]:
+def resolve_job_dest(job: dict, logger: RunLogger | None = None) -> tuple[dict, str]:
     """解析 job 的有效 dest：dest_lan 的 ssh 端口可达则优先走 LAN，否则回退 dest。"""
     host, base = split_dest(job["dest"])
     label = f"tailscale({host})" if host else "local"
@@ -238,12 +238,23 @@ def resolve_job_dest(job: dict) -> tuple[dict, str]:
     if lan_dest:
         lan_host, lan_base = split_dest(str(lan_dest))
         if lan_host:
-            try:
-                with socket.create_connection((lan_host, 22), timeout=1.5):
-                    host, base = lan_host, lan_base
-                    label = f"lan({lan_host})"
-            except OSError:
-                pass
+            last_exc: OSError | None = None
+            lan_ok = False
+            for attempt in range(1, 4):
+                try:
+                    with socket.create_connection((lan_host, 22), timeout=5):
+                        lan_ok = True
+                    break
+                except OSError as exc:
+                    last_exc = exc
+                    if attempt < 3:
+                        time.sleep(1.0)
+            if lan_ok:
+                host, base = lan_host, lan_base
+                label = f"lan({lan_host})"
+            elif logger is not None:
+                err = str(last_exc) or (last_exc.__class__.__name__ if last_exc else "unknown")
+                logger.log(f"LAN 探测失败（{lan_host}:22）: {err}，回退 tailscale")
     effective = dict(job)
     effective["dest"] = f"{host}:{base}" if host else base
     return effective, label
@@ -277,7 +288,11 @@ def rsync_hosts_allow(host: str) -> list[str]:
 
 
 def _escape_filter_line(path: str) -> str:
-    out = path.replace("\\", "\\\\").replace(" ", "\\ ")
+    # rsync filter rules 中空格是字面量，不能写成 "\ "（否则反而匹配不到，
+    # 导致 iCloud dataless 排除全部失效）；只转义通配符和首字符的 #/;。
+    out = path.replace("\\", "\\\\")
+    for ch in ("*", "?", "["):
+        out = out.replace(ch, "\\" + ch)
     if out.startswith("#") or out.startswith(";"):
         out = "\\" + out
     return out
@@ -356,7 +371,9 @@ def plan_retention(snapshots: list[str], keep: int) -> tuple[list[str], list[str
 def run_cmd(cmd: list[str], logger: RunLogger | None = None, timeout: int | None = None) -> subprocess.CompletedProcess:
     if logger is not None:
         logger.log("exec: " + " ".join(shlex.quote(c) for c in cmd))
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        cmd, capture_output=True, text=True, errors="replace", timeout=timeout
+    )
 
 
 def ssh_exec(host: str, command: str) -> tuple[int, str, str]:
@@ -403,7 +420,8 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         f"port = {RSYNC_DAEMON_PORT}",
         f"address = {addr}",
         "use chroot = no",
-        f"log file = {log_path}",
+        # 避免 rsync daemon 日志无限增长（曾涨到 324MB）；排查靠客户端 stderr。
+        "log file = /dev/null",
         f"lock file = {lock_path}",
         "max connections = 2",
     ]
@@ -431,9 +449,12 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         logger.log(f"rsync daemon 已在运行: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
         return
 
+    # 锚定 ^ 以免 pkill -f 匹配到承载本命令的 ssh shell 自身。
+    daemon_pattern = "^/usr/bin/rsync --daemon --config=" + conf_path
     stop_cmd = (
         f"mkdir -p {shlex.quote(rhome + '/.config/doc-backup')} "
         f"{shlex.quote(rhome + '/.local/state')} && "
+        f"pkill -f {shlex.quote(daemon_pattern)} 2>/dev/null || true; "
         f"if [ -f {shlex.quote(pid_path)} ]; then "
         f"kill $(cat {shlex.quote(pid_path)}) 2>/dev/null || true; "
         f"rm -f {shlex.quote(pid_path)}; fi"
@@ -443,13 +464,19 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     if rc != 0:
         raise RuntimeError(f"写入 {host} rsyncd 配置失败: {(err or out).strip()[:300]}")
 
-    # 等旧进程退出并释放端口，再启动新 daemon
+    # 等旧进程退出并释放端口，再启动新 daemon；超时则强制清理残留实例。
     for _ in range(40):
         if not port_open():
             break
         time.sleep(0.25)
     else:
-        raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} 旧 rsync daemon 未退出")
+        ssh_exec(host, f"pkill -9 -f {shlex.quote(daemon_pattern)} 2>/dev/null || true")
+        for _ in range(40):
+            if not port_open():
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} 旧 rsync daemon 未退出")
 
     rc, out, err = ssh_exec(
         host,
@@ -527,9 +554,84 @@ def backup_sqlite_file(src: Path, dst: Path) -> None:
         src_conn.close()
 
 
+EDEADLK_MARK = 'read errors mapping "'
+EDEADLK_TAIL = '": Resource deadlock avoided (11)'
+
+def parse_edeadlk_stderr(stderr: str, rc: int) -> list[str] | None:
+    """仅当 rc==23 且所有错误行都是 dataless 竞态 EDEADLK 时返回绝对路径列表。
+
+    stderr 被截断 / 出现其它错误 / 解析不出路径时返回 None（退化为普通失败）。
+    """
+    if rc != 23:
+        return None
+    paths: list[str] = []
+    found = False
+    for raw in stderr.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if EDEADLK_MARK in line:
+            idx = line.find(EDEADLK_MARK) + len(EDEADLK_MARK)
+            if line.endswith(EDEADLK_TAIL):
+                path = line[idx:-len(EDEADLK_TAIL)]
+                if not path.startswith("/"):
+                    return None
+                paths.append(path)
+                found = True
+                continue
+            # 完整的 read errors mapping 行但错误原因不是 EDEADLK ⇒ 普通失败。
+            if '": ' in line[idx:]:
+                return None
+            # 截断行（stderr 截断/断开）忽略，仍可对其它完整行重试。
+            continue
+        if (line.startswith("rsync error: some files/attrs were not transferred")
+                and "(code 23)" in line):
+            continue
+        # rsync 对同一 EDEADLK 失败文件还会输出这一条后续诊断；真正的错误
+        # 仍由上面的 read errors mapping 行给出。其它 ERROR 行一律不重试。
+        if line.startswith("ERROR: ") and line.endswith(" failed verification -- update discarded."):
+            continue
+        if line.startswith("rsync error:") or line.startswith("rsync:"):
+            return None
+        if "error" in line.lower():
+            return None
+        # 其它非空行（截断/换行续片）忽略，不阻断已解析路径的重试。
+    if not found:
+        return None
+    unique: list[str] = []
+    seen: set[str] = set()
+    for p in paths:
+        if p not in seen:
+            seen.add(p)
+            unique.append(p)
+    return unique or None
+
+def append_race_excludes(exclude_file: Path, src: Path, paths: list[str]) -> int:
+    """把 rsync 报告的 dataless 绝对路径转为源相对 anchored 规则并追加到 exclude 文件。"""
+    prefix = str(src).rstrip("/") + "/"
+    existing_text = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+    existing = set(existing_text.splitlines())
+    added: list[str] = []
+    for p in paths:
+        if not p.startswith(prefix):
+            continue
+        rel = p[len(prefix):]
+        if not rel:
+            continue
+        pat = "/" + _escape_filter_line(rel.replace(os.sep, "/"))
+        if pat not in existing:
+            existing.add(pat)
+            added.append(pat)
+    if added:
+        with exclude_file.open("a", encoding="utf-8") as fh:
+            if existing_text and not existing_text.endswith("\n"):
+                fh.write("\n")
+            fh.write("\n".join(added) + "\n")
+    return len(added)
+
 def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: str,
                  prev_snapshot: str | None, exclude_file: Path, logger: RunLogger,
-                 job_name: str) -> int:
+                 job_name: str) -> tuple[int, int]:
     if host is None:
         dest_arg = f"{base}/snapshots/{ts_name}/{subdir}"
         link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
@@ -545,12 +647,33 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
         cmd.append(f"--link-dest={link_dest}")
     cmd.append(f"--exclude-from={exclude_file}")
     cmd.extend([str(src) + "/", dest_arg])
-    p = run_cmd(cmd, logger)
-    if p.returncode != 0:
-        logger.log(f"rsync 失败 ({src}): rc={p.returncode} {p.stderr.strip()[:500]}")
-    elif p.stderr.strip():
-        logger.log(f"rsync stderr: {p.stderr.strip()[:500]}")
-    return p.returncode
+
+    max_retries = 3
+    retries = 0
+    race_total = 0
+    while True:
+        p = run_cmd(cmd, logger)
+        if p.returncode == 0:
+            if p.stderr.strip():
+                logger.log(f"rsync stderr: {p.stderr.strip()[:500]}")
+            return 0, race_total
+        paths = parse_edeadlk_stderr(p.stderr, p.returncode)
+        if paths is None:
+            logger.log(f"rsync 失败 ({src}): rc={p.returncode} {p.stderr.strip()[:500]}")
+            return p.returncode, race_total
+        if retries >= max_retries:
+            logger.log(f"[{job_name}] rsync 重试 {max_retries} 次后仍失败 ({src}): "
+                       f"rc={p.returncode} {p.stderr.strip()[:500]}")
+            return p.returncode, race_total
+        added = append_race_excludes(exclude_file, src, paths)
+        if added <= 0:
+            logger.log(f"rsync 失败 ({src}): rc={p.returncode} "
+                       f"无法追加 dataless 竞态排除路径 {paths[:3]}")
+            return p.returncode, race_total
+        race_total += added
+        retries += 1
+        logger.log(f"[{job_name}] rsync 遇到 dataless 竞态 {added} 个路径，"
+                   f"已加入排除并重试（第 {retries}/{max_retries} 次）")
 
 
 def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
@@ -591,6 +714,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
 
     rc_total = 0
     skipped_dataless_total = 0
+    skipped_dataless_race_total = 0
     tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
     try:
         # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
@@ -608,7 +732,14 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                 update_job_state(state_dir, name, {"skipped_dataless": skipped_dataless_total})
             except Exception:  # noqa: BLE001
                 pass
-            rc = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name)
+            rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name)
+            if race_added:
+                skipped_dataless_race_total += race_added
+                try:
+                    update_job_state(state_dir, name, {
+                        "skipped_dataless_race": skipped_dataless_race_total})
+                except Exception:  # noqa: BLE001
+                    pass
             if rc != 0:
                 rc_total = rc
 
@@ -648,6 +779,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
             "exit": rc_total,
             "error": f"rsync/sqlite exited {rc_total}",
             "skipped_dataless": skipped_dataless_total,
+            "skipped_dataless_race": skipped_dataless_race_total,
             "log_tail": list(logger.tail),
         }
 
@@ -672,6 +804,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
         "exit": 0,
         "error": None,
         "skipped_dataless": skipped_dataless_total,
+        "skipped_dataless_race": skipped_dataless_race_total,
         "log_tail": list(logger.tail),
     }
 
@@ -701,7 +834,7 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
     # 先统一解析每个 job 的有效 dest，保证 daemon 模块、mkdir、rsync、ssh 全部使用同一 host/base
     effective_jobs: list[dict] = []
     for job in selected:
-        eff, label = resolve_job_dest(job)
+        eff, label = resolve_job_dest(job, logger=logger)
         eff["_path_label"] = label
         effective_jobs.append(eff)
     effective_cfg = dict(cfg)
@@ -717,6 +850,7 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
                 "duration_s": None,
                 "exit": None,
                 "error": None,
+                "skipped_dataless_race": 0,
                 "log_tail": [],
             })
             logger.log(f"[{name}] 开始备份")
@@ -736,6 +870,7 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
                     "duration_s": None,
                     "exit": 1,
                     "error": str(exc),
+                    "skipped_dataless_race": 0,
                     "log_tail": list(logger.tail),
                 }
             update_job_state(state_dir, name, result)

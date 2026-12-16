@@ -109,7 +109,12 @@ class ExcludeTest(unittest.TestCase):
             os.utime(old, (now - 7200, now - 7200))
             os.utime(fresh, (now, now))
             excludes = doc_backup.recent_file_excludes(str(src), 3600)
-            self.assertEqual(excludes, ["/sub/fresh\\ file.txt"])
+            self.assertEqual(excludes, ["/sub/fresh file.txt"])
+
+    def test_escape_filter_line_keeps_spaces_literal(self):
+        self.assertEqual(doc_backup._escape_filter_line("a b/c*d?e[f].txt"),
+                         "a b/c\\*d\\?e\\[f].txt")
+        self.assertEqual(doc_backup._escape_filter_line("#x"), "\\#x")
 
     def test_recent_file_excludes_disabled_or_missing(self):
         self.assertEqual(doc_backup.recent_file_excludes("/nonexistent/path", 3600), [])
@@ -195,23 +200,47 @@ class DestTest(unittest.TestCase):
             "dest_lan": "192.168.77.235:/backup/alpha",
         }
         with mock.patch.object(doc_backup.socket, "create_connection",
-                               return_value=mock.MagicMock()):
+                               return_value=mock.MagicMock()) as m:
             eff, label = doc_backup.resolve_job_dest(job)
         self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
         self.assertEqual(label, "lan(192.168.77.235)")
         self.assertEqual(job["dest"], "unit-nas-01:/backup/alpha")
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(m.call_args.kwargs.get("timeout"), 5)
 
-    def test_resolve_dest_falls_back_to_tailscale(self):
+    def test_resolve_dest_retries_lan_probe_then_succeeds(self):
         job = {
             "name": "alpha",
             "dest": "unit-nas-01:/backup/alpha",
             "dest_lan": "192.168.77.235:/backup/alpha",
         }
         with mock.patch.object(doc_backup.socket, "create_connection",
-                               side_effect=OSError("unreachable")):
+                               side_effect=[OSError("first"), mock.MagicMock()]) as m, \
+             mock.patch.object(doc_backup.time, "sleep") as sl:
             eff, label = doc_backup.resolve_job_dest(job)
+        self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
+        self.assertEqual(label, "lan(192.168.77.235)")
+        self.assertEqual(m.call_count, 2)
+        self.assertEqual(sl.call_count, 1)
+
+    def test_resolve_dest_falls_back_to_tailscale_and_logs(self):
+        job = {
+            "name": "alpha",
+            "dest": "unit-nas-01:/backup/alpha",
+            "dest_lan": "192.168.77.235:/backup/alpha",
+        }
+        logger = mock.MagicMock()
+        with mock.patch.object(doc_backup.socket, "create_connection",
+                               side_effect=OSError("unreachable")) as m, \
+             mock.patch.object(doc_backup.time, "sleep") as sl:
+            eff, label = doc_backup.resolve_job_dest(job, logger=logger)
         self.assertEqual(eff["dest"], "unit-nas-01:/backup/alpha")
         self.assertEqual(label, "tailscale(unit-nas-01)")
+        self.assertEqual(m.call_count, 3)
+        self.assertTrue(all(c.kwargs.get("timeout") == 5 for c in m.call_args_list))
+        self.assertEqual(sl.call_count, 2)
+        logger.log.assert_called_once_with(
+            "LAN 探测失败（192.168.77.235:22）: unreachable，回退 tailscale")
 
     def test_rsync_hosts_allow_contains_source_ip_and_tailnet_ip(self):
         with mock.patch.object(doc_backup, "local_source_ip", return_value="192.168.77.2"):
@@ -410,6 +439,82 @@ class ServerTest(unittest.TestCase):
         code, _, _ = _http(self.base + "/api/v1/run", method="POST",
                            headers={"Authorization": f"Bearer {self.token}"}, body=b"{not json")
         self.assertEqual(code, 400)
+
+
+class DatalessRaceTest(unittest.TestCase):
+    def test_parse_edeadlk_stderr_paths_with_spaces_and_quotes(self):
+        stderr = (
+            'rsync: [sender] read errors mapping "/tmp/a b/中文.pdf": Resource deadlock avoided (11)\n'
+            'rsync: [sender] read errors mapping "/tmp/a b/"q".txt": Resource deadlock avoided (11)\n'
+            'ERROR: 第2章 failed verification -- update discarded.\n'
+            'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1416) [sender=3.5.2]\n'
+        )
+        paths = doc_backup.parse_edeadlk_stderr(stderr, 23)
+        self.assertEqual(paths, ["/tmp/a b/中文.pdf", '/tmp/a b/"q".txt'])
+        self.assertIsNone(doc_backup.parse_edeadlk_stderr(stderr, 10))
+        # 截断行被忽略，其它完整 EDEADLK 行仍可重试
+        truncated = (
+            'rsync: [sender] read errors mapping "/tmp/ok": Resource deadlock avoided (11)\n'
+            'rsync: [sender] read errors mapping "/tmp/trunc'
+        )
+        self.assertEqual(doc_backup.parse_edeadlk_stderr(truncated, 23), ["/tmp/ok"])
+        self.assertIsNone(doc_backup.parse_edeadlk_stderr(
+            'rsync: [sender] read errors mapping "/tmp/trunc', 23))
+        # 完整的非 EDEADLK mapping 错误不得重试
+        self.assertIsNone(doc_backup.parse_edeadlk_stderr(
+            'rsync: [sender] read errors mapping "/tmp/x": Permission denied (13)\n', 23))
+
+    def test_rsync_source_retries_after_adding_dataless_excludes(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "Documents"
+            src.mkdir()
+            excl = tmp / "Documents.exclude"
+            excl.write_text(".DS_Store\n", encoding="utf-8")
+            logger = doc_backup.RunLogger(tmp / "state")
+            bad_path = src / "sub" / "fresh file.pdf"
+            first = subprocess.CompletedProcess(
+                [], 23, "",
+                f'rsync: [sender] read errors mapping "{bad_path}": Resource deadlock avoided (11)\n'
+                'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.5.2]\n',
+            )
+            ok = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(doc_backup, "run_cmd", side_effect=[first, ok]) as m:
+                rc, race = doc_backup.rsync_source(
+                    src, "Documents", None, "/backup", "20261216T000000Z",
+                    "20261215T000000Z", excl, logger, "documents")
+            self.assertEqual((rc, race), (0, 1))
+            self.assertEqual(m.call_count, 2)
+            self.assertEqual(m.call_args_list[0].args[0], m.call_args_list[1].args[0])
+            self.assertTrue(any("--link-dest=/backup/snapshots/20261215T000000Z/Documents"
+                                in c for c in m.call_args_list[0].args[0]))
+            self.assertIn("/sub/fresh file.pdf", excl.read_text(encoding="utf-8").splitlines())
+            self.assertTrue(any("rsync 遇到 dataless 竞态 1 个路径" in line
+                                for line in logger.tail))
+
+    def test_rsync_source_non_edeadlk_fails_without_retry(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "Documents"
+            src.mkdir()
+            excl = tmp / "Documents.exclude"
+            excl.write_text(".DS_Store\n", encoding="utf-8")
+            logger = doc_backup.RunLogger(tmp / "state")
+            err = subprocess.CompletedProcess(
+                [], 23, "",
+                'rsync: [sender] read errors mapping "/tmp/x": Permission denied (13)\n'
+                'rsync error: some files/attrs were not transferred (see previous errors) (code 23) at main.c(1338) [sender=3.5.2]\n',
+            )
+            with mock.patch.object(doc_backup, "run_cmd", return_value=err) as m:
+                rc, race = doc_backup.rsync_source(
+                    src, "Documents", None, "/backup", "20261216T000000Z",
+                    None, excl, logger, "documents")
+            self.assertEqual((rc, race), (23, 0))
+            self.assertEqual(m.call_count, 1)
+            self.assertEqual(excl.read_text(encoding="utf-8"), ".DS_Store\n")
+            self.assertTrue(any("rsync 失败" in line for line in logger.tail))
 
 
 class StateTest(unittest.TestCase):

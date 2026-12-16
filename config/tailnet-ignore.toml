@@ -1,0 +1,19 @@
+# tailnet 节点的**已知豁免**清单。
+#
+# 用途：某些设备确实在 tailnet 里，但本轨既不纳管也不该被当成"漂移"。
+# drift_check 读到本文件后，这些名字不产生 `unregistered` 告警。
+#
+# ⚠ 纪律：**加进来必须写理由 + 日期 + 谁定的**。
+#   没有理由的豁免等于把告警关掉，那比告警本身更危险。
+#   任何豁免都应可随时删除（删除后重新开始告警，这是期望行为）。
+
+[meta]
+purpose = "drift_check 的 unregistered 豁免"
+note = "只豁免 unregistered 一类；不影响其它 drift 检查"
+
+# 每项：name = "tailnet 主机名"，reason/decided_by/date 必填
+[[ignore]]
+name = "mac-mini-rex"
+reason = "在线（tailscale pong 正常）但 SSH 22 closed，无任何仓内引用，本轨无法纳管；也不提供服务面缺口"
+decided_by = "创造者（会话指令「忽略吧」）"
+date = "2026-12-15"

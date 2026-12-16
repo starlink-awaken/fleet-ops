@@ -13,7 +13,7 @@
 set -u
 
 SRC_HOST="${GENESIS_SRC_HOST:-mbp}"
-SRC_ROOT="${GENESIS_SRC_ROOT:-/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0}"
+SRC_ROOT="${GENESIS_SRC_ROOT:-/Users/xiamingxing/Project/world-genesis-v1.0}"
 DST_ROOT="${GENESIS_DST_ROOT:-$HOME/Project/genesis-ops}"
 STATE="${FLEET_OPS_STATE:-$HOME/.local/state/fleet-ops}"
 LOG_DIR="$STATE/genesis-sync"

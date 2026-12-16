@@ -11,6 +11,7 @@ max_age_hours = 26
 name = "documents"
 sources = ["~/Documents"]
 dest = "unit-nas-01:/home/xiamingxing/backups/doc-backup/documents"
+dest_lan = "192.168.77.235:/home/xiamingxing/backups/doc-backup/documents"
 keep = 7
 min_age_seconds = 3600
 excludes = [".DS_Store", "*.tmp", "*.swp"]
@@ -24,6 +25,7 @@ sources = [
   "~/.gemini",
 ]
 dest = "unit-nas-01:/home/xiamingxing/backups/doc-backup/ai-history"
+dest_lan = "192.168.77.235:/home/xiamingxing/backups/doc-backup/ai-history"
 keep = 7
 min_age_seconds = 3600
 excludes = [".DS_Store", "*.tmp", "*.swp"]

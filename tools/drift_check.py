@@ -201,6 +201,22 @@ def tailnet_name_readings(peers: list[dict] | None, hosts: list[dict]) -> list[d
     return rows
 
 
+def _tailnet_ignored() -> set[str]:
+    """读 config/tailnet-ignore.toml 的豁免名单（小写）。
+
+    为什么要有豁免机制：某些设备确实在 tailnet 里，但本轨既不纳管、
+    也不该让它们持续产生 unregistered 噪音（例：无 SSH 入口的机器）。
+    ⚠ 每项必须带 reason/decided_by/date，见文件内说明。
+    读不到该文件 ⇒ 返回空集（不豁免任何东西，fail-open 到"照常告警"）。
+    """
+    try:
+        cfg = load_toml(CONFIG / "tailnet-ignore.toml")
+    except Exception:  # noqa: BLE001
+        return set()
+    return {str(x.get("name", "")).lower()
+            for x in (cfg.get("ignore") or []) if x.get("name")}
+
+
 def _is_mobile_endpoint(names: set[str]) -> bool:
     """移动终端(iPhone 等)按命名计划不入服务器 inventory ⇒ 不算"未登记"漂移。"""
     return any(MOBILE_ENDPOINT_NAME.match(n) for n in names)
@@ -211,11 +227,15 @@ def compare(peers: list[dict], hosts: list[dict], *, now: float | None = None) -
     now = time.time() if now is None else now
     findings: list[dict] = []
     known = {n for h in hosts for n in _names(h)}
+    ignored = _tailnet_ignored()
     for p in peers:
         pn = _peer_names(p)
         if pn & known:
             continue
         if _is_mobile_endpoint(pn):
+            continue
+        # 已知豁免（config/tailnet-ignore.toml，每项必须带理由/日期/定夺人）
+        if pn & ignored:
             continue
         name = p.get("HostName") or sorted(pn)[0]
         if p.get("Online"):

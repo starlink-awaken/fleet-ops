@@ -187,6 +187,41 @@ class ExcludeTest(unittest.TestCase):
                          ".local/share/opencode")
 
 
+class DestTest(unittest.TestCase):
+    def test_resolve_dest_prefers_reachable_lan(self):
+        job = {
+            "name": "alpha",
+            "dest": "unit-nas-01:/backup/alpha",
+            "dest_lan": "192.168.77.235:/backup/alpha",
+        }
+        with mock.patch.object(doc_backup.socket, "create_connection",
+                               return_value=mock.MagicMock()):
+            eff, label = doc_backup.resolve_job_dest(job)
+        self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
+        self.assertEqual(label, "lan(192.168.77.235)")
+        self.assertEqual(job["dest"], "unit-nas-01:/backup/alpha")
+
+    def test_resolve_dest_falls_back_to_tailscale(self):
+        job = {
+            "name": "alpha",
+            "dest": "unit-nas-01:/backup/alpha",
+            "dest_lan": "192.168.77.235:/backup/alpha",
+        }
+        with mock.patch.object(doc_backup.socket, "create_connection",
+                               side_effect=OSError("unreachable")):
+            eff, label = doc_backup.resolve_job_dest(job)
+        self.assertEqual(eff["dest"], "unit-nas-01:/backup/alpha")
+        self.assertEqual(label, "tailscale(unit-nas-01)")
+
+    def test_rsync_hosts_allow_contains_source_ip_and_tailnet_ip(self):
+        with mock.patch.object(doc_backup, "local_source_ip", return_value="192.168.77.2"):
+            self.assertEqual(doc_backup.rsync_hosts_allow("192.168.77.235"),
+                             ["192.168.77.2", "100.68.80.44"])
+        with mock.patch.object(doc_backup, "local_source_ip", return_value="100.68.80.44"):
+            self.assertEqual(doc_backup.rsync_hosts_allow("unit-nas-01"),
+                             ["100.68.80.44"])
+
+
 class SnapshotTest(unittest.TestCase):
     def test_snapshot_name_format(self):
         name = doc_backup.snapshot_name(datetime(2026, 12, 15, 4, 35, 0, tzinfo=timezone.utc))

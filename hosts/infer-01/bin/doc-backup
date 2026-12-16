@@ -230,6 +230,51 @@ def split_dest(dest: str) -> tuple[str | None, str]:
         return host, path
     raise ValueError(f"dest 需要 host:/abs/path 或 /abs/path 形式: {dest}")
 
+def resolve_job_dest(job: dict) -> tuple[dict, str]:
+    """解析 job 的有效 dest：dest_lan 的 ssh 端口可达则优先走 LAN，否则回退 dest。"""
+    host, base = split_dest(job["dest"])
+    label = f"tailscale({host})" if host else "local"
+    lan_dest = job.get("dest_lan")
+    if lan_dest:
+        lan_host, lan_base = split_dest(str(lan_dest))
+        if lan_host:
+            try:
+                with socket.create_connection((lan_host, 22), timeout=1.5):
+                    host, base = lan_host, lan_base
+                    label = f"lan({lan_host})"
+            except OSError:
+                pass
+    effective = dict(job)
+    effective["dest"] = f"{host}:{base}" if host else base
+    return effective, label
+
+def local_source_ip(host: str, port: int = RSYNC_DAEMON_PORT) -> str | None:
+    """UDP connect 到 host:port 取本机对该路由的源 IP（不发包）。"""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    except OSError:
+        return None
+    for family, _socktype, _proto, _canon, sockaddr in infos:
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect(sockaddr)
+                ip = sock.getsockname()[0]
+                if ip:
+                    return ip
+        except OSError:
+            continue
+    return None
+
+def rsync_hosts_allow(host: str) -> list[str]:
+    """rsync daemon 的 hosts allow：本机到该 host 的源 IP + 默认 tailnet IP（去重）。"""
+    allowed: list[str] = []
+    src_ip = local_source_ip(host, RSYNC_DAEMON_PORT)
+    if src_ip:
+        allowed.append(src_ip)
+    if RSYNC_CLIENT_ALLOW not in allowed:
+        allowed.append(RSYNC_CLIENT_ALLOW)
+    return allowed
+
 
 def _escape_filter_line(path: str) -> str:
     out = path.replace("\\", "\\\\").replace(" ", "\\ ")
@@ -362,13 +407,14 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         f"lock file = {lock_path}",
         "max connections = 2",
     ]
+    allowed_hosts = " ".join(rsync_hosts_allow(host))
     for name, base in modules:
         lines.extend([
             "",
             f"[{name}]",
             f"path = {base}",
             "read only = no",
-            f"hosts allow = {RSYNC_CLIENT_ALLOW}",
+            f"hosts allow = {allowed_hosts}",
         ])
     conf_text = "\n".join(lines) + "\n"
 
@@ -652,8 +698,16 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
     logger = RunLogger(state_dir)
     rc = 0
     daemon_ready: set[str] = set()
+    # 先统一解析每个 job 的有效 dest，保证 daemon 模块、mkdir、rsync、ssh 全部使用同一 host/base
+    effective_jobs: list[dict] = []
+    for job in selected:
+        eff, label = resolve_job_dest(job)
+        eff["_path_label"] = label
+        effective_jobs.append(eff)
+    effective_cfg = dict(cfg)
+    effective_cfg["jobs"] = effective_jobs
     try:
-        for job in selected:
+        for job in effective_jobs:
             name = job["name"]
             started_iso = datetime.now(timezone.utc).isoformat()
             update_job_state(state_dir, name, {
@@ -666,10 +720,11 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
                 "log_tail": [],
             })
             logger.log(f"[{name}] 开始备份")
+            logger.log(f"[{name}] 传输路径: {job.get('_path_label')}")
             try:
                 job_host, _job_base = split_dest(job["dest"])
                 if job_host and job_host not in daemon_ready:
-                    ensure_rsync_daemon(job_host, cfg, logger)
+                    ensure_rsync_daemon(job_host, effective_cfg, logger)
                     daemon_ready.add(job_host)
                 result = run_job(job, state_dir, logger)
             except Exception as exc:  # noqa: BLE001

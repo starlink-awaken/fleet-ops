@@ -29,7 +29,7 @@
 
 ## 未冷备（原因）
 
-- **unit-mac-04 的 25 个独有模型（551G）**：该机到 NAS 无 SSH 公钥 + 网络隔离（tailnet IP 超时），无法直连冷备。需：①分发公钥 ②修复主机名 ③或物理盘直拷。
+- **unit-mac-04 的 25 个独有模型（551G）**：2026-12-16 复测订正——网络**可达**（NAS tailnet 100.78.228.91，此前"超时"系探测 IP 写错）；SSH 报 `Permission denied (publickey,password)`，根因是该机私钥未被 NAS `authorized_keys` 认可，并非网络隔离。需：①经创造者授权后把 u04 公钥加入 NAS authorized_keys（或在 u04 SSH config 指向 NAS 已认可的密钥）②或物理盘直拷。此项涉及密钥/共享系统变更，执行方未擅自操作。
 - **MBP primary 的 2 个（Qwythos GGUF 6.16G + Qwen3-Coder-Next 41.8G）**：本机到 NAS 链路仅 ~5MB/s（41.8G 需 2.3h）。bge-m3 已从本机测试性冷备（计入上表）。
 - 其余跨机重复模型：按 SSOT primary 去重，由各 primary 节点负责，不重复冷备。
 

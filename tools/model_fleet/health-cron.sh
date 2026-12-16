@@ -11,6 +11,10 @@ OUT="$EVID/health-$TS.json"
 cd "$ROOT"
 python3 tools/model_fleet/fleet.py health >"$OUT" 2>&1 || true
 
+# 自动自愈：探测各节点 LM Studio API，掉线则 lms server start（append-only 留痕）。
+# 2026-12-16：u01 曾掉线靠人工恢复，补此步实现真正自动拉起。
+bash "$ROOT/tools/model_fleet/autoheal-lm.sh" >/dev/null 2>&1 || true
+
 # 提取健康节点数，异常则写告警标记
 HEALTHY=$(grep -o '健康节点: [0-9]*/[0-9]*' "$OUT" | tail -1 || echo "UNKNOWN")
 if echo "$HEALTHY" | grep -qE '健康节点: [0-4]/'; then

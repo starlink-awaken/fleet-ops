@@ -30,7 +30,7 @@ ls -1t evidence/model-fleet/health-*.json   # 历史快照（保留最近200份�
 | unit-mac-04 | 128G | 0.4.31 | 33/551G（外置 `/Volumes/Model`，符号链接） | 算力中枢 + 暖备 |
 | unit-mac-03 | 24G | 0.4.31 | 10/27G（内盘） | 推理节点（热备） |
 | unit-mac-01 | 64G | 0.4.31 | 0 | 推理节点待命 |
-| unit-mac-02 | 64G | 0.4.31（已装，app未启动） | 0 | 外置 1.9T（温备候选） |
+| unit-mac-02 | 64G | 0.4.31（已装，GUI待启动） | 55/779G（外置 SHAREDMODEL，软链暴露） | **温备主节点**（外置约 8T / 5 卷） |
 | NAS | - | - | - | 池 11T + USB 13T×2（**冷备**） |
 | MBP | 128G | 0.4.31 | 11/82G | 开发/分发中心 |
 
@@ -38,9 +38,9 @@ ls -1t evidence/model-fleet/health-*.json   # 历史快照（保留最近200份�
 
 ## 四层存储
 
-1. **冷备**：`/mnt/@usb/sdb/model-fleet-cold`（NAS USB 13T），全量主源。已落地 unit-mac-03 的 6 个模型（16G）。
-2. **温备**：NAS 池 11T（8T 固态"存储中枢"待创造者确认具体主机）。
-3. **暖备**：目标机外置盘（unit-mac-04 `/Volumes/Model`、unit-mac-02 `MODEL-STORE`）。
+1. **冷备**：`/mnt/@usb/sdb/model-fleet-cold`（NAS USB 13T），全量主源。已落地 unit-mac-03 的 7 个模型（16G）。unit-mac-02 另有 MOVESPEED/cold-models（2 个/114.8G）、Data/omlx-weights（16 个/115.7G）存量冷备，登记于 `ssot/external-assets-unit-mac-02.yaml`。
+2. **温备（已落地）**：unit-mac-02 外置约 8T（5 卷已挂载）。主库 `/Volumes/SHAREDMODEL/lmstudio`（55 模型/779G，LM Studio 原生结构）已通过 23 个 publisher 软链暴露到 `~/.lmstudio/models`（不移动原文件）。SSOT 合并 unit-mac-02 存量后共 63 模型/895G，`verify --node unit-mac-02` = 50 OK / 2 MISMATCH（副本微差，见 RECONCILIATION 报告）/ 0 MISSING。
+3. **暖备**：目标机外置盘（unit-mac-04 `/Volumes/Model`）。
 4. **热备**：目标机内盘 `~/.lmstudio/models`（unit-mac-03 用此模式）。
 
 ## 常用命令
@@ -62,8 +62,9 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 
 ## 待办 / 边界
 
-- [ ] **unit-mac-02 GUI 启动**：官方 DMG 已装（0.4.31、签名完好、CLI 可用），但 macOS 无法从 SSH/launchd 会话启动 GUI app（LaunchServices "Domain does not support specified action"）。需创造者在本机图形界面双击启动 LM Studio 一次，之后 CLI/LaunchAgent 才能连上。这是 headless 的硬约束，非安装问题。
-- [ ] 8T 固态"存储中枢"主机确认（U）——已探测各节点均无独立 8T 盘。
+- [x] 8T 固态"存储中枢"确认 = **unit-mac-02**（外置 5 卷合计约 8.1TB：MODEL-STORE 2T / Data 2T / MOVESPEED+SHAREDWORK+SHAREDMODEL 4.1T），温备主库 SHAREDMODEL 已软链暴露并纳入 SSOT。
+- [ ] **unit-mac-02 GUI 启动 LM Studio**：官方 DMG 已装（0.4.31、签名完好、CLI 可用），温备库软链已就位；但 macOS 无法从 SSH/launchd 会话启动 GUI app（LaunchServices "Domain does not support specified action"）。需创造者在本机图形界面双击启动 LM Studio 一次，之后 CLI 才能连上。这是 headless 的硬约束，非安装问题。
+- [ ] **unit-mac-02 控制面 LaunchAgent 自启**：`ai.modelfleet.d.plist` 已部署到该机 `~/Library/LaunchAgents/`，但 SSH 会话 `launchctl bootstrap/load` 均返回 "Domain does not support specified action"；前台直跑 `server.py` 实测 `/health`=ok、63 模型。需创造者在本机 GUI 会话 `launchctl load -w ~/Library/LaunchAgents/ai.modelfleet.d.plist` 一次（或双击 plist）。
 - [ ] 冷备扩展：unit-mac-04 的 551G 模型库（无 NAS 公钥 + 网络隔离，需先修复互信或走物理盘）。
 - [ ] 语音/TTS 与重排模型的 GUI 实际确认（执行方无 GUI 访问能力；CLI 加载受 LM Studio 机制限制，文件完整且 API 可见）。
 - [ ] tailscale serve 发布 model-fleet（expose=none → serve，需创造者授权对外暴露）。

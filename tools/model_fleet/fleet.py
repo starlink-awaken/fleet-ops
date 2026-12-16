@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 from collections import defaultdict
@@ -34,8 +35,13 @@ NODES = {
 }
 
 
+_LOCAL_HOST = socket.gethostname().split(".")[0].lower()
+
+
 def ssh_cmd(target: str, remote: str) -> list[str]:
-    if target == "localhost":
+    # 本机目标直接本地执行：避免依赖 SSH 自连/host 别名（别名不随机器可移植）
+    host = target.split("@")[-1].split(".")[0].lower()
+    if target == "localhost" or host == _LOCAL_HOST:
         return ["bash", "-lc", remote]
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
             "-o", "ControlPath=none", target, remote]

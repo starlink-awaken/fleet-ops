@@ -14,6 +14,19 @@
 | mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit | 2.9G | 30 | unit-mac-03 |
 | mlx-community/bge-m3-mlx-4bit | 322M | 9 | unit-mac-03（曾因超时残缺2文件，已重传修复） |
 
+## unit-mac-02 存量盘点（2026-12-16，tier 待升级）
+
+该机外置约 8T / 5 卷，实测存量 **73 条 / 1005GB**（全量底账见 `external-assets-unit-mac-02.yaml`）：
+
+| 来源卷 | 层 | 模型数 | 体积 | 状态 |
+|---|---|---|---|---|
+| SHAREDMODEL/lmstudio | 温备主库 | 55 | 774.8G | 已软链暴露到 `~/.lmstudio/models`（23 publisher），纳入主 SSOT |
+| MOVESPEED/cold-models | 本地冷备 | 2 | 114.8G | 登记底账，未并入在线 hosts |
+| Data/omlx-weights/lmstudio | 本地冷备 | 16 | 115.7G | 登记底账，跨卷重复按 path 去重 |
+
+- 3 个残缺/占位（bytes<100MB）仅在底账标 WARN，不进主 SSOT。
+- 主 SSOT 合并后 63 模型/895G；`verify --node unit-mac-02` = 50 OK / 2 MISMATCH（副本微差）/ 0 MISSING。
+
 ## 未冷备（原因）
 
 - **unit-mac-04 的 25 个独有模型（551G）**：该机到 NAS 无 SSH 公钥 + 网络隔离（tailnet IP 超时），无法直连冷备。需：①分发公钥 ②修复主机名 ③或物理盘直拷。

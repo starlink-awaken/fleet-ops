@@ -23,6 +23,7 @@ MAPPING = {
     'mbp-5-rex': 'mobile-mac-02',
     'embp2014': 'home-mac-02', 'y7000p': 'home-pc-01',
     'lab-gw-01': 'unit-node-05', 'infra-ops-01': 'unit-ops-01',
+    'genesis-obs-01': 'unit-ops-02',   # 2026-12-16: Genesis 观测主实例（Creator e2271 语义核准）
     '285h-01': 'unit-hv-01', '285h-02': 'unit-hv-04', '285h-03': 'unit-hv-03',
     'exec-host-01': 'unit-hv-02', 'vm-code-01': 'unit-vm-01',
     'vm-browser-01': 'unit-vm-02', 'unit-studio-01': 'unit-mac-02',

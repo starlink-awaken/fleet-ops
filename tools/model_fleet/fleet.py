@@ -15,13 +15,12 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-DEFAULT_INVENTORY = Path(
-    os.environ.get(
-        "MODEL_FLEET_INVENTORY",
-        str(Path.home() / "Documents/@WorldGenesis/world-genesis-v1.0/"
-            "genesis-collaboration/agx-exec/specs/model-fleet/models-inventory.yaml"),
-    )
-)
+_SSOT_LOCAL = Path(__file__).parent / "ssot" / "models-inventory.yaml"
+_SSOT_WG = (Path.home() / "Documents/@WorldGenesis/world-genesis-v1.0/"
+            "genesis-collaboration/agx-exec/specs/model-fleet/models-inventory.yaml")
+# 优先本地副本（各机独立可用），回退 world-genesis 权威路径
+_DEFAULT = _SSOT_LOCAL if _SSOT_LOCAL.is_file() else _SSOT_WG
+DEFAULT_INVENTORY = Path(os.environ.get("MODEL_FLEET_INVENTORY", str(_DEFAULT)))
 COLD_ROOT = os.environ.get("MODEL_FLEET_COLD_ROOT", "/mnt/@usb/sdb/model-fleet-cold")
 NAS_HOST = os.environ.get("MODEL_FLEET_NAS_HOST", "unit-nas-01")
 

@@ -11,7 +11,8 @@ SSOT 清单在 world-genesis：`genesis-collaboration/agx-exec/specs/model-fleet
 - `ai.modelfleet.health.plist` — 每 10 分钟健康检查 LaunchAgent（已部署本机）
 - `health-cron.sh` — 健康检查脚本，结果 append-only 落盘 `evidence/model-fleet/health-*.json`，异常写 `alerts.log`
 - `upgrade-lmstudio.sh` — 统一升级脚本（从最新版本节点分发 app）
-- `config/tailscale-service-registry.toml` 中 `model-fleet` 服务（T2，expose=none）
+- `config/tailscale-service-registry.toml` 中 `model-fleet` 服务（T2，expose=http，tailnet only）
+- 控制面经 tailscale serve 发布：`http://unit-mac-03/model-fleet`（`/health`、`/inventory` 实测 200）
 
 ## 监控
 
@@ -67,5 +68,6 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 - [ ] **unit-mac-02 控制面 LaunchAgent 自启**：`ai.modelfleet.d.plist` 已部署到该机 `~/Library/LaunchAgents/`，但 SSH 会话 `launchctl bootstrap/load` 均返回 "Domain does not support specified action"；前台直跑 `server.py` 实测 `/health`=ok、63 模型。需创造者在本机 GUI 会话 `launchctl load -w ~/Library/LaunchAgents/ai.modelfleet.d.plist` 一次（或双击 plist）。
 - [ ] 冷备扩展：unit-mac-04 的 551G 模型库（无 NAS 公钥 + 网络隔离，需先修复互信或走物理盘）。
 - [ ] 语音/TTS 与重排模型的 GUI 实际确认（执行方无 GUI 访问能力；CLI 加载受 LM Studio 机制限制，文件完整且 API 可见）。
-- [ ] tailscale serve 发布 model-fleet（expose=none → serve，需创造者授权对外暴露）。
+- [x] tailscale serve 发布 model-fleet（已授权）：unit-mac-03 以 `--http=80 --set-path=/model-fleet` 发布，保留原 18500 serve。原 unit-mac-04 无 tailscale 命令故改由 unit-mac-03 承载。
+- [ ] HTTP `/verify?node=<跨机>` 受 launchd 进程 SSH 上下文限制返回全 missing（本机 self verify 正常）；跨机校验请用 CLI `fleet.py verify --node X`（实测 50 OK / 2 MISMATCH / 0 MISSING）。
 - [ ] LM 账号互通登录（需创造者本人操作，不代存凭据）。

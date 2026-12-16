@@ -752,12 +752,13 @@ note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；serv
 name = "model-fleet"
 vip = "svc:model-fleet"
 vip_port = 80
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "unit-mac-03"
+address = "100.93.88.38"
 local_port = 18690
-expose = "none"
+expose = "http"
 protocol = "http"
-health_path = "/health"
+health_path = "/model-fleet/health"
+public_url = "http://unit-mac-03/model-fleet"
 manage = "launchd:ai.modelfleet.d"
 tier = "T2"
-note = "模型舰队管理控制面：SSOT 清单/四层存储/同步/校验/健康。数据源 specs/model-fleet/models-inventory.yaml；代码 tools/model_fleet/fleet.py。expose=none 待创造者授权后再 serve 发布"
+note = "模型舰队管理控制面：SSOT 清单/四层存储/同步/校验/健康。数据源 specs/model-fleet/models-inventory.yaml；代码 tools/model_fleet/fleet.py。2026-12-16 已授权经 tailscale serve HTTP 发布(tailnet only, 路径 /model-fleet, 保留原 18500 serve)。原计划 host=unit-mac-04 因该机无 tailscale 命令改为 unit-mac-03。/health、/inventory 经 tailnet 实测 200；HTTP /verify?node=<跨机> 受 launchd 进程 SSH 上下文限制全 missing，跨机校验请用 CLI fleet.py verify(实测 50OK/2MISMATCH/0MISSING)"

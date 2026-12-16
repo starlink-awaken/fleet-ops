@@ -1,7 +1,8 @@
-"""Epistemic status semantics and source provenance helpers.
+"""Epistemic status semantics and source provenance helpers (V0.2).
 
 Strictly separates NORMAL, ANOMALY, STALE, EMPTY, MISSING, ERROR, and UNKNOWN.
-Never fabricates live state or coerces UNKNOWN into STALE/NORMAL.
+Never fabricates live state, never coerces UNKNOWN into NORMAL/STALE,
+and never labels a historical file 'verified' unless an expected SHA-256 is pinned and matched.
 """
 
 from __future__ import annotations
@@ -67,10 +68,11 @@ def classify_freshness(
     threshold_seconds: int | None,
     *,
     sealed_historical: bool = False,
+    digest_pinned: bool = False,
 ) -> str:
     """Classify temporal freshness without coercing UNKNOWN or negative ages into FRESH/STALE."""
     if sealed_historical:
-        return "SEALED_HISTORICAL"
+        return "SEALED_HISTORICAL" if digest_pinned else "HISTORICAL_UNPINNED"
     if age_seconds is None or threshold_seconds is None or age_seconds < 0:
         return "UNKNOWN"
     return "STALE" if age_seconds > threshold_seconds else "FRESH"
@@ -87,6 +89,7 @@ def make_envelope(
     age_seconds: int | None = None,
     freshness_threshold_s: int | None = None,
     sha256: str | None = None,
+    digest_pinned: bool = False,
     evidence_refs: list[str] | None = None,
     note: str = "",
 ) -> dict[str, Any]:
@@ -102,6 +105,7 @@ def make_envelope(
         "age_seconds": age_seconds,
         "freshness_threshold_s": freshness_threshold_s,
         "sha256": sha256,
+        "digest_pinned": digest_pinned,
         "evidence_refs": list(evidence_refs or []),
         "note": note,
         "data": data,
@@ -121,6 +125,7 @@ def read_file_provenance(
     label = display_source or str(path)
     now = utc_now()
     obs = iso_utc(now)
+    pinned = bool(expected_sha256)
     try:
         if path.is_symlink():
             return None, {
@@ -132,6 +137,7 @@ def read_file_provenance(
                 "age_seconds": None,
                 "freshness_threshold_s": freshness_threshold_s,
                 "sha256": None,
+                "digest_pinned": pinned,
                 "note": "Symlink rejected by read-only boundary",
             }
         if not path.exists():
@@ -144,6 +150,7 @@ def read_file_provenance(
                 "age_seconds": None,
                 "freshness_threshold_s": freshness_threshold_s,
                 "sha256": None,
+                "digest_pinned": pinned,
                 "note": "Source file not found",
             }
         if not path.is_file():
@@ -156,6 +163,7 @@ def read_file_provenance(
                 "age_seconds": None,
                 "freshness_threshold_s": freshness_threshold_s,
                 "sha256": None,
+                "digest_pinned": pinned,
                 "note": "Source path is not a regular file",
             }
         st = path.stat()
@@ -169,6 +177,7 @@ def read_file_provenance(
                 "age_seconds": None,
                 "freshness_threshold_s": freshness_threshold_s,
                 "sha256": None,
+                "digest_pinned": pinned,
                 "note": f"File exceeds size cap ({st.st_size} > {max_bytes})",
             }
         # 云同步占位文件(dataless)内容未落地本地, 读取会阻塞 ⇒ 标记为不可读而非挂起。
@@ -182,6 +191,7 @@ def read_file_provenance(
                 "age_seconds": None,
                 "freshness_threshold_s": freshness_threshold_s,
                 "sha256": None,
+                "digest_pinned": pinned,
                 "note": "File is a cloud-sync placeholder (dataless); content not materialized locally",
             }
         raw = path.read_bytes()
@@ -195,6 +205,7 @@ def read_file_provenance(
             "age_seconds": None,
             "freshness_threshold_s": freshness_threshold_s,
             "sha256": None,
+            "digest_pinned": pinned,
             "note": f"Read error: {exc.__class__.__name__}",
         }
 
@@ -212,11 +223,30 @@ def read_file_provenance(
             "age_seconds": age_s,
             "freshness_threshold_s": freshness_threshold_s,
             "sha256": digest,
+            "digest_pinned": True,
             "note": f"SHA-256 mismatch (expected {expected_sha256[:12]}..., got {digest[:12]}...)",
         }
 
-    fresh = classify_freshness(age_s, freshness_threshold_s, sealed_historical=sealed_historical)
-    state = "STALE" if fresh == "STALE" else "NORMAL"
+    fresh = classify_freshness(
+        age_s,
+        freshness_threshold_s,
+        sealed_historical=sealed_historical,
+        digest_pinned=pinned,
+    )
+    if fresh == "STALE":
+        state = "STALE"
+    elif fresh == "UNKNOWN":
+        state = "UNKNOWN"
+    else:
+        state = "NORMAL"
+
+    if sealed_historical and pinned:
+        note = "Sealed historical evidence verified (pinned SHA-256 matched)"
+    elif sealed_historical:
+        note = "Historical file read (unpinned digest; no expected SHA-256 supplied)"
+    else:
+        note = "File read succeeded"
+
     return raw, {
         "state": state,
         "source": label,
@@ -226,7 +256,8 @@ def read_file_provenance(
         "age_seconds": age_s,
         "freshness_threshold_s": freshness_threshold_s,
         "sha256": digest,
-        "note": "Sealed historical evidence verified" if sealed_historical else "File read succeeded",
+        "digest_pinned": pinned,
+        "note": note,
     }
 
 
@@ -258,6 +289,7 @@ def read_json_envelope(
             age_seconds=meta["age_seconds"],
             freshness_threshold_s=freshness_threshold_s,
             sha256=meta["sha256"],
+            digest_pinned=meta["digest_pinned"],
             evidence_refs=refs,
             note=meta["note"],
         )
@@ -274,6 +306,7 @@ def read_json_envelope(
             age_seconds=meta["age_seconds"],
             freshness_threshold_s=freshness_threshold_s,
             sha256=meta["sha256"],
+            digest_pinned=meta["digest_pinned"],
             evidence_refs=refs,
             note=f"JSON parse error: {exc}",
         )
@@ -290,6 +323,7 @@ def read_json_envelope(
         age_seconds=meta["age_seconds"],
         freshness_threshold_s=freshness_threshold_s,
         sha256=meta["sha256"],
+        digest_pinned=meta["digest_pinned"],
         evidence_refs=refs,
         note=meta["note"],
     )

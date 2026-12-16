@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <title>世界观察台 V0.1 · 数字世界创世 P0.4+（只读候选）</title>
+  <title>世界观察台 V0.2 · 数字世界创世 P0.4+ / SDR-005（严格只读候选）</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/world.css">
   <script defer src="/world.js"></script>
@@ -17,12 +17,12 @@
       <div class="brand-group">
         <span class="brand-mark" aria-hidden="true">◉</span>
         <div>
-          <div class="brand-title">世界观察台 V0.1 <span class="tag-pill">Track-B-AGY 只读候选</span></div>
+          <div class="brand-title">世界观察台 V0.2 <span class="tag-pill">Track-B-AGY 严格只读</span></div>
           <div id="global-meta" class="brand-sub" role="status">正在连接本机只读接口…</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <span class="guard-pill" title="严格仅限 127.0.0.1 只读 GET，无写入端口，无 Mock 数据">127.0.0.1 · GET-ONLY · NO MOCK</span>
+        <span class="guard-pill" title="严格仅限 127.0.0.1 只读 GET，无写入端口；fixture/mixed 演示数据显式降级标注，不冒充生产">127.0.0.1 · GET-ONLY · 演示数据显式标注</span>
         <button id="refresh-btn" class="btn-primary" type="button">刷新观测</button>
       </div>
     </div>
@@ -60,6 +60,7 @@
         <h3>核心本机入口与历史观察台实时探针</h3>
         <div id="service-grid" class="service-grid"></div>
         <div id="compute-staleness-box" class="callout"></div>
+        <div id="arch-roles-box" class="callout mt-6"></div>
       </div>
     </section>
 
@@ -117,6 +118,7 @@
             <span id="mailbox-provenance" class="prov-inline"></span>
           </div>
           <div id="mailbox-summary"></div>
+          <div id="task-registry-box" class="callout mt-6"></div>
           <div id="agy-codex-timeline" class="timeline"></div>
         </div>
         <div class="panel">
@@ -213,7 +215,7 @@
   </main>
 
   <footer class="footer">
-    <span>世界观察台 V0.1 统一只读候选 · Track-B-AGY (`P04-OBS-AGY-001`) · 所有实时字段均附数据源、观测时刻与哈希证据</span>
+    <span>世界观察台 V0.2 统一只读候选 · Track-B-AGY (`P04-OBS-AGY-001`) · 所有实时字段均附数据源、观测时刻与哈希证据</span>
   </footer>
 </body>
 </html>

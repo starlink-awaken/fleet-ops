@@ -1,22 +1,29 @@
-"""World Observatory V0.1 Unified Read-Only Loopback Server (Track-B-AGY).
+"""World Observatory V0.2 Strictly Read-Only Loopback Server (Track-B-AGY Round 2).
 
 Security & Governance invariants:
 - Loopback bind ONLY (127.0.0.1); refuses non-loopback host arguments.
 - GET-only; POST/PUT/PATCH/DELETE/OPTIONS/HEAD return 405 Method Not Allowed.
-- Host header validated strictly against 127.0.0.1:<port> / localhost:<port> (421 otherwise).
+- Host header validated strictly against 127.0.0.1:<port> / localhost:<port>, plus any
+  explicitly configured `--allow-host` entries (e.g. Tailscale Serve MagicDNS name); 421 otherwise.
 - Cache-Control: no-store, X-Content-Type-Options: nosniff, strict CSP.
+- Exposes independent `/api/observatory/health` with PID, loaded version, and code SHA-256.
 - Runs AGY-03 runtime/ABI preflight gate before serving.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import time
 import urllib.parse
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
+from world_observatory import __version__
 from world_observatory.collectors import (
     collect_full_snapshot,
     collect_view_a_overview,
@@ -26,8 +33,10 @@ from world_observatory.collectors import (
     collect_view_e_knowledge,
     collect_view_f_value,
 )
-from world_observatory.knowledge_layer import search_kos_readonly
+from world_observatory.fcrp import collect_fcrp_view
+from world_observatory.knowledge_layer import clusters_kos_readonly, search_kos_readonly
 from world_observatory.preflight import run_preflight
+from world_observatory.provenance import iso_utc
 
 CSP = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
 JSON_TYPE = "application/json; charset=utf-8"
@@ -45,6 +54,17 @@ STATIC_ASSETS = {
 }
 
 
+def compute_loaded_code_sha256() -> str:
+    pkg_dir = Path(__file__).resolve().parent
+    h = hashlib.sha256()
+    for p in sorted(pkg_dir.glob("*.py")):
+        h.update(p.name.encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\n")
+    return h.hexdigest()
+
+
 def make_handler(
     genesis_root: Path,
     *,
@@ -55,9 +75,12 @@ def make_handler(
 ):
     resolved_web = (web_root or (Path(__file__).resolve().parent / "web")).resolve(strict=True)
     resolved_genesis = genesis_root.resolve(strict=True)
-    # Tailscale Serve 以 MagicDNS 名回写 Host 头(如 unit-mac-03.starling-lungfish.ts.net:18633),
+    # Tailscale Serve 以 MagicDNS 名回写 Host 头(如 <host>.<tailnet>.ts.net:18634),
     # 故允许显式追加的受信 Host; 默认仍只认回环, 不放宽既有安全边界。
     extra_allowed_hosts = {h.strip() for h in (allowed_hosts or ()) if h.strip()}
+    started_monotonic = time.monotonic()
+    started_at_utc = iso_utc()
+    code_sha256 = compute_loaded_code_sha256()
 
     class ObservatoryHandler(BaseHTTPRequestHandler):
         def _send_bytes(self, status: int, body: bytes = b"", media: str = "text/plain; charset=utf-8") -> None:
@@ -125,17 +148,58 @@ def make_handler(
                             "state_label": "未知",
                             "source": f"{kos_base_url}/api/v1/search",
                             "note": "Offline/test mode: live KOS query disabled",
-                            "data": {"query": q, "results": []},
+                            "data": {"query_redacted": True, "count": 0, "redacted_count": 0, "results": []},
                         },
                     )
                     return
                 self._send_json(200, search_kos_readonly(q, kos_base_url=kos_base_url, limit=limit))
                 return
 
+            if route == "/api/observatory/knowledge/clusters":
+                qs = urllib.parse.parse_qs(parsed.query)
+                q = (qs.get("q") or [""])[0]
+                limit_raw = (qs.get("limit") or ["5"])[0]
+                try:
+                    limit = int(limit_raw)
+                except ValueError:
+                    limit = 5
+                if not enable_live_http:
+                    self._send_json(
+                        200,
+                        {
+                            "state": "UNKNOWN",
+                            "state_label": "未知",
+                            "source": f"{kos_base_url}/api/v1/clusters",
+                            "note": "Offline/test mode: live KOS clusters disabled",
+                            "data": {"count": 0, "clusters": []},
+                        },
+                    )
+                    return
+                self._send_json(200, clusters_kos_readonly(q, kos_base_url=kos_base_url, limit=limit))
+                return
+
             if parsed.query:
                 self._send_bytes(404, b"Not Found\n")
                 return
 
+            if route == "/api/observatory/health":
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "read_only": True,
+                        "bind_host": "127.0.0.1",
+                        "port": self.server.server_port,
+                        "pid": os.getpid(),
+                        "version": __version__,
+                        "code_sha256": code_sha256,
+                        "started_at_utc": started_at_utc,
+                        "uptime_s": round(time.monotonic() - started_monotonic, 3),
+                        "observed_at": iso_utc(),
+                        "live_http_enabled": enable_live_http,
+                    },
+                )
+                return
             if route == "/api/observatory/summary":
                 self._send_json(200, collect_view_a_overview(resolved_genesis, enable_live_http=enable_live_http))
                 return
@@ -157,6 +221,10 @@ def make_handler(
             if route == "/api/observatory/full":
                 self._send_json(200, collect_full_snapshot(resolved_genesis, enable_live_http=enable_live_http))
                 return
+            if route == "/api/observatory/fcrp":
+                # FCRP 只读候选视图：仅消费已入库回执，不读生产配置、无网络
+                self._send_json(200, collect_fcrp_view(resolved_genesis))
+                return
 
             self._send_bytes(404, b"Not Found\n")
 
@@ -172,14 +240,19 @@ def make_handler(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="World Observatory V0.1 Read-Only Loopback Server")
+    parser = argparse.ArgumentParser(description="World Observatory V0.2 Strictly Read-Only Loopback Server")
     parser.add_argument(
         "--genesis-root",
         type=Path,
-        default=Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0"),
-        help="Path to world-genesis-v1.0 directory",
+        default=Path(
+            os.environ.get(
+                "WORLD_OBSERVATORY_GENESIS_ROOT",
+                str(Path.home() / "Documents/@WorldGenesis/world-genesis-v1.0"),
+            )
+        ),
+        help="Path to world-genesis-v1.0 directory (or set WORLD_OBSERVATORY_GENESIS_ROOT)",
     )
-    parser.add_argument("--port", type=int, default=18633, help="Loopback TCP port (default: 18633)")
+    parser.add_argument("--port", type=int, default=18634, help="Loopback TCP port (default: 18634)")
     parser.add_argument("--offline", action="store_true", help="Disable live upstream HTTP probes")
     parser.add_argument(
         "--allow-host",
@@ -204,7 +277,7 @@ def main() -> int:
     )
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         print(
-            f"World Observatory V0.1 (AGY Candidate, read-only) http://127.0.0.1:{server.server_port}/world.html",
+            f"World Observatory {__version__} (strictly read-only) http://127.0.0.1:{server.server_port}/world.html",
             flush=True,
         )
         server.serve_forever()

@@ -36,7 +36,6 @@ ALLOWLIST = {
     "test_service_event_notify.py": 1,
     "test_volume_resolve.py": 2,
     "test_vps_observer_material.py": 1,
-    "test_world_observatory_agy.py": 1,
 }
 
 

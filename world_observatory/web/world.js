@@ -2,13 +2,43 @@
 
 (function () {
   let latestHosts = [];
+  const SHADOW_REASON_CODES = new Set([
+    "central_host_unavailable", "central_invalid_file", "central_invalid_json", "central_missing",
+    "central_time_mismatch", "central_unreadable", "clock_error", "clock_unverified", "cycle_mismatch",
+    "incomplete_cycle", "invalid_a_envelope", "invalid_a_host", "invalid_a_identity", "invalid_b_envelope",
+    "invalid_central_envelope", "invalid_central_source", "invalid_comparison", "invalid_exporter",
+    "invalid_file", "invalid_json", "invalid_metrics", "invalid_pve_envelope", "invalid_pve_exporter",
+    "invalid_route", "invalid_vm_envelope", "invalid_vm_exporter", "invalid_site", "invalid_site_source",
+    "invalid_source", "invalid_timestamp", "missing", "pair_mismatch", "pair_unavailable",
+    "pve_observation_unavailable", "route_failed", "sample_attempt_mismatch", "sample_gap",
+    "sample_payload_changed", "sample_time_regressed", "site_cycle_unavailable", "site_sample_unavailable",
+    "source_unavailable", "stale", "unreadable", "vm_observation_unavailable",
+  ]);
+
+  function boundedCount(value, maximum) {
+    return Number.isInteger(value) && value >= 0 && value <= maximum ? value : null;
+  }
+
+  function knownShadowReason(value) {
+    return typeof value === "string" && SHADOW_REASON_CODES.has(value) ? value : null;
+  }
+
+  function knownPairReasonEntries(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+    return Object.entries(value).flatMap(([reason, count]) => {
+      const safeReason = knownShadowReason(reason);
+      const safeCount = boundedCount(count, 21_000);
+      return safeReason !== null && safeCount !== null ? [[safeReason, safeCount]] : [];
+    }).slice(0, 3);
+  }
 
   function esc(val) {
     return String(val == null ? "" : val)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function badgeHtml(state, label) {
@@ -68,15 +98,52 @@
     const svcGrid = document.getElementById("service-grid");
     svcGrid.innerHTML = (a.services || []).map((env) => {
       const d = env.data || {};
+      const deg = d.degradation_summary || null;
+      const freshness = String(env.freshness || "").toUpperCase();
+      const visibleState = env.state === "NORMAL" && ["STALE", "UNKNOWN", "MISSING"].includes(freshness)
+        ? freshness : env.state;
+      const sc = deg && deg.shadow_coverage;
+      const inc = deg && deg.service_incidents;
+      const degReasons = (deg && Array.isArray(deg.degradation_reasons)) ? deg.degradation_reasons : [];
+      const detailParts = [];
+      if (sc && typeof sc === "object") {
+        const scState = ["FRESH", "DEGRADED", "STALE", "UNAVAILABLE", "PASS", "OK", "NORMAL", "HEALTHY"].includes(sc.state) ? sc.state : "UNKNOWN";
+        const shadowCounts = sc.counts && typeof sc.counts === "object" && !Array.isArray(sc.counts) ? sc.counts : null;
+        const paired = boundedCount(shadowCounts && shadowCounts.paired_hosts, 21_000);
+        const sampled = boundedCount(shadowCounts && shadowCounts.sampled_hosts, 21_000);
+        const pairTxt = paired !== null && sampled !== null ? ` (${paired}/${sampled} paired)` : "";
+        const scReason = knownShadowReason(sc.reason);
+        const prEntries = knownPairReasonEntries(shadowCounts && shadowCounts.pair_reasons).map(([k, v]) => `${k}:${v}`).join(", ");
+        detailParts.push(`shadow=${scState}${pairTxt}${scReason ? ` [${scReason}]` : ""}${prEntries ? ` {${prEntries}}` : ""}`);
+      }
+      if (inc && typeof inc === "object") {
+        const incidentCounts = inc.counts && typeof inc.counts === "object" && !Array.isArray(inc.counts) ? inc.counts : null;
+        const openService = boundedCount(incidentCounts && incidentCounts.open_service, 1_000_000);
+        const openSource = boundedCount(incidentCounts && incidentCounts.open_source, 1_000_000);
+        if ((openService || 0) > 0 || (openSource || 0) > 0) {
+          detailParts.push(`incidents: open_service=${openService}, open_source=${openSource}`);
+        }
+      }
+      if (detailParts.length === 0 && degReasons.length > 0) {
+        detailParts.push(degReasons.slice(0, 3).join("; "));
+      }
+      const detailHtml = detailParts.length > 0
+        ? `<div class="small mono mt-4">降级明细: ${esc(detailParts.join(" · "))}</div>`
+        : "";
+      const srcLine = (env.source_time_utc !== undefined || env.age_seconds !== undefined)
+        ? `<div class="small mono muted">来源时间: ${esc(env.source_time_utc || "UNKNOWN")} · age=${esc(fmtAge(env.age_seconds))}</div>`
+        : "";
       return `
         <div class="card-item">
           <div class="item-head">
             <strong>${esc(d.name || env.source)}</strong>
-            ${badgeHtml(env.state, `${env.state_label} ${env.state}`)}
+            ${badgeHtml(visibleState, `${env.state_label} ${visibleState}`)}
           </div>
           <div class="small muted">${esc(d.role || "")}</div>
           <div class="small mono muted">${esc(env.source)}</div>
           <div class="small mt-6">${esc(env.note)}</div>
+          ${detailHtml}
+          ${srcLine}
           <div class="small mono muted">观测: ${esc(env.observed_at)} · ${esc(env.freshness)}</div>
         </div>
       `;
@@ -92,6 +159,18 @@
         source_time=${esc(cs.source_time_utc || "UNKNOWN")} · age=${esc(fmtAge(cs.age_seconds))} · ${esc(cs.note || "")}
       </div>
     `;
+
+    const roles = a.architecture_roles || {};
+    const rolesBox = document.getElementById("arch-roles-box");
+    if (rolesBox) {
+      rolesBox.innerHTML = `
+        <div class="item-head"><strong>入口职责边界（不建立竞争性观察台）</strong>${badgeHtml("NORMAL", "READ_ONLY_SEPARATED")}</div>
+        <div class="small muted mt-4">• <strong>World Observatory</strong>：${esc(roles.world_observatory || "")}</div>
+        <div class="small muted">• <strong>HawkUI-Fleet (3000)</strong>：${esc(roles.hawkui_fleet || "")}</div>
+        <div class="small muted">• <strong>OMOStation Cockpit (8090)</strong>：${esc(roles.omostation_cockpit || "")}</div>
+        <div class="small muted">• <strong>Creator Lab (独立 CLI)</strong>：${esc(roles.creator_lab || "")}</div>
+      `;
+    }
   }
 
   function renderHostsTable() {
@@ -228,6 +307,19 @@
       </div>
     `;
 
+    const tr = c.task_registry || {};
+    const trd = tr.data || {};
+    const trBox = document.getElementById("task-registry-box");
+    if (trBox) {
+      const formal = (trd.formal_omo_tasks || []).map((t) => `${t.task_id}(${t.source_status_last_read})`).join(", ") || "NONE";
+      const devt = (trd.isolated_dev_track_tasks || []).map((t) => `${t.task_id}`).join(", ") || "NONE";
+      trBox.innerHTML = `
+        <div class="item-head"><strong>任务权威分离（OMO 正式任务 vs 隔离开发轨）</strong>${badgeHtml(tr.state, tr.freshness)}</div>
+        <div class="small mono muted mt-4">正式 OMO 任务 (${(trd.formal_omo_tasks || []).length}): ${esc(formal)}</div>
+        <div class="small mono muted">隔离开发轨 (${(trd.isolated_dev_track_tasks || []).length}): ${esc(devt)}</div>
+      `;
+    }
+
     document.getElementById("agy-codex-timeline").innerHTML = (mbd.agy_codex_messages || []).map((m) => `
       <div class="timeline-item">
         <div class="item-head">
@@ -288,6 +380,26 @@
     const kos = li.kos || {};
     const ag = li.agora_bos_memory || {};
     const ck = li.cockpit_memory_bridge || {};
+    const ckData = ck.data || {};
+    const ckDataMode = typeof ckData.data_mode === "string" ? ckData.data_mode : "";
+    const ckModePresent = ckDataMode !== "";
+    const ckFixtureOnly = ckDataMode === "fixture";
+    const ckMixedMode = ckDataMode === "mixed";
+    const ckNonLiveMode = ckModePresent && ckDataMode !== "live";
+    const ckLiveMode = ckDataMode === "live";
+    // 缺字段 fail-closed：只有 data_mode === "live" 且 neo4j_available/neo4j_recall 严格 === true
+    // 才算证实的健康；缺失/null/undefined/0/"false" 一律不视为可用。
+    const ckRecallVerified = ckData.neo4j_available === true && ckData.neo4j_recall === true;
+    const ckKnowledgeDegraded = !ckLiveMode || !ckRecallVerified;
+    const ckDegradedReason = ckFixtureOnly
+      ? "fixture 数据 · 生产召回未就绪"
+      : (ckMixedMode
+        ? "mixed 数据（部分后端 fixture）· 生产召回未就绪"
+        : (ckNonLiveMode
+          ? `${ckDataMode} 数据 · 生产召回未就绪`
+          : (!ckModePresent
+            ? "数据模式未证实（data_mode 缺失或非字符串）· 生产知识召回不可用"
+            : "生产知识召回不可用或未证实（neo4j_available/neo4j_recall 未严格为 true）")));
     const app = e.applied_experience_demo || {};
 
     document.getElementById("knowledge-interfaces").innerHTML = [
@@ -305,9 +417,17 @@
       },
       {
         label: "Cockpit Memory Bridge (8090)",
-        state: ck.state,
-        val: ck.state === "NORMAL" ? "健康" : (ck.state_label || "异常"),
-        meta: ck.note || "",
+        state: ckKnowledgeDegraded ? "ANOMALY" : ck.state,
+        val: ckNonLiveMode
+          ? "仅演示数据"
+          : (!ckModePresent
+            ? "数据模式未证实"
+            : (ckLiveMode && !ckRecallVerified
+              ? "生产召回未就绪"
+              : (ck.state === "NORMAL" ? "健康" : (ck.state_label || "异常")))),
+        meta: ckKnowledgeDegraded
+          ? `接口状态 ${ck.state_label || ck.state || "UNKNOWN"} · ${ckDegradedReason}`
+          : (ck.note || ""),
       },
       {
         label: "AGY-03 经验实证门 (preflight)",
@@ -404,12 +524,15 @@
           <strong>[${esc(d.urgency)}] ${esc(d.title)}</strong>
           ${badgeHtml(d.urgency === "P0" ? "ANOMALY" : "UNKNOWN", d.current_status)}
         </div>
-        <div class="small muted">责任主体: ${esc(d.owner)}</div>
-        <div class="small mt-4">${esc(d.evidence_summary)}</div>
-        <div class="small muted mt-4">默认处置: ${esc(d.default_if_deferred)}</div>
+        <div class="small muted">责任主体: ${esc(d.owner)} · 截止: ${esc(d.deadline_condition || "—")}</div>
+        <div class="small mt-4"><strong>问题：</strong>${esc(d.problem || "")}</div>
+        <div class="small mt-4"><strong>建议：</strong>${esc(d.recommendation || d.evidence_summary)}</div>
+        <div class="small muted mt-4">风险: ${esc(d.risk || "—")} ｜ 预算: ${esc(d.budget || "—")}</div>
+        <div class="small muted">默认处置: ${esc(d.default_if_deferred)}</div>
         <details>
-          <summary>查看备选方案与证据引用</summary>
+          <summary>查看可选方案、回退路径与证据引用</summary>
           <ol>${(d.options || []).map((o) => `<li class="small">${esc(o)}</li>`).join("")}</ol>
+          <div class="small muted">回退: ${esc(d.rollback || "—")}</div>
           <div class="small mono muted">${esc((d.evidence_refs || []).join(", "))}</div>
         </details>
       </div>
@@ -494,6 +617,19 @@
         });
       });
     });
+  }
+
+  if (typeof globalThis !== "undefined") {
+    globalThis.__WORLD_OBSERVATORY_RENDER__ = {
+      esc,
+      badgeHtml,
+      renderViewA,
+      renderViewB,
+      renderViewC,
+      renderViewD,
+      renderViewE,
+      renderViewF,
+    };
   }
 
   document.addEventListener("DOMContentLoaded", () => {

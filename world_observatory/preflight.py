@@ -25,8 +25,8 @@ DEFAULT_REQUIRED_MODULES = (
     "http.client",
     "urllib.parse",
     "pathlib",
-    "yaml",
 )
+OPTIONAL_MODULES = ("yaml",)
 
 MIN_PYTHON = (3, 10)
 KNOWN_INCOMPATIBLE_EXT_ABIS = frozenset(("cpython-315",))
@@ -43,6 +43,7 @@ class PreflightResult:
     min_python_ok: bool
     abi_compatible: bool
     missing_modules: list[str]
+    optional_missing_modules: list[str]
     port_checked: int | None
     port_available: bool | None
     passed: bool
@@ -79,6 +80,13 @@ def run_preflight(
         except Exception:
             missing.append(mod)
 
+    optional_missing: list[str] = []
+    for mod in OPTIONAL_MODULES:
+        try:
+            importlib.import_module(mod)
+        except Exception:
+            optional_missing.append(mod)
+
     port_avail: bool | None = None
     if bind_port is not None:
         port_avail = check_port_available(bind_host, bind_port)
@@ -106,6 +114,7 @@ def run_preflight(
         min_python_ok=min_ok,
         abi_compatible=abi_ok,
         missing_modules=missing,
+        optional_missing_modules=optional_missing,
         port_checked=bind_port,
         port_available=port_avail,
         passed=passed,

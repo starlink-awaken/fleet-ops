@@ -397,7 +397,15 @@ def _task_inventory() -> dict:
     }
 
 
-def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
+# ⚠ 超时从 4.0s 降到 1.5s（2026-12-16 实测）：
+#   55 个服务 × 上限 24 并发 ⇒ 最坏要 3 批 ⇒ 3×4s = 12s，
+#   实测 /api/observe 耗时 4.2s，**超过调用方 4s 超时** ⇒ 观测面假死。
+#   本机服务毫秒级即返回；跨机不可达的目标 1.5s 足够判定（再长也不会有结果）。
+PROBE_TIMEOUT_S = 1.5
+PROBE_WORKERS = 48
+
+
+def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) -> dict:
     """按注册表探测每个服务的健康。
 
     分三类呈现：served（经 serve 暴露）/ native（直连 tailnet）/ not_exposed（策略排除）。
@@ -535,7 +543,7 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
     if pending:
         # 线程池并发；上限 24 避免把本机 fd/连接打满
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(24, len(pending))) as ex:
+        with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(pending))) as ex:
             list(ex.map(_probe_into, pending))
 
     # 维护窗口：服务被显式标注为维护中时，探测失败不算异常

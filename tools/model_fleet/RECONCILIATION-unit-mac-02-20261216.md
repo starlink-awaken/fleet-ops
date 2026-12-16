@@ -43,3 +43,17 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
 - **LM Link 账号**：`lms link status` = "not logged in"；`lms whoami` = "not currently logged in"。account-status-cache 显示 `accountStatus: enabled, maxDevicesAllowed: 5, currentDeviceCount: 2~3`（功能可用但未登录）。账号互通需本人 `lms login`。
 - **u02 GUI 启动**：`console_user=root`（无有效 GUI 登录会话），`stat` 确认；`open -a`→Launch failed、LaunchServices 125；`osascript`→-10810；`launchctl asuser`→Operation not permitted；`launchctl bootstrap gui/501`→125、`user/501`→I/O error。三条路径全部失败，确认需本人在 GUI 会话双击。
 - **u02 控制面 headless**：launchd 持久化在 u02 不可行（domain 限制），改用 nohup 后台进程（PID 16252），跨 SSH 会话 `/health`=ok、63 模型，验证存活。
+
+## 2026-12-16 LM Studio 重装（unit-mac-01 / unit-mac-03）
+
+**故障根因**：两机 `/Applications/LM Studio.app` 物理不存在（此前被移入 `~/.Trash`，Trash 副本 codesign 报 `file missing: lmlink-connector` + 大量 `file added`，签名清单与文件不符）。mac-03 旧进程持有已删除 inode（70 进程、PID 888），API 假象可用，重启即失效。
+
+**重装方法**：官方 DMG（brew 缓存 `LM-Studio-0.4.29-2-arm64.dmg`, hdiutil verify=VALID）→ 本机验证后分发到两机 → 各机 `hdiutil attach` + `ditto` 安装 + 清 quarantine。未用 tar 拷贝（会丢签名）。
+
+**结果**：
+- 两机 app = 官方 DMG 0.4.29+2（签名有效，codesign 无报错），2.1G。
+- 进程稳定：mac-01 PID 4061 运行 4m21s、mac-03 PID 73895，均无崩溃日志（对比之前 tar 版 Killed 9/RC134）。
+- 版本说明：0.4.29+2 略低于集群目标 0.4.31+1（因全网 CDN 0.05MB/s，0.4.31 DMG 无法及时下载，用已验证缓存的 0.4.29 先恢复功能）。可用后续 LAN 分发 0.4.31 DMG 升级。
+- 遗留：API server(1234) 未开——0.4.29 首次启动需 GUI 完成初始化向导并开启本地服务器（GUI 交互，SSH 无法代做）。
+
+**冷备链路**：同日已授权打通 u04→NAS（u04 公钥加入 authorized_keys），tar-over-ssh 验证 bge-m3 322M 完整落盘。

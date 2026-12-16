@@ -73,11 +73,11 @@ ensure hawkui 3000 "$REPO/hawkui" \
   "exec ./.venv/bin/python -B server.py"
 
 ensure world-observatory 18633 "$REPO" \
-  "export PYTHONPATH='$REPO'; exec ./.venv-obs/bin/python -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633' --allow-host 'unit-mac-03.starling-lungfish.ts.net' --allow-host 'world-observatory.starling-lungfish.ts.net' --allow-host 'world-observatory'"
+  "export PYTHONPATH='$REPO'; exec /opt/homebrew/bin/python3.13 -B -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633' --allow-host 'unit-mac-03.starling-lungfish.ts.net' --allow-host 'world-observatory.starling-lungfish.ts.net' --allow-host 'world-observatory'"
 
 # 体系实时观察台（只读聚合层，10 秒刷新）
 ensure ops-console 18634 "$REPO" \
-  "exec ./.venv-obs/bin/python tools/ops_console.py --port 18634"
+  "exec /opt/homebrew/bin/python3.13 -B tools/ops_console.py --port 18634"
 
 # 2026-12-14 纳入：这两个此前不归看门狗管，挂了只能靠人发现。
 # services-api = 服务清单/告警面 API（运维台的数据库）；fleet-hub = 任务对账。

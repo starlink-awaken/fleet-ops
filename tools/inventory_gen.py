@@ -32,7 +32,37 @@ def ssh_config(hosts: list[dict]) -> str:
            "#   使「不在同网段」表现为快速失败(生成段两机共用, LAN 地址在家宽网段本就不可达)。\n\n"]
 
     def block(names: list[str], target: str, h: dict, *, proxy_jump: str | None = None,
-              comment: str | None = None, connect_timeout: int | None = None) -> str:
+              comment: str | None = None, connect_timeout: int | None = None,
+              lan_first: str | None = None) -> str:
+        # lan_first(可选): 同网段自动选 LAN, 否则回退 target(tailnet)。
+        # 用 `Match exec` 探测 LAN 可达性: 条件块放前面(ssh first-obtained-value-wins),
+        # `Match all` 块放最后兜底 tailnet。实测开销 ~6ms/次, 可忽略。
+        # 根治"明明同 LAN 却走 tailnet 慢 100 倍"的问题(2026-12-16)。
+        if lan_first:
+            head = [f"Host {' '.join(names)}"]
+            # 公共关键字必须在任何 HostName 之前(Match 块只放 HostName 覆盖)
+            if h.get("ssh_user"):
+                head.append(f"    User {h['ssh_user']}")
+            keys = h.get("ssh_keys") or ([h["ssh_key"]] if h.get("ssh_key") else [])
+            if keys:
+                head += [f"    IdentityFile ~/.ssh/{k}" for k in keys]
+                head.append("    IdentitiesOnly yes")
+            if proxy_jump:
+                head.append(f"    ProxyJump {proxy_jump}")
+            if connect_timeout:
+                head.append(f"    ConnectTimeout {connect_timeout}")
+            head += [
+                f'    Match exec "nc -z -G 1 {lan_first} 22 >/dev/null 2>&1"',
+                f"    HostName {lan_first}",
+                "    Match all",
+                f"    HostName {target}",
+            ]
+            if comment:
+                head.append(f"    # {comment}")
+            head += ["    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)",
+                     "    StrictHostKeyChecking accept-new", "    ServerAliveInterval 30",
+                     "    ServerAliveCountMax 3", ""]
+            return "\n".join(head) + "\n"
         lines = [f"Host {' '.join(names)}", f"    HostName {target}"]
         if h.get("ssh_user"):
             lines.append(f"    User {h['ssh_user']}")
@@ -71,8 +101,14 @@ def ssh_config(hosts: list[dict]) -> str:
             target = h.get("tailnet_ip") or h["tailnet_name"]
         else:  # lan / via
             target = h["lan_ip"]
+        # 2026-12-16: tailnet 节点若登记了 LAN IP, 主别名改为"LAN 优先 + tailnet 回退"。
+        # 同网段自动走 LAN(实测快 ~100 倍), 跨网段 nc 探测失败自动回退 tailnet。
+        # 根治"明明同 LAN 却硬编码走 tailnet"的反复踩坑(冷备 0.4MB/s vs LAN 110MB/s)。
+        lan_first = h.get("lan_ip") if (h["reach"] == "tailnet" and h.get("lan_ip")) else None
         out.append(block(names, target, h,
-                         proxy_jump=h["via"] if h["reach"] == "via" else None))
+                         proxy_jump=h["via"] if h["reach"] == "via" else None,
+                         lan_first=lan_first,
+                         comment="LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)" if lan_first else None))
         # lan_alias: 同一台机器的【同网段直连】入口(与主路径并存), 取代各机手写 ssh config 里的第二份清单。
         # 一台机器可以有多个同网段别名(如 studio-lan / studio-home-lan)⇒ 合成同一个 Host 块。
         lan_names = lan_aliases(h)

@@ -8,10 +8,14 @@
 #   使「不在同网段」表现为快速失败(生成段两机共用, LAN 地址在家宽网段本就不可达)。
 
 Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini mini-home mini-home-01 home-mac-01
-    HostName 100.64.110.118
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+    Match all
+    HostName 100.64.110.118
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -25,10 +29,14 @@ Host nas home-nas-01
     ServerAliveCountMax 3
 
 Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-01 unit-mac-01
-    HostName 100.85.78.34
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+    Match all
+    HostName 100.85.78.34
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -54,10 +62,14 @@ Host mbp-5-rex mobile-mac-02
     ServerAliveCountMax 3
 
 Host infer-01 mbp mbp-ts macbook-pro-brew mbp-master mobile-mac-01
-    HostName 100.68.80.44
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+    Match all
+    HostName 100.68.80.44
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -74,11 +86,15 @@ Host embp2014 embp2014-ts macbook-pro-2 mbp-backup home-mac-02
     ServerAliveCountMax 3
 
 Host bot-01 unit-bot-01
-    HostName 100.99.63.14
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.21 22 >/dev/null 2>&1"
+    HostName 192.168.77.21
+    Match all
+    HostName 100.99.63.14
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -98,10 +114,14 @@ Host bot-01-lan
     ServerAliveCountMax 3
 
 Host infra-ops-01 235h infra-ops unit-ops-01
-    HostName 100.111.221.105
     User ops
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
+    HostName 192.168.77.31
+    Match all
+    HostName 100.111.221.105
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -120,11 +140,15 @@ Host infra-ops-lan
     ServerAliveCountMax 3
 
 Host 285h-01 285H-01 unit-hv-01
-    HostName 100.101.117.120
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.33 22 >/dev/null 2>&1"
+    HostName 192.168.77.33
+    Match all
+    HostName 100.101.117.120
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -144,11 +168,15 @@ Host unit-hv-01-lan 285h-01-lan
     ServerAliveCountMax 3
 
 Host 285h-02 285H-02 unit-hv-04
-    HostName 100.110.196.119
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.34 22 >/dev/null 2>&1"
+    HostName 192.168.77.34
+    Match all
+    HostName 100.110.196.119
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -168,11 +196,15 @@ Host unit-hv-04-lan 285h-02-lan
     ServerAliveCountMax 3
 
 Host 285h-03 285H-03 unit-hv-03
-    HostName 100.115.136.50
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.35 22 >/dev/null 2>&1"
+    HostName 192.168.77.35
+    Match all
+    HostName 100.115.136.50
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -192,11 +224,15 @@ Host unit-hv-03-lan 285h-03-lan
     ServerAliveCountMax 3
 
 Host bot-02 unit-bot-02
-    HostName 100.82.35.75
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.22 22 >/dev/null 2>&1"
+    HostName 192.168.77.22
+    Match all
+    HostName 100.82.35.75
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -216,11 +252,15 @@ Host bot-02-lan
     ServerAliveCountMax 3
 
 Host bot-03 unit-bot-03
-    HostName 100.105.254.65
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.23 22 >/dev/null 2>&1"
+    HostName 192.168.77.23
+    Match all
+    HostName 100.105.254.65
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -240,11 +280,15 @@ Host bot-03-lan
     ServerAliveCountMax 3
 
 Host bot-04 unit-bot-04
-    HostName 100.107.14.44
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.24 22 >/dev/null 2>&1"
+    HostName 192.168.77.24
+    Match all
+    HostName 100.107.14.44
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -264,11 +308,15 @@ Host bot-04-lan
     ServerAliveCountMax 3
 
 Host bot-05 unit-bot-05
-    HostName 100.71.54.25
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.25 22 >/dev/null 2>&1"
+    HostName 192.168.77.25
+    Match all
+    HostName 100.71.54.25
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -288,11 +336,15 @@ Host bot-05-lan
     ServerAliveCountMax 3
 
 Host exec-host-01 um870 unit-hv-02
-    HostName 100.100.39.106
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.10 22 >/dev/null 2>&1"
+    HostName 192.168.77.10
+    Match all
+    HostName 100.100.39.106
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -344,10 +396,14 @@ Host vm-browser-01 unit-vm-02
 # cloud-vps-07: 未生成 SSH 新入口；沿用本机 bwg2，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-08: 未生成 SSH 新入口；沿用本机 bwg3，需逐机展开原 SSH 配置后迁移。
 Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
-    HostName 100.124.50.75
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
+    HostName 192.168.77.200
+    Match all
+    HostName 100.124.50.75
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -366,11 +422,15 @@ Host unit-studio-lan
     ServerAliveCountMax 3
 
 Host compute-i9-01 compute-i9 compute-i9-ts unit-node-04
-    HostName 100.99.19.109
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
+    HostName 192.168.77.215
+    Match all
+    HostName 100.99.19.109
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -390,11 +450,15 @@ Host compute-i9-lan
     ServerAliveCountMax 3
 
 Host bot-06 unit-bot-06
-    HostName 100.75.196.93
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.26 22 >/dev/null 2>&1"
+    HostName 192.168.77.26
+    Match all
+    HostName 100.75.196.93
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -414,11 +478,15 @@ Host bot-06-lan
     ServerAliveCountMax 3
 
 Host bot-07 unit-bot-07
-    HostName 100.68.58.50
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.27 22 >/dev/null 2>&1"
+    HostName 192.168.77.27
+    Match all
+    HostName 100.68.58.50
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -438,11 +506,15 @@ Host bot-07-lan
     ServerAliveCountMax 3
 
 Host bot-08 unit-bot-08
-    HostName 100.84.1.123
     User root
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.28 22 >/dev/null 2>&1"
+    HostName 192.168.77.28
+    Match all
+    HostName 100.84.1.123
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -462,10 +534,14 @@ Host bot-08-lan
     ServerAliveCountMax 3
 
 Host unit-nas-01 ugos dh4300 unit-nas
-    HostName 100.78.228.91
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
+    HostName 192.168.77.235
+    Match all
+    HostName 100.78.228.91
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -484,10 +560,14 @@ Host unit-nas-lan
     ServerAliveCountMax 3
 
 Host unit-mac-03 unit-mini-01 unit-m4pro
-    HostName 100.93.88.38
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
+    HostName 192.168.77.203
+    Match all
+    HostName 100.93.88.38
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -506,10 +586,14 @@ Host unit-mac-03-lan
     ServerAliveCountMax 3
 
 Host unit-mac-04
-    HostName 100.106.3.109
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.204 22 >/dev/null 2>&1"
+    HostName 192.168.77.204
+    Match all
+    HostName 100.106.3.109
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
@@ -528,17 +612,25 @@ Host unit-mac-04-lan
     ServerAliveCountMax 3
 
 Host genesis-obs-01 unit-ops-02
+    Match exec "nc -z -G 1 192.168.77.214 22 >/dev/null 2>&1"
+    HostName 192.168.77.214
+    Match all
     HostName 100.108.26.53
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
 Host infra-net-01 unit-node-02 unit-net-01
-    HostName 100.127.82.84
     User ops
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
+    Match exec "nc -z -G 1 192.168.77.237 22 >/dev/null 2>&1"
+    HostName 192.168.77.237
+    Match all
+    HostName 100.127.82.84
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30

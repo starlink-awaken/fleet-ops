@@ -1,0 +1,58 @@
+# Model Fleet — 模型舰队管理体系
+
+SSOT 清单在 world-genesis：`genesis-collaboration/agx-exec/specs/model-fleet/models-inventory.yaml`
+设计规格：同目录 `SPEC-MODEL-FLEET-20261216.md`
+
+## 组件
+
+- `fleet.py` — 管理 CLI：`inventory` / `status` / `health` / `verify` / `cold-backup`
+- `server.py` — 控制面 HTTP API（127.0.0.1:18690）：`/health` `/inventory` `/status` `/verify?node=X`
+- `ai.modelfleet.d.plist` — LaunchAgent 模板（部署到 `~/Library/LaunchAgents/`）
+- `upgrade-lmstudio.sh` — 统一升级脚本（从最新版本节点分发 app）
+- `config/tailscale-service-registry.toml` 中 `model-fleet` 服务（T2，expose=none）
+
+## 集群现状（2026-12-16）
+
+| 节点 | 内存 | LM Studio | 模型 | 盘/角色 |
+|---|---|---|---|---|
+| unit-mac-04 | 128G | 0.4.31 | 33/551G（外置 `/Volumes/Model`，符号链接） | 算力中枢 + 暖备 |
+| unit-mac-03 | 24G | 0.4.31 | 10/27G（内盘） | 推理节点（热备） |
+| unit-mac-01 | 64G | 0.4.31 | 0 | 推理节点待命 |
+| unit-mac-02 | 64G | 安装中（官方DMG下载） | 0 | 外置 1.9T（温备候选） |
+| NAS | - | - | - | 池 11T + USB 13T×2（**冷备**） |
+| MBP | 128G | 0.4.31 | 11/82G | 开发/分发中心 |
+
+全集群 CLI 统一 f2451dc（0.4.31）。
+
+## 四层存储
+
+1. **冷备**：`/mnt/@usb/sdb/model-fleet-cold`（NAS USB 13T），全量主源。已落地 unit-mac-03 的 6 个模型（16G）。
+2. **温备**：NAS 池 11T（8T 固态"存储中枢"待创造者确认具体主机）。
+3. **暖备**：目标机外置盘（unit-mac-04 `/Volumes/Model`、unit-mac-02 `MODEL-STORE`）。
+4. **热备**：目标机内盘 `~/.lmstudio/models`（unit-mac-03 用此模式）。
+
+## 常用命令
+
+```bash
+cd /Users/xiamingxing/Project/fleet-ops
+python3 tools/model_fleet/fleet.py inventory        # SSOT 清单
+python3 tools/model_fleet/fleet.py health           # 集群健康
+python3 tools/model_fleet/fleet.py verify --node unit-mac-03   # 校验某机
+python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03          # 冷备 dry-run
+python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷备执行
+```
+
+## 关键技术决策
+
+- **冷备用 tar-over-ssh**，不用 rsync/scp：NAS 的旧 SFTP 实现与 macOS rsync 3.5/scp SFTP 模式不兼容（实测报 invalid path / Unknown status），tar 流可靠。
+- **分发用 tar + 从最新节点拉**：公网 LM Studio CDN 仅 ~0.05-0.9 MB/s（696MB 要数小时），而机间 LAN 90-117 MB/s。
+- **CLI 依赖运行中的 app**：tar 拷贝的 app 丢失代码签名 → 启动崩溃（Killed 9 / load RC134）。新装机器必须用官方 DMG（保留签名），不能只拷 app。
+
+## 待办 / 边界
+
+- [ ] unit-mac-02 官方 DMG 安装（下载中）+ 启动一次 GUI 注册 LaunchServices（headless 的硬约束）。
+- [ ] 8T 固态"存储中枢"主机确认（U）——已探测各节点均无独立 8T 盘。
+- [ ] 冷备扩展：unit-mac-04 的 551G 模型库（无 NAS 公钥 + 网络隔离，需先修复互信或走物理盘）。
+- [ ] 语音/TTS 与重排模型的 GUI 实际确认（执行方无 GUI 访问能力；CLI 加载受 LM Studio 机制限制，文件完整且 API 可见）。
+- [ ] tailscale serve 发布 model-fleet（expose=none → serve，需创造者授权对外暴露）。
+- [ ] LM 账号互通登录（需创造者本人操作，不代存凭据）。

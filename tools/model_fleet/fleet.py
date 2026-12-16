@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""model-fleet: 模型舰队管理服务（SSOT 清单 + 四层存储 + 同步 + 校验）。
+
+设计见 world-genesis specs/model-fleet/SPEC-MODEL-FLEET-20261216.md。
+只读命令默认安全；写操作（sync/cold-backup）需 --apply，否则 dry-run。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+DEFAULT_INVENTORY = Path(
+    os.environ.get(
+        "MODEL_FLEET_INVENTORY",
+        str(Path.home() / "Documents/@WorldGenesis/world-genesis-v1.0/"
+            "genesis-collaboration/agx-exec/specs/model-fleet/models-inventory.yaml"),
+    )
+)
+COLD_ROOT = os.environ.get("MODEL_FLEET_COLD_ROOT", "/mnt/@usb/sdb/model-fleet-cold")
+NAS_HOST = os.environ.get("MODEL_FLEET_NAS_HOST", "unit-nas-01")
+
+# 节点 SSH 目标（tailnet 别名优先；192.168.77.203 为 unit-mac-03 LAN 快路）
+NODES = {
+    "unit-mac-04": "unit-mac-04",
+    "unit-mac-03": "xiamingxing@192.168.77.203",
+    "unit-mac-01": "unit-mac-01",
+    "unit-mac-02": "unit-mac-02",
+    "mbp": "localhost",
+}
+
+
+def ssh_cmd(target: str, remote: str) -> list[str]:
+    if target == "localhost":
+        return ["bash", "-lc", remote]
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
+            "-o", "ControlPath=none", target, remote]
+
+
+def run(cmd: list[str], timeout: int = 90) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return 124, "", "TIMEOUT"
+    except Exception as e:  # noqa: BLE001
+        return 1, "", str(e)
+
+
+def parse_inventory(path: Path) -> list[dict]:
+    """极简 YAML 解析：只取 models: 下每项的 path/bytes/files/hosts/primary。"""
+    models: list[dict] = []
+    cur: dict | None = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s.startswith("- path:"):
+            if cur:
+                models.append(cur)
+            cur = {"path": s[len("- path:"):].strip()}
+        elif cur is not None and s.startswith("bytes:"):
+            cur["bytes"] = int(s[len("bytes:"):].split("#")[0].strip())
+        elif cur is not None and s.startswith("files:"):
+            cur["files"] = int(s[len("files:"):].strip())
+        elif cur is not None and s.startswith("hosts:"):
+            cur["hosts"] = [h.strip() for h in s[len("hosts:"):].strip().strip("[]").split(",")]
+        elif cur is not None and s.startswith("primary:"):
+            cur["primary"] = s[len("primary:"):].strip()
+    if cur:
+        models.append(cur)
+    return models
+
+
+def cmd_inventory(args) -> int:
+    models = parse_inventory(Path(args.inventory))
+    print(f"SSOT: {args.inventory}")
+    print(f"唯一模型: {len(models)}  总量: {sum(m['bytes'] for m in models)/1024**3:.1f} GB")
+    if args.json:
+        print(json.dumps(models, ensure_ascii=False, indent=1))
+    else:
+        for m in models:
+            print(f"  {m['path']:<58} {m['bytes']/1024**3:>7.2f}G "
+                  f"[{','.join(m.get('hosts', []))}]")
+    return 0
+
+
+def cmd_status(args) -> int:
+    """只读探测各节点 LM Studio 版本、端口、模型数。"""
+    probe = r"""
+echo -n "VER="; if [ -x ~/.lmstudio/bin/lms ]; then ~/.lmstudio/bin/lms --version 2>/dev/null | head -1; elif [ -x ~/.local/bin/lms ]; then ~/.local/bin/lms --version 2>/dev/null | head -1; else echo NONE; fi
+echo -n "PORT="; lsof -nP -iTCP:1234 -sTCP:LISTEN 2>/dev/null | grep -c LISTEN || echo 0
+echo -n "MODELS="; find -L ~/.lmstudio/models -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' '
+echo -n "GB="; du -shL ~/.lmstudio/models 2>/dev/null | cut -f1
+"""
+    print(f"{'NODE':<14}{'VER':<20}{'PORT':<6}{'MODELS':<8}{'SIZE':<8}")
+    for name, target in NODES.items():
+        rc, out, err = run(ssh_cmd(target, "bash -s <<'SH'\n" + probe + "\nSH"), timeout=40)
+        kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+        print(f"{name:<14}{kv.get('VER','?'):<20}{kv.get('PORT','?'):<6}"
+              f"{kv.get('MODELS','?'):<8}{kv.get('GB','?'):<8}"
+              + (f" ERR:{err[:40]}" if rc != 0 and rc != 124 else ""))
+    return 0
+
+
+def cmd_health(args) -> int:
+    """健康检查：各机 LM Studio 端口/版本/模型数 + 冷备盘容量。"""
+    print("=== 节点健康 ===")
+    probe = r"""
+echo -n "VER="; ~/.lmstudio/bin/lms --version 2>/dev/null | head -1
+echo -n "PORT="; lsof -nP -iTCP:1234 -sTCP:LISTEN 2>/dev/null | grep -c LISTEN || echo 0
+echo -n "MODELS="; find -L ~/.lmstudio/models -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l | tr -d ' '
+echo -n "APP="; defaults read '/Applications/LM Studio.app/Contents/Info' CFBundleShortVersionString 2>/dev/null || echo NONE
+"""
+    unhealthy = 0
+    for name, target in NODES.items():
+        rc, out, err = run(ssh_cmd(target, "bash -s <<'SH'\n" + probe + "\nSH"), timeout=40)
+        kv = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+        app = kv.get("APP", "NONE")
+        port = kv.get("PORT", "0")
+        status = "OK" if (app.startswith("0.4.31") and port != "0") else "CHECK"
+        if status != "OK":
+            unhealthy += 1
+        print(f"  {name:<14} app={app:<10} port={port:<3} models={kv.get('MODELS','?'):<4} {status}")
+    print("=== NAS 冷备盘 ===")
+    rc, out, _ = run(ssh_cmd(NAS_HOST, "df -h /mnt/@usb/sdb | tail -1"), timeout=30)
+    print("  ", out.strip() if rc == 0 else "UNREACHABLE")
+    print(f"\n健康节点: {len(NODES)-unhealthy}/{len(NODES)}")
+    return 0 if unhealthy == 0 else 1
+
+
+def _remote_model_stat(target: str, rel: str) -> tuple[int, int]:
+    """返回 (bytes, files)；不存在返回 (0,0)。"""
+    remote = (
+        f"p=$HOME/.lmstudio/models/{rel}; "
+        "if [ -d \"$p\" ]; then find -L \"$p\" -type f -print0 2>/dev/null | "
+        "xargs -0 stat -f%z 2>/dev/null | awk '{s+=$1;n++}END{print s+0,n+0}'; "
+        "else echo 0 0; fi"
+    )
+    rc, out, _ = run(ssh_cmd(target, remote), timeout=60)
+    parts = out.split()
+    if len(parts) >= 2 and parts[0].isdigit():
+        return int(parts[0]), int(parts[1])
+    return 0, 0
+
+
+def cmd_verify(args) -> int:
+    """按 SSOT 校验某机模型是否与清单一致（大小/文件数）。"""
+    models = parse_inventory(Path(args.inventory))
+    node = args.node
+    target = NODES.get(node, node)
+    print(f"校验 {node}  against SSOT ({len(models)} 模型)")
+    ok = mismatch = missing = 0
+    for m in models:
+        if node not in m.get("hosts", []):
+            continue
+        b, n = _remote_model_stat(target, m["path"])
+        if b == 0 and n == 0:
+            print(f"  MISSING  {m['path']}")
+            missing += 1
+        elif b == m["bytes"] and n == m["files"]:
+            ok += 1
+        else:
+            print(f"  MISMATCH {m['path']}  got {b}/{n} want {m['bytes']}/{m['files']}")
+            mismatch += 1
+    print(f"结果: OK={ok} MISMATCH={mismatch} MISSING={missing}")
+    return 0 if mismatch == 0 and missing == 0 else 2
+
+
+def cmd_cold_backup(args) -> int:
+    """把 SSOT 中各 primary 节点的模型增量同步到 NAS 冷备盘。dry-run 默认。"""
+    models = parse_inventory(Path(args.inventory))
+    only = args.node
+    todo = [m for m in models if not only or m.get("primary") == only]
+    print(f"冷备目标: {NAS_HOST}:{COLD_ROOT}")
+    print(f"待同步模型: {len(todo)}  {sum(m['bytes'] for m in todo)/1024**3:.1f} GB")
+    print("模式:", "APPLY" if args.apply else "DRY-RUN（加 --apply 才真实写入）")
+    for m in todo:
+        primary = m.get("primary", "")
+        src_node = NODES.get(primary, primary)
+        rel = m["path"]
+        pub = rel.split("/", 1)[0]
+        dst = f"{COLD_ROOT}/{pub}/"
+        # 从源机直接 rsync 到 NAS：源机需能访问 NAS（tailnet），这里在源机执行
+        # tar-over-ssh：绕开 rsync/scp 与 NAS oldsftp 的协议不兼容（实测可靠）
+        pub, model = rel.split("/", 1)
+        remote = (
+            f"ssh -o BatchMode=yes -o ConnectTimeout=12 {NAS_HOST} 'mkdir -p {dst}' && "
+            f"( cd \"$HOME/.lmstudio/models/{pub}\" && tar cf - {model} ) | "
+            f"ssh -o BatchMode=yes -o ConnectTimeout=12 {NAS_HOST} "
+            f"'cd {dst} && tar xf - && echo BACKUP_OK'"
+        )
+        if args.apply:
+            rc, out, err = run(ssh_cmd(src_node, remote), timeout=args.timeout)
+            print(f"  [{'OK' if rc==0 else 'FAIL'}] {rel} rc={rc} {err[:80]}")
+        else:
+            print(f"  [plan] {primary}:{rel} -> {NAS_HOST}:{dst}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="model-fleet", description=__doc__)
+    p.add_argument("--inventory", default=str(DEFAULT_INVENTORY))
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pi = sub.add_parser("inventory", help="列出 SSOT 清单")
+    pi.add_argument("--json", action="store_true")
+    pi.set_defaults(func=cmd_inventory)
+
+    ps = sub.add_parser("status", help="探测各节点 LM Studio 状态")
+    ps.set_defaults(func=cmd_status)
+
+    ph = sub.add_parser("health", help="健康检查（版本/端口/模型数/NAS容量）")
+    ph.set_defaults(func=cmd_health)
+
+    pv = sub.add_parser("verify", help="按 SSOT 校验某机模型")
+    pv.add_argument("--node", required=True)
+    pv.set_defaults(func=cmd_verify)
+
+    pb = sub.add_parser("cold-backup", help="增量同步模型到 NAS 冷备盘")
+    pb.add_argument("--node", help="只同步指定 primary 节点")
+    pb.add_argument("--apply", action="store_true", help="真实写入（默认 dry-run）")
+    pb.add_argument("--timeout", type=int, default=3600)
+    pb.set_defaults(func=cmd_cold_backup)
+    return p
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

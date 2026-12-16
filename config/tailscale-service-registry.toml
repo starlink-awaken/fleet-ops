@@ -746,3 +746,18 @@ protocol = "http"
 health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
 tier = "T1"
 note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API"
+
+[[service]]
+
+name = "model-fleet"
+vip = "svc:model-fleet"
+vip_port = 80
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 18690
+expose = "none"
+protocol = "http"
+health_path = "/health"
+manage = "launchd:ai.modelfleet.d"
+tier = "T2"
+note = "模型舰队管理控制面：SSOT 清单/四层存储/同步/校验/健康。数据源 specs/model-fleet/models-inventory.yaml；代码 tools/model_fleet/fleet.py。expose=none 待创造者授权后再 serve 发布"

@@ -6,6 +6,8 @@
   Before installation, Track-A Coordinator + Creator MUST:
     1. Version/integrate World Observatory V0.2 into an immutable release root (replacing the placeholder WorkingDirectory below);
     2. Approve the exact listening port, account, log paths, and legacy 18629/18631 migration plan.
+    3. Substitute the placeholders below with host-specific values before installing:
+       {{USERNAME}}, {{VENV_PYTHON}}, {{GENESIS_ROOT}}, {{LOG_DIR}}.
   Security invariants:
     - Strictly loopback 127.0.0.1:18634, GET-only, zero write endpoints
     - Explicit Python 3.13.18 interpreter (avoids cpython-315 ABI mismatch)
@@ -19,7 +21,7 @@
   <key>XWorldGenesisTemplateStatus</key>
   <string>NON_INSTALLABLE_UNTIL_VERSIONED_RELEASE_AND_APPROVAL</string>
   <key>UserName</key>
-  <string>xiamingxing</string>
+  <string>{{USERNAME}}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>LC_ALL</key>
@@ -29,12 +31,12 @@
   </dict>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/xiamingxing/Workspace/.venv/bin/python</string>
+    <string>{{VENV_PYTHON}}</string>
     <string>-B</string>
     <string>-m</string>
     <string>world_observatory.server</string>
     <string>--genesis-root</string>
-    <string>/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0</string>
+    <string>{{GENESIS_ROOT}}</string>
     <string>--port</string>
     <string>18634</string>
   </array>
@@ -52,8 +54,8 @@
   <key>Umask</key>
   <integer>63</integer>
   <key>StandardOutPath</key>
-  <string>/Users/xiamingxing/.local/state/work-agent/world-observatory-v02/stdout.log</string>
+  <string>{{LOG_DIR}}/stdout.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/xiamingxing/.local/state/work-agent/world-observatory-v02/stderr.log</string>
+  <string>{{LOG_DIR}}/stderr.log</string>
 </dict>
 </plist>

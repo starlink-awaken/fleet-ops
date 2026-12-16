@@ -567,8 +567,29 @@ def build_knowledge_projection(
         ck_code, ck_data, ck_err = _http_get_json(f"{cockpit_base_url}/api/memory/status")
         if ck_code == 200 and isinstance(ck_data, dict):
             ck_ok = bool(ck_data.get("ok"))
+            ck_data_mode = ck_data.get("data_mode")
+            ck_mode_verified = isinstance(ck_data_mode, str) and ck_data_mode == "live"
+            ck_recall_verified = (
+                ck_data.get("neo4j_available") is True and ck_data.get("neo4j_recall") is True
+            )
+            ck_honest = ck_ok and ck_mode_verified and ck_recall_verified
+            if ck_honest:
+                ck_note = "Cockpit memory bridge healthy"
+            elif not ck_ok:
+                ck_note = f"Cockpit memory bridge error: {ck_data.get('error')}"
+            elif not ck_mode_verified:
+                ck_note = (
+                    "Cockpit memory bridge fail-closed: ok=true but data_mode is not 'live' "
+                    f"(data_mode={ck_data_mode!r}); not production knowledge"
+                )
+            else:
+                ck_note = (
+                    "Cockpit memory bridge fail-closed: ok=true but neo4j_available/neo4j_recall "
+                    f"not strictly true (neo4j_available={ck_data.get('neo4j_available')!r}, "
+                    f"neo4j_recall={ck_data.get('neo4j_recall')!r})"
+                )
             cockpit_mem_env = make_envelope(
-                state="NORMAL" if ck_ok else "ANOMALY",
+                state="NORMAL" if ck_honest else "ANOMALY",
                 source=f"{cockpit_base_url}/api/memory/status",
                 data=ck_data,
                 observed_at=now_str,
@@ -577,7 +598,7 @@ def build_knowledge_projection(
                 age_seconds=0,
                 freshness_threshold_s=60,
                 evidence_refs=[f"{cockpit_base_url}/api/memory/status"],
-                note="Cockpit memory bridge healthy" if ck_ok else f"Cockpit memory bridge error: {ck_data.get('error')}",
+                note=ck_note,
             )
         elif ck_code == 0:
             cockpit_mem_env = make_envelope(

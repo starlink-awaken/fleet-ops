@@ -142,7 +142,7 @@ def build_creator_decision_brief(genesis_root: Path) -> dict[str, Any]:
             deadline_condition="SDR-005 G02 闭环前。",
             default_if_deferred="继续采用隔离沙盒 + 持久化邮箱 + Codex Review 方式推进。",
             evidence_refs=[
-                "/Users/xiamingxing/Workspace/.omo/_truth/registry/workers.yaml",
+                "Workspace/.omo/_truth/registry/workers.yaml",
                 "genesis-collaboration/evidence/agy-02-second-node-mini-home-01-engineering-receipt-20261206T1838CST.json",
             ],
         ),

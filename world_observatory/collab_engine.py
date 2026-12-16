@@ -50,6 +50,9 @@ ALLOWED_TYPES = frozenset(
         "CONFLICT",
         "DECISION_REQUIRED",
         "PAUSE_REQUEST",
+        # 2026-12-10（main 侧 25cfd20 移植）：实测协作者已在用但白名单未登记的类型 ⇒ 补登。
+        "REPORT",
+        "FINDING",
     )
 )
 
@@ -64,7 +67,13 @@ AGENT_ALIASES = {
 }
 
 
-def canonical_agent(name: str) -> str:
+def canonical_agent(name: object) -> str:
+    # 历史消息里 from/to 可能是 list 或 None（实测 "Field to must be string: 3"）。
+    # 这类形态归入 legacy 后仍会流经此处，必须容错而不是抛异常。
+    if isinstance(name, (list, tuple)):
+        name = ",".join(str(x) for x in name)
+    if not isinstance(name, str):
+        name = ""
     low = (name or "").strip().lower()
     for canon, aliases in AGENT_ALIASES.items():
         if low in aliases:
@@ -131,12 +140,70 @@ class MailboxMessage:
     envelope: dict[str, Any] | None
 
 
+# macOS/iCloud 云同步占位符标志（main 侧 8d6fed1 移植）: 文件内容未落地到本地, 读取会阻塞。
+# 观察台是只读前台, 绝不能因单个未同步文件而整体挂起 ⇒ 扫描阶段直接跳过并记录。
+SF_DATALESS = 0x40000000
+
+# 协议对齐前的历史消息形态（main 侧 25cfd20 移植）：2026-12-10 之前写入的协作消息，
+# 其协议比当前校验更宽松（缺后加必填字段、字段类型宽松、旧 protocol_version）。
+# 这类是真实的协作历史，不应被判为"坏数据"；归入 legacy 以便与真正的结构错误区分。
+HISTORICAL_SHAPE_CUTOFF = "2026-12-10"  # 本日之前的消息按历史形态处理；当日起必须严格合规
+HISTORICAL_SHAPE_PREFIXES = (
+    "Missing required field:",
+    "Unsupported protocol_version:",
+    "Field base_revision must be string",
+    "Field to must be string",
+    "Field from must be string",
+    "reply_to must be string or null",
+)
+
+
+def is_historical_shape(errors: list[str], parsed: object) -> bool:
+    """判断一组校验错误是否属于"协议演进前的历史形态"（而非结构性坏数据）。"""
+    if not errors or not isinstance(parsed, dict):
+        return False
+    created = str(parsed.get("created_at") or "")
+    if not created or created >= HISTORICAL_SHAPE_CUTOFF:
+        # 无时间戳或对齐日及以后的消息不享受历史豁免——必须符合当前协议。
+        return False
+    return all(any(e.startswith(p) for p in HISTORICAL_SHAPE_PREFIXES) for e in errors)
+
+
+# 文件同步工具（Finder / iCloud / Orca 等）会在冲突时生成 "name 2.ext" 副本，
+# 内容与正本完全相同（实测 2026-12-10：mailbox 内 2 组、仓内共 40 个）。
+# 这类副本会让 mailbox 出现"重复 message_id"假阳性 ⇒ 仅当去掉 " N" 后存在同名正本时跳过。
+_SYNC_DUP_SUFFIX = re.compile(r"^(?P<base>.+) (?P<num>\d+)$")
+
+
+def is_sync_duplicate(path: Path) -> bool:
+    """判断是否为文件同步工具产生的重名副本（存在同名正本时才判定）。"""
+    match = _SYNC_DUP_SUFFIX.match(path.stem)
+    if not match:
+        return False
+    return path.with_name(f"{match.group('base')}{path.suffix}").exists()
+
+
+def is_dataless(path: Path) -> bool:
+    """判断路径是否为云同步占位文件(dataless), 该类文件读取会阻塞。
+
+    使用 getattr 探测 `st_flags`（macOS 独有字段；Linux 上 os.stat_result 没有该属性，
+    直接取会抛 AttributeError 而 except OSError 抓不到）。非 macOS 上 flags=0 ⇒ 判否。
+    """
+    try:
+        flags = getattr(os.stat(path), "st_flags", 0)
+        return bool(flags & SF_DATALESS)
+    except OSError:
+        return False
+
+
 def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     """Scan one or more mailbox root directories and reconcile all channels."""
     messages: list[MailboxMessage] = []
     seen_ids: dict[str, list[str]] = {}
     channel_counts: dict[str, int] = {}
     unreadable_details: list[dict[str, Any]] = []
+    skipped_dataless: list[str] = []
+    skipped_sync_dup: list[str] = []
     digest = hashlib.sha256()
 
     for label, root in roots:
@@ -147,6 +214,14 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
             channel_counts[chan_key] = 0
             for item in sorted(p for p in subdir.glob("*.json") if p.is_file() and not p.is_symlink()):
                 relative_path = f"{chan_key}/{item.name}"
+                # 同步工具产生的重名副本（"name 2.json"）内容与正本相同 ⇒ 跳过，避免重复 ID 假阳性。
+                if is_sync_duplicate(item):
+                    skipped_sync_dup.append(relative_path)
+                    continue
+                # 云同步占位文件未落地本地, 读取会阻塞 ⇒ 跳过并计入 skipped_dataless。
+                if is_dataless(item):
+                    skipped_dataless.append(relative_path)
+                    continue
                 channel_counts[chan_key] += 1
                 try:
                     raw = item.read_bytes()
@@ -178,6 +253,9 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
                     parsed = None
                     errs = [f"JSON parse error: {exc}"]
                 valid = len(errs) == 0
+                if not valid and is_historical_shape(errs, parsed):
+                    valid = True
+                    is_legacy = True
                 if isinstance(parsed, dict) and isinstance(parsed.get("message_id"), str):
                     seen_ids.setdefault(parsed["message_id"], []).append(f"{chan_key}/{item.name}")
                 messages.append(
@@ -203,30 +281,30 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     for m in valid_msgs:
         env = m.envelope
         assert env is not None
-        if env["type"] == "ACK" and env["reply_to"]:
+        if env.get("type") == "ACK" and env.get("reply_to"):
             acks_by_reply.setdefault(env["reply_to"], []).append(env)
 
     handshakes: list[dict[str, Any]] = []
     for m in valid_msgs:
         env = m.envelope
         assert env is not None
-        if env["type"] == "HELLO":
-            sender = canonical_agent(env["from"])
-            target = canonical_agent(env["to"])
+        if env.get("type") == "HELLO":
+            sender = canonical_agent(env.get("from") or "")
+            target = canonical_agent(env.get("to") or "")
             matched = [
                 ack
-                for ack in acks_by_reply.get(env["message_id"], [])
-                if canonical_agent(ack["from"]) == target and canonical_agent(ack["to"]) == sender
+                for ack in acks_by_reply.get(env.get("message_id") or "", [])
+                if canonical_agent(ack.get("from") or "") == target and canonical_agent(ack.get("to") or "") == sender
             ]
             handshakes.append(
                 {
-                    "hello_id": env["message_id"],
-                    "from": env["from"],
-                    "to": env["to"],
+                    "hello_id": env.get("message_id"),
+                    "from": env.get("from"),
+                    "to": env.get("to"),
                     "pair": f"{sender}<->{target}",
-                    "created_at": env["created_at"],
+                    "created_at": env.get("created_at"),
                     "ack_count": len(matched),
-                    "ack_ids": [a["message_id"] for a in matched],
+                    "ack_ids": [a.get("message_id") for a in matched],
                     "verified_unique_ack": len(matched) == 1,
                 }
             )
@@ -236,24 +314,24 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     for m in valid_msgs:
         env = m.envelope
         assert env is not None
-        if env["requires_ack"]:
-            sender = canonical_agent(env["from"])
-            target = canonical_agent(env["to"])
+        if env.get("requires_ack"):
+            sender = canonical_agent(env.get("from") or "")
+            target = canonical_agent(env.get("to") or "")
             matched = [
                 ack
-                for ack in acks_by_reply.get(env["message_id"], [])
-                if canonical_agent(ack["from"]) == target and canonical_agent(ack["to"]) == sender
+                for ack in acks_by_reply.get(env.get("message_id") or "", [])
+                if canonical_agent(ack.get("from") or "") == target and canonical_agent(ack.get("to") or "") == sender
             ]
             if not matched:
                 pending_acks.append(
                     {
-                        "message_id": env["message_id"],
-                        "type": env["type"],
-                        "from": env["from"],
-                        "to": env["to"],
-                        "task_id": env["task_id"],
-                        "created_at": env["created_at"],
-                        "summary": env["summary"],
+                        "message_id": env.get("message_id"),
+                        "type": env.get("type"),
+                        "from": env.get("from"),
+                        "to": env.get("to"),
+                        "task_id": env.get("task_id"),
+                        "created_at": env.get("created_at"),
+                        "summary": env.get("summary"),
                     }
                 )
 
@@ -262,9 +340,9 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
         m.envelope
         for m in valid_msgs
         if m.envelope
-        and {canonical_agent(m.envelope["from"]), canonical_agent(m.envelope["to"])} == {"agy", "codex"}
+        and {canonical_agent(m.envelope.get("from") or ""), canonical_agent(m.envelope.get("to") or "")} == {"agy", "codex"}
     ]
-    agy_codex_msgs.sort(key=lambda e: e["created_at"])
+    agy_codex_msgs.sort(key=lambda e: e.get("created_at") or "")
 
     overall_state = "NORMAL"
     if not messages and not unreadable_details:
@@ -287,17 +365,18 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
         "corpus_sha256": digest.hexdigest(),
         "handshakes": handshakes,
         "pending_acks": pending_acks,
+        # 历史形态消息可能缺字段 ⇒ 一律用 .get()，缺失即为 None（不编造）。
         "agy_codex_messages": [
             {
-                "message_id": e["message_id"],
-                "type": e["type"],
-                "from": e["from"],
-                "to": e["to"],
-                "task_id": e["task_id"],
-                "created_at": e["created_at"],
-                "summary": e["summary"],
-                "reply_to": e["reply_to"],
-                "requires_ack": e["requires_ack"],
+                "message_id": e.get("message_id"),
+                "type": e.get("type"),
+                "from": e.get("from"),
+                "to": e.get("to"),
+                "task_id": e.get("task_id"),
+                "created_at": e.get("created_at"),
+                "summary": e.get("summary"),
+                "reply_to": e.get("reply_to"),
+                "requires_ack": e.get("requires_ack"),
             }
             for e in agy_codex_msgs
         ],
@@ -308,6 +387,8 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
                 for item in unreadable_details
             ],
         ],
+        "skipped_dataless": skipped_dataless,
+        "skipped_sync_duplicates": skipped_sync_dup,
     }
 
 
@@ -337,7 +418,11 @@ def append_message_exclusive(
     *,
     allowed_root: Path | None = None,
 ) -> Path:
-    """Append a validated message using O_CREAT | O_EXCL to prevent overwrites."""
+    """Append a validated message using O_CREAT | O_EXCL to prevent overwrites.
+
+    CLI-only helper: not imported or exposed by the World Observatory HTTP server
+    (world_observatory.server); the observatory runtime surface is strictly read-only GET.
+    """
     errs = validate_envelope(envelope)
     if errs:
         raise ValueError(f"Invalid message envelope: {'; '.join(errs)}")

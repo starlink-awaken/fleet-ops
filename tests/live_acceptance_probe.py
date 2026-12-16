@@ -7,6 +7,7 @@ pinned sealed SHA-256 integrity, and live read-only consumer contracts (KOS / Ag
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +20,12 @@ from world_observatory.collectors import collect_full_snapshot
 from world_observatory.knowledge_layer import search_kos_readonly
 from world_observatory.provenance import iso_utc
 
-DEFAULT_GENESIS = Path("/Users/xiamingxing/Documents/@WorldGenesis/world-genesis-v1.0")
+DEFAULT_GENESIS = Path(
+    os.environ.get(
+        "WORLD_OBSERVATORY_GENESIS_ROOT",
+        str(Path.home() / "Documents/@WorldGenesis/world-genesis-v1.0"),
+    )
+)
 
 
 def main() -> int:

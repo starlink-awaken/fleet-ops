@@ -690,15 +690,37 @@ def _probe_service_liveness(
         elif isinstance(body.get("bos_registry"), dict) and (body["bos_registry"].get("broken_count") or 0) > 0:
             state = "ANOMALY"
             note = f"Healthy HTTP 200, but {body['bos_registry']['broken_count']} broken BOS URIs"
+    # main 侧 d27341c 移植（Track-B LOW 发现整改："freshness UNKNOWN → NORMAL"）：
+    # HTTP 200 只证明**服务在响应**，不证明**数据新鲜**。此前无条件写
+    # freshness="FRESH", age_seconds=0, source_time_utc=now 属 fail-open——
+    # 把未知的采集时刻伪造成"刚刚"。现按上游是否给出源时间戳分开处理：
+    #   有源时间戳 → 用真实 age 分类；无 → freshness 记 UNKNOWN，不冒充 FRESH。
+    source_time = None
+    age_s: int | None = None
+    if isinstance(body, dict):
+        for key in ("ts", "generated_at", "observed_at", "timestamp", "source_time_utc"):
+            value = body.get(key)
+            if value:
+                source_time = str(value)
+                break
+    if source_time is not None:
+        age_s = age_seconds_from_dt(parse_iso_timestamp(source_time))
+        fresh = classify_freshness(age_s, 600)
+        if fresh == "UNKNOWN":
+            note = f"{note}; 源时间戳无法解析"
+    else:
+        fresh = "UNKNOWN"
+        note = f"{note}; 上游未提供源时间戳，数据新鲜度不可判定"
+
     return make_envelope(
         state=state,
         source=url,
         data={"name": name, "role": role, "http_status": 200, "summary": body if isinstance(body, dict) else "ok"},
         observed_at=now_str,
-        source_time_utc=now_str,
-        freshness="FRESH",
-        age_seconds=0,
-        freshness_threshold_s=60,
+        source_time_utc=source_time,
+        freshness=fresh,
+        age_seconds=age_s,
+        freshness_threshold_s=600,
         evidence_refs=[url],
         note=note,
     )
@@ -806,7 +828,7 @@ def collect_dag(genesis_root: Path) -> dict[str, Any]:
         freshness_threshold_s=meta["freshness_threshold_s"],
         sha256=meta["sha256"],
         evidence_refs=[meta["source"]],
-        note="DAG projection parsed read-only; authoritative Task/Grant/Claim remains /Users/xiamingxing/Workspace/.omo/tasks",
+        note="DAG projection parsed read-only; authoritative Task/Grant/Claim remains in the OMO tasks store",
     )
 
 
@@ -847,7 +869,16 @@ def collect_task_registry(genesis_root: Path) -> dict[str, Any]:
     entries = parsed.get("entries") or []
     if not isinstance(entries, list):
         return make_envelope(state="ERROR", source=meta["source"], data=None, note="TASK-REGISTRY entries must be list")
-    formal_omo = [e for e in entries if isinstance(e, dict) and str(e.get("source", "")).startswith("/Users/xiamingxing/Workspace/.omo/tasks")]
+    omo_tasks_prefix = str(Path.home() / "Workspace/.omo/tasks")
+    formal_omo = [
+        e
+        for e in entries
+        if isinstance(e, dict)
+        and (
+            str(e.get("source", "")).startswith(omo_tasks_prefix)
+            or str(e.get("source", "")).startswith("~/Workspace/.omo/tasks")
+        )
+    ]
     dev_track = [e for e in entries if isinstance(e, dict) and e not in formal_omo]
     return make_envelope(
         state="EMPTY" if not entries else meta["state"],
@@ -1217,7 +1248,7 @@ def collect_view_c_command(genesis_root: Path) -> dict[str, Any]:
             "observed_at": latest_agy_ts or cap_obs or "UNKNOWN",
             "source": "genesis-collaboration/evidence/agy-00-capability-readback-20261206T1826CST.json + OWNERSHIP.yaml",
             "scope": "B2-00..06 (观察台V0.2/指挥中心/接口契约/知识工作台/办公室与实验室/多机)",
-            "worktree": "/Users/xiamingxing/Project/fleet-ops-worktrees/agy-track-b-round2-v02 (branch agy/track-b-world-observatory-v02)",
+            "worktree": "Track-B worktree (branch agy/track-b-world-observatory-v02)",
         },
         {
             "agent_id": "grok-track-b-historical",

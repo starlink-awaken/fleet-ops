@@ -551,8 +551,8 @@ console.log(JSON.stringify({ mixed_mode_honesty_passed: true }));
     assert json.loads(proc.stdout)["mixed_mode_honesty_passed"] is True
 
 
-def test_cockpit_unknown_non_live_mode_degrades_and_missing_or_nonstring_mode_stays_baseline():
-    """任意未知非 live 非空字符串同样降级；data_mode 缺省或非字符串不触发新增模式判定。"""
+def test_cockpit_unknown_non_live_mode_degrades_and_missing_fields_fail_closed():
+    """未知非 live 模式降级；缺字段 fail-closed：缺/非字符串 data_mode 或 neo4j 旗非严格 true 一律降级。"""
     js_path = REPO_ROOT / "world_observatory/web/world.js"
     node_script = r"""
 const fs = require('fs');
@@ -578,31 +578,104 @@ function render(data) {
   } });
   return getEl('knowledge-interfaces').innerHTML;
 }
-function assertUnknownNonLiveDegraded(html, mode) {
+function assertDegraded(html, label, mustInclude) {
   if (html.includes('data-state="NORMAL"') || html.includes('健康') || html.includes('healthy')
-      || !html.includes('仅演示数据') || !html.includes('生产召回未就绪')
-      || !html.includes(mode + ' 数据') || !html.includes('接口状态 正常')) {
-    throw new Error('unknown non-live mode ' + mode + ' was presented as healthy: ' + html);
+      || html.includes('Cockpit memory bridge healthy')
+      || !html.includes('接口状态 正常')
+      || !html.includes(mustInclude)) {
+    throw new Error(label + ' was presented as healthy: ' + html);
   }
+}
+function assertUnknownNonLiveDegraded(html, mode) {
+  if (!html.includes('仅演示数据') || !html.includes('生产召回未就绪')
+      || !html.includes(mode + ' 数据')) {
+    throw new Error('unknown non-live mode ' + mode + ' missing demo degradation copy: ' + html);
+  }
+  assertDegraded(html, 'unknown non-live mode ' + mode, mode + ' 数据');
 }
 // 其他非空非 live 取值（已知外的 staging / 任意未知字符串）同样降级，即便 neo4j 自报可用
 assertUnknownNonLiveDegraded(render({ data_mode: 'staging', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'staging');
 assertUnknownNonLiveDegraded(render({ data_mode: 'some-unknown-mode', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'some-unknown-mode');
-function assertBaselineHealthy(html, label) {
-  if (!html.includes('data-state="NORMAL"') || !html.includes('健康')
-      || !html.includes('Cockpit memory bridge healthy')
-      || html.includes('仅演示数据') || html.includes('生产召回未就绪')) {
-    throw new Error(label + ' deviated from baseline healthy rendering: ' + html);
+// data_mode 缺省 / 非字符串（数字、null、空串）：fail-closed 降级为「数据模式未证实」
+function assertModeUnverified(html, label) {
+  assertDegraded(html, label, '数据模式未证实');
+  if (!html.includes('数据模式未证实（data_mode 缺失或非字符串）')) {
+    throw new Error(label + ' missing mode-unverified reason: ' + html);
   }
 }
-// data_mode 缺省 / 非字符串（数字、null）：不触发新增模式判定，健康路径与基线一致
-assertBaselineHealthy(render({ neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'missing data_mode');
-assertBaselineHealthy(render({ data_mode: 42, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'numeric data_mode');
-assertBaselineHealthy(render({ data_mode: null, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'null data_mode');
-console.log(JSON.stringify({ unknown_mode_and_baseline_semantics_passed: true }));
+assertModeUnverified(render({ neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'missing data_mode');
+assertModeUnverified(render({ data_mode: 42, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'numeric data_mode');
+assertModeUnverified(render({ data_mode: null, neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'null data_mode');
+assertModeUnverified(render({ data_mode: '', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] }), 'empty-string data_mode');
+assertModeUnverified(render({}), 'empty data object');
+// live 但 neo4j 旗标缺失或非严格 true（0 / 1 / 'true' / 'false' / null）：一律 fail-closed
+function assertLiveFlagsUnverified(html, label) {
+  assertDegraded(html, label, '未严格为 true');
+  if (!html.includes('生产召回未就绪') || !html.includes('生产知识召回不可用')) {
+    throw new Error(label + ' missing recall-unverified copy: ' + html);
+  }
+}
+assertLiveFlagsUnverified(render({ data_mode: 'live' }), 'live without flags');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: true }), 'live missing neo4j_recall');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_recall: true }), 'live missing neo4j_available');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: 1, neo4j_recall: true }), 'neo4j_available=1');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: 'true', neo4j_recall: true }), 'neo4j_available string');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: 'false', neo4j_recall: 'false' }), 'neo4j flags string false');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: null, neo4j_recall: null }), 'neo4j flags null');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: 0, neo4j_recall: 0 }), 'neo4j flags 0');
+assertLiveFlagsUnverified(render({ data_mode: 'live', neo4j_available: true, neo4j_recall: false }), 'neo4j_recall false');
+// 唯一健康路径：data_mode === 'live' 且两旗严格 === true
+const healthy = render({ data_mode: 'live', neo4j_available: true, neo4j_recall: true, live_backends: ['neo4j'] });
+if (!healthy.includes('data-state="NORMAL"') || !healthy.includes('健康')
+    || healthy.includes('仅演示数据') || healthy.includes('生产召回未就绪') || healthy.includes('数据模式未证实')) {
+  throw new Error('verified live health path regressed: ' + healthy);
+}
+console.log(JSON.stringify({ unknown_mode_and_fail_closed_semantics_passed: true }));
 """
     proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
-    assert json.loads(proc.stdout)["unknown_mode_and_baseline_semantics_passed"] is True
+    assert json.loads(proc.stdout)["unknown_mode_and_fail_closed_semantics_passed"] is True
+
+
+def test_knowledge_layer_cockpit_producer_is_fail_closed_on_missing_honesty_fields(monkeypatch, tmp_path: Path):
+    """生产者不得在缺诚实性字段（data_mode/neo4j_*）时发 NORMAL+ok。"""
+    from world_observatory import knowledge_layer
+
+    def fake_get(url: str, timeout: float = 2.5):
+        if url.endswith("/api/memory/status"):
+            return 200, next(payloads), None
+        return 0, None, "connection refused"
+
+    payloads = iter(
+        [
+            {"ok": True},
+            {"ok": True, "data_mode": "live"},
+            {"ok": True, "data_mode": "live", "neo4j_available": True},
+            {"ok": True, "data_mode": "live", "neo4j_available": True, "neo4j_recall": "true"},
+            {"ok": True, "data_mode": "live", "neo4j_available": 1, "neo4j_recall": True},
+            {"ok": True, "data_mode": "fixture", "neo4j_available": True, "neo4j_recall": True},
+            {"ok": True, "data_mode": "live", "neo4j_available": False, "neo4j_recall": False},
+            {"ok": False, "data_mode": "live", "neo4j_available": True, "neo4j_recall": True, "error": "boom"},
+            {"ok": True, "data_mode": "live", "neo4j_available": True, "neo4j_recall": True},
+        ]
+    )
+    monkeypatch.setattr(knowledge_layer, "_http_get_json", fake_get)
+
+    envs = []
+    for _ in range(9):
+        proj = knowledge_layer.build_knowledge_projection(tmp_path, enable_live_http=True)
+        envs.append(proj["live_interfaces"]["cockpit_memory_bridge"])
+
+    for idx in range(7):
+        assert envs[idx]["state"] == "ANOMALY", envs[idx]
+        assert "fail-closed" in envs[idx]["note"], envs[idx]
+    assert envs[0]["note"].endswith("data_mode=None); not production knowledge") or "data_mode=None" in envs[0]["note"]
+    assert "data_mode='fixture'" in envs[5]["note"]
+    assert "not strictly true" in envs[1]["note"] or "not strictly true" in envs[4]["note"]
+    # ok=false 仍走 error 分支
+    assert "Cockpit memory bridge error: boom" in envs[7]["note"]
+    # 唯一健康路径：ok=true + live + 两旗严格 true
+    assert envs[8]["state"] == "NORMAL", envs[8]
+    assert envs[8]["note"] == "Cockpit memory bridge healthy"
 
 
 # --- 7. Provenance, Preflight, Negative Age, Malformed JSON, View B/C & Experience Reuse ---
@@ -2130,3 +2203,225 @@ def test_j01_amendment01_non_finite_age_and_json_constants_fail_closed(monkeypat
     assert view_b["state"] == "ERROR"
     assert view_b["freshness"] == "UNKNOWN"
     assert view_b["age_seconds"] is None
+
+
+# --- item 86 (Creator 裁定 C): main 侧行为 ①②③④ 移植回归 ---
+
+
+def test_graft_collab_engine_historical_sync_dup_and_agent_tolerance(tmp_path: Path):
+    """① collab_engine：REPORT/FINDING、canonical_agent 容错、历史形态豁免、同步重名副本跳过。"""
+    from world_observatory import collab_engine
+
+    assert collab_engine.canonical_agent(["agy-track-b", "codex-track-a"]) == "agy-track-b,codex-track-a"
+    assert collab_engine.canonical_agent(("grok",)) == "grok"
+    assert collab_engine.canonical_agent(None) == "unknown"
+    assert collab_engine.canonical_agent(3) == "unknown"
+    assert "REPORT" in collab_engine.ALLOWED_TYPES and "FINDING" in collab_engine.ALLOWED_TYPES
+
+    mb = tmp_path / "mailbox"
+    chan = mb / "agy-to-codex"
+    chan.mkdir(parents=True)
+    # 2026-12-10 起必须严格合规：REPORT 为合法类型
+    strict = _sample_msg("strict-001", "REPORT", "agy-track-b", "codex-track-a")
+    strict["created_at"] = "2026-12-10T00:00:00Z"
+    assert collab_engine.validate_envelope(strict) == []
+    (chan / "strict-001.json").write_text(json.dumps(strict), encoding="utf-8")
+    # 同日缺字段 → 不享受历史豁免，计 invalid
+    bad = {"message_id": "bad-001", "created_at": "2026-12-10T00:00:01Z", "from": "agy", "to": "codex"}
+    (chan / "bad-001.json").write_text(json.dumps(bad), encoding="utf-8")
+    # 2026-12-09 缺字段 → 历史形态豁免，计 legacy 而非 invalid
+    legacy = {"message_id": "legacy-001", "created_at": "2026-12-09T23:59:59Z", "type": "FINDING"}
+    (chan / "legacy-001.json").write_text(json.dumps(legacy), encoding="utf-8")
+    # 同步工具重名副本 "strict-001 2.json" 应跳过，不制造 duplicate_ids 假阳性
+    (chan / "strict-001 2.json").write_text(json.dumps(strict), encoding="utf-8")
+
+    res = collab_engine.scan_mailbox_roots([("mailbox", mb)])
+    assert res["skipped_sync_duplicates"] == ["mailbox/agy-to-codex/strict-001 2.json"]
+    assert res["skipped_dataless"] == []
+    assert res["duplicate_ids"] == {}
+    assert res["valid_messages"] == 2
+    assert res["legacy_pre_alignment_messages"] == 1
+    assert res["invalid_messages"] == 1
+    assert res["state"] == "ANOMALY"
+
+
+def test_graft_is_dataless_is_portable_to_non_darwin(monkeypatch, tmp_path: Path):
+    """① is_dataless 在无 st_flags 的平台（Linux）不得抛 AttributeError。"""
+    import os
+    from world_observatory import collab_engine
+
+    class _NoFlags:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            if name == "st_flags":
+                raise AttributeError(name)
+            return getattr(self._real, name)
+
+    target = tmp_path / "msg.json"
+    target.write_text("{}", encoding="utf-8")
+    real_stat = os.stat
+    monkeypatch.setattr(collab_engine.os, "stat", lambda p, *a, **k: _NoFlags(real_stat(p)))
+    assert collab_engine.is_dataless(target) is False
+
+
+def test_graft_mailbox_scan_skips_cloud_placeholder_files(monkeypatch, tmp_path: Path):
+    """① dataless 占位文件跳过并计入 skipped_dataless，不阻塞扫描。"""
+    from world_observatory import collab_engine
+
+    channel_dir = tmp_path / "mailbox" / "codex-to-agy"
+    channel_dir.mkdir(parents=True)
+    good = channel_dir / "good.json"
+    good.write_text(json.dumps(_sample_msg("m-good", "STATUS", "codex-track-a", "agy-track-b")), encoding="utf-8")
+    placeholder = channel_dir / "placeholder.json"
+    placeholder.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(collab_engine, "is_dataless", lambda p: p == placeholder)
+
+    result = collab_engine.scan_mailbox_roots([("genesis-collaboration/mailbox", tmp_path / "mailbox")])
+    assert "genesis-collaboration/mailbox/codex-to-agy/placeholder.json" in result["skipped_dataless"]
+    assert result["total_messages"] == 1
+    assert result["valid_messages"] == 1
+
+
+def test_graft_liveness_source_timestamp_freshness(monkeypatch):
+    """② 无源时间戳 → freshness=UNKNOWN（不伪造 FRESH）；有源时间戳 → 真实 age 分类。"""
+    from datetime import datetime, timedelta, timezone
+    from world_observatory.collectors import _probe_service_liveness
+
+    monkeypatch.setattr(
+        "world_observatory.collectors._probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, {"state": "ok"}, None),
+    )
+    env = _probe_service_liveness("svc", "http://127.0.0.1:9999/health", role="test", enable_live_http=True)
+    assert env["state"] == "NORMAL"
+    assert env["freshness"] == "UNKNOWN"
+    assert env["age_seconds"] is None
+    assert env["source_time_utc"] is None
+    assert "未提供源时间戳" in (env.get("note") or "")
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    monkeypatch.setattr(
+        "world_observatory.collectors._probe_http",
+        lambda url, timeout=2.0, parse_json=True: (200, {"state": "ok", "ts": old_ts}, None),
+    )
+    env2 = _probe_service_liveness("svc", "http://127.0.0.1:9999/health", role="test", enable_live_http=True)
+    assert env2["freshness"] == "STALE"
+    assert env2["age_seconds"] and env2["age_seconds"] > 600
+    assert env2["source_time_utc"] == old_ts
+
+
+def test_graft_loopback_server_allows_explicit_tailnet_host(tmp_path: Path):
+    """③ --allow-host/allow_hosts 显式放行 MagicDNS Host，默认仍拒非回环 Host。"""
+    import threading
+    import http.client
+
+    genesis_root = tmp_path / "genesis"
+    (genesis_root / "genesis-collaboration").mkdir(parents=True)
+    tailnet_host = "unit-mac-03.starling-lungfish.ts.net"
+    handler = make_handler(
+        genesis_root,
+        enable_live_http=False,
+        allowed_hosts=[f"{tailnet_host}:18633"],
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/observatory/summary", headers={"Host": f"{tailnet_host}:18633"})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200, f"allowed tailnet Host rejected: {resp.status}"
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/observatory/summary", headers={"Host": f"127.0.0.1:{port}"})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 200
+        conn.close()
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/observatory/summary", headers={"Host": f"{tailnet_host}:9999"})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 421
+        conn.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_graft_file_provenance_marks_dataless_cloud_placeholder(tmp_path: Path, monkeypatch):
+    """④ file provenance：dataless 占位文件标记 ERROR，不阻塞读取。"""
+    from world_observatory import provenance
+
+    target = tmp_path / "placeholder.json"
+    target.write_text("{}", encoding="utf-8")
+    real_stat = Path.stat
+
+    class _DatalessStat:
+        def __init__(self, real):
+            self._real = real
+            self.st_flags = provenance.SF_DATALESS
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self.name == "placeholder.json":
+            return _DatalessStat(st)
+        return st
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    raw, meta = provenance.read_file_provenance(target, display_source="placeholder.json")
+    assert raw is None
+    assert meta["state"] == "ERROR"
+    assert "dataless" in meta["note"]
+
+
+def test_graft_static_asset_dataless_guard_returns_503(tmp_path: Path, monkeypatch):
+    """③ 静态资产 dataless 守卫：占位文件不读取（避免阻塞），返回 503。"""
+    import threading
+    import http.client
+    from world_observatory import server as server_module
+
+    genesis_root = tmp_path / "genesis"
+    (genesis_root / "genesis-collaboration").mkdir(parents=True)
+    handler = make_handler(genesis_root, enable_live_http=False)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = srv.server_port
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    real_stat = Path.stat
+
+    class _DatalessStat:
+        def __init__(self, real):
+            self._real = real
+            self.st_flags = server_module.SF_DATALESS
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    def fake_stat(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self.name == "world.html":
+            return _DatalessStat(st)
+        return st
+
+    try:
+        monkeypatch.setattr(Path, "stat", fake_stat)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/world.html", headers={"Host": f"127.0.0.1:{port}"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert resp.status == 503
+        assert b"not materialized locally" in body
+    finally:
+        monkeypatch.undo()
+        srv.shutdown()
+        srv.server_close()

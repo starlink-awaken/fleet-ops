@@ -15,6 +15,9 @@ from typing import Any
 
 STATES = frozenset(("NORMAL", "ANOMALY", "STALE", "EMPTY", "MISSING", "ERROR", "UNKNOWN"))
 
+# macOS/iCloud 云同步占位符标志: 文件内容未落地本地, 读取会阻塞。
+SF_DATALESS = 0x40000000
+
 STATE_LABELS_ZH = {
     "NORMAL": "正常",
     "ANOMALY": "异常",
@@ -176,6 +179,20 @@ def read_file_provenance(
                 "sha256": None,
                 "digest_pinned": pinned,
                 "note": f"File exceeds size cap ({st.st_size} > {max_bytes})",
+            }
+        # 云同步占位文件(dataless)内容未落地本地, 读取会阻塞 ⇒ 标记为不可读而非挂起。
+        if getattr(st, "st_flags", 0) & SF_DATALESS:
+            return None, {
+                "state": "ERROR",
+                "source": label,
+                "observed_at": obs,
+                "source_time_utc": iso_utc(datetime.fromtimestamp(st.st_mtime, timezone.utc)),
+                "freshness": "UNKNOWN",
+                "age_seconds": None,
+                "freshness_threshold_s": freshness_threshold_s,
+                "sha256": None,
+                "digest_pinned": pinned,
+                "note": "File is a cloud-sync placeholder (dataless); content not materialized locally",
             }
         raw = path.read_bytes()
     except OSError as exc:

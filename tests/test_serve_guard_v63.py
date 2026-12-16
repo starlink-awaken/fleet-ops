@@ -111,6 +111,7 @@ class SocketResolveTest(unittest.TestCase):
     def test_no_usable_socket_reports_unusable(self):
         # 所有候选都不存在时，应给出"无可用 socket"而不是当成非 brew 节点
         with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [None]), \
+             mock.patch.object(serve_guard, "TS_BIN", sys.executable), \
              mock.patch.object(serve_guard, "_ts", return_value=(1, "", "refused")):
             sock, reason = serve_guard.resolve_socket()
         self.assertIsNone(sock)
@@ -124,6 +125,7 @@ class SocketResolveTest(unittest.TestCase):
         a.close(); b.close()
         self.addCleanup(lambda: [Path(f.name).unlink(missing_ok=True) for f in (a, b)])
         with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
+             mock.patch.object(serve_guard, "TS_BIN", sys.executable), \
              mock.patch.object(serve_guard, "_ts",
                                side_effect=lambda s, *args: (0, "{}", "") if s == b.name else (1, "", "")):
             sock, _ = serve_guard.resolve_socket()

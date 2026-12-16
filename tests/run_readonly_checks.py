@@ -130,7 +130,7 @@ api.renderViewF({ sealed_rollup: { data: { totals: { responses: 1, input_tokens:
 const html = Array.from(els.values()).map((e) => e.innerHTML).join('\n');
 if (html.includes('<img ') || html.includes('<script>') || html.includes('onerror="alert(1)"') || !html.includes('&lt;img') || !html.includes('&#39;')) process.exit(2);
 """
-        subprocess.run([node_bin, "-e", node_code, str(js_path)], check=True)
+        subprocess.run([node_bin, "-e", node_code, str(js_path)], check=True, timeout=60)
         dom_xss_executed = True
     passed += 1
 

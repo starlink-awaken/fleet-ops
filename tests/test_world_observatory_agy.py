@@ -262,6 +262,7 @@ def test_med4_fixture_mailbox_reconciliation_and_fresh_process_recovery(tmp_path
         capture_output=True,
         text=True,
         check=True,
+        timeout=60,
     )
     r2 = json.loads(proc.stdout)
     assert r2["corpus_sha256"] == r1["corpus_sha256"]
@@ -451,7 +452,7 @@ if (!allHtml.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&#39;&quot;
 }
 console.log(JSON.stringify({ dom_xss_regression_passed: true, rendered_elements: els.size }));
 """
-    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True, timeout=60)
     res = json.loads(proc.stdout)
     assert res["dom_xss_regression_passed"] is True and res["rendered_elements"] >= 4
 
@@ -496,7 +497,7 @@ if (!html.includes('data-state="NORMAL"') || !html.includes('健康')) {
 }
 console.log(JSON.stringify({ fixture_honesty_passed: true }));
 """
-    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True, timeout=60)
     assert json.loads(proc.stdout)["fixture_honesty_passed"] is True
 
 
@@ -547,7 +548,7 @@ if (html.includes('data-state="NORMAL"') || html.includes('健康') || !html.inc
 }
 console.log(JSON.stringify({ mixed_mode_honesty_passed: true }));
 """
-    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True, timeout=60)
     assert json.loads(proc.stdout)["mixed_mode_honesty_passed"] is True
 
 
@@ -632,7 +633,7 @@ if (!healthy.includes('data-state="NORMAL"') || !healthy.includes('健康')
 }
 console.log(JSON.stringify({ unknown_mode_and_fail_closed_semantics_passed: true }));
 """
-    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True, timeout=60)
     assert json.loads(proc.stdout)["unknown_mode_and_fail_closed_semantics_passed"] is True
 
 
@@ -992,6 +993,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert p_missing.returncode != 0
     assert not (lab_root / "a.jsonl").exists()
@@ -1003,6 +1005,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert p_outside.returncode != 0
     assert not outside_store.exists()
@@ -1014,6 +1017,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert p_core.returncode != 0
     assert not core_store.exists()
@@ -1026,6 +1030,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         capture_output=True,
         text=True,
         check=True,
+        timeout=60,
     )
     assert json.loads(p_ok.stdout)["stage"] == "thought"
 
@@ -1035,6 +1040,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert p_exp_bad.returncode != 0
     assert not outside_md.exists()
@@ -1046,6 +1052,7 @@ def test_task0447_high2_creator_lab_mandatory_allowed_root_and_cli_rejection(tmp
         capture_output=True,
         text=True,
         check=True,
+        timeout=60,
     )
     assert inside_md.exists() and "Title" in inside_md.read_text(encoding="utf-8")
 
@@ -1597,7 +1604,7 @@ if (!els.get('service-grid').innerHTML.includes('data-state="STALE"')) {
 }
 console.log(JSON.stringify({ view_a_degradation_and_xss_ok: true }));
 """
-    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True)
+    proc = subprocess.run(["node", "-e", node_script, str(js_path)], capture_output=True, text=True, check=True, timeout=60)
     assert json.loads(proc.stdout)["view_a_degradation_and_xss_ok"] is True
 
 

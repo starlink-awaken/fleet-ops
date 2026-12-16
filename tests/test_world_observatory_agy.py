@@ -679,6 +679,28 @@ def test_knowledge_layer_cockpit_producer_is_fail_closed_on_missing_honesty_fiel
     assert envs[8]["note"] == "Cockpit memory bridge healthy"
 
 
+def test_knowledge_layer_cockpit_ok_string_false_is_not_healthy(monkeypatch, tmp_path: Path):
+    """字符串 "false" 不得被真值转换提升为健康响应。"""
+    from world_observatory import knowledge_layer
+
+    def fake_get(url: str, timeout: float = 2.5):
+        if url.endswith("/api/memory/status"):
+            return 200, {
+                "ok": "false",
+                "data_mode": "live",
+                "neo4j_available": True,
+                "neo4j_recall": True,
+            }, None
+        return 0, None, "connection refused"
+
+    monkeypatch.setattr(knowledge_layer, "_http_get_json", fake_get)
+    proj = knowledge_layer.build_knowledge_projection(tmp_path, enable_live_http=True)
+
+    env = proj["live_interfaces"]["cockpit_memory_bridge"]
+    assert env["state"] == "ANOMALY", env
+    assert env["state"] != "NORMAL"
+
+
 # --- 7. Provenance, Preflight, Negative Age, Malformed JSON, View B/C & Experience Reuse ---
 
 def test_freshness_negative_age_future_ts_and_file_states(tmp_path: Path):

@@ -566,7 +566,7 @@ def build_knowledge_projection(
     if enable_live_http:
         ck_code, ck_data, ck_err = _http_get_json(f"{cockpit_base_url}/api/memory/status")
         if ck_code == 200 and isinstance(ck_data, dict):
-            ck_ok = bool(ck_data.get("ok"))
+            ck_ok = ck_data.get("ok") is True
             ck_data_mode = ck_data.get("data_mode")
             ck_mode_verified = isinstance(ck_data_mode, str) and ck_data_mode == "live"
             ck_recall_verified = (

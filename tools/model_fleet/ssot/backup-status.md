@@ -41,3 +41,29 @@ ssh <源机> "cd ~/.lmstudio/models/<pub> && tar cf - <model> | \
   ssh -o BatchMode=yes unit-nas-01 'cd /mnt/@usb/sdb/model-fleet-cold/<pub> && tar xf -'"
 ```
 或用 `fleet.py cold-backup --node <primary> --apply`。
+
+---
+
+## 订正 2026-12-16T09:00Z — u04 全量冷备已完成（上文"不可行"结论作废）
+
+**背景**：上文 §未冷备 对 u04→NAS 的判断基于 tailnet 路径实测 ~0.4MB/s。该吞吐瓶颈是
+**选路错误**（同 LAN 却走 tailnet）而非链路本身，已根治，故原"须物理盘直拷/不具可行性"
+结论**作废**。
+
+**根因与修复**（详见 `../NETWORK-PLAN.md`）：
+- `/tmp/cold-backup-u04.sh` 的 `ssh unit-nas-01` 解析到 tailnet IP → 0.4MB/s。
+- 2026-12-16 将传输改用 LAN IP `192.168.77.235`，实测 **110MB/s（快 ~275 倍）**。
+- 进一步根治：SSH `Match exec` 自动选路生成器（`inventory_gen.py`）修复了 OpenSSH
+  "Host 块内 Match 条件泄漏到所有别名"的 bug（所有别名曾统一解析到 100.64.110.118），
+  改为逐别名 `Match host <name>` + `nc:22` 探测，LAN 优先 / tailnet 回退。
+
+**最终结果（2026-12-16T08:54:40Z 完成，append-only 日志 `~/.cold-backup-u04.log`）**：
+- 27/27 模型 `BACKUP_OK`，日志 `=== DONE`，**无 MISMATCH**。
+- 逐模型按大小校验（源 u04 vs NAS）：源 560422MB / NAS 560425MB，**MISMATCH=0**
+  （3MB 差来自 tar 带入的 AppleDouble 元数据）。
+- NAS 冷备目录 `/mnt/@usb/sdb/model-fleet-cold`：14 publisher / 36 模型目录（27 本轮 +
+  9 历史批次核心小模型）/ **565G**。
+- AppleDouble `._*`：已识别为 macOS 元数据垃圾（~1400 文件、<4MB），不影响模型完整性。
+
+**结论**：u04 30 个独有模型（含 Mistral-128B 74G、Qwen3-Coder-Next 52G 等大件）已全量
+纳入 NAS 冷备。四层存储体系的冷备层（NAS USB 盘）现已覆盖 u04 primary 全集。

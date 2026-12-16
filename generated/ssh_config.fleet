@@ -2,7 +2,7 @@
 # 使用:在 ~/.ssh/config 里加  Include ~/Project/fleet-ops/generated/ssh_config.fleet
 # ⚠ 必须放在【最前面】(第一个 Host 块之前): ssh 实测 —— Include 落在某个 Host 块【内部】时,
 #   它自己的 Host 段【完全不生效】(整段静默失效, ssh -G 看别名解析不出来)。
-#   放最前面 ⇒ 生成条目优先(走 tailnet 地址); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。
+#   放最前面 ⇒ 生成条目优先(LAN 优先/tailnet 回退); 手写段仍可覆盖同名(同名时 ssh 取最先匹配到的值)。
 # lan_alias(如 studio-lan / studio-home-lan): 同网段直连的入口 ⇒ 只在【同网段内】可达, 跨网段不通。
 #   一台机器可有多个同网段别名 ⇒ 合成同一个 Host 块; 该块带 ConnectTimeout 6,
 #   使「不在同网段」表现为快速失败(生成段两机共用, LAN 地址在家宽网段本就不可达)。
@@ -11,15 +11,48 @@ Host control-01 mini mini-ts mac-mini-brew Mac-mini macmini mini-home mini-home-
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
-    HostName 192.168.31.184
-    Match all
-    HostName 100.64.110.118
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host control-01 exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host control-01
+    HostName 100.64.110.118
+Match host mini exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host mini
+    HostName 100.64.110.118
+Match host mini-ts exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host mini-ts
+    HostName 100.64.110.118
+Match host mac-mini-brew exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host mac-mini-brew
+    HostName 100.64.110.118
+Match host Mac-mini exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host Mac-mini
+    HostName 100.64.110.118
+Match host macmini exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host macmini
+    HostName 100.64.110.118
+Match host mini-home exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host mini-home
+    HostName 100.64.110.118
+Match host mini-home-01 exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host mini-home-01
+    HostName 100.64.110.118
+Match host home-mac-01 exec "nc -z -G 1 192.168.31.184 22 >/dev/null 2>&1"
+    HostName 192.168.31.184
+Match host home-mac-01
+    HostName 100.64.110.118
 
 Host nas home-nas-01
     HostName 192.168.31.180
@@ -32,15 +65,44 @@ Host studio-01 studio studio-ts mac-studio ai-infer-01 studio-home studio-home-0
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
-    HostName 192.168.77.202
-    Match all
-    HostName 100.85.78.34
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host studio-01 exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host studio-01
+    HostName 100.85.78.34
+Match host studio exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host studio
+    HostName 100.85.78.34
+Match host studio-ts exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host studio-ts
+    HostName 100.85.78.34
+Match host mac-studio exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host mac-studio
+    HostName 100.85.78.34
+Match host ai-infer-01 exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host ai-infer-01
+    HostName 100.85.78.34
+Match host studio-home exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host studio-home
+    HostName 100.85.78.34
+Match host studio-home-01 exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host studio-home-01
+    HostName 100.85.78.34
+Match host unit-mac-01 exec "nc -z -G 1 192.168.77.202 22 >/dev/null 2>&1"
+    HostName 192.168.77.202
+Match host unit-mac-01
+    HostName 100.85.78.34
 
 Host studio-lan studio-home-lan
     HostName 192.168.77.202
@@ -65,15 +127,36 @@ Host infer-01 mbp mbp-ts macbook-pro-brew mbp-master mobile-mac-01
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
-    Match all
-    HostName 100.68.80.44
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host infer-01 exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host infer-01
+    HostName 100.68.80.44
+Match host mbp exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host mbp
+    HostName 100.68.80.44
+Match host mbp-ts exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host mbp-ts
+    HostName 100.68.80.44
+Match host macbook-pro-brew exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host macbook-pro-brew
+    HostName 100.68.80.44
+Match host mbp-master exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host mbp-master
+    HostName 100.68.80.44
+Match host mobile-mac-01 exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
+    HostName 192.168.77.100
+Match host mobile-mac-01
+    HostName 100.68.80.44
 
 Host embp2014 embp2014-ts macbook-pro-2 mbp-backup home-mac-02
     HostName 100.65.44.118
@@ -90,15 +173,20 @@ Host bot-01 unit-bot-01
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.21 22 >/dev/null 2>&1"
-    HostName 192.168.77.21
-    Match all
-    HostName 100.99.63.14
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-01 exec "nc -z -G 1 192.168.77.21 22 >/dev/null 2>&1"
+    HostName 192.168.77.21
+Match host bot-01
+    HostName 100.99.63.14
+Match host unit-bot-01 exec "nc -z -G 1 192.168.77.21 22 >/dev/null 2>&1"
+    HostName 192.168.77.21
+Match host unit-bot-01
+    HostName 100.99.63.14
 
 Host bot-01-lan
     HostName 192.168.77.21
@@ -117,15 +205,28 @@ Host infra-ops-01 235h infra-ops unit-ops-01
     User ops
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
-    HostName 192.168.77.31
-    Match all
-    HostName 100.111.221.105
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host infra-ops-01 exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
+    HostName 192.168.77.31
+Match host infra-ops-01
+    HostName 100.111.221.105
+Match host 235h exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
+    HostName 192.168.77.31
+Match host 235h
+    HostName 100.111.221.105
+Match host infra-ops exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
+    HostName 192.168.77.31
+Match host infra-ops
+    HostName 100.111.221.105
+Match host unit-ops-01 exec "nc -z -G 1 192.168.77.31 22 >/dev/null 2>&1"
+    HostName 192.168.77.31
+Match host unit-ops-01
+    HostName 100.111.221.105
 
 Host infra-ops-lan
     HostName 192.168.77.31
@@ -144,15 +245,24 @@ Host 285h-01 285H-01 unit-hv-01
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.33 22 >/dev/null 2>&1"
-    HostName 192.168.77.33
-    Match all
-    HostName 100.101.117.120
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host 285h-01 exec "nc -z -G 1 192.168.77.33 22 >/dev/null 2>&1"
+    HostName 192.168.77.33
+Match host 285h-01
+    HostName 100.101.117.120
+Match host 285H-01 exec "nc -z -G 1 192.168.77.33 22 >/dev/null 2>&1"
+    HostName 192.168.77.33
+Match host 285H-01
+    HostName 100.101.117.120
+Match host unit-hv-01 exec "nc -z -G 1 192.168.77.33 22 >/dev/null 2>&1"
+    HostName 192.168.77.33
+Match host unit-hv-01
+    HostName 100.101.117.120
 
 Host unit-hv-01-lan 285h-01-lan
     HostName 192.168.77.33
@@ -172,15 +282,24 @@ Host 285h-02 285H-02 unit-hv-04
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.34 22 >/dev/null 2>&1"
-    HostName 192.168.77.34
-    Match all
-    HostName 100.110.196.119
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host 285h-02 exec "nc -z -G 1 192.168.77.34 22 >/dev/null 2>&1"
+    HostName 192.168.77.34
+Match host 285h-02
+    HostName 100.110.196.119
+Match host 285H-02 exec "nc -z -G 1 192.168.77.34 22 >/dev/null 2>&1"
+    HostName 192.168.77.34
+Match host 285H-02
+    HostName 100.110.196.119
+Match host unit-hv-04 exec "nc -z -G 1 192.168.77.34 22 >/dev/null 2>&1"
+    HostName 192.168.77.34
+Match host unit-hv-04
+    HostName 100.110.196.119
 
 Host unit-hv-04-lan 285h-02-lan
     HostName 192.168.77.34
@@ -200,15 +319,24 @@ Host 285h-03 285H-03 unit-hv-03
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.35 22 >/dev/null 2>&1"
-    HostName 192.168.77.35
-    Match all
-    HostName 100.115.136.50
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host 285h-03 exec "nc -z -G 1 192.168.77.35 22 >/dev/null 2>&1"
+    HostName 192.168.77.35
+Match host 285h-03
+    HostName 100.115.136.50
+Match host 285H-03 exec "nc -z -G 1 192.168.77.35 22 >/dev/null 2>&1"
+    HostName 192.168.77.35
+Match host 285H-03
+    HostName 100.115.136.50
+Match host unit-hv-03 exec "nc -z -G 1 192.168.77.35 22 >/dev/null 2>&1"
+    HostName 192.168.77.35
+Match host unit-hv-03
+    HostName 100.115.136.50
 
 Host unit-hv-03-lan 285h-03-lan
     HostName 192.168.77.35
@@ -228,15 +356,20 @@ Host bot-02 unit-bot-02
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.22 22 >/dev/null 2>&1"
-    HostName 192.168.77.22
-    Match all
-    HostName 100.82.35.75
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-02 exec "nc -z -G 1 192.168.77.22 22 >/dev/null 2>&1"
+    HostName 192.168.77.22
+Match host bot-02
+    HostName 100.82.35.75
+Match host unit-bot-02 exec "nc -z -G 1 192.168.77.22 22 >/dev/null 2>&1"
+    HostName 192.168.77.22
+Match host unit-bot-02
+    HostName 100.82.35.75
 
 Host bot-02-lan
     HostName 192.168.77.22
@@ -256,15 +389,20 @@ Host bot-03 unit-bot-03
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.23 22 >/dev/null 2>&1"
-    HostName 192.168.77.23
-    Match all
-    HostName 100.105.254.65
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-03 exec "nc -z -G 1 192.168.77.23 22 >/dev/null 2>&1"
+    HostName 192.168.77.23
+Match host bot-03
+    HostName 100.105.254.65
+Match host unit-bot-03 exec "nc -z -G 1 192.168.77.23 22 >/dev/null 2>&1"
+    HostName 192.168.77.23
+Match host unit-bot-03
+    HostName 100.105.254.65
 
 Host bot-03-lan
     HostName 192.168.77.23
@@ -284,15 +422,20 @@ Host bot-04 unit-bot-04
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.24 22 >/dev/null 2>&1"
-    HostName 192.168.77.24
-    Match all
-    HostName 100.107.14.44
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-04 exec "nc -z -G 1 192.168.77.24 22 >/dev/null 2>&1"
+    HostName 192.168.77.24
+Match host bot-04
+    HostName 100.107.14.44
+Match host unit-bot-04 exec "nc -z -G 1 192.168.77.24 22 >/dev/null 2>&1"
+    HostName 192.168.77.24
+Match host unit-bot-04
+    HostName 100.107.14.44
 
 Host bot-04-lan
     HostName 192.168.77.24
@@ -312,15 +455,20 @@ Host bot-05 unit-bot-05
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.25 22 >/dev/null 2>&1"
-    HostName 192.168.77.25
-    Match all
-    HostName 100.71.54.25
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-05 exec "nc -z -G 1 192.168.77.25 22 >/dev/null 2>&1"
+    HostName 192.168.77.25
+Match host bot-05
+    HostName 100.71.54.25
+Match host unit-bot-05 exec "nc -z -G 1 192.168.77.25 22 >/dev/null 2>&1"
+    HostName 192.168.77.25
+Match host unit-bot-05
+    HostName 100.71.54.25
 
 Host bot-05-lan
     HostName 192.168.77.25
@@ -340,15 +488,24 @@ Host exec-host-01 um870 unit-hv-02
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.10 22 >/dev/null 2>&1"
-    HostName 192.168.77.10
-    Match all
-    HostName 100.100.39.106
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host exec-host-01 exec "nc -z -G 1 192.168.77.10 22 >/dev/null 2>&1"
+    HostName 192.168.77.10
+Match host exec-host-01
+    HostName 100.100.39.106
+Match host um870 exec "nc -z -G 1 192.168.77.10 22 >/dev/null 2>&1"
+    HostName 192.168.77.10
+Match host um870
+    HostName 100.100.39.106
+Match host unit-hv-02 exec "nc -z -G 1 192.168.77.10 22 >/dev/null 2>&1"
+    HostName 192.168.77.10
+Match host unit-hv-02
+    HostName 100.100.39.106
 
 Host um870-lan
     HostName 192.168.77.10
@@ -399,15 +556,28 @@ Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
-    HostName 192.168.77.200
-    Match all
-    HostName 100.124.50.75
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host unit-studio-01 exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
+    HostName 192.168.77.200
+Match host unit-studio-01
+    HostName 100.124.50.75
+Match host unit-studio exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
+    HostName 192.168.77.200
+Match host unit-studio
+    HostName 100.124.50.75
+Match host unit-studio-ts exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
+    HostName 192.168.77.200
+Match host unit-studio-ts
+    HostName 100.124.50.75
+Match host unit-mac-02 exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
+    HostName 192.168.77.200
+Match host unit-mac-02
+    HostName 100.124.50.75
 
 Host unit-studio-lan
     HostName 192.168.77.200
@@ -426,15 +596,28 @@ Host compute-i9-01 compute-i9 compute-i9-ts unit-node-04
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
-    HostName 192.168.77.215
-    Match all
-    HostName 100.99.19.109
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host compute-i9-01 exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
+    HostName 192.168.77.215
+Match host compute-i9-01
+    HostName 100.99.19.109
+Match host compute-i9 exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
+    HostName 192.168.77.215
+Match host compute-i9
+    HostName 100.99.19.109
+Match host compute-i9-ts exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
+    HostName 192.168.77.215
+Match host compute-i9-ts
+    HostName 100.99.19.109
+Match host unit-node-04 exec "nc -z -G 1 192.168.77.215 22 >/dev/null 2>&1"
+    HostName 192.168.77.215
+Match host unit-node-04
+    HostName 100.99.19.109
 
 Host compute-i9-lan
     HostName 192.168.77.215
@@ -454,15 +637,20 @@ Host bot-06 unit-bot-06
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.26 22 >/dev/null 2>&1"
-    HostName 192.168.77.26
-    Match all
-    HostName 100.75.196.93
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-06 exec "nc -z -G 1 192.168.77.26 22 >/dev/null 2>&1"
+    HostName 192.168.77.26
+Match host bot-06
+    HostName 100.75.196.93
+Match host unit-bot-06 exec "nc -z -G 1 192.168.77.26 22 >/dev/null 2>&1"
+    HostName 192.168.77.26
+Match host unit-bot-06
+    HostName 100.75.196.93
 
 Host bot-06-lan
     HostName 192.168.77.26
@@ -482,15 +670,20 @@ Host bot-07 unit-bot-07
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.27 22 >/dev/null 2>&1"
-    HostName 192.168.77.27
-    Match all
-    HostName 100.68.58.50
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-07 exec "nc -z -G 1 192.168.77.27 22 >/dev/null 2>&1"
+    HostName 192.168.77.27
+Match host bot-07
+    HostName 100.68.58.50
+Match host unit-bot-07 exec "nc -z -G 1 192.168.77.27 22 >/dev/null 2>&1"
+    HostName 192.168.77.27
+Match host unit-bot-07
+    HostName 100.68.58.50
 
 Host bot-07-lan
     HostName 192.168.77.27
@@ -510,15 +703,20 @@ Host bot-08 unit-bot-08
     IdentityFile ~/.ssh/id_ed25519_um870
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.28 22 >/dev/null 2>&1"
-    HostName 192.168.77.28
-    Match all
-    HostName 100.84.1.123
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host bot-08 exec "nc -z -G 1 192.168.77.28 22 >/dev/null 2>&1"
+    HostName 192.168.77.28
+Match host bot-08
+    HostName 100.84.1.123
+Match host unit-bot-08 exec "nc -z -G 1 192.168.77.28 22 >/dev/null 2>&1"
+    HostName 192.168.77.28
+Match host unit-bot-08
+    HostName 100.84.1.123
 
 Host bot-08-lan
     HostName 192.168.77.28
@@ -537,15 +735,28 @@ Host unit-nas-01 ugos dh4300 unit-nas
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
-    HostName 192.168.77.235
-    Match all
-    HostName 100.78.228.91
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host unit-nas-01 exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
+    HostName 192.168.77.235
+Match host unit-nas-01
+    HostName 100.78.228.91
+Match host ugos exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
+    HostName 192.168.77.235
+Match host ugos
+    HostName 100.78.228.91
+Match host dh4300 exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
+    HostName 192.168.77.235
+Match host dh4300
+    HostName 100.78.228.91
+Match host unit-nas exec "nc -z -G 1 192.168.77.235 22 >/dev/null 2>&1"
+    HostName 192.168.77.235
+Match host unit-nas
+    HostName 100.78.228.91
 
 Host unit-nas-lan
     HostName 192.168.77.235
@@ -563,15 +774,24 @@ Host unit-mac-03 unit-mini-01 unit-m4pro
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
-    HostName 192.168.77.203
-    Match all
-    HostName 100.93.88.38
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host unit-mac-03 exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
+    HostName 192.168.77.203
+Match host unit-mac-03
+    HostName 100.93.88.38
+Match host unit-mini-01 exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
+    HostName 192.168.77.203
+Match host unit-mini-01
+    HostName 100.93.88.38
+Match host unit-m4pro exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
+    HostName 192.168.77.203
+Match host unit-m4pro
+    HostName 100.93.88.38
 
 Host unit-mac-03-lan
     HostName 192.168.77.203
@@ -589,15 +809,16 @@ Host unit-mac-04
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.204 22 >/dev/null 2>&1"
-    HostName 192.168.77.204
-    Match all
-    HostName 100.106.3.109
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host unit-mac-04 exec "nc -z -G 1 192.168.77.204 22 >/dev/null 2>&1"
+    HostName 192.168.77.204
+Match host unit-mac-04
+    HostName 100.106.3.109
 
 Host unit-mac-04-lan
     HostName 192.168.77.204
@@ -612,27 +833,41 @@ Host unit-mac-04-lan
     ServerAliveCountMax 3
 
 Host genesis-obs-01 unit-ops-02
-    Match exec "nc -z -G 1 192.168.77.214 22 >/dev/null 2>&1"
-    HostName 192.168.77.214
-    Match all
-    HostName 100.108.26.53
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Match host genesis-obs-01 exec "nc -z -G 1 192.168.77.214 22 >/dev/null 2>&1"
+    HostName 192.168.77.214
+Match host genesis-obs-01
+    HostName 100.108.26.53
+Match host unit-ops-02 exec "nc -z -G 1 192.168.77.214 22 >/dev/null 2>&1"
+    HostName 192.168.77.214
+Match host unit-ops-02
+    HostName 100.108.26.53
+
 Host infra-net-01 unit-node-02 unit-net-01
     User ops
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
-    Match exec "nc -z -G 1 192.168.77.237 22 >/dev/null 2>&1"
-    HostName 192.168.77.237
-    Match all
-    HostName 100.127.82.84
     # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30
     ServerAliveCountMax 3
+
+Match host infra-net-01 exec "nc -z -G 1 192.168.77.237 22 >/dev/null 2>&1"
+    HostName 192.168.77.237
+Match host infra-net-01
+    HostName 100.127.82.84
+Match host unit-node-02 exec "nc -z -G 1 192.168.77.237 22 >/dev/null 2>&1"
+    HostName 192.168.77.237
+Match host unit-node-02
+    HostName 100.127.82.84
+Match host unit-net-01 exec "nc -z -G 1 192.168.77.237 22 >/dev/null 2>&1"
+    HostName 192.168.77.237
+Match host unit-net-01
+    HostName 100.127.82.84
 

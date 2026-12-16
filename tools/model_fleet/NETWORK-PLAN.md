@@ -83,6 +83,40 @@ config 干净、别名解析正确。**本机 SSH config 治理是独立待办�
 - [x] SSH 主别名改 LAN 优先 + tailnet 回退（inventory_gen.py + 重新生成 + 测试通过）
 - [x] 冷备脚本改 LAN，重启后 20+/27 模型、NAS 296G（持续跑）
 - [x] DNS 方案评估（不采用，理由见 3.1）
-- [ ] 本机 SSH config 污染治理（work-agent Include 的 Host * 兜底 + known_hosts 陈旧记录）
-- [ ] generated/ssh_config.fleet 分发到各机（已改生成源，下次 sync 自动生效）
-- [ ] 冷备全量完成后的最终校验（按大小而非文件数，排除 AppleDouble `._` 文件）
+- [x] 冷备全量完成后的最终校验（27/27 按大小 OK，源 560422MB vs NAS 560425MB，MISMATCH=0；
+      已清理 AppleDouble `._*`）——2026-12-16T08:54:40Z DONE
+- [x] SSH 别名批量解析错误根治（2026-12-16）——**根因不是 §4 的 work-agent Include，而是
+      generated/ssh_config.fleet 自身的 OpenSSH 语义 bug**，详见 §6。修复后本机所有 fleet
+      别名解析正确（unit-nas-01→192.168.77.235 等），实测 `ssh unit-nas-01` LAN 登录 OK。
+- [ ] §4 的 work-agent Include `Host *` 兜底 + known_hosts 陈旧记录：实测**并非**别名错误的
+      根因（隔离测试 `ssh -F generated -G` 单独复现了错误），暂不改本机 SSH 基础设施，
+      保留为低优先级卫生项。
+
+## 6. OpenSSH "Host 块内 Match 条件泄漏" bug（2026-12-16 实测根因）
+
+**现象**：修复 LAN 选路生成器后，`ssh -G` 检查发现**所有** fleet 别名（含无关的
+unit-mac-01/03、unit-nas-01）统一解析到 `100.64.110.118`（mini/control-01 的 tailnet IP）。
+隔离测试 `ssh -F generated/ssh_config.fleet -G <别名>` 单独复现 → 确定问题在 generated 文件本身。
+
+**最小复现**（决定性证据）：
+```
+Host foo
+    Match exec "nc -z ..."      # 命中
+    HostName 192.168.77.235
+Host bar
+    HostName 10.0.0.2
+# ssh -G bar → hostname 192.168.77.235（被 foo 的 Match 抢先），而非 10.0.0.2
+```
+
+**根因**：OpenSSH 中 `Host` 块内一旦出现 `Match`，该 `Match` 的条件**不再受 Host 限制**，
+作用于其后所有别名；叠加 first-obtained-value-wins，首个块的 `Match all` + HostName
+泄漏到全部别名。旧写法 `Host a b` + `Match exec` + `Match all` + `HostName tailnet` 全中招。
+
+**修复**（`tools/inventory_gen.py` 的 `block()`，已上线并通过 112 别名全量 `ssh -G` 验证）：
+- 公共关键字（User/IdentityFile/...）留 `Host` 块；HostName 移入顶层 `Match host <name>` 块。
+- `Match host` 只接受**单个** pattern（空格分隔会在第二个被当 Match 属性报错）⇒ 每个别名
+  各生成一对 `Match host <name> exec "..."`（LAN）/ `Match host <name>`（tailnet 兜底）块。
+- 验证：`--check` 同步 OK；112 别名 `ssh -G` 无解析错误、无跨别名泄漏；关键节点
+  unit-mac-01/02/03/04、unit-nas-01 均解析到 LAN IP；改动相关测试 78 passed。
+- 注意：全套 tests 有 48 个失败项，均为 `test_collect_*`/`test_probes_*`/可观测性采集器
+  他轨既有问题，与本次 SSH 改动无关（改动相关子集 78 passed / 99 subtests passed）。

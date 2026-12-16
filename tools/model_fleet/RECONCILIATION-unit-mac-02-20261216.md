@@ -57,3 +57,10 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
 - 遗留：API server(1234) 未开——0.4.29 首次启动需 GUI 完成初始化向导并开启本地服务器（GUI 交互，SSH 无法代做）。
 
 **冷备链路**：同日已授权打通 u04→NAS（u04 公钥加入 authorized_keys），tar-over-ssh 验证 bge-m3 322M 完整落盘。
+
+### 重装方法订正（2026-12-16 实测结论）
+
+- **唯一可靠路径 = 官方 DMG 原版安装**：hdiutil attach + ditto 从 DMG 挂载点安装，`codesign -v` 返回空（VALID）。mac-01/03 最终均为官方 DMG 0.4.29+2、codesign VALID、进程稳定无崩溃。
+- **ditto/tar 跨机分发会破坏签名**：尝试把本机 0.4.31 app 经 ditto staging + tar 分发到 mac-01，装的 0.4.31 虽版本对，但 CLI `lms ls` 仍报 "No valid installation found"（签名失效被 CLI secure 校验拒绝）。已回退到官方 DMG 0.4.29。结论：LM Studio app 不能用拷贝分发，必须每机官方 DMG 安装。
+- **CLI/API 未连的根因**：`lms` (f2451dc) 依赖 app 内嵌 local model service；官方 DMG 新装的 app 首次启动需 GUI 完成初始化向导才会开 1234 端口——此步属 GUI 交互，SSH 无法代做。app 本体安装与签名已验证正确。
+- **版本说明**：全网 CDN 0.05MB/s，0.4.31 DMG 无法及时获取；0.4.29 是已验证缓存的官方 DMG，先恢复功能。后续可在各机 GUI 内用 app 自动更新升 0.4.31（不走拷贝）。

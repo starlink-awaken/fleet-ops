@@ -755,7 +755,7 @@ vip_port = 80
 host = "unit-mac-03"
 address = "100.93.88.38"
 local_port = 18690
-expose = "http"
+expose = "serve"
 protocol = "http"
 health_path = "/health"   # 2026-12-16 实测：/model-fleet/health=404, /health=200
 public_url = "http://unit-mac-03/model-fleet"

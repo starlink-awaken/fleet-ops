@@ -64,3 +64,10 @@ SSOT: 63 模型（本次合并 unit-mac-02 存量后）
 - **ditto/tar 跨机分发会破坏签名**：尝试把本机 0.4.31 app 经 ditto staging + tar 分发到 mac-01，装的 0.4.31 虽版本对，但 CLI `lms ls` 仍报 "No valid installation found"（签名失效被 CLI secure 校验拒绝）。已回退到官方 DMG 0.4.29。结论：LM Studio app 不能用拷贝分发，必须每机官方 DMG 安装。
 - **CLI/API 未连的根因**：`lms` (f2451dc) 依赖 app 内嵌 local model service；官方 DMG 新装的 app 首次启动需 GUI 完成初始化向导才会开 1234 端口——此步属 GUI 交互，SSH 无法代做。app 本体安装与签名已验证正确。
 - **版本说明**：全网 CDN 0.05MB/s，0.4.31 DMG 无法及时获取；0.4.29 是已验证缓存的官方 DMG，先恢复功能。后续可在各机 GUI 内用 app 自动更新升 0.4.31（不走拷贝）。
+
+### 重装最终态（2026-12-16 收尾）
+
+- 官方 0.4.31-1 DMG 重新单连接下载成功（696446580 字节，hdiutil verify=VALID；aria2c 多段/`-C -` 续传均会损坏 DMG，只有全新单连接可靠）。
+- 分发到 mac-01/03，官方 DMG 重装 app → **两机最终 0.4.31+1，codesign VALID**。llmster 0.1.4+1 保持不变（headless 已统一）。
+- **全集群版本统一达成**：5/5 节点 app 均 0.4.31+1，CLI f2451dc，llmster 0.1.4+1；health 5/5。
+- 历史记录中的 0.4.29+2 为中间态（公网 0.4.31 DMG 获取受阻时的临时官方 DMG），已被 0.4.31 取代。

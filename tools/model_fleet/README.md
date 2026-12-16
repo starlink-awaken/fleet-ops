@@ -30,7 +30,7 @@ ls -1t evidence/model-fleet/health-*.json   # 历史快照（保留最近200份�
 | unit-mac-04 | 128G | 0.4.31 | 33/551G（外置 `/Volumes/Model`，符号链接） | 算力中枢 + 暖备 |
 | unit-mac-03 | 24G | 0.4.31 | 10/27G（内盘） | 推理节点（热备） |
 | unit-mac-01 | 64G | 0.4.31 | 0 | 推理节点待命 |
-| unit-mac-02 | 64G | 安装中（官方DMG下载） | 0 | 外置 1.9T（温备候选） |
+| unit-mac-02 | 64G | 0.4.31（已装，app未启动） | 0 | 外置 1.9T（温备候选） |
 | NAS | - | - | - | 池 11T + USB 13T×2（**冷备**） |
 | MBP | 128G | 0.4.31 | 11/82G | 开发/分发中心 |
 
@@ -62,7 +62,7 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 
 ## 待办 / 边界
 
-- [ ] unit-mac-02 官方 DMG 安装（下载中）+ 启动一次 GUI 注册 LaunchServices（headless 的硬约束）。
+- [ ] **unit-mac-02 GUI 启动**：官方 DMG 已装（0.4.31、签名完好、CLI 可用），但 macOS 无法从 SSH/launchd 会话启动 GUI app（LaunchServices "Domain does not support specified action"）。需创造者在本机图形界面双击启动 LM Studio 一次，之后 CLI/LaunchAgent 才能连上。这是 headless 的硬约束，非安装问题。
 - [ ] 8T 固态"存储中枢"主机确认（U）——已探测各节点均无独立 8T 盘。
 - [ ] 冷备扩展：unit-mac-04 的 551G 模型库（无 NAS 公钥 + 网络隔离，需先修复互信或走物理盘）。
 - [ ] 语音/TTS 与重排模型的 GUI 实际确认（执行方无 GUI 访问能力；CLI 加载受 LM Studio 机制限制，文件完整且 API 可见）。

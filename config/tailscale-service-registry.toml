@@ -22,7 +22,7 @@
 # 关联：DEC-20261210-04（L4 评估授权）
 
 schema = 1
-updated_at = "2026-12-15"
+updated_at = "2026-12-17"
 
 # ── 中枢面板（T0，已有 serve）─────────────────────────────────────────
 [[service]]
@@ -205,7 +205,7 @@ note = "oMLX 路由; URL 形如 /<模型key>/v1/...; 探活用 /coding/v1/models
 # ── 已绑 tailnet，直接可达（只登记，不 serve）────────────────────────
 [[service]]
 
-name = "omlx-unit-studio-01"
+name = "splash-moe-unit-mac-02"
 host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 8001
@@ -330,7 +330,7 @@ note = "代理控制面；含 secret，不 serve"
 
 [[service]]
 
-name = "unit-studio-01-omlx"
+name = "omlx-unit-mac-02"
 host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 8000

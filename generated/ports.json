@@ -863,7 +863,7 @@
       "api": "omlx-app",
       "bind": "*",
       "host": "unit-studio-01",
-      "id": "unit-studio-01-omlx",
+      "id": "omlx-unit-mac-02",
       "kind": null,
       "note": "⚠⚠⚥ 2026-11-08/09 mini 侧实测: omlx 进程在(PID 22189)但 *.8000 是 CLOSED、curl 000 ⇒ ⇒ 【进程活着 ≠ 端口在】⇒ ⇒ 按 fleet-ops 的既有口径登记为 planned(不是 active); ⚠ 端口不听的成因(监管者未查明)归批次 3 的只读诊断; ⚠ 该机两把凭据与 studio-01 同指纹(见 hosts 表 notes)。⚠ 计划口径: hosts.toml 原 note 写 oMLX :8000 在役, 本条按实测改判。⚠⚠⚥ 2026-11-10 06:27 二次订正: 【planned 已过期】—— ⚠ 2026-11-10 实测 lsof ⇒ python3.1 PID 79460 TCP *:8000 LISTEN(绑全接口)⇒ curl 100.124.50.75:8000/v1/models = 401(要 key ⇒ 服务在应答)⇒ ⇒ 改回 active, bind 改回 *。⚠ 该机也有【同名 system LaunchDaemon】com.local.work-agent.studio-omlx(runs=3 ⇒ 被重启过 2 次; ⚠ 谁写的、为什么重启仍未知)⇒ ⇒ 11-08 那条「该机由谁监管」的缺口算有了答案(但因果未查明)。⚠ 该机无哨兵 ⇒ ~/Library/Logs/WorkAgent/sentinel.log 读数是 absent(⇒ 不许折成「它坏了」)。",
       "port": 8000,

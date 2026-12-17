@@ -82,7 +82,10 @@ def resolve_target(hid: str, host_entry: dict, address: str | None) -> str | Non
         if not cand or cand in seen:
             continue
         seen.add(cand)
-        rc, _ = ssh(cand, "true", timeout=12)
+        # 探测命令须跨 shell：home-pc-01 默认 shell 是 cmd.exe，`true` 会报
+        # 「不是内部或外部命令」并返回 1（2026-12-17 实测 rc=1），该机因此恒判不可达；
+        # `exit 0` 在 cmd / POSIX sh 上均返回 0（实测 home-pc-01 与 unit-mac-01 皆 rc=0）。
+        rc, _ = ssh(cand, "exit 0", timeout=12)
         if rc == 0:
             _TARGET_CACHE[hid] = cand
             return cand

@@ -91,13 +91,22 @@ def resolve_target(hid: str, host_entry: dict, address: str | None) -> str | Non
 
 
 def ssh(host: str, command: str, timeout: int = 40) -> tuple[int, str]:
-    """在目标上执行命令；host == "local" 时用本机 shell（免 SSH）。"""
+    """在目标上执行命令；host == "local" 时用本机 shell（免 SSH）。
+
+    解码口径：固定 UTF-8 + errors="replace"。远端横幅不一定是 UTF-8
+    （2026-12-17 实测 home-pc-01 的 Windows SSH 横幅为 GBK 字节，首个非法字节 0xb2），
+    缺 errors= 时 subprocess 以 strict 解码会抛 UnicodeDecodeError，直接中断整轮巡检；
+    这里改为以替换符保留非法字节，返回码语义不受影响。
+    """
     if host == "local":
-        p = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(
+            ["/bin/sh", "-c", command],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
         return p.returncode, (p.stdout + p.stderr).strip()
     p = subprocess.run(
         ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
-        capture_output=True, text=True, timeout=timeout,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
     return p.returncode, (p.stdout + p.stderr).strip()
 

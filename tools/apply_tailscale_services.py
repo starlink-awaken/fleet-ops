@@ -3,7 +3,7 @@
 
 职责：
   按 config/tailscale-service-registry.toml 的 expose 字段分支处理：
-    serve  → SSH 到目标主机执行 `tailscale serve --bg --http=<port> <target>`
+    serve  → SSH 到目标主机执行 `tailscale serve --bg --http=<port> <target>`；已由 VIP 服务提供则不重复下发
     native → 有 vip 时按 VIP+health_path 验活；无 vip 才验证该端口在 tailnet 上可达（不 serve）
     none   → 跳过（安全边界，不扩散攻击面）
 
@@ -114,6 +114,26 @@ def ssh(host: str, command: str, timeout: int = 40) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
+def ssh_stdout(host: str, command: str, timeout: int = 40) -> tuple[int, str]:
+    """同 ssh()，但只返回 stdout（stderr 丢弃）。
+
+    detect_ts 与 serve status 的输出必须只取 stdout：远端 shell 的警告会进 stderr
+    （2026-12-17 实测 unit-net-01 的 bash setlocale 警告），与 stdout 拼接后既会让
+    detect_ts 把警告当成 tailscale 调用路径，也会让 serve status 的 JSON 解析失败。
+    """
+    if host == "local":
+        p = subprocess.run(
+            ["/bin/sh", "-c", command],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
+        return p.returncode, (p.stdout or "").strip()
+    p = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+    )
+    return p.returncode, (p.stdout or "").strip()
+
+
 # 探测远端可用的 tailscale 调用方式。逐个显式尝试（不用 for 循环变量：
 # 远端 macOS 是 zsh，$c 不做 word splitting，会把整个字符串当命令名）。
 TS_DETECT = r"""
@@ -131,19 +151,23 @@ exit 1
 
 
 def detect_ts(host: str) -> str | None:
-    rc, out = ssh(host, TS_DETECT, timeout=60)
+    rc, out = ssh_stdout(host, TS_DETECT, timeout=60)
     return out.strip().splitlines()[-1] if rc == 0 and out.strip() else None
 
 
-def current_serves(host: str, ts: str) -> dict[str, str]:
-    """返回 {端口: 代理目标} 的当前 serve 映射。"""
-    rc, out = ssh(host, f'{ts} serve status --json')
+def serve_status(host: str, ts: str) -> dict:
+    """读取远端 `serve status --json`（只取 stdout，避免 stderr 警告污染 JSON）。"""
+    rc, out = ssh_stdout(host, f"{ts} serve status --json")
     if rc != 0 or not out:
         return {}
     try:
-        data = json.loads(out[out.index("{"):])
-    except (ValueError, json.JSONDecodeError):
+        return json.loads(out[out.index("{"):])
+    except ValueError:
         return {}
+
+
+def node_serves(data: dict) -> dict[str, str]:
+    """节点级 serve 映射 {端口: 代理目标}（Web 段）。"""
     found = {}
     for key, handlers in (data.get("Web") or {}).items():
         if ":" not in key:
@@ -155,6 +179,24 @@ def current_serves(host: str, ts: str) -> dict[str, str]:
         proxy = ((handlers.get("Handlers") or {}).get("/") or {}).get("Proxy")
         if proxy:
             found[port] = proxy
+    return found
+
+
+def vip_serves(data: dict) -> dict[str, str]:
+    """VIP 服务映射 {svc:名称: 代理目标}（Services 段）。
+
+    已由 `tailscale serve --service=svc:xxx` 提供的服务只出现在 Services 段，不在
+    节点级 Web 段；只读 Web 会把它们误判成「需下发」，--apply 时会重复下发节点级
+    serve、扩大暴露面（2026-12-17 实测 cockpit / doc-backup /
+    genesis-metrics-exporter / alerts 四条均已由 VIP 提供）。
+    """
+    found = {}
+    for name, svc in (data.get("Services") or {}).items():
+        for _key, handlers in (svc.get("Web") or {}).items():
+            proxy = ((handlers.get("Handlers") or {}).get("/") or {}).get("Proxy")
+            if proxy:
+                found[name] = proxy
+                break
     return found
 
 
@@ -269,7 +311,9 @@ def main() -> int:
             continue
         print(f"  tailscale 调用: {ts}")
 
-        serves = current_serves(ssh_target, ts)
+        data = serve_status(ssh_target, ts)
+        serves = node_serves(data)
+        vips = vip_serves(data)
         for s in items:
             name, port, expose = s["name"], s["local_port"], s["expose"]
             proxy_target = s.get("serve_target") or f"http://127.0.0.1:{port}"
@@ -295,6 +339,17 @@ def main() -> int:
                 continue
 
             # expose == serve
+            vip_name = s.get("vip")
+            if isinstance(vip_name, str) and vip_name and vip_name in vips:
+                if vips[vip_name] == proxy_target:
+                    # 已由 VIP 服务提供：不重复下发节点级 serve（--apply 同样跳过）。
+                    url = vip_probe_url(s, domain)
+                    ok = http_ok(url) if url else False
+                    print(f"  [ok]   {name:<28} 已由 {vip_name} 提供 -> {url} {'可达' if ok else '不可达'}")
+                    results.append((name, "OK" if ok else "VIP_UNVERIFIED", f"VIP {vip_name}"))
+                    continue
+                print(f"  [warn] {name:<28} {vip_name} 已存在但代理目标不符（远端 {vips[vip_name]} vs 期望 {proxy_target}）")
+
             if serves.get(port) == proxy_target:
                 print(f"  [ok]   {name:<28} :{port} 已 serve")
                 results.append((name, "OK", "已存在"))

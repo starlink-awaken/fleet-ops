@@ -4,7 +4,12 @@
 
 ## [未发布]
 
-_暂无。_
+### 修复
+- `fix(makefile)`：`make test` 与 `.github/workflows/ci.yml` 两条测试命令逐字对齐（统一走 `--with-requirements requirements-dev.txt`，依赖只从唯一声明处取）；补回 README 承诺但缺失的 `make test-pytest` 目标。此前 Makefile 只有 unittest 一步、`--with` 手工列依赖，与 CI/文档三方漂移。
+- `fix(test)`：crontab 清单钉住快照 20→21——他轨 `74695d2` 新增 `backup-bundles`（每日 03:17 bundle 备份+verify）并清掉两条重复，未同步测试断言；按 append-only 注释纪律更新并写明原因。全套 1592 tests 全绿。
+
+### 治理审计（只读）
+- 全仓 207 个 markdown / 120 条相对链接：断链 0；README 引用的 9 个 `tools/*.py` 与 6 个 `docs/*.md` 全部存在。
 
 ## [2026-12-17]
 

@@ -5,18 +5,26 @@ UV := $(shell command -v uv 2>/dev/null)
 PY313 := /opt/homebrew/bin/python3.13
 RUN := $(if $(UV),$(UV) run --script, $(if $(wildcard $(PY313)),$(PY313) -B, python3 -B))
 
-.PHONY: test gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
+.PHONY: test test-pytest gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
 
+# `test` 与 .github/workflows/ci.yml 的两条测试命令逐字一致；改一处必须改两处。
+# 依赖只从 requirements-dev.txt（仓内唯一声明处）取，不在此另写版本清单。
+# unittest 入口收不到 pytest 风格的纯函数模块 ⇒ 第二步用 pytest 显式补跑。
 test: norm
-	# --with pytest: 仓内已有 pytest 风格的测试(如 tests/test_federated_config_projection.py)，
-	# unittest discover 会 import 它们, 缺 pytest 会导致 loader 报 ImportError。
-	# --with pytest: 仓内已有 pytest 风格测试；--with pyyaml: world_observatory 读 YAML 配置。
 	@if [ -z "$(UV)" ]; then \
-	  echo '[SKIP] make test 需要 uv（自动装 pytest/pyyaml）；本机无 uv。' >&2; \
-	  echo '       可改用：/opt/homebrew/bin/python3.13 -m unittest discover -s tests' >&2; \
+	  echo '[SKIP] make test 需要 uv（自动装 requirements-dev.txt 依赖）；本机无 uv。' >&2; \
 	  exit 2; \
 	fi
-	uv run --python 3.12 --with pytest --with pyyaml python -m unittest discover -s tests -v
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v
+
+# 只跑 pytest 入口（README「测试入口」承诺的快捷目标），命令与 test 第二步逐字一致。
+test-pytest:
+	@if [ -z "$(UV)" ]; then \
+	  echo '[SKIP] make test-pytest 需要 uv；本机无 uv。' >&2; \
+	  exit 2; \
+	fi
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v
 
 gen:
 	$(RUN) tools/inventory_gen.py --write

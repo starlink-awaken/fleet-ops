@@ -20,10 +20,11 @@ nodes:
   - unit-mac-04
 
 models:
+  # 2026-12-17 冷备登记补全: 上轮NAS全量核验发现9个实物目录未登记nas-01, 创造者裁定"纳入"; 本批补登7件健康副本(NAS实测bytes/files与SSOT逐项一致), 另2件(Openbmb/MiniCPM-V-4.6-mlx-4bit=仅CACHEDIR.TAG占位, lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-MLX-4bit=仅tokenizer无权重)为残缺副本, 不纳入冷备覆盖, 留据待裁.
   - path: Duckets/Qwen4-35B-A3B-Splash-4bit
     bytes: 30421598262  # 28.33 GB
     files: 21
-    hosts: [unit-mac-04,mbp,unit-mac-02]
+    hosts: [unit-mac-04,mbp,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: Jackrong/Qwopus3.6-27B-Coder-MLX-8bit
@@ -41,13 +42,13 @@ models:
   - path: empero-ai/Qwythos-9B-Claude-Mythos-5-1M-GGUF
     bytes: 6611195740  # 6.16 GB
     files: 7
-    hosts: [mbp]
+    hosts: [mbp,unit-nas-01]
     primary: mbp
     layer_suggestion: hot
   - path: empero-ai/Qwythos-9B-v2-MTP-Q8_0
     bytes: 9786060480  # 9.11 GB
     files: 1
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: flaglow/BAAI-bge-reranker-v2-m3-mlx-fp16
@@ -59,25 +60,25 @@ models:
   - path: fritskarl/Qwen3.6-35B-A3B-Qwable-Holo3-Qwopus-oQ6-mtp
     bytes: 29438377841  # 27.42 GB
     files: 15
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: ggml-org/GLM-OCR-GGUF
     bytes: 1434837056  # 1.34 GB
     files: 2
-    hosts: [unit-mac-03]
+    hosts: [unit-mac-03, unit-nas-01]
     primary: unit-mac-03
     layer_suggestion: hot
   - path: ggml-org/Qwen4-35B-A3B-GGUF
     bytes: 37275592832  # 34.72 GB
     files: 5
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: incoai/Qwen4-35B-A3B-DFlash2
     bytes: 790615289  # 0.74 GB
     files: 3
-    hosts: [unit-mac-04,mbp]
+    hosts: [unit-mac-04,mbp,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: inferencerlabs/DeepSeek-V4-Flash-MTP-MLX
@@ -107,7 +108,7 @@ models:
   - path: lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit
     bytes: 2278977888  # 2.12 GB
     files: 13
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: lmstudio-community/Qwen3-Coder-Next-MLX-4bit
@@ -155,7 +156,7 @@ models:
   - path: lmstudio-community/gemma-4-E4B-it-GGUF
     bytes: 6326843776  # 5.89 GB
     files: 2
-    hosts: [unit-mac-03]
+    hosts: [unit-mac-03, unit-nas-01]
     primary: unit-mac-03
     layer_suggestion: hot
   - path: lmstudio-community/nemotron-3-nano-omni-30b-a3b-reasoning-gguf
@@ -245,7 +246,7 @@ models:
   - path: sahilchachra/Qwythos-9B-Claude-Mythos-5-1M-mxfp4-mlx
     bytes: 4778419750  # 4.45 GB
     files: 9
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: xunkutech-ai/Qwythos-9B-Claude-Mythos-5-1M-MLX-oQ8-mtp

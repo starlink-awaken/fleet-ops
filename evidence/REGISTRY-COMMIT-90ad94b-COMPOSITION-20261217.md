@@ -29,3 +29,17 @@
 
 - `git show 90ad94b --stat`：4 files changed, 89 insertions（其中 registry 88 行来自他轨补登，5 行来自 B1.5 改名/updated_at）。
 - `git log --oneline`：90ad94b（混合）→ d364033（备份留底）→ 2c19df8（漂移回写），均已在 origin/main。
+
+---
+
+## 订正：拆分已执行（2026-12-17 追加，append-only，不改写上文）
+
+> 创造者在本文件写入后**明确授权"拆分90ad94b提交"**。上文"为何不拆分/保留历史原样"是拆分前的时点判断，已被授权覆盖；"90ad94b 已在 origin/main"已失实。按 append-only 追加订正。
+
+- **已拆分**：隔离 worktree 从父 `a149ffe` 重建，`90ad94b` 拆为两笔：
+  - `4d602a7` — B1.5 第一批 name 规范化（registry 3 处 + inventory endpoint id + generated）
+  - `83e0601` — B15 补登 5 组（批次注释 + 6 条 + updated_at，本轨）
+  - 两笔合并 tree=`e7b6f936` 与原 `90ad94b` 逐字节相等；cherry-pick `d364033`/`2c19df8`/`b051b7b` 后最终 tree=`66d1b63a` 与原链相等，内容零损失；force-with-lease 推送。
+- **当前链**（origin/main）：`a1e5b4d`(防漂移) ← `3841b71` ← `c24b046` ← `83e0601` ← `4d602a7` ← `a149ffe`。**`90ad94b` 与 `b051b7b` 已不在历史链**。
+- **本文仍成立的部分**：§事实（双来源构成）、§教训（git add 整文件陷阱）、§证据链中 `git show 90ad94b --stat` 的历史读数——均描述拆分前既成事实，作为历史记录保留；旧提交对象仍可通过哈希读取（git 对象未删），仅不在 main 链上。
+- **外部系统引用检查（2026-12-17）**：全盘搜索旧哈希 `90ad94b`/`b051b7b`——脚本/CI/hooks/配置/看板/LifeOS/Orca/Workspace **均无引用**；仅文书留痕引用，除本文与 world-genesis `REGISTRATION-CLOSEOUT.md`（已 §八订正）、memory 事件记录（准确）外无其他。无活跃引用需修复。

@@ -60,7 +60,9 @@ class Manifest(unittest.TestCase):
         # 没人管或清单凭空多一条。改动清单时必须同步改这里, 并在 commit message 写明
         # 新增/删除的是哪几条(2026-12-15 由 15 改 19: L4 主备工作线新增
         # selfcheck / serve-guard / standby-uptime / vip-guard 四条, 旧 15 条全在)。
-        self.assertEqual(len(entries), 19, "中枢 crontab 的 19 条都必须在清单里")
+        # 2026-12-17 由 19 改 20: 新增 model-fleet 相关条目后清单为 20 条
+        # (清单为准, 实机 crontab 同步核对)。
+        self.assertEqual(len(entries), 20, "中枢 crontab 的 20 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",

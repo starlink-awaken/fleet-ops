@@ -386,7 +386,7 @@
       "os": "linux",
       "reach": "lan",
       "role": "hypervisor",
-      "status": "proposed",
+      "status": "active",
       "tier": "T2",
       "zone": "lab"
     },

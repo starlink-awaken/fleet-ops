@@ -483,6 +483,13 @@ Host bot-05-lan
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host unit-node-03
+    HostName 192.168.77.239
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host exec-host-01 um870 unit-hv-02
     User root
     IdentityFile ~/.ssh/id_ed25519_um870

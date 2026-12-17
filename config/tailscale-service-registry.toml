@@ -114,7 +114,7 @@ expected = "stopped"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T1"
-note = "备用中枢；接管演练已验证，日常停服保留部署"
+note = "备用中枢；接管演练已验证，日常停服保留部署。2026-12-17 实测：unit-mac-04 无 hawkui 进程，3000 端口被未登记的 Grafana 12.4.2（pid 46767，--homepath /Users/xiamingxing/monitoring/grafana-12.4.2，回环绑定）占用；本条 expected=stopped 属设计态停服，工具未读 expected 故显示 PLAN。按字面下发 serve 会把该 Grafana 暴露到 unit-mac-04.starling-lungfish.ts.net:3000，且下发后探测 /api/overview 返回 401 会被工具记为成功，故未下发。端口归属与该 Grafana 实例是否补登，待属主裁定。"
 
 # ── 模型服务（T1，只绑回环 ⇒ 需 serve）──────────────────────────────
 [[service]]

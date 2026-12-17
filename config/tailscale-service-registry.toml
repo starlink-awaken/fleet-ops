@@ -838,7 +838,7 @@ expose = "native"
 protocol = "http"
 health_path = "/health"
 tier = "T2"
-note = "2026-12-17 实测：python3.1(omlx-embed/embed_node_server.py, pid 1779) *:18700 LISTEN；GET /health 与 POST /embed 均空响应（Empty reply from server），未知路径 404，即进程在听但功能不可用。根因：MODEL_NAME=BAAI/bge-small-zh-v1.5 本地缺失，HF 缓存仅有 bge-small-en-v1.5（且 HF_HUB_OFFLINE=1）。仅登记暴露事实，修复另单。"
+note = "2026-12-17 修复后复测：launchd com.omostation.embed-node state=running，python3.1(omlx-embed/embed_node_server.py, pid 93872) *:18700 LISTEN；本机 127.0.0.1:18700 与 tailnet 100.64.110.118:18700 的 GET /health 均 200（ok=true, model=BAAI/bge-small-zh-v1.5, device=mps），POST /embed 200（schema=omlxc.embed-node.v1, 3 向量, dim=512, elapsed_ms≈219），进程在听且功能可用。同日早间记录（/health 与 /embed 空响应）根因为本地缺 BAAI/bge-small-zh-v1.5 权重（HF 缓存仅 bge-small-en-v1.5 且 HF_HUB_OFFLINE=1）；经 hf-mirror.com 用 curl 补齐 9 个缺失文件后 launchctl kickstart 重启恢复，未改代码。遗留：hf_hub_download/snapshot_download 在该机不可用（镜像 308 后 CDN 目标不可达），后续模型更新需走 curl。回执：world-genesis genesis-collaboration/evidence/b15-unregistered-verification-20261217/REGISTRATION-CLOSEOUT-20261217.md §八。"
 
 [[service]]
 

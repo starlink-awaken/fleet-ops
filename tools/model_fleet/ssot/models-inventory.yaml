@@ -23,7 +23,7 @@ models:
   - path: Duckets/Qwen4-35B-A3B-Splash-4bit
     bytes: 30421598262  # 28.33 GB
     files: 21
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04,mbp,unit-mac-02]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: Jackrong/Qwopus3.6-27B-Coder-MLX-8bit
@@ -53,7 +53,7 @@ models:
   - path: flaglow/BAAI-bge-reranker-v2-m3-mlx-fp16
     bytes: 2288232980  # 2.13 GB
     files: 7
-    hosts: [mbp,unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-03
     layer_suggestion: warm-or-hot
   - path: fritskarl/Qwen3.6-35B-A3B-Qwable-Holo3-Qwopus-oQ6-mtp
@@ -77,7 +77,7 @@ models:
   - path: incoai/Qwen4-35B-A3B-DFlash2
     bytes: 790615289  # 0.74 GB
     files: 3
-    hosts: [unit-mac-04]
+    hosts: [unit-mac-04,mbp]
     primary: unit-mac-04
     layer_suggestion: warm
   - path: inferencerlabs/DeepSeek-V4-Flash-MTP-MLX
@@ -113,8 +113,8 @@ models:
   - path: lmstudio-community/Qwen3-Coder-Next-MLX-4bit
     bytes: 44855918167  # 41.78 GB
     files: 15
-    hosts: [mbp,unit-mac-02,unit-nas-01]
-    primary: mbp
+    hosts: [unit-mac-02,unit-nas-01]
+    primary: unit-mac-02
     layer_suggestion: hot
   - path: lmstudio-community/Qwen3-VL-4B-Instruct-MLX-4bit
     bytes: 3109735659  # 2.9 GB
@@ -125,7 +125,7 @@ models:
   - path: lmstudio-community/Qwen3-VL-8B-Instruct-MLX-4bit
     bytes: 5776636403  # 5.38 GB
     files: 15
-    hosts: [mbp,unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
   - path: lmstudio-community/Qwen3.6-27B-MLX-4bit
@@ -149,7 +149,7 @@ models:
   - path: lmstudio-community/gemma-4-E2B-it-MLX-8bit
     bytes: 5919173556  # 5.51 GB
     files: 9
-    hosts: [mbp,unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
   - path: lmstudio-community/gemma-4-E4B-it-GGUF
@@ -167,7 +167,7 @@ models:
   - path: mlx-community/Kokoro-82M-bf16
     bytes: 389408343  # 0.36 GB
     files: 120
-    hosts: [mbp,unit-mac-03,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-02,unit-nas-01]
     primary: unit-mac-03
     layer_suggestion: warm-or-hot
   - path: mlx-community/Mistral-Medium-3.5-128B-4bit
@@ -209,19 +209,19 @@ models:
   - path: mlx-community/Qwen3-Embedding-8B-mxfp8
     bytes: 7818384967  # 7.28 GB
     files: 10
-    hosts: [mbp,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-04,unit-mac-02,unit-nas-01,unit-mac-03]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
   - path: mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit
     bytes: 3080143184  # 2.87 GB
     files: 30
-    hosts: [mbp,unit-mac-03,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-02,unit-nas-01]
     primary: unit-mac-03
     layer_suggestion: warm-or-hot
   - path: mlx-community/bge-m3-mlx-4bit
     bytes: 337055685  # 0.31 GB
     files: 9
-    hosts: [mbp,unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
   - path: mlx-community/mistralai_Devstral-Small-2-24B-Instruct-2512-MLX-8Bit
@@ -233,7 +233,7 @@ models:
   - path: mlx-community/whisper-large-v3-turbo-4bit
     bytes: 470117622  # 0.44 GB
     files: 12
-    hosts: [mbp,unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
+    hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
   - path: openbmb/MiniCPM-V-4.6-mlx-4bit

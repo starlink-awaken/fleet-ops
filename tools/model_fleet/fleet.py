@@ -80,6 +80,51 @@ def parse_inventory(path: Path) -> list[dict]:
     return models
 
 
+def ssot_drift(local: Path = _SSOT_LOCAL, wg: Path = _SSOT_WG) -> tuple[str, list[str]]:
+    """比对两份 SSOT 副本，返回 (status, diffs)。
+
+    阶段2曾出现「登记只落运行副本、权威副本漏回写」的 51 条漂移（2026-12-17），
+    此函数让漂移可被命令与 health 主动发现，而非靠人工对账。
+
+    status:
+      OK    —— 两份都在且逐模型各字段一致
+      DRIFT —— 两份都在但有差异
+      SKIP  —— 只有一份（单机部署无比对对象，非故障）
+    """
+    if not (local.is_file() and wg.is_file()):
+        return "SKIP", [f"仅一份副本（local={local.is_file()}, wg={wg.is_file()}），无比对对象"]
+    a = {m["path"]: m for m in parse_inventory(local)}
+    b = {m["path"]: m for m in parse_inventory(wg)}
+    diffs: list[str] = []
+    for p in sorted(set(a) - set(b)):
+        diffs.append(f"仅本地副本: {p}")
+    for p in sorted(set(b) - set(a)):
+        diffs.append(f"仅权威副本: {p}")
+    for p in sorted(set(a) & set(b)):
+        for f in ("bytes", "files", "primary", "hosts"):
+            va, vb = a[p].get(f), b[p].get(f)
+            if f == "hosts":
+                va, vb = sorted(va or []), sorted(vb or [])
+            if va != vb:
+                diffs.append(f"{p} | {f}: 本地={va} 权威={vb}")
+    return ("DRIFT" if diffs else "OK"), diffs
+
+
+def cmd_ssot_check(args) -> int:
+    """SSOT 双副本一致性检查；DRIFT 返回码 2 供 CI/cron 捕获。"""
+    local = Path(args.local) if args.local else _SSOT_LOCAL
+    wg = Path(args.wg) if args.wg else _SSOT_WG
+    status, diffs = ssot_drift(local, wg)
+    print(f"SSOT 副本比对: {status}")
+    print(f"  运行副本: {local}")
+    print(f"  权威副本: {wg}")
+    for d in diffs:
+        print(f"  DRIFT {d}")
+    if status == "DRIFT":
+        print(f"  共 {len(diffs)} 处差异 —— 请以权威副本为准回写运行副本或反向核对")
+    return 2 if status == "DRIFT" else 0
+
+
 def cmd_inventory(args) -> int:
     models = parse_inventory(Path(args.inventory))
     print(f"SSOT: {args.inventory}")
@@ -138,6 +183,15 @@ echo -n "LLMSTER="; find -L ~/.lmstudio/llmster -maxdepth 3 -name llmster -type 
     print("=== NAS 冷备盘 ===")
     rc, out, _ = run(ssh_cmd(NAS_HOST, "df -h /mnt/@usb/sdb | tail -1"), timeout=30)
     print("  ", out.strip() if rc == 0 else "UNREACHABLE")
+    # SSOT 双副本漂移（2026-12-17 阶段2漏回写 51 条后加防）：运行副本与权威副本不一致即告警。
+    drift_status, drift_diffs = ssot_drift()
+    print(f"  SSOT 副本: {drift_status}" + (f" ({len(drift_diffs)} 处差异)" if drift_diffs else ""))
+    if drift_status == "DRIFT":
+        unhealthy += 1
+        for d in drift_diffs[:5]:
+            print(f"    DRIFT {d}")
+        if len(drift_diffs) > 5:
+            print(f"    ... 另 {len(drift_diffs)-5} 处，详见 ssot-check")
     # 冷备完成度（呈报件阶段2第3项，2026-12-17）：SSOT 模型数 vs NAS 实际落盘目录数。
     #   SSOT 中 hosts 含 unit-nas-01 的模型应全部在 NAS 冷备目录；按目录数比对，缺失即告警。
     try:
@@ -238,6 +292,11 @@ def build_parser() -> argparse.ArgumentParser:
     pi = sub.add_parser("inventory", help="列出 SSOT 清单")
     pi.add_argument("--json", action="store_true")
     pi.set_defaults(func=cmd_inventory)
+
+    pc = sub.add_parser("ssot-check", help="比对运行副本与 world-genesis 权威副本是否漂移")
+    pc.add_argument("--local", help="运行副本路径（默认 tools/model_fleet/ssot/models-inventory.yaml）")
+    pc.add_argument("--wg", help="权威副本路径（默认 world-genesis 内路径）")
+    pc.set_defaults(func=cmd_ssot_check)
 
     ps = sub.add_parser("status", help="探测各节点 LM Studio 状态")
     ps.set_defaults(func=cmd_status)

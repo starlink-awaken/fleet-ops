@@ -215,7 +215,10 @@ class ProbeRetryTest(unittest.TestCase):
                 text=True,
                 capture_output=True,
                 env=env,
-                timeout=5,
+                # 2026-12-17: 全套测试在 load>25 的宿主上 5s 硬超时 flaky（脚本实际在跑，
+                # 输出 load1=22 后未及完成）；单独重跑 3/3 通过。放宽至 15s 消除负载敏感，
+                # 不影响"skip_cpu_sample 不执行 top"的断言语义。
+                timeout=15,
             )
 
         self.assertEqual(result.returncode, 0, result.stderr)

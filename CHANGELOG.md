@@ -1,0 +1,25 @@
+# 变更日志
+
+本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 格式，按时间倒序记录仓库级重要变更。条目提炼自 `git log`，完整历史以提交记录为准。
+
+## [未发布]
+
+_暂无。_
+
+## [2026-12-17]
+
+### 新增
+- `feat(backup)`：每日 bundle 备份 + 轮换 + verify；清理 crontab 重复条目（74695d2）。
+- `feat(model-fleet)`：SSOT 双副本漂移防护——`ssot-check` 命令 + health 集成 + 7 项单测，并加固负载敏感测试超时（a1e5b4d）。
+
+### 修复
+- `fix(registry)`：SSH 可达性探测改用跨 shell 的 exit 0，修复 cmd.exe 主机恒判不可达（4dd7b92）。
+- `fix(registry)`：`port_on_tailnet` 超时与异常归为不可达，消除全量 `--check` 的 `TimeoutExpired` 中断（df33be4）。
+- `fix(registry)`：`ssh()` 固定 UTF-8 并以替换符解码，消除全量 `--check` 的 `UnicodeDecodeError` 中断（c5b666f）。
+- `test`：依赖前置检查——缺 pytest 时给出安装提示而非伪装成代码错误（19b9524）。
+
+### 文档与治理
+- `feat(registry)`：B15 未登记服务补登 5 组（ops-origin / code-server / lm-studio-home / ollama+embed / pbs-api）（83e0601）。
+- `docs(model-fleet)`：SSOT 双副本漂移回写留痕——阶段2 nas-01 登记漏回权威副本 51 条已补，两副本全字段对账差异=0（3841b71）。
+- `docs(evidence)`：`90ad94b` 构成说明追加拆分订正——旧哈希已被 `4d602a7` + `83e0601` 取代，外部系统引用检查无活跃引用（9984081）。
+- **项目治理**：补齐 `LICENSE`（专有声明）/ `CONTRIBUTING.md` / `SECURITY.md` / `.editorconfig` / `.gitattributes`，修复 `.gitignore` 漏忽略 `.pytest_cache/`。

@@ -12,6 +12,7 @@ push-url
 .DS_Store
 __pycache__/
 *.pyc
+.pytest_cache/
 .venv/
 .ruff_cache/
 hawkui/health.json

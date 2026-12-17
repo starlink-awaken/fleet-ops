@@ -1,0 +1,24 @@
+# EditorConfig — https://editorconfig.org
+# 统一跨编辑器/IDE 的基础风格；语言特化规则优先由 ruff/shellcheck 等工具裁决。
+
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_size = 4
+
+[Makefile]
+indent_style = tab
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.sh]
+indent_size = 2

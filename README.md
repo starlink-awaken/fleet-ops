@@ -88,6 +88,17 @@ docs/                       总索引(INDEX.md)、V6.2 架构、物理标签手�
 tests/                      单元测试与 HawkUI 命名测试,含"仓库里没有密钥"守卫
 ```
 
+## 项目治理
+
+本仓库为专有项目（[`LICENSE`](LICENSE)）。仓库级约定集中在这里：
+
+| 想做什么 | 看哪里 |
+|---|---|
+| 贡献与协作规范、测试纪律、提交规范 | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| 仓库级重要变更记录 | [`CHANGELOG.md`](CHANGELOG.md) |
+| 安全边界与密钥约定 | [`SECURITY.md`](SECURITY.md) → [`docs/SECURITY.md`](docs/SECURITY.md) |
+| 编辑器统一格式 | `.editorconfig` |
+
 ## 不入仓的东西
 
 运行时状态(`~/.local/state/fleet-ops/`)和本机私有配置(`~/.config/fleet-ops/`:通道命令、推送地址、本机身份)。见 `docs/SECURITY.md`。

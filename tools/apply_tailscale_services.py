@@ -4,7 +4,7 @@
 职责：
   按 config/tailscale-service-registry.toml 的 expose 字段分支处理：
     serve  → SSH 到目标主机执行 `tailscale serve --bg --http=<port> <target>`
-    native → 只验证该端口在 tailnet 上可达（不 serve）
+    native → 有 vip 时按 VIP+health_path 验活；无 vip 才验证该端口在 tailnet 上可达（不 serve）
     none   → 跳过（安全边界，不扩散攻击面）
 
 设计约束：
@@ -189,6 +189,44 @@ def port_on_tailnet(address: str, port: int, timeout: int = 8) -> bool:
     return p.returncode == 0
 
 
+def tailnet_domain() -> str:
+    """本机 tailnet 的 MagicDNS 域（如 starling-lungfish.ts.net）。
+
+    从 `tailscale status --json` 的 Self.DNSName 派生，避免硬编码；
+    取不到时回退到本文件既有常量（apply 分支的节点级探测同样用它）。
+    """
+    for cmd in (["tailscale", "status", "--json"],
+                ["/opt/homebrew/bin/tailscale", "status", "--json"]):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=15)
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        if p.returncode != 0 or not p.stdout:
+            continue
+        try:
+            dns = (json.loads(p.stdout).get("Self") or {}).get("DNSName") or ""
+        except ValueError:
+            continue
+        dns = dns.rstrip(".")
+        if "." in dns:
+            return dns.split(".", 1)[1]
+    return "starling-lungfish.ts.net"
+
+
+def vip_probe_url(service: dict, domain: str) -> str | None:
+    """按注册表 vip/vip_port/health_path 构造 VIP 探测 URL；无 vip 返回 None。"""
+    vip = service.get("vip")
+    if not isinstance(vip, str) or not vip:
+        return None
+    label = vip[4:] if vip.startswith("svc:") else vip
+    if not label:
+        return None
+    port = service.get("vip_port") or service["local_port"]
+    proto = service.get("protocol") or "http"
+    return f"{proto}://{label}.{domain}:{port}{service.get('health_path', '/')}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="下发 Tailscale 服务注册表")
     ap.add_argument("--apply", action="store_true", help="实际下发（否则只 check）")
@@ -207,6 +245,7 @@ def main() -> int:
     global LOCAL_IPS
     LOCAL_IPS = local_ips()
     hosts = load_hosts()
+    domain = tailnet_domain()
     by_host: dict[str, list[dict]] = {}
     for s in services:
         hid = s["host"]
@@ -241,10 +280,18 @@ def main() -> int:
                 continue
 
             if expose == "native":
-                ok = port_on_tailnet(s["address"], port)
-                mark = "ok" if ok else "FAIL"
-                print(f"  [native] {name:<26} {s['address']}:{port} -> {'可达' if ok else '不可达'}")
-                results.append((name, "NATIVE_OK" if ok else "NATIVE_FAIL", ""))
+                # 口径（注册表头声明）：回环绑定 + VIP 化的服务，直连 <tailnet-ip>:<port>
+                # 属无效探测（回环绑定 + ACL 双重阻断），验活一律走 VIP+health_path；
+                # 无 vip 的条目才按 tailnet 直连探测。
+                url = vip_probe_url(s, domain)
+                if url:
+                    ok = http_ok(url)
+                    via = f"VIP {url}"
+                else:
+                    ok = port_on_tailnet(s["address"], port)
+                    via = f"直连 {s['address']}:{port}"
+                print(f"  [native] {name:<26} {via} -> {'可达' if ok else '不可达'}")
+                results.append((name, "NATIVE_OK" if ok else "NATIVE_FAIL", via))
                 continue
 
             # expose == serve

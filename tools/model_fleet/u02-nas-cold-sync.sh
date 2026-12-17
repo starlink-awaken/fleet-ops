@@ -27,44 +27,52 @@ EVID="/Users/xiamingxing/Project/fleet-ops/evidence/model-fleet"
 LOG="$EVID/u02-nas-cold-sync-$(date -u +%Y%m%d).log"
 mkdir -p "$EVID"
 
-# ⚠ 必须加 -n：while-read 循环里 SSH 会吃 here-string stdin ⇒ 循环提前结束（实测）
-SSH_U02="ssh -n -o BatchMode=yes -o ConnectTimeout=10 -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $U02"
-SSH_NAS="ssh -n -o BatchMode=yes -o ConnectTimeout=10 -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $NAS"
+# ⚠ SSH 分两类（2026-12-17 实测血泪）：
+#   - 循环内【辅助命令】(du/mkdir/find) 必须带 -n，否则吃 here-string stdin 致循环提前结束；
+#   - 【tar 管道两端】的 SSH 绝不能带 -n —— 带 -n 会把 stdin 重定向 /dev/null，
+#     管道左端 tar 输出/右端 tar 输入被破坏 ⇒ NAS 端 `tar xf -` 收到空流 rc=2。
+SSH_BASE="ssh -o BatchMode=yes -o ConnectTimeout=10 -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+SSH_U02="$SSH_BASE $U02"       # 管道用（不带 -n）
+SSH_NAS="$SSH_BASE $NAS"       # 管道用（不带 -n）
+SSH_U02_N="$SSH_BASE -n $U02"  # 循环内辅助命令用
+SSH_NAS_N="$SSH_BASE -n $NAS"  # 循环内辅助命令用
 
 log() { echo "$(date -u +%H:%M:%SZ) $1" | tee -a "$LOG"; }
 
 list_models() {
-  $SSH_U02 "cd $SRC_ROOT && for d in \$(find . -mindepth 2 -maxdepth 2 -type d ! -path './.hf-cache/*' ! -name '._*'); do s=\$(du -sm \"\$d\" 2>/dev/null | cut -f1); [ \"\${s:-0}\" -ge 10 ] && echo \"\${d#./}|\$s\"; done | sort" 2>/dev/null
+  $SSH_U02_N "cd $SRC_ROOT && for d in \$(find . -mindepth 2 -maxdepth 2 -type d ! -path './.hf-cache/*' ! -name '._*'); do s=\$(du -sm \"\$d\" 2>/dev/null | cut -f1); [ \"\${s:-0}\" -ge 10 ] && echo \"\${d#./}|\$s\"; done | sort" 2>/dev/null
 }
 
 clean_apple() {
-  $SSH_NAS "find '$NAS_ROOT/$1' -name '._*' -delete 2>/dev/null; echo done" >/dev/null 2>&1
+  $SSH_NAS_N "find '$NAS_ROOT/$1' -name '._*' -delete 2>/dev/null; echo done" >/dev/null 2>&1
 }
 
 check_sizes() {
   local rel="$1" s n
-  s=$($SSH_U02 "du -sm '$SRC_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
-  n=$($SSH_NAS "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
+  s=$($SSH_U02_N "du -sm '$SRC_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
+  n=$($SSH_NAS_N "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
   echo "${s:-0}|${n:-0}"
 }
 
 sync_one() {
-  local rel="$1" pub="${rel%%/*}" model="${rel#*/}"
+  local rel="$1"
+  local pub="${rel%%/*}"
+  local model="${rel#*/}"
   local cur src_sz
-  cur=$($SSH_NAS "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
-  src_sz=$($SSH_U02 "du -sm '$SRC_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
+  cur=$($SSH_NAS_N "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
+  src_sz=$($SSH_U02_N "du -sm '$SRC_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
   if [ "${cur:-0}" -ge "$src_sz" ] 2>/dev/null && [ "${cur:-0}" -gt 0 ]; then
     log "SKIP $rel (exists ${cur}MB >= src ${src_sz}MB)"; return 0
   fi
   log "COPY $rel (src ${src_sz}MB)"
-  $SSH_NAS "mkdir -p '$NAS_ROOT/$pub'" >/dev/null 2>&1
+  $SSH_NAS_N "mkdir -p '$NAS_ROOT/$pub'" >/dev/null 2>&1
   $SSH_U02 "cd '$SRC_ROOT/$pub' && tar cf - '$model' 2>/dev/null" 2>/dev/null | \
     $SSH_NAS "cd '$NAS_ROOT/$pub' && tar xf - 2>/dev/null && echo OK" 2>/dev/null
   local rc=${PIPESTATUS[1]}
   if [ "$rc" -ne 0 ]; then log "FAIL $rel (tar rc=$rc)"; return 1; fi
   clean_apple "$rel"
   local dst_sz tol=$(( src_sz * 1 / 100 + 8 ))
-  dst_sz=$($SSH_NAS "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
+  dst_sz=$($SSH_NAS_N "du -sm '$NAS_ROOT/$rel' 2>/dev/null | cut -f1" 2>/dev/null)
   if [ "${dst_sz:-0}" -ge $(( src_sz - tol )) ]; then
     log "OK $rel (src ${src_sz}MB / nas ${dst_sz}MB)"; return 0
   else
@@ -72,10 +80,18 @@ sync_one() {
   fi
 }
 
-mode="${1:---help}"; shift 2>/dev/null || true
+mode="${1:---help}"
 apply=0; one=""
-for a in "$@"; do [ "$a" = "--apply" ] && apply=1; done
-[ "${mode}" = "--one" ] && [ "${1:-}" != "" ] && one="$1"
+# 显式扫描全部参数（不 shift）：第一个非选项、非 mode 的位置参数作为 --one 的 rel
+seen_mode=0
+for a in "$@"; do
+  if [ "$seen_mode" -eq 0 ]; then seen_mode=1; continue; fi
+  case "$a" in
+    --apply) apply=1 ;;
+    --*|:*) ;;                       # 其它选项跳过
+    *) [ -z "$one" ] && one="$a" ;;
+  esac
+done
 
 case "$mode" in
   --list) echo "rel|MB"; list_models ;;

@@ -149,10 +149,19 @@ fi
 exit 1
 """
 
+# Windows（cmd.exe）回退探测：上面的 POSIX 脚本在 cmd 上不可执行。
+# 2026-12-17 实测 home-pc-01 默认 shell 为 cmd.exe、tailscale.exe 在 PATH 上可用，
+# 本写法返回 0 并回显 tailscale（rc=0）；在 POSIX 主机上 where 不存在，返回非 0 不影响。
+CMD_DETECT = "where tailscale >nul 2>&1 && tailscale status --json >nul 2>&1 && echo tailscale"
+
 
 def detect_ts(host: str) -> str | None:
-    rc, out = ssh_stdout(host, TS_DETECT, timeout=60)
-    return out.strip().splitlines()[-1] if rc == 0 and out.strip() else None
+    """探测远端可用的 tailscale 调用方式；先 POSIX 写法，失败再试 cmd 兼容写法。"""
+    for probe in (TS_DETECT, CMD_DETECT):
+        rc, out = ssh_stdout(host, probe, timeout=60)
+        if rc == 0 and out.strip():
+            return out.strip().splitlines()[-1]
+    return None
 
 
 def serve_status(host: str, ts: str) -> dict:

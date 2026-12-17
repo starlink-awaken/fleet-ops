@@ -14,7 +14,10 @@ VIP 丢失是**静默的**：`serve status` 的文本输出只显示普通 serve
 """
 from __future__ import annotations
 
+import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 from tools import vip_guard as vg
 
@@ -59,6 +62,53 @@ class VipDiffTest(unittest.TestCase):
         """一个 VIP 绑多个端口时，只要期望端口在其中就算对。"""
         missing, wrong = _diff({"svc:a": 80}, {"svc:a": [80, 443]})
         self.assertEqual((missing, wrong), ([], []))
+
+
+class ExpectedVipsStoppedTest(unittest.TestCase):
+    """expected=stopped 的条目不得进入 VIP 期望。
+
+    否则 vip_guard 的修复流程会把「登记但不应发布」的条目
+    （接管演练预案等）重新 advertise 到 tailnet（2026-12-17 发现）。
+    """
+
+    def test_stopped_vip_is_skipped(self):
+        body = """
+[[service]]
+name = "live"
+vip = "svc:live"
+vip_port = 80
+address = "100.93.88.38"
+
+[[service]]
+name = "drill"
+vip = "svc:drill"
+vip_port = 3000
+address = "100.93.88.38"
+expected = "stopped"
+"""
+        with tempfile.TemporaryDirectory() as td:
+            reg = pathlib.Path(td) / "r.toml"
+            reg.write_text(body, encoding="utf-8")
+            with mock.patch.object(vg, "REGISTRY", reg):
+                got = vg.expected_vips("100.93.88.38")
+        self.assertEqual(got, {"svc:live": 80},
+                         "expected=stopped 的条目不得被 vip_guard 当作需广告的 VIP")
+
+    def test_stopped_vip_skipped_without_ip_filter(self):
+        body = """
+[[service]]
+name = "drill"
+vip = "svc:drill"
+vip_port = 3000
+address = "100.93.88.38"
+expected = "stopped"
+"""
+        with tempfile.TemporaryDirectory() as td:
+            reg = pathlib.Path(td) / "r.toml"
+            reg.write_text(body, encoding="utf-8")
+            with mock.patch.object(vg, "REGISTRY", reg):
+                got = vg.expected_vips(None)
+        self.assertEqual(got, {})
 
 
 if __name__ == "__main__":

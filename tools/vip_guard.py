@@ -126,6 +126,10 @@ def expected_vips(my_ip: str | None = None) -> dict[str, int]:
         name = s.get("vip")
         if not name:
             continue
+        # expected=stopped：登记但不应发布（接管演练预案等），不计入 VIP 期望；
+        # 否则 vip_guard 的修复流程会把它重新 advertise 到 tailnet（2026-12-17 发现）。
+        if s.get("expected") == "stopped":
+            continue
         if my_ip and s.get("address") and s.get("address") != my_ip:
             continue
         out[name] = int(s.get("vip_port") or 80)

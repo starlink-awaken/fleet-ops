@@ -905,3 +905,14 @@ protocol = "http"
 health_path = "/"
 tier = "T0"
 note = "网关 upstream fleet_hub_be 的 backup 后端【2026-12-17 订正（属主裁定 P3 对齐，追加式）】实测绑 tailnet 100.106.3.109:18637（非回环），本机直连 / = 200 ⇒ expose 由 none 订正为 native；仍不 serve、无 VIP。"
+
+[[service]]
+name = "fleet-ntfy"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/v1/health"
+tier = "T0"
+note = "2026-12-17 登记:ntfy 2.38.4 自托管(B2-P1,告警归档/多设备订阅副路)。发布方 hub→本机原走 ssh(22)隧道,当晚 ACL 加白名单(src=tag:hub/100.68.80.44/手机)后改 8080 直连(push_dual.sh v2)。无 VIP、不 serve;访问控制以 ACL grants 该条为准(改前备份见主仓 evidence/tailscale-acl-backups/acl-20261217T210643)。"

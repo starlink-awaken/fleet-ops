@@ -180,9 +180,3 @@ command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
 redirect = ">> $HOME/Library/Logs/fleet-ops/selfcheck.log 2>&1"
 note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声/**备用机健康**)。**只在 ISSUES 时告警**, 正常不吵。为什么从每小时改为每 15 分钟: 新增的备用机检查若一小时才跑一次, 备用机挂了最长 1 小时无人知 —— 而那时中枢一旦也挂就彻底无兜底。"
 
-[[entry]]
-name = "backup-bundles"
-schedule = "17 3 * * *"
-command = "/bin/sh $REPO/tools/backup-bundles.sh $HOME/Project/world-genesis-v1.0 $HOME/Project/wg-backups 7"
-redirect = ">> $HOME/Library/Logs/fleet-ops/backup-bundles.log 2>&1"
-note = "每日 git bundle 备份 + 保留 7 份。2026-12-17 加：此前只有 1 个手动 bundle、无 cron。脚本生成后立即 git bundle verify，不可恢复的备份会被删掉并报错。"

@@ -6,6 +6,7 @@
     serve  → SSH 到目标主机执行 `tailscale serve --bg --http=<port> <target>`；已由 VIP 服务提供则不重复下发
     native → 有 vip 时按 VIP+health_path 验活；无 vip 才验证该端口在 tailnet 上可达（不 serve）
     none   → 跳过（安全边界，不扩散攻击面）
+    expected = "stopped" 的条目 → 按设计态停服处理，check 与 apply 都不探测、不下发
 
 设计约束：
   - 幂等：已存在的 serve 配置不重复下发（先读 serve status 比对）。
@@ -278,6 +279,16 @@ def vip_probe_url(service: dict, domain: str) -> str | None:
     return f"{proto}://{label}.{domain}:{port}{service.get('health_path', '/')}"
 
 
+def is_expected_stopped(service: dict) -> bool:
+    """注册表 expected=stopped：设计态停服，不探测也不下发。
+
+    2026-12-17 实测 hawkui-fleet-standby（unit-mac-04:3000，expected=stopped）后端并未
+    运行，3000 端口被未登记的 Grafana 占用；工具此前不读 expected，把它显示为 PLAN，
+    按字面 --apply 会把该 Grafana 暴露到 tailnet 并因 401 误报成功。
+    """
+    return str(service.get("expected") or "").strip().lower() == "stopped"
+
+
 def vip_only_results(items: list[dict], domain: str, reason: str) -> list[tuple[str, str, str]]:
     """SSH 目标或 tailscale daemon 不可用时的兜底：有 vip 的条目按 VIP+health_path 验活。
 
@@ -287,6 +298,10 @@ def vip_only_results(items: list[dict], domain: str, reason: str) -> list[tuple[
     """
     results = []
     for s in items:
+        if is_expected_stopped(s):
+            print(f"  [stopped] {s['name']:<26} 按设计停服（expected=stopped），不探测不下发")
+            results.append((s["name"], "STOPPED", "设计态停服"))
+            continue
         url = vip_probe_url(s, domain)
         if url:
             ok = http_ok(url)
@@ -342,6 +357,12 @@ def main() -> int:
         for s in items:
             name, port, expose = s["name"], s["local_port"], s["expose"]
             proxy_target = s.get("serve_target") or f"http://127.0.0.1:{port}"
+
+            if is_expected_stopped(s):
+                # 设计态停服：check 不探测、apply 不下发，避免误暴露同端口上的其它服务。
+                print(f"  [stopped] {name:<26} 按设计停服（expected=stopped），不探测不下发")
+                results.append((name, "STOPPED", "设计态停服"))
+                continue
 
             if expose == "none":
                 print(f"  [none] {name:<28} 按策略不暴露")

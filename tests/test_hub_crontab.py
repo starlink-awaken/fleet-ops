@@ -65,7 +65,9 @@ class Manifest(unittest.TestCase):
         # 2026-12-17 由 20 改 21: 74695d2 新增 backup-bundles 条目(每日 03:17
         # git bundle 备份+verify), 同时清掉 run-selfcheck / service_inventory --write
         # 两条重复 ⇒ 净 20→21。清单为准, 实机 crontab 同步核对。
-        self.assertEqual(len(entries), 21, "中枢 crontab 的 21 条都必须在清单里")
+        # 2026-12-17 再由 21 改回 20: bb0bee5 把 backup-bundles cron 移回本机
+        # (中枢该条目无效), 清单删去该块 ⇒ 净 21→20。清单为准。
+        self.assertEqual(len(entries), 20, "中枢 crontab 的 20 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",

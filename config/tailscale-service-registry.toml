@@ -108,13 +108,32 @@ note = """舰队导航门户（网关根路径 /）。2026-12-12 实测：它的
 name = "hawkui-fleet-standby"
 host = "unit-mac-04"
 address = "100.106.3.109"
-local_port = 3000
+local_port = 3001
 expose = "serve"
 expected = "stopped"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T1"
-note = "备用中枢；接管演练已验证，日常停服保留部署。2026-12-17 实测：unit-mac-04 无 hawkui 进程，3000 端口被未登记的 Grafana 12.4.2（pid 46767，--homepath /Users/xiamingxing/monitoring/grafana-12.4.2，回环绑定）占用；本条 expected=stopped 属设计态停服，工具未读 expected 故显示 PLAN。按字面下发 serve 会把该 Grafana 暴露到 unit-mac-04.starling-lungfish.ts.net:3000，且下发后探测 /api/overview 返回 401 会被工具记为成功，故未下发。端口归属与该 Grafana 实例是否补登，待属主裁定。"
+note = "备用中枢；接管演练已验证，日常停服保留部署。2026-12-17 实测：unit-mac-04 无 hawkui 进程，3000 端口被未登记的 Grafana 12.4.2（pid 46767，--homepath /Users/xiamingxing/monitoring/grafana-12.4.2，回环绑定）占用；本条 expected=stopped 属设计态停服，工具未读 expected 故显示 PLAN。按字面下发 serve 会把该 Grafana 暴露到 unit-mac-04.starling-lungfish.ts.net:3000，且下发后探测 /api/overview 返回 401 会被工具记为成功，故未下发。端口归属与该 Grafana 实例是否补登，待属主裁定。【2026-12-17 订正（属主裁定方案 A，追加式，不改上文正文）】① 3000 端口归属订正：该端口实为 genesis-grafana 备用实例，已补登为 genesis-grafana-standby（expose=none）；本条 local_port 由 3000 订正为 3001。② 3001 实测：pid 18945（python -B server.py，cwd=/Users/xiamingxing/Project/fleet-ops/hawkui），绑 tailnet 100.106.3.109:3001 —— tailnet 直连 200、回环 000；其日常暴露策略由 hawkui-standby-3001（expose=none，网关 upstream backup 后端）登记。本条保留为「接管演练时的 serve 暴露预案」，expected=stopped ⇒ apply 工具不探测不下发，零暴露不变。③ ⚠ 已知缺口（待授权修复）：tools/serve_guard.py 与 tools/ops_selfcheck.py 只按 expose 字段为 serve 派生期望、不读 expected，在 unit-mac-04 上会把本条派生为「期望 serve :3001」，serve_guard 自愈模式会 serve --bg --http=3001 把备用面板发布到 tailnet；mac-04 当前无 com.fleetops.cycle 调度（不会自动运行），但手动执行 tools/cycle.sh 会触发。"
+
+# ── 观测栈备用实例（2026-12-17 补登 · 方案 A）────────────────────────
+# 2026-12-15 主实例迁至 genesis-obs-01 后，unit-mac-04 的 launchd 实例按
+# inventory/hosts.toml 记载「保留为本地仅回环备用」。此前注册表无此条目，
+# 3000 端口归属被 hawkui-fleet-standby 误占。expose = "none"：只绑 127.0.0.1，
+# 不 serve、不下发，零暴露；VIP svc:genesis-grafana 由 genesis-obs-01 主实例提供。
+
+[[service]]
+
+name = "genesis-grafana-standby"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 3000
+expose = "none"
+protocol = "http"
+health_path = "/api/health"
+tier = "T1"
+manage = "launchd:com.genesis.grafana"
+note = "2026-12-17 补登（方案 A）：2026-12-15 观测栈主实例迁至 genesis-obs-01 前的 launchd 形态实例，按 inventory/hosts.toml 记载保留为本地仅回环备用。托管：/Library/LaunchDaemons/com.genesis.grafana.plist（RunAtLoad+KeepAlive，GF_SERVER_HTTP_ADDR=127.0.0.1、GF_SERVER_HTTP_PORT=3000）。2026-12-17 实测：pid 46767 LISTEN 127.0.0.1:3000；/api/health=200（Grafana 12.4.2，database ok）、/login=200、/api/overview=401；mac-04 serve status 无 3000、无 svc:genesis-grafana ⇒ 零暴露。数据源指向本机 127.0.0.1:9090（Prometheus，basicAuthUser=genesis）与 127.0.0.1:3100（Loki），与主实例自包含；data 55M。VIP svc:genesis-grafana 现由 genesis-obs-01 主实例提供且健康（/api/health=200），本条不承担 VIP。"
 
 # ── 模型服务（T1，只绑回环 ⇒ 需 serve）──────────────────────────────
 [[service]]
@@ -793,8 +812,7 @@ expose = "native"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"
-note = "2026-12-17 实测：三实例 python3(pid 1386571/1386572/1386640) 分别 LISTEN 100.111.221.105 / 192.168.77.31 / 127.0.0.1:18080，非 systemd 托管；本机 /healthz=503（自报不健康），/ 与 /readyz /health /api/overview 均 404；tailnet 直连 100.111.221.105:18080 自 MBP 与本机均 000 不可达。仅登记暴露事实；unit 化与可用性修复另单。"
-
+note = "2026-12-17 复核：三实例均由 systemd 托管（fleet-ops-health.service@100.111.221.105、fleet-ops-health-lan.service@192.168.77.31、work-agent-lan-standby-origin.service@127.0.0.1），/healthz=200。历史 000 根因为 FLEET_PEER 仅放行 100.127.82.84(net-01)；已在 unit-ops-01 本机补丁（fleet-ops-health.py.bak-20261217）支持多 peer 并将 drop-in 设为 FLEET_PEER=100.127.82.84,100.93.88.38(hub)，重启后 hub 探测 200。"
 [[service]]
 
 name = "code-server-unit-mac-02"
@@ -854,3 +872,42 @@ protocol = "https"
 health_path = "/"
 tier = "T2"
 note = "2026-12-17 实测：proxmox-backup-server *:8007 LISTEN；http 301 跳转 https，https 根路径=200，/api2/json/version=401（需认证）。备份控制面 wildcard 绑定，建议收窄暴露面，待属主裁定。"
+
+# ── 主备的备用后端（2026-12-17 登记）─────────────────────────────────
+# 这三项是网关 upstream 的 backup 后端（见 tools/gateway_failover.py）。
+# 之前只在 serve 里配了、没登记，导致它们对账时显示 UNREGISTERED。
+# expose = "none"：它们**不直接对外**，只作为网关主备的后端。
+# 备用机上 3001 是 hawkui（3000 被 Grafana 占），18636/18637 是 services-api/fleet-hub。
+
+[[service]]
+name = "hawkui-standby-3001"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 3001
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "网关 upstream hawkui_be 的 backup 后端（3000 在备用机被 Grafana 占用）"
+
+[[service]]
+name = "services-api-standby"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 18636
+expose = "none"
+protocol = "http"
+health_path = "/v1/services"
+tier = "T0"
+note = "网关 upstream services_api_be 的 backup 后端"
+
+[[service]]
+name = "fleet-hub-standby"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 18637
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T0"
+note = "网关 upstream fleet_hub_be 的 backup 后端"

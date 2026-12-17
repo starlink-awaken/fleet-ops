@@ -2,17 +2,21 @@
 
 本机 infer-01（随身 MacBook Pro，tailnet IP `100.68.80.44`）是 `doc-backup` 后端与执行者；
 tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106.3.109`）
-`tailscale serve --service=svc:doc-backup --bg --http=80 http://100.68.80.44:18500` 对外代理。
+`tailscale serve --service=svc:doc-backup --bg --http=80 http://127.0.0.1:18500` 对外代理。
 
 服务端 `[server] bind = "100.68.80.44"`：只监听本机 tailnet IPv4，不监听 LAN/0.0.0.0；
 这样 service host `unit-mac-04` 能经 tailnet 反代到 `100.68.80.44:18500`，同时不把端口暴露到局域网。
 
-> 反代路径：mac04 的 `tailscale serve` 远程 dial `100.68.80.44:18500` 时源地址会落到 LAN IP
-> （`192.168.77.204`）而非 utun0，导致 TCP 卡在 `SYN_SENT`。因此改用 SSH 反向隧道：
-> MBP 运行 LaunchAgent `com.fleetops.doc-backup-tunnel`（`ssh -N -o ExitOnForwardFailure=yes -R
-> 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@unit-mac-04`），在 mac04 侧监听
-> `127.0.0.1:18500`；mac04 的 `tailscale serve` target 改为 `http://127.0.0.1:18500`
-> （与其它 svc 的本地代理模式一致）。
+> 反代路径（2026-12-17 订正 · 属主裁定 P2）：mac04 的 `tailscale serve` 远程 dial
+> `100.68.80.44:18500` 时源地址会落到 LAN IP（`192.168.77.204`）而非 utun0，导致 TCP 卡在
+> `SYN_SENT`，因此走 SSH 隧道。**2026-12-17 起隧道改由 mac04 侧常驻守护**：
+> unit-mac-04 用户域 LaunchAgent `com.fleetops.doc-backup-tunnel`
+> （模板 `hosts/unit-mac-04/launchd/com.fleetops.doc-backup-tunnel.plist.tmpl`）运行
+> `ssh -N -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519_standby -L
+> 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@100.68.80.44`，在 mac04 侧监听
+> `127.0.0.1:18500`；mac04 的 `tailscale serve` target 为 `http://127.0.0.1:18500`
+> （与其它 svc 的本地代理模式一致）。MBP 侧旧的反向隧道 LaunchAgent（`ssh -R`）已于同日
+> 退役（会话级 `ssh -R` 依赖 MBP 侧常驻登录会话）。
 
 ## 组件
 
@@ -22,7 +26,7 @@ tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106
 | `conf/doc-backup.toml` | 部署到 `~/.config/fleet-ops/doc-backup.toml`（`documents` + `ai-history` 两个 job） |
 | `launchd/com.fleetops.doc-backup-run.plist.tmpl` | 每日 04:35 定时备份 |
 | `launchd/com.fleetops.doc-backup-server.plist.tmpl` | HTTP 服务（仅监听 tailnet IPv4 `100.68.80.44:18500`，KeepAlive） |
-| `launchd/com.fleetops.doc-backup-tunnel.plist.tmpl` | SSH 反向隧道到 `unit-mac-04` 的 `127.0.0.1:18500`（KeepAlive） |
+| ~~`launchd/com.fleetops.doc-backup-tunnel.plist.tmpl`~~ | **2026-12-17 已退役**（反向隧道停用；模板移至 `hosts/unit-mac-04/launchd/`，改由 mac04 侧 `ssh -L` 常驻守护） |
 | `scripts/sync_infer01.sh` | 仓库内 `scripts/sync_infer01.sh`：幂等部署脚本 |
 
 > 传输说明：`unit-nas-01` 的 UGREEN rsync server 模式拒绝 argv 路径（`invalid path`），

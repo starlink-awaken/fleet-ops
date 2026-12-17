@@ -773,7 +773,7 @@ expose = "serve"
 protocol = "http"
 health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
 tier = "T1"
-note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。"
 
 [[service]]
 

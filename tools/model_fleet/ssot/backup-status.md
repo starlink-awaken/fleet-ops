@@ -86,3 +86,16 @@ ssh <源机> "cd ~/.lmstudio/models/<pub> && tar cf - <model> | \
 
 
 **最终结果（2026-12-17）**：`=== DONE ok=53 fail=0 ===`；权威校验 `--verify` = **53 模型 bad=0**（源与 NAS 大小全一致）。本批补传 23 模型（另 30 已存在幂等跳过）；ManniX-ITA 12GB 等大件逐项校验 OK。SSOT `models-inventory.yaml` 已给 53 模型 hosts 增量登记 `unit-nas-01`（YAML 合法，总数仍 63）。证据：`genesis-collaboration/evidence/x99-stage2-20261217/COLD-SYNC-CLOSEOUT.md`。冷备层现覆盖 u02 温备主库 53 模型全集，0 差异。
+
+## 迭代订正 2026-12-17 — SSOT 双副本漂移回写（append-only）
+
+**发现（C）**：`fleet.py:19-23` 优先读本仓 `tools/model_fleet/ssot/models-inventory.yaml`（运行副本），world-genesis 的 `genesis-collaboration/agx-exec/specs/model-fleet/models-inventory.yaml`（文书权威）仅作回退。阶段2 的 nas-01 登记只落运行副本，权威副本从未回写——两副本长期漂移，任何读权威副本的下游都会低估冷备覆盖。
+
+**对账**：两副本 63 模型集合完全相同，差异**仅在 `hosts` 字段 51 处**（运行副本 nas01=52 / 权威副本原 nas01=1，仅本轮 whisper 补登）。
+
+**处置**：以运行副本为准回写权威副本 51 条 hosts；回写后两副本 63 模型**全字段对账差异=0**，权威副本 nas01=52，YAML 合法。未改 bytes/files/primary/path，未动 NAS 实物。
+
+**whisper 专项**：u02 副本经 D 任务方案 A 补全（12 文件 / 470117622 B，与 primary 逐字节一致）；NAS 实物 dry-run `449|449` 幂等、实测 12 文件 / 470117622 B 早已在册。本轮 nas-01 补登属**台账回写**，无新传输。
+
+**遗留（P，另单）**：双副本结构本身仍是漂移隐患——建议①统一为单一权威路径（如 `fleet.py` 只读 world-genesis 权威副本），或②在 `tests/` 加两副本一致性断言。本轮未改 `fleet.py`，待裁定。
+

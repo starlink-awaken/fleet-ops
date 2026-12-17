@@ -278,6 +278,26 @@ def vip_probe_url(service: dict, domain: str) -> str | None:
     return f"{proto}://{label}.{domain}:{port}{service.get('health_path', '/')}"
 
 
+def vip_only_results(items: list[dict], domain: str, reason: str) -> list[tuple[str, str, str]]:
+    """SSH 目标或 tailscale daemon 不可用时的兜底：有 vip 的条目按 VIP+health_path 验活。
+
+    远端 SSH 不可达并不代表服务不可用——VIP 化的服务可从本机直接验活
+    （2026-12-17 实测 unit-ops-02 不在 inventory/hosts.toml、~/.ssh/config 也无匹配，
+    其 5 条 genesis 观测栈条目按 VIP 探测全部可达）。无 vip 的条目照旧 SKIP。
+    """
+    results = []
+    for s in items:
+        url = vip_probe_url(s, domain)
+        if url:
+            ok = http_ok(url)
+            print(f"  [vip]   {s['name']:<26} VIP {url} -> {'可达' if ok else '不可达'}（{reason}，免 SSH）")
+            results.append((s["name"], "VIP_OK" if ok else "VIP_FAIL", f"VIP {url}"))
+        else:
+            print(f"  [skip] {s['name']}: {reason}")
+            results.append((s["name"], "SKIP", reason))
+    return results
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="下发 Tailscale 服务注册表")
     ap.add_argument("--apply", action="store_true", help="实际下发（否则只 check）")
@@ -308,15 +328,11 @@ def main() -> int:
         ssh_target = resolve_target(host, hosts.get(host, {}), address)
         print(f"\n======== {host} (ssh: {ssh_target or '不可达'}) ========")
         if ssh_target is None:
-            for s in items:
-                print(f"  [skip] {s['name']}: 无可用的 SSH 目标（别名过期且本机不是它）")
-                results.append((s["name"], "SKIP", "无 SSH 目标"))
+            results.extend(vip_only_results(items, domain, "无可用的 SSH 目标（别名过期且本机不是它）"))
             continue
         ts = detect_ts(ssh_target)
         if ts is None:
-            for s in items:
-                print(f"  [skip] {s['name']}: 无法连接 tailscale daemon")
-                results.append((s["name"], "SKIP", "daemon 不可达"))
+            results.extend(vip_only_results(items, domain, "无法连接 tailscale daemon"))
             continue
         print(f"  tailscale 调用: {ts}")
 

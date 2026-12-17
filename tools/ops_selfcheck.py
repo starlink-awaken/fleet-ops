@@ -59,11 +59,30 @@ STATE_FILES = {
 NOISE_HOURS = 168   # 7 天
 
 
+def _is_local_host(host: str) -> bool:
+    # 在中枢本机跑自检时不要 ssh 回自己（hub ssh config 指向 LAN IP，
+    # hostkey 漂移会把全部检查误判成 ERR；2026-12-17 实测）。
+    me = {"127.0.0.1", "localhost", "unit-mac-03"}
+    if host in me:
+        return True
+    try:
+        import socket
+        local = {socket.gethostname(), socket.getfqdn()}
+        return host in local
+    except Exception:
+        return False
+
+
 def ssh(host: str, cmd: str, timeout: int = 25) -> tuple[int, str]:
     try:
-        p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
-            capture_output=True, text=True, timeout=timeout, errors="replace")
+        if _is_local_host(host):
+            p = subprocess.run(
+                ["bash", "-lc", cmd],
+                capture_output=True, text=True, timeout=timeout, errors="replace")
+        else:
+            p = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+                capture_output=True, text=True, timeout=timeout, errors="replace")
         # 只返回 stdout：远端 shell 的 setlocale 警告走 stderr，
         # 拼进来会污染 curl 的 http_code（实测导致误判 ERR）。
         return p.returncode, (p.stdout or "")
@@ -178,9 +197,10 @@ def main() -> int:
     # 3) serve 条目 / 4) VIP
     ports, vips = expected_from_registry()
     if ports or vips:
-        rc, out = ssh(args.host,
-                      '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock '
-                      'serve status --json 2>/dev/null')
+        tailscale_cmd = ('/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock '
+                         'serve status --json 2>/dev/null || '
+                         'tailscale serve status --json 2>/dev/null')
+        rc, out = ssh(args.host, tailscale_cmd)
         try:
             sd = json.loads(out) if out.strip().startswith("{") else {}
         except Exception:

@@ -109,12 +109,11 @@ name = "hawkui-fleet-standby"
 host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 3001
-expose = "serve"
-expected = "stopped"
+expose = "native"
 protocol = "http"
 health_path = "/api/overview"
 tier = "T1"
-note = "备用中枢；接管演练已验证，日常停服保留部署。2026-12-17 实测：unit-mac-04 无 hawkui 进程，3000 端口被未登记的 Grafana 12.4.2（pid 46767，--homepath /Users/xiamingxing/monitoring/grafana-12.4.2，回环绑定）占用；本条 expected=stopped 属设计态停服，工具未读 expected 故显示 PLAN。按字面下发 serve 会把该 Grafana 暴露到 unit-mac-04.starling-lungfish.ts.net:3000，且下发后探测 /api/overview 返回 401 会被工具记为成功，故未下发。端口归属与该 Grafana 实例是否补登，待属主裁定。【2026-12-17 订正（属主裁定方案 A，追加式，不改上文正文）】① 3000 端口归属订正：该端口实为 genesis-grafana 备用实例，已补登为 genesis-grafana-standby（expose=none）；本条 local_port 由 3000 订正为 3001。② 3001 实测：pid 18945（python -B server.py，cwd=/Users/xiamingxing/Project/fleet-ops/hawkui），绑 tailnet 100.106.3.109:3001 —— tailnet 直连 200、回环 000；其日常暴露策略由 hawkui-standby-3001（expose=none，网关 upstream backup 后端）登记。本条保留为「接管演练时的 serve 暴露预案」，expected=stopped ⇒ apply 工具不探测不下发，零暴露不变。③ （2026-12-17 已修复）tools/serve_guard.py 与 tools/ops_selfcheck.py 现已跳过 expected=stopped 的 serve 条目（fleet-ops 5ba9c43，含回归测试）；hub/standby 已同步。"
+note = "备用中枢；接管演练已验证，日常停服保留部署。2026-12-17 实测：unit-mac-04 无 hawkui 进程，3000 端口被未登记的 Grafana 12.4.2（pid 46767，--homepath /Users/xiamingxing/monitoring/grafana-12.4.2，回环绑定）占用；本条 expected=stopped 属设计态停服，工具未读 expected 故显示 PLAN。按字面下发 serve 会把该 Grafana 暴露到 unit-mac-04.starling-lungfish.ts.net:3000，且下发后探测 /api/overview 返回 401 会被工具记为成功，故未下发。端口归属与该 Grafana 实例是否补登，待属主裁定。【2026-12-17 订正（属主裁定方案 A，追加式，不改上文正文）】① 3000 端口归属订正：该端口实为 genesis-grafana 备用实例，已补登为 genesis-grafana-standby（expose=none）；本条 local_port 由 3000 订正为 3001。② 3001 实测：pid 18945（python -B server.py，cwd=/Users/xiamingxing/Project/fleet-ops/hawkui），绑 tailnet 100.106.3.109:3001 —— tailnet 直连 200、回环 000；其日常暴露策略由 hawkui-standby-3001（expose=none，网关 upstream backup 后端）登记。本条保留为「接管演练时的 serve 暴露预案」，expected=stopped ⇒ apply 工具不探测不下发，零暴露不变。③ （2026-12-17 已修复）tools/serve_guard.py 与 tools/ops_selfcheck.py 现已跳过 expected=stopped 的 serve 条目（fleet-ops 5ba9c43，含回归测试）；hub/standby 已同步。【2026-12-17 收敛（属主裁定：3001 双主张者收敛，追加式）】④ 3001 唯一主张者归本条：他轨同日登记的 hawkui-standby-3001（unit-mac-04:3001，expose=none，网关 upstream hawkui_be 的 backup 后端）已合并删除，其角色并入本条。⑤ 暴露口径按实测订正为 expose = native：进程绑 tailnet 100.106.3.109:3001（回环 000），本机（MBP）直连 /api/overview=200、/ 200，网关侧亦可直连 ⇒ 已是 tailnet 直连可达而非「不暴露」；故去掉 expected=stopped（进程实测在跑，pid 18945，非停服）。⑥ 本条不再走 serve；接管演练如需对外发布另行授权。"
 
 # ── 观测栈备用实例（2026-12-17 补登 · 方案 A）────────────────────────
 # 2026-12-15 主实例迁至 genesis-obs-01 后，unit-mac-04 的 launchd 实例按
@@ -879,16 +878,9 @@ note = "2026-12-17 实测：proxmox-backup-server *:8007 LISTEN；http 301 跳�
 # expose = "none"：它们**不直接对外**，只作为网关主备的后端。
 # 备用机上 3001 是 hawkui（3000 被 Grafana 占），18636/18637 是 services-api/fleet-hub。
 
-[[service]]
-name = "hawkui-standby-3001"
-host = "unit-mac-04"
-address = "100.106.3.109"
-local_port = 3001
-expose = "none"
-protocol = "http"
-health_path = "/"
-tier = "T1"
-note = "网关 upstream hawkui_be 的 backup 后端（3000 在备用机被 Grafana 占用）"
+# （2026-12-17 收敛）原 hawkui-standby-3001（unit-mac-04:3001，expose=none，网关
+# upstream hawkui_be 的 backup 后端）已并入 hawkui-fleet-standby（expose=native）——
+# 同一 host:port 只保留一条主张者，避免 reconcile 的 reg_ports 按端口覆盖时口径漂移。
 
 [[service]]
 name = "services-api-standby"

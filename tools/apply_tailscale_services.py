@@ -282,9 +282,11 @@ def vip_probe_url(service: dict, domain: str) -> str | None:
 def is_expected_stopped(service: dict) -> bool:
     """注册表 expected=stopped：设计态停服，不探测也不下发。
 
-    2026-12-17 实测 hawkui-fleet-standby（unit-mac-04:3000，expected=stopped）后端并未
-    运行，3000 端口被未登记的 Grafana 占用；工具此前不读 expected，把它显示为 PLAN，
+    2026-12-17 实测 hawkui-fleet-standby（当时 unit-mac-04:3000，expected=stopped）后端
+    并未运行，3000 端口被未登记的 Grafana 占用；工具此前不读 expected，把它显示为 PLAN，
     按字面 --apply 会把该 Grafana 暴露到 tailnet 并因 401 误报成功。
+    （该条目后经属主裁定收敛：端口订正为 3001、expose=native，注册表现无
+     expected=stopped 条目；本函数保留供后续停服预案条目使用。）
     """
     return str(service.get("expected") or "").strip().lower() == "stopped"
 

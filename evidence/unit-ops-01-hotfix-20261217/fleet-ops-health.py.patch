@@ -1,0 +1,17 @@
+--- /tmp/unit-ops-01-hotfix/fleet-ops-health.py.bak-20261217	2026-12-17 19:50:03
++++ /tmp/unit-ops-01-hotfix/fleet-ops-health.py.patched	2026-12-17 19:50:02
+@@ -1157,11 +1157,12 @@
+ 
+ class RestrictedServer(http.server.HTTPServer):
+     def __init__(self, bind, peer):
+-        self.peer = str(ipaddress.IPv4Address(peer))
++        # allow comma-separated peers (hub/net-01 etc.)
++        self.peers = {str(ipaddress.IPv4Address(x.strip())) for x in str(peer).split(",") if x.strip()}
+         super().__init__((str(ipaddress.IPv4Address(bind)), 18080), ReadOnlyHandler)
+ 
+     def verify_request(self, request, client_address):
+-        return client_address[0] == self.peer
++        return client_address[0] in self.peers
+ 
+ 
+ if __name__ == "__main__":

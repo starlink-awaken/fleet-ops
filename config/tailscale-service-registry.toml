@@ -16,8 +16,11 @@
 #   验活一律走 VIP+health_path。12-09 applied ACL 快照仅取证时点，现行 grants 以控制台为准。
 #
 # 使用：
-#   tools/apply-tailscale-service-registry.sh --check    # 只比对
-#   tools/apply-tailscale-service-registry.sh --apply    # 下发 serve
+#   python3 tools/apply_tailscale_services.py --check                 # 只比对，不下发（默认行为）
+#   python3 tools/apply_tailscale_services.py --apply                 # 下发 serve 并按 MagicDNS 名实测
+#   python3 tools/apply_tailscale_services.py --check --only <name>   # 单条只读核验
+# 订正（2026-12-17）：原指引 tools/apply-tailscale-service-registry.sh 在本仓库从未存在
+#       （git log --all 对该路径无任何记录），实际工具为 tools/apply_tailscale_services.py。
 #
 # 关联：DEC-20261210-04（L4 评估授权）
 

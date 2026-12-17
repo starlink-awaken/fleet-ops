@@ -138,9 +138,9 @@ note = "Tailscale Serve 周期对账与自愈；依据 Fleet Ops 跟踪脚本及
 [[entry]]
 name = "service-inventory"
 schedule = "*/30 * * * *"
-command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8"
+command = "cd $REPO && /opt/homebrew/bin/python3.13 tools/service_inventory.py --write"
 redirect = ">/dev/null 2>&1"
-note = "服务发现对账(2026-12-11 增补): 每 30 分钟把实机服务面与登记表对账 ⇒ ⇒ 治「服务挂了不感知」。⚠ 命令里带绝对解释器路径(中枢的 python3.13)⇒ ⇒ 换机/换解释器时要同批改; ⚠ 工具本体已入仓(tools/service_inventory.py)⇒ ⇒ 换机后按本清单装回去即可用。"
+note = "服务发现对账(2026-12-11 增补): 每 30 分钟把实机服务面与登记表对账 ⇒ ⇒ 治「服务挂了不感知」。⚠ 命令里带绝对解释器路径(中枢的 python3.13)⇒ ⇒ 换机/换解释器时要同批改; ⚠ 工具本体已入仓(tools/service_inventory.py)⇒ ⇒ 换机后按本清单装回去即可用。2026-12-17: 去掉 --max-nodes 8（导致 nodes_scanned 固定<=8，复核包覆盖率 FAIL）；全量扫描 32 台由工具自身超时控制。"
 
 [[entry]]
 name = "task-inventory"

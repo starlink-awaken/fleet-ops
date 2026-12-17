@@ -8,6 +8,13 @@
 #   expose = "native" 该服务已绑 tailnet IP，直接可达，只需登记不 serve
 #   expose = "none"   内部/敏感，不对外暴露（如本地代理端口）
 #
+# 观测栈访问口径（2026-12-17 N1-A 实测钉死）：
+#   genesis-obs 五件套（prometheus/grafana/alertmanager/loki/alert-sink）全部 LISTEN 127.0.0.1，
+#   跨机访问路径 = tailscale serve → MagicDNS svc 名（如 genesis-prometheus.starling-lungfish.ts.net:9090），
+#   12-17 本机实测 VIP 可达（prometheus 401=basic auth 在位、alert-sink 404=路径待核，均非失联）。
+#   以 <tailnet-ip>:<local_port> 直连探测为无效探测（回环绑定+ACL 双重阻断，属本文件头声明的设计态），
+#   验活一律走 VIP+health_path。12-09 applied ACL 快照仅取证时点，现行 grants 以控制台为准。
+#
 # 使用：
 #   tools/apply-tailscale-service-registry.sh --check    # 只比对
 #   tools/apply-tailscale-service-registry.sh --apply    # 下发 serve
@@ -110,7 +117,7 @@ note = "备用中枢；接管演练已验证，日常停服保留部署"
 [[service]]
 
 name = "omlx"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 8000
 expose = "native"
@@ -123,7 +130,7 @@ note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)�
 [[service]]
 
 name = "omlx-smart-gateway"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 18080
 expose = "native"
@@ -138,7 +145,7 @@ note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)�
 name = "lm-studio"
 vip = "svc:lm-studio"
 vip_port = 80
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 1234
 expose = "native"
@@ -150,7 +157,7 @@ note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)�
 [[service]]
 
 name = "ollama"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 11434
 expose = "native"
@@ -162,7 +169,7 @@ note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)�
 [[service]]
 
 name = "decision-svc"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 8890
 expose = "none"
@@ -174,7 +181,7 @@ note = "2026-12-10 实测：:8890 无监听，服务未运行 ⇒ 不 serve"
 [[service]]
 
 name = "code-server"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 3000
 expose = "none"
@@ -199,7 +206,7 @@ note = "oMLX 路由; URL 形如 /<模型key>/v1/...; 探活用 /coding/v1/models
 [[service]]
 
 name = "omlx-unit-studio-01"
-host = "unit-studio-01"
+host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 8001
 expose = "native"
@@ -211,7 +218,7 @@ note = "Splash active-moe；已绑 100.124.50.75"
 [[service]]
 
 name = "splash-dense-unit-studio-01"
-host = "unit-studio-01"
+host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 8002
 expose = "native"
@@ -225,7 +232,7 @@ note = "Splash active-dense；已绑 100.124.50.75"
 name = "omlx-studio-01"
 vip = "svc:omlx-studio-01"
 vip_port = 80
-host = "studio-01"
+host = "unit-mac-01"
 address = "100.85.78.34"
 local_port = 8000
 expose = "native"
@@ -237,7 +244,7 @@ note = "oMLX；已绑 tailnet"
 [[service]]
 
 name = "llm-gateway-infer-01"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 9290
 expose = "native"
@@ -249,7 +256,7 @@ note = "LLM Gateway；已绑 tailnet"
 [[service]]
 
 name = "aetherforge-infer-01"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 4000
 expose = "native"
@@ -263,7 +270,7 @@ note = "Aetherforge Gateway；已绑 tailnet"
 name = "magpie-control-01"
 vip = "svc:magpie"
 vip_port = 80
-host = "control-01"
+host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 3425
 expose = "native"
@@ -275,7 +282,7 @@ note = "Magpie 网关；已绑 *"
 [[service]]
 
 name = "ops-https"
-host = "infra-net-01"
+host = "unit-net-01"
 address = "100.127.82.84"
 local_port = 9443
 expose = "native"
@@ -287,7 +294,7 @@ note = "235H 私有运维入口；已绑 *"
 [[service]]
 
 name = "pve-web-ui"
-host = "exec-host-01"
+host = "unit-hv-02"
 address = "100.100.39.106"
 local_port = 8006
 expose = "native"
@@ -300,7 +307,7 @@ note = "PVE Web UI；已绑 *"
 [[service]]
 
 name = "clash-meta-mixed"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 7890
 expose = "none"
@@ -312,7 +319,7 @@ note = "本机代理端口；跨机暴露会扩大代理滥用面，不 serve"
 [[service]]
 
 name = "clash-meta-api"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 9090
 expose = "none"
@@ -324,7 +331,7 @@ note = "代理控制面；含 secret，不 serve"
 [[service]]
 
 name = "unit-studio-01-omlx"
-host = "unit-studio-01"
+host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 8000
 expose = "native"
@@ -339,7 +346,7 @@ note = "unit-mac-02 oMLX；实测 401(需认证)；VIP svc:omlx-studio-01=100.83
 name = "alerts"
 vip = "svc:alerts"
 vip_port = 80
-host = "infra-net-01"
+host = "unit-net-01"
 address = "100.127.82.84"
 local_port = 9210
 expose = "serve"
@@ -352,7 +359,7 @@ note = "Genesis 告警网关(OBS-SPEC phase1)；VIP svc:alerts=100.112.245.200, 
 [[service]]
 
 name = "pve-web-ui-hv-01"
-host = "285h-01"
+host = "unit-hv-01"
 address = "100.101.117.120"
 local_port = 8006
 expose = "native"
@@ -364,7 +371,7 @@ note = "PVE Web UI 集群节点(unit-hv-01)；exec-host-01:8006 先例同款；�
 [[service]]
 
 name = "pve-web-ui-hv-02"
-host = "285h-02"
+host = "unit-hv-04"
 address = "100.110.196.119"
 local_port = 8006
 expose = "native"
@@ -376,7 +383,7 @@ note = "PVE Web UI 集群节点(unit-hv-04)；审计实测 200"
 [[service]]
 
 name = "pve-web-ui-hv-03"
-host = "285h-03"
+host = "unit-hv-03"
 address = "100.115.136.50"
 local_port = 8006
 expose = "native"
@@ -389,7 +396,7 @@ note = "PVE Web UI 集群节点(unit-hv-03)；审计实测 200"
 [[service]]
 
 name = "derp-tencent-sh"
-host = "tencent-sh"
+host = "cloud-vps-03"
 address = "100.84.129.26"
 local_port = 80
 expose = "native"
@@ -401,7 +408,7 @@ note = "DERP 中继(上海腾讯云 cloud-vps-03)；实测 /derp/probe 302(derpe
 [[service]]
 
 name = "derp-bd-bj"
-host = "bd-bj"
+host = "cloud-vps-06"
 address = "100.72.90.8"
 local_port = 8443
 expose = "native"
@@ -415,7 +422,7 @@ note = "DERP 中继(北京百度云 cloud-vps-06)；实测 /derp/probe 200；der
 [[service]]
 
 name = "lb-worker-bot-01"
-host = "bot-01"
+host = "unit-bot-01"
 address = "100.99.63.14"
 local_port = 8080
 expose = "native"
@@ -427,7 +434,7 @@ note = "lab 网关 worker(/opt/lb-worker)；审计实测 /health 200"
 [[service]]
 
 name = "lb-worker-bot-02"
-host = "bot-02"
+host = "unit-bot-02"
 address = "100.82.35.75"
 local_port = 8080
 expose = "native"
@@ -439,7 +446,7 @@ note = "lab 网关 worker；审计实测 /health 200"
 [[service]]
 
 name = "lb-worker-bot-03"
-host = "bot-03"
+host = "unit-bot-03"
 address = "100.105.254.65"
 local_port = 8080
 expose = "native"
@@ -451,7 +458,7 @@ note = "lab 网关 worker；审计实测 /health 200"
 [[service]]
 
 name = "lb-worker-bot-04"
-host = "bot-04"
+host = "unit-bot-04"
 address = "100.107.14.44"
 local_port = 8080
 expose = "native"
@@ -463,7 +470,7 @@ note = "lab 网关 worker；审计实测 /health 200"
 [[service]]
 
 name = "lb-worker-bot-06"
-host = "bot-06"
+host = "unit-bot-06"
 address = "100.75.196.93"
 local_port = 8080
 expose = "native"
@@ -478,7 +485,7 @@ note = "lab 网关 worker；审计实测 /health 200；bot-05:8080 后端死(502
 name = "aetherforge-openai-proxy-4000"
 vip = "svc:aetherforge"
 vip_port = 80
-host = "control-01"
+host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 4000
 expose = "native"
@@ -490,7 +497,7 @@ note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {
 [[service]]
 
 name = "aetherforge-openai-proxy-9290"
-host = "control-01"
+host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 9290
 expose = "native"
@@ -502,7 +509,7 @@ note = "AetherForge OpenAI 兼容代理第二实例；审计实测 200 {status:o
 [[service]]
 
 name = "lm-studio-home"
-host = "control-01"
+host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 1234
 expose = "native"
@@ -514,7 +521,7 @@ note = "LM Studio server API(家庭中枢)；审计实测 /api/v0/models 200 带
 [[service]]
 
 name = "magpie-studio-01"
-host = "studio-01"
+host = "unit-mac-01"
 address = "100.85.78.34"
 local_port = 3425
 expose = "native"
@@ -526,7 +533,7 @@ note = "Magpie 网关(工作室机)；审计实测 401(明确鉴权响应视为�
 [[service]]
 
 name = "rclone-home-mac-01"
-host = "control-01"
+host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 8090
 expose = "native"
@@ -553,7 +560,7 @@ note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实�
 [[service]]
 
 name = "cockpit-infer-01-dev"
-host = "infer-01"
+host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 8090
 expose = "none"
@@ -585,7 +592,7 @@ note = "cockpit L3 入口层——闭包组(omo+agora+cockpit) 2026-12-12 迁 ma
 name = "genesis-prometheus"
 vip = "svc:genesis-prometheus"
 vip_port = 9090
-host = "genesis-obs-01"
+host = "unit-ops-02"
 address = "100.108.26.53"
 local_port = 9090
 expose = "serve"
@@ -594,14 +601,14 @@ protocol = "http"
 health_path = "/-/healthy"
 manage = "systemd:genesis-prometheus.service"
 tier = "T0"
-note = "指标采集/告警规则；VIP via serve --service；basic auth(genesis)；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
+note = "指标采集/告警规则；VIP via serve --service；basic auth(genesis)；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
 
 [[service]]
 
 name = "genesis-grafana"
 vip = "svc:genesis-grafana"
 vip_port = 3000
-host = "genesis-obs-01"
+host = "unit-ops-02"
 address = "100.108.26.53"
 local_port = 3000
 expose = "serve"
@@ -610,14 +617,14 @@ protocol = "http"
 health_path = "/api/health"
 manage = "systemd:genesis-grafana.service"
 tier = "T0"
-note = "可视化；admin 密码轮换；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
+note = "可视化；admin 密码轮换；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
 
 [[service]]
 
 name = "genesis-alertmanager"
 vip = "svc:genesis-alertmanager"
 vip_port = 9093
-host = "genesis-obs-01"
+host = "unit-ops-02"
 address = "100.108.26.53"
 local_port = 9093
 expose = "serve"
@@ -626,14 +633,14 @@ protocol = "http"
 health_path = "/-/healthy"
 manage = "systemd:genesis-alertmanager.service"
 tier = "T0"
-note = "告警路由；basic auth；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
+note = "告警路由；basic auth；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
 
 [[service]]
 
 name = "genesis-loki"
 vip = "svc:genesis-loki"
 vip_port = 3100
-host = "genesis-obs-01"
+host = "unit-ops-02"
 address = "100.108.26.53"
 local_port = 3100
 expose = "serve"
@@ -642,7 +649,7 @@ protocol = "http"
 health_path = "/ready"
 manage = "systemd:genesis-loki.service"
 tier = "T1"
-note = "日志聚合；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
+note = "日志聚合；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
 
 [[service]]
 
@@ -665,7 +672,7 @@ note = "节点/launchd 指标；grants 限定具体设备 IP"
 name = "genesis-alert-sink"
 vip = "svc:genesis-alert-sink"
 vip_port = 9099
-host = "genesis-obs-01"
+host = "unit-ops-02"
 address = "100.108.26.53"
 local_port = 9099
 expose = "serve"
@@ -674,7 +681,7 @@ protocol = "http"
 health_path = "/health"
 manage = "systemd:genesis-alert-sink.service"
 tier = "T1"
-note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01"
+note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
 
 [[service]]
 

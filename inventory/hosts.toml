@@ -158,7 +158,7 @@ collect = "skip"   # 2026-12-15：discover_services.py 有 13 处 Linux 专用
 reach = "tailnet"
 tailnet_name = "home-pc-01"  # 2026-11-24 20:32 Tailscale 后台最终回读已核
 tailnet_ip = "100.64.43.36"
-notes = "只读算力节点(Windows),不做配置同步。⚠⚠ 2026-12-01 节点密钥过期掉网(11-30 起离线)⇒ 经 LAN 192.168.31.36 SSH 进去重新认证回网(客户端 1.104.7 免升级)。⚠ key expiry 会复发 ⇒ 常驻考虑 admin console 关闭该节点 key expiry(2026-12-01 尚未关)。"
+notes = "只读算力节点(Windows),不做配置同步。⚠⚠ 2026-12-01 节点密钥过期掉网(11-30 起离线)⇒ 经 LAN 192.168.31.36 SSH 进去重新认证回网(客户端 1.104.7 免升级)。⚠ key expiry 会复发 ⇒ 常驻考虑 admin console 关闭该节点 key expiry(2026-12-01 尚未关)。2026-12-17 09:2x 复核追加: tailscale status --json 实读本机别名节点 online=True(LastSeen 字段为零值, 系上报缺项非离线证据); 此前 hub 侧 down/skipped 冻结读数作废, 电源核实撤回。"
 ssh_user = "xia"
 
 # ───────────────────────── 实验网(单位) 192.168.77.0/24 ─────────────────────────
@@ -396,8 +396,8 @@ node_types = ["compute"]
 tier = "T2"
 zone = "lab"
 os = "linux"
-status = "proposed"
-role_deployed = false
+status = "active"
+role_deployed = false  # 2026-12-16 X99-A 受限准入（冷备层宿主），阶段1执行中；不做推理、不接生产 VM、1TB NVMe 保持隔离
 reach = "lan"
 lan_ip = "192.168.77.239"
 notes = "2026-12-04 经单位 Studio 固定主机密钥登录核对。主机名 unit-node-03.unit.internal，PVE 9.2.2，独立宿主且未见 VM 或 CT。vmbr0 静态地址 192.168.77.239/24，桥接 nic0，永久 MAC 22:24:4d:05:c0:22，1 Gbps 全双工。A、B 均以同一 MAC 连到 8006，路由器 DHCP 地址池仍待核对。MBP 经 B 使用 fleet-x99-observer 实测版本和三个 PVE 服务状态。系统盘是 512 GB KIOXIA NVMe，包含 local 与 local-lvm。另有 1 TB NVMe、两块 3 TB SATA 和一块 14 TB SATA，当前均未挂载或登记为 PVE 存储，签名检查未显示识别项。两块 3 TB 和一块 14 TB SATA 短自检通过。1 TB NVMe 两次原生短自检均报告第 2 段失败（盘标记 a6062af0349d），暂停用作虚拟机或备份存储。A 已启用独立 LAN HTTPS 定时观测，验证 PVE 证书身份和匿名端点应答。候验读数已从 A、B 的跨站运维摘要及 MBP HawkUI 实测读回。Tailscale 已从官方签名源安装，守护屏蔽，专用接口防火墙通过隔离实测并已加载。2026-12-05 经 studio-ts 完成基础无长草加固：硬件实测双路 Xeon E5-2686 v4 (36C/72T) / 125.8 GiB RAM，machine-id 30febf1ca3be4cca81c803dbdaf9dc11；禁用收费企业源并切换 Debian 13 trixie pve-no-subscription；安装 lm-sensors 与 prometheus-node-exporter (仅绑 127.0.0.1:9100，4799 条指标含 smartmon/nvme 定时采集)；设置 journald 上限 500M；注入 MBP id_ed25519_um870 公钥；创建只读 PVEAuditor 账号 audit@pve!monitor (privsep=1，凭据 chmod 600 落盘 work-agent/.secrets/pve-token-unit-node-03) 并经 studio-ts 验通 API HTTP 200；后续清单曾登记 1 TB NVMe 跨位置抽样读写和 SHA-256 回读通过，原始偏移和摘要回执待核。2026-12-05 10:15 按同一盘标记原生复查：SMART 总体通过、介质错误计数为零，两次短自检仍报第 2 段失败（结果 7）。故障归因与完整容量验证仍待实证，盘继续隔离。候验状态继续保留，M4 正式采集、Tailnet 授权连接、路由器静态保留和四块空盘的存储落地仍待完成。"
@@ -659,7 +659,7 @@ ssh_alias = "compute-i9"
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 zone = "lab"
-notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。 2026-12-04 14:2x 临时关机(用户指令「i9」): systemctl poweroff(MBP root SSH 实测执行); 关机前实测无 docker 容器、无 VM、负载 0.12; 关机后 LAN 192.168.77.215:22 无响应、无 ping, 已取证。2026-12-08 Tailnet 标签实测漂移: tailscale status --json 实读 unit-node-04 携 tag:worker(与 bot-01~08 同组), 而本台账 role=compute/node_types=[compute] 与 tag:worker 的语义不一致(该 tag 组现役成员=执行 bot 池); 台账无法改 Tailscale 侧 tag(需 tagOwner 授权, 见 2026-12-06 USER-ACTIONS P1), 先在此登记证据; 同批 tag 分组实测: unit-mac-01/02/03/04 与 win-y7000p-01 均为 tag:inference, unit-bot-05 为 tag:storage(非 worker), 需 tagOwner 侧复核。"
+notes = "i9-14900HX 编译池; 2026-11-04 转 active(tailnet 直连)。硬件档案(2026-11-09 dmidecode/lscpu 实读, 用户开机箱核对): 尔英 ERYING Polestar Z790 M-ATX D4 准系统(BGA 移动片焊板, Z790 配 DDR4 的缝合组合, BIOS O.E.M. 未填); CPU i9-14900HX 24C(8P+16E)/32T; 内存 2x16GB DDR4 3200 双控制器各 ChannelA 一条(满 2 槽, 升 64G 须换 2x32); 3200 标称=实配未降频。留心: Raptor Lake 电压劣化主咬桌面 K 系, HX 功耗墙压着风险小, 但尔英 BIOS 微码更新能力弱 —— 若出现随机死机/编译中途挂, 第一怀疑 CPU 劣化, fleet reach 告警时间线即证据链。2026-12-01 V6.2 对齐：DHCP 192.168.77.238 上线，MBP id_ed25519 公钥已对齐（authorized_keys 共 4 条），OS 与 Tailscale HostName 均切为 unit-node-04（保持 100.99.19.109 及 AdvertiseRoutes 192.168.77.0/24），tailscale 升至 1.104.7，chrony/journald/unattended-upgrades/prometheus-node-exporter(127.0.0.1:9100) 基线已落地。2026-12-04 网络设施层核认: 本机现址实测 192.168.77.215(ARP MAC 00:e0:4c:b5:03:41 与本机 wol_mac 逐字节吻合 + SSH banner OpenSSH_9.6p1 Ubuntu); 原登记的 .109 与曾用的 .238 当日均无响应(ARP incomplete) ⇒ 改登记 .215, 旧地址移入本说明。 2026-12-04 14:2x 临时关机(用户指令「i9」): systemctl poweroff(MBP root SSH 实测执行); 关机前实测无 docker 容器、无 VM、负载 0.12; 关机后 LAN 192.168.77.215:22 无响应、无 ping, 已取证。2026-12-08 Tailnet 标签实测漂移: tailscale status --json 实读 unit-node-04 携 tag:worker(与 bot-01~08 同组), 而本台账 role=compute/node_types=[compute] 与 tag:worker 的语义不一致(该 tag 组现役成员=执行 bot 池); 台账无法改 Tailscale 侧 tag(需 tagOwner 授权, 见 2026-12-06 USER-ACTIONS P1), 先在此登记证据; 同批 tag 分组实测: unit-mac-01/02/03/04 与 win-y7000p-01 均为 tag:inference, unit-bot-05 为 tag:storage(非 worker), 需 tagOwner 侧复核。2026-12-17 09:2x 复核追加: tailscale status --json 实读 unit-node-04 online=False / LastSeen 2026-12-12T05:01(12-04 关机后曾复开、12-12 再下线, 12-04→12-12 段无 closeout); LAN 192.168.77.215 100% 丢包、ssh22 无响应 ⇒ status=active 与实况漂移在此登记; 生命周期态(改 optional)与 poweroff 语义分离需属主单独裁定, 本轮不改 status 字段。"
 
 [[host]]
 id = "bot-06"

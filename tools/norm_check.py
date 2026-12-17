@@ -61,7 +61,15 @@ def check(registry_path: Path = REGISTRY, hosts_path: Path = HOSTS) -> tuple[lis
 
     reg = load(registry_path)
     hostscfg = load(hosts_path)
-    hosts = {h.get("id"): h for h in hostscfg.get("host", []) if h.get("id")}
+    # ⚠ 必须同时按 id 与 access_name 索引（2026-12-17 实测）：
+    #   registry 里 `host = "unit-ops-02"` 是 access_name，而 id 是 `genesis-obs-01`
+    #   ⇒ 只按 id 索引会产生 39 处假违规（"host 不在 inventory"）。
+    #   同一台机器两个名字都该被认。
+    hosts = {}
+    for _h in hostscfg.get("host", []):
+        for _k in (_h.get("id"), _h.get("access_name"), _h.get("tailnet_name")):
+            if _k:
+                hosts[_k] = _h
     services = reg.get("service", [])
 
     if not isinstance(services, list) or not services:

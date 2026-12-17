@@ -148,7 +148,8 @@ def expected_from_registry() -> tuple[set[int], set[str]]:
         # 不加这个过滤会把别的机器的端口算成"缺失"（实测误报 3100/9090 等 7 个）。
         if s.get("host") != "unit-mac-03":
             continue
-        if s.get("expose") == "serve" and s.get("local_port"):
+        # expected=stopped：登记但不应发布（接管演练预案等），不计入 serve 期望。
+        if s.get("expose") == "serve" and s.get("local_port") and s.get("expected") != "stopped":
             ports.add(int(s["local_port"]))
         if s.get("vip"):
             vips.add(s["vip"])

@@ -129,6 +129,10 @@ def expected_from_registry(my_ip: str | None) -> dict[int, str]:
     for s in cfg.get("service", []):
         if s.get("expose") != "serve":
             continue
+        # expected=stopped 表示“登记但不应发布”（接管演练预案等）——
+        # serve_guard 若把它当期望会在 --apply 时误发布（2026-12-17 发现）。
+        if s.get("expected") == "stopped":
+            continue
         if my_ip and s.get("address") and s.get("address") != my_ip:
             continue
         port = s.get("local_port")

@@ -75,6 +75,40 @@ class RegistryScopeTest(unittest.TestCase):
         for v in ("svc:ops-console", "svc:hawkui-fleet", "svc:world-observatory"):
             self.assertIn(v, vips, f"{v} 应在 VIP 期望集里")
 
+    def test_expected_stopped_serve_not_counted(self):
+        """expected=stopped 的 serve 条目不得计入本机期望（避免误报缺失/误发布）。"""
+        ports, _ = sc.expected_from_registry()
+        # hawkui-fleet-standby (unit-mac-04:3001) 是 expected=stopped 且非本机；
+        # 本机上若未来出现 expected=stopped 也不应计入。用合成注册表精确验证。
+        import tempfile, pathlib
+        body = b"""
+[[service]]
+name = "live"
+host = "unit-mac-03"
+local_port = 3000
+expose = "serve"
+protocol = "http"
+
+[[service]]
+name = "drill"
+host = "unit-mac-03"
+local_port = 3001
+expose = "serve"
+expected = "stopped"
+protocol = "http"
+"""
+        with tempfile.TemporaryDirectory() as td:
+            reg = pathlib.Path(td) / "r.toml"
+            reg.write_bytes(body)
+            old = sc.REGISTRY
+            sc.REGISTRY = reg
+            try:
+                ports2, _ = sc.expected_from_registry()
+            finally:
+                sc.REGISTRY = old
+        self.assertIn(3000, ports2)
+        self.assertNotIn(3001, ports2, "expected=stopped 不得计入 serve 期望")
+
 
 class ReadinessCoverageTest(unittest.TestCase):
     """自检必须覆盖 /readiness —— 它是复核方的免认证通道。

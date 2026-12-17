@@ -99,3 +99,12 @@ python3 tools/model_fleet/fleet.py cold-backup --node unit-mac-03 --apply  # 冷
 
 **仍需创造者本人（GUI/凭据，非 SSH 可代做）**：unit-mac-02 GUI 启动 LM Studio 与控制面
 LaunchAgent 自启、各机 LM 账号登录、TTS 实际发声试听。
+
+## 冷备同步服务化（2026-12-17，append-only）
+
+上文"冷备用受控定时脚本过渡"（SPEC §1.4）已升级为**标准化定时服务**：
+- `u02-nas-cold-sync.sh`：u02 温备主库 → NAS 外置盘，MBP 编排 tar 流（三机无互信），LAN 优先、源只读、幂等、按大小校验、AppleDouble 清理。
+- `cold-sync-cron.sh` + `ai.modelfleet.coldsync.plist`：LaunchAgent 每晚 **03:00** 自动跑 `--all --apply` 补增量（RunAtLoad=false，不加载即跑）；结果 append-only 到 `evidence/model-fleet/cold-sync-cron-*.log`，失败写 `alerts.log`。
+- `fleet.py health` 含冷备完成度指标（SSOT应备 vs NAS实有，不足 INCOMPLETE 告警）。
+- 已 `launchctl bootstrap` 加载：`launchctl list | grep modelfleet` 见 `ai.modelfleet.coldsync`。
+- 手动补跑：`bash tools/model_fleet/u02-nas-cold-sync.sh --all --apply`；权威校验：`--verify`（当前 53 模型 bad=0）。

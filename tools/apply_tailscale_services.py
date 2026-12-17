@@ -169,11 +169,20 @@ def http_ok(url: str, timeout: int = 12) -> bool:
 
 
 def port_on_tailnet(address: str, port: int, timeout: int = 8) -> bool:
-    """从本机探测目标 tailnet 端口是否可达。"""
-    p = subprocess.run(
-        ["/bin/sh", "-c", f'nc -z -w {timeout} {address} {port}'],
-        capture_output=True, text=True, timeout=timeout + 6,
-    )
+    """从本机探测目标 tailnet 端口是否可达。
+
+    超时与异常一律视为不可达：macOS 的 `nc -z -w` 不约束连接阶段
+    （2026-12-17 实测 omlx-gateway-mac04 100.106.3.109:4000 的 SYN 被丢弃，
+    nc 一直挂到外层 timeout 才结束），未捕获的 subprocess.TimeoutExpired
+    会直接中断整轮巡检；这里把超时/OSError 归为「不可达」，与 nc 非零退出同义。
+    """
+    try:
+        p = subprocess.run(
+            ["/bin/sh", "-c", f'nc -z -w {timeout} {address} {port}'],
+            capture_output=True, text=True, timeout=timeout + 6,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
     return p.returncode == 0
 
 

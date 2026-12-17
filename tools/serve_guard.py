@@ -207,7 +207,7 @@ def main() -> int:
     if tomllib is None:
         print(
             "[UNUSABLE] 当前 Python 无 tomllib/tomli，无法读取服务注册表。\n"
-            "           请用 ~/Project/fleet-ops/.venv-obs/bin/python 运行本脚本。",
+            "           请用 /opt/homebrew/bin/python3.13 运行本脚本。",
             file=sys.stderr,
         )
         return EXIT_UNUSABLE

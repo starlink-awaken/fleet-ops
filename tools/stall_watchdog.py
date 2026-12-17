@@ -13,6 +13,10 @@
   unit-ops-02 : 同样双信号失败 ⇒ **只告警不重启**(235H-B 侧 daemon 重启先报后动)
   红线: 不触碰路由/DHCP/防火墙/sysctl; 235H-A 零动作。
 
+P1 升级断言(B3-A 第 2 项): 每轮顺带读 tailscaled 版本; 版本变化 ⇒ 当轮即做健康断言,
+  失败进告警链(crit)、成功发 info 收口——把「fleet-ops 升级后无人回读」(12-08 根因①形态)
+  变成事件驱动断言。升级动作本身不改(只加回读)。
+
 状态: $FLEET_OPS_STATE/stall_watchdog.json {host: {"fails": n, "last_restart_ts": t}}
 告警: notify.py send --host <id> --check control-plane-stall (crit/warn), 恢复 resolve。
 重启后连续 RESTART_COOLDOWN 秒内不再触发第二次重启; 重启成功→crit 告警"已自愈",
@@ -70,9 +74,9 @@ def _peer_view() -> dict[str, dict]:
     return out
 
 
-def _ssh_check(target: dict) -> tuple[bool, str]:
-    """实况侧: tailscaled 是否 active。返回 (ok, detail)。"""
-    probe = "systemctl is-active tailscaled"
+def _ssh_check(target: dict) -> tuple[bool, str, str]:
+    """实况侧: tailscaled 是否 active + 版本。返回 (ok, detail, version)。"""
+    probe = "systemctl is-active tailscaled; tailscaled --version 2>/dev/null | head -1"
     if target.get("ssh"):
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT}", target["ssh"], probe]
     else:
@@ -81,10 +85,12 @@ def _ssh_check(target: dict) -> tuple[bool, str]:
     try:
         r = _run(cmd, SSH_TIMEOUT + 15)
     except subprocess.TimeoutExpired:
-        return False, "ssh-timeout"
-    out = (r.stdout or "").strip().splitlines()
-    active = bool(out) and out[-1] == "active"
-    return active, (out[-1] if out else f"rc{r.returncode}")
+        return False, "ssh-timeout", ""
+    lines = (r.stdout or "").strip().splitlines()
+    active = bool(lines) and lines[0].strip() == "active"
+    version = lines[1].strip() if len(lines) > 1 else ""
+    detail = lines[0].strip() if lines else f"rc{r.returncode}"
+    return active, detail, version
 
 
 def _restart_tailscaled(target: dict) -> tuple[bool, str]:
@@ -116,11 +122,17 @@ def _save_state(state: dict) -> None:
     _state_path().write_text(json.dumps(state, indent=1))
 
 
-def _notify(host: str, severity: str, msg: str) -> None:
+def _notify(host: str, severity: str, msg: str) -> str:
     repo = Path(__file__).resolve().parent.parent
-    _run([sys.executable, str(repo / "tools" / "notify.py"), "send",
-          "--host", host, "--check", "control-plane-stall",
-          "--severity", severity, "--msg", msg], 30)
+    r = _run([sys.executable, str(repo / "tools" / "notify.py"), "send",
+              "--host", host, "--check", "control-plane-stall",
+              "--severity", severity, "--msg", msg], 30)
+    # 不吞投递结果(hub-crontab 注释点名的旧反模式): 失败必须在 cron 日志留痕。
+    # 注意 rc1 常见形态 = 告警已写入状态面、仅 push 最后一跳失败(G1 已定性), 故 stdout JSON 一并留痕。
+    if r.returncode != 0:
+        return f"NOTIFY rc{r.returncode} {((r.stdout or '') + (r.stderr or '')).strip()[:150]}"
+    tail = (r.stdout or "").strip().splitlines()
+    return tail[-1][:160] if tail else "NOTIFY-EMPTY"
 
 
 def _resolve(host: str) -> None:
@@ -132,22 +144,40 @@ def _resolve(host: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true", help="只探测输出, 不告警不重启不改状态")
+    ap.add_argument("--targets", help="可选: JSON 覆盖 TARGETS(测试/扩展用)")
     args = ap.parse_args()
+
+    targets = TARGETS
+    if args.targets:
+        targets = json.loads(Path(args.targets).read_text())
 
     peers = _peer_view()
     state = _load_state()
     lines = []
-    for t in TARGETS:
+    for t in targets:
         pid = t["id"]
         pv = peers.get(t["tailnet_peer"], {})
-        ssh_ok, detail = _ssh_check(t)
+        ssh_ok, detail, ver = _ssh_check(t)
         ctrl_online = pv.get("online", False)
         healthy = ssh_ok and (ctrl_online or not pv)  # peer 视图缺失(本机 tailscale 挂了)不判死, 实况侧兜底
         st = state.setdefault(pid, {"fails": 0, "last_restart_ts": 0})
+        prev_ver = st.get("version", "")
 
         if args.check:
-            lines.append(f"{pid}: {'OK' if healthy else 'STALL'} (ssh={detail} peer_online={ctrl_online} fails={st['fails']})")
+            lines.append(f"{pid}: {'OK' if healthy else 'STALL'} (ssh={detail} ver={ver or '-'} peer_online={ctrl_online} fails={st['fails']})")
             continue
+
+        # P1 升级断言(B3-A 第 2 项): 有基线且版本漂移 ⇒ 当轮回读, 结果进告警链
+        if ver and prev_ver and ver != prev_ver:
+            if healthy:
+                _notify(pid, "info", f"tailscale 升级回读通过: {prev_ver} → {ver}, 控制面 healthy")
+                lines.append(f"{pid}: UPGRADE-ASSERT ok ({prev_ver}→{ver})")
+            else:
+                _notify(pid, "crit", f"tailscale 升级后断言失败: {prev_ver}→{ver} ssh={detail} "
+                       f"peer_online={ctrl_online} ⇒ 疑似 12-08 型 stall, 需人工")
+                lines.append(f"{pid}: UPGRADE-ASSERT FAIL ({prev_ver}→{ver})")
+        if ver:
+            st["version"] = ver
 
         if healthy:
             if st["fails"] > 0 or st.get("alerted"):
@@ -171,13 +201,13 @@ def main() -> int:
             st["last_restart_ts"] = now
             st["alerted"] = True
             verb = "已自愈(restart tailscaled" if ok else "自愈失败需人工(restart rc: "
-            _notify(pid, "crit", f"控制面 stall x{st['fails']} {verb}; {out[:120]})")
-            lines.append(f"{pid}: auto-restart {'OK' if ok else 'FAILED'}")
+            nres = _notify(pid, "crit", f"控制面 stall x{st['fails']} {verb}; {out[:120]})")
+            lines.append(f"{pid}: auto-restart {'OK' if ok else 'FAILED'} | {nres}")
         else:
             st["alerted"] = True
             why = "冷却窗内" if in_cooldown else "无自动重启授权(先报后动)"
-            _notify(pid, "crit", f"控制面 stall x{st['fails']} 需人工介入({why})")
-            lines.append(f"{pid}: alert-only ({why})")
+            nres = _notify(pid, "crit", f"控制面 stall x{st['fails']} 需人工介入({why})")
+            lines.append(f"{pid}: alert-only ({why}) | {nres}")
 
     if not args.check:
         _save_state(state)

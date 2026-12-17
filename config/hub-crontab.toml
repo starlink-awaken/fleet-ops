@@ -68,9 +68,9 @@ note = "中枢两个常驻服务(hawkui / world_observatory)的存活看门狗(�
 [[entry]]
 name = "slo_monitor"
 schedule = "*/5 * * * *"
-command = "$REPO/.venv-obs/bin/python $REPO/tools/slo_monitor.py"
+command = "/opt/homebrew/bin/python3.13 -B $REPO/tools/slo_monitor.py"
 redirect = ">/dev/null 2>&1"
-note = "SLO 监控(独立 venv: .venv-obs)⇒ ⇒ 命令里带绝对解释器路径, 换 venv 位置时这里要同批改。"
+note = "SLO 监控。2026-12-17 去掉 `.venv-obs` 依赖(改用系统 python3.13, 实测可跑)—— 该 venv 当天曾消失导致看门狗失效, 少一个脆弱点。"
 
 [[entry]]
 name = "daily-report"

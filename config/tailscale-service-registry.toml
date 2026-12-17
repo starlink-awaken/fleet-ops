@@ -769,3 +769,85 @@ public_url = "http://unit-mac-03/model-fleet"
 manage = "launchd:ai.modelfleet.d"
 tier = "T2"
 note = "模型舰队管理控制面：SSOT 清单/四层存储/同步/校验/健康。数据源 specs/model-fleet/models-inventory.yaml；代码 tools/model_fleet/fleet.py。2026-12-16 已授权经 tailscale serve HTTP 发布(tailnet only, 路径 /model-fleet, 保留原 18500 serve)。原计划 host=unit-mac-04 因该机无 tailscale 命令改为 unit-mac-03。/health、/inventory 经 tailnet 实测 200；HTTP /verify?node=<跨机> 受 launchd 进程 SSH 上下文限制全 missing，跨机校验请用 CLI fleet.py verify(实测 50OK/2MISMATCH/0MISSING)"
+
+
+# ── 2026-12-17 补登批次（B15 未登记既有服务核对）────────────────────────
+# 授权：创造者 2026-12-17 会话授权「补登 6 组到 fleet-ops 注册表」。
+# 依据：world-genesis genesis-collaboration/evidence/b15-unregistered-verification-20261217/CLOSEOUT.md
+# 订正：B15 第 6 组（home-mac-01 的 llm-gateway:9290 / aetherforge-gateway:4000）经本批核对已由
+#       aetherforge-openai-proxy-9290 / -4000 登记在册，本批不重复登记（避免平行条目）。
+# 口径：expose 按 2026-12-17 实测绑定事实填写（绑 tailnet IP 或 wildcard 即 native），
+#       不用是否健康改写暴露策略；不可达/不可用事实写入 note，处置待属主裁定。
+# 备份：config/tailscale-service-registry.toml.bak-20261217T033809Z
+
+[[service]]
+
+name = "ops-origin-unit-ops-01"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18080
+expose = "native"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "2026-12-17 实测：三实例 python3(pid 1386571/1386572/1386640) 分别 LISTEN 100.111.221.105 / 192.168.77.31 / 127.0.0.1:18080，非 systemd 托管；本机 /healthz=503（自报不健康），/ 与 /readyz /health /api/overview 均 404；tailnet 直连 100.111.221.105:18080 自 MBP 与本机均 000 不可达。仅登记暴露事实；unit 化与可用性修复另单。"
+
+[[service]]
+
+name = "code-server-unit-mac-02"
+host = "unit-mac-02"
+address = "100.124.50.75"
+local_port = 3000
+expose = "native"
+protocol = "http"
+health_path = "/healthz"
+tier = "T2"
+note = "2026-12-17 实测：node(code-server 4.112.0, pid 543) LISTEN 100.124.50.75:3000（不绑回环）；本机 127.0.0.1 与 tailnet 直连均 000（连接不被接受），与 hosts.toml 记载的 A-D30 端口在但 HTTP 0 字节一致，根因未明。仅登记暴露事实，不视为可用服务。"
+
+[[service]]
+
+name = "lm-studio-home-pc-01"
+host = "home-pc-01"
+address = "100.64.43.36"
+local_port = 1234
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T2"
+note = "2026-12-17 实测：Windows 节点 netstat 0.0.0.0:1234 LISTENING；tailnet /v1/models=200、/api/v0/models=200、/=200（0.29s）。wildcard 绑定暴露面注记；台账 status=optional（只读算力节点）。"
+
+[[service]]
+
+name = "ollama-home-mac-01"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 11434
+expose = "native"
+protocol = "http"
+health_path = "/api/tags"
+tier = "T2"
+note = "2026-12-17 实测：Ollama.app *:11434 LISTEN；tailnet /api/tags=200。家用模型面 wildcard 绑定，B15 标注需人判是否外暴；本条按实测登记 native，是否收窄暴露面待属主裁定。"
+
+[[service]]
+
+name = "omlx-embed-home-mac-01"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 18700
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "2026-12-17 实测：python3.1(omlx-embed/embed_node_server.py, pid 1779) *:18700 LISTEN；GET /health 与 POST /embed 均空响应（Empty reply from server），未知路径 404，即进程在听但功能不可用。根因：MODEL_NAME=BAAI/bge-small-zh-v1.5 本地缺失，HF 缓存仅有 bge-small-en-v1.5（且 HF_HUB_OFFLINE=1）。仅登记暴露事实，修复另单。"
+
+[[service]]
+
+name = "pbs-api-unit-bot-05"
+host = "unit-bot-05"
+address = "100.71.54.25"
+local_port = 8007
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T2"
+note = "2026-12-17 实测：proxmox-backup-server *:8007 LISTEN；http 301 跳转 https，https 根路径=200，/api2/json/version=401（需认证）。备份控制面 wildcard 绑定，建议收窄暴露面，待属主裁定。"

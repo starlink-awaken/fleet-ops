@@ -8078,7 +8078,7 @@ socket = /var/run/tailscale.brew.sock
 | ⚠ **5G CPE 欠费到 2026-12-23** | 当前靠路由器改路顶住（中枢出口已恢复）⇒⇒ 到期当天：两张 ICCID 一起查 10086（CMCC `898604600126D0003461` + CUCC `89860626570000067949`）+ 问覆盖变更/限速/封停 + 查天线馈线 + 换台 5G 终端插同一张卡复测 |
 | ⚠ **中枢 2 个仓库外文件** | `tools/oc.py`（= 旧版 `ops_console.py` 副本，sha `abaf15b464d5`）与 `tools/tailscale-service-registry.toml`（`cffad0255873`）⇒⇒ 只在中枢存在、仓里没有 ⇒⇒ 归属待其主人决定，助手不擅自删 |
 | ⚠ **`compute-i9-01` 已复机 ⇒⇒ `expected_offline` 标记已撤**（2026-12-11 12:0x 实测） | 中枢连续 3 轮采集 `up=31 down=['embp2014','bwg2']`（本机**不在** down 列表）+ tailnet `pong from unit-node-04 (100.99.19.109) via 192.168.77.215:41641 in 1ms`（LAN 直连）+ `nc -z 100.99.19.109 22` = OPEN ⇒⇒ 三路一致 ⇒⇒ **已复机** ⇒⇒ 标记按其自身注释的约定删除 ⇒⇒ **必须删**：那标记的语义是「人工临时关机 ⇒⇒ 不可达只记 info」⇒⇒ 留着则本机下次真宕机也只记 info ⇒⇒ **真故障不会叫醒人** ⇒⇒ 与「down ≠ 关机」的判据纪律相反 ⇒⇒ 复机即撤 ⇒⇒ 遗留项「要不要开机」**已消解**（复机事实优先于裁决） |
-| ⚠ **Tailscale API key** | `tskey-api-kZHRYu1qmL11CNTRL-…` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
+| ⚠ **Tailscale API key** | `tskey-api-<REDACTED>` 24h 自动过期；keys 列表**只有这一把** ⇒⇒ 无旧 key 可 revoke；本轮最终未使用 |
 
 ---
 

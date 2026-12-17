@@ -60,14 +60,15 @@ NOISE_HOURS = 168   # 7 天
 
 
 def _is_local_host(host: str) -> bool:
-    # 在中枢本机跑自检时不要 ssh 回自己（hub ssh config 指向 LAN IP，
-    # hostkey 漂移会把全部检查误判成 ERR；2026-12-17 实测）。
-    me = {"127.0.0.1", "localhost", "unit-mac-03"}
+    # 仅当"目标就是本机"时才本地执行，避免 hub ssh_config 指向 LAN IP 时
+    # hostkey 漂移把全部检查误判成 ERR（2026-12-17 实测）。
+    # 注意：不能把 unit-mac-03 无条件当本机——MBP 远程自检 hub 时会误判。
+    me = {"127.0.0.1", "localhost"}
     if host in me:
         return True
     try:
         import socket
-        local = {socket.gethostname(), socket.getfqdn()}
+        local = {socket.gethostname(), socket.getfqdn(), socket.gethostname().split(".")[0]}
         return host in local
     except Exception:
         return False

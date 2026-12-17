@@ -21,6 +21,7 @@ nodes:
 
 models:
   # 2026-12-17 冷备登记补全: 上轮NAS全量核验发现9个实物目录未登记nas-01, 创造者裁定"纳入"; 本批补登7件健康副本(NAS实测bytes/files与SSOT逐项一致), 另2件(Openbmb/MiniCPM-V-4.6-mlx-4bit=仅CACHEDIR.TAG占位, lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-MLX-4bit=仅tokenizer无权重)为残缺副本, 不纳入冷备覆盖, 留据待裁.
+  # 2026-12-17 B1订正(创造者裁定A1+B1): 两件残缺已处置——Openbmb占位三处(u02 HOME/SHAREDMODEL/NAS)删除+SSOT删条目; Qwen3-Coder-30B从MBP完整重下(17.19GB/14文件,MBP有外网u02无), 已同步NAS/u02温备, 本条新建并纳入冷备.
   - path: Duckets/Qwen4-35B-A3B-Splash-4bit
     bytes: 30421598262  # 28.33 GB
     files: 21
@@ -110,6 +111,12 @@ models:
     files: 13
     hosts: [unit-mac-04, unit-nas-01]
     primary: unit-mac-04
+    layer_suggestion: warm
+  - path: lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-MLX-4bit
+    bytes: 17190793452  # 16.01 GB, 14 模型文件(不含HF元数据.gitattributes/README)
+    files: 14
+    hosts: [mbp,unit-nas-01,unit-mac-02]
+    primary: mbp
     layer_suggestion: warm
   - path: lmstudio-community/Qwen3-Coder-Next-MLX-4bit
     bytes: 44855918167  # 41.78 GB
@@ -237,12 +244,6 @@ models:
     hosts: [unit-mac-03,unit-mac-04,unit-mac-02,unit-nas-01]
     primary: unit-mac-04
     layer_suggestion: warm-or-hot
-  - path: openbmb/MiniCPM-V-4.6-mlx-4bit
-    bytes: 0  # 0.0 GB
-    files: 0
-    hosts: [unit-mac-04]
-    primary: unit-mac-04
-    layer_suggestion: warm
   - path: sahilchachra/Qwythos-9B-Claude-Mythos-5-1M-mxfp4-mlx
     bytes: 4778419750  # 4.45 GB
     files: 9

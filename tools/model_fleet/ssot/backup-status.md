@@ -68,18 +68,19 @@ ssh <源机> "cd ~/.lmstudio/models/<pub> && tar cf - <model> | \
 **结论**：u04 30 个独有模型（含 Mistral-128B 74G、Qwen3-Coder-Next 52G 等大件）已全量
 纳入 NAS 冷备。四层存储体系的冷备层（NAS USB 盘）现已覆盖 u04 primary 全集。
 
-## 阶段2 — X99 冷备层扩展（2026-12-17，append-only）
+## 阶段2 — 温备→NAS 冷备扩展（2026-12-17，append-only）
 
 **背景**：创造者裁定 X99（unit-node-03）阶段2授权「冷备同步与台账增量登记」（派工单 `X99-STAGE2-COLD-SYNC`，看板 `14409148`）。阶段1已全闭合（`059825e4`）：台账 active / SMART PASS / Tailnet 100.100.127.9 双向直连 / 14TB PVE 存储 `x99-cold-archive`（ext4 13T）登记。
 
-**冷备层新宿主**：`unit-node-03:/mnt/x99-cold-archive/model-fleet-cold`（X99 14TB ext4，独立冷备宿主，不跑推理/不接生产VM）。
+**链路方向裁定（创造者 2026-12-17）**：质疑呈报件 `u02→X99→NAS` 多一跳后，裁定**冷备直接落 NAS 外置盘**（四层体系原定义），不走 X99 中转。X99 保持受限准入宿主（阶段1成果不动），不承担冷备中转、不跑推理、不接生产 VM。
 
-**链路**（三机无互信 SSH ⇒ MBP 编排 tar-over-ssh 流，数据不落 MBP 磁盘）：
-- 第一段：`unit-mac-02:/Volumes/SHAREDMODEL/lmstudio`（温备主库，源只读，779G/57 模型）→ X99
-- 第二段：X99 → `unit-nas-01:/mnt/@usb/sdb/model-fleet-cold`（565G/36 模型）
-- LAN 优先（192.168.77.x，实测 ~90MB/s）；源只读单向；失败即停不回滚阶段1；AppleDouble 清理；按大小校验；幂等跳过。
+**链路**（u02↛NAS 无互信 SSH ⇒ MBP 编排 tar-over-ssh 流，数据不落 MBP 磁盘）：
+- `unit-mac-02:/Volumes/SHAREDMODEL/lmstudio`（温备主库，源只读，779G/57 模型）→ `unit-nas-01:/mnt/@usb/sdb/model-fleet-cold`
+- LAN 优先（192.168.77.x，实测 ~90MB/s）；源只读单向；失败即停；AppleDouble 清理；按大小校验；幂等跳过。
 
-**工具**：`tools/model_fleet/x99-cold-sync.sh`（`--list/--one/--all/--verify`，append-only 日志 `evidence/model-fleet/x99-cold-sync-*.log`）。
+**工具**：`tools/model_fleet/u02-nas-cold-sync.sh`（`--list/--one/--all/--verify`，append-only 日志 `evidence/model-fleet/u02-nas-cold-sync-*.log`）。
 
-**状态**：全量同步进行中（53 模型 / 793GB，后台任务）；完成后按 `MISMATCH=0` 结果补录模型级 hosts 增量与最终校验。**模型级 hosts 增量待同步校验后写**（X99 不加入 nodes 列表——无 primary 模型）。
+**增量实测**：53 模型中 28 个已在 NAS（幂等跳过），25 个需补传 / 327GB（verify bad=25）。
+
+**状态**：全量同步进行中（后台任务）；完成后按 `MISMATCH=0` 结果补录最终校验。X99 不加入 nodes 列表（无 primary 模型），其 13T 冷备根留作独立归档能力、本轮不用。旧 `x99-cold-sync.sh` 作废（已完成 1 模型 Jackrong 5.5GB 在 X99+NAS，无害保留）。
 

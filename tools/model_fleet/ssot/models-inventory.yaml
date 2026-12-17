@@ -3,11 +3,11 @@
 # 数据源: 各节点 ~/.lmstudio/models 实测采集（非手写）
 # 字段: path / bytes / files / hosts(分布) / 层建议
 # 2026-12-16 合并 unit-mac-02 存量: SHAREDMODEL 温备主库(软链暴露) + 跨卷去重; 残缺占位已排除
-# 2026-12-17 X99 阶段2冷备层登记(append-only): unit-node-03 作为【冷备层宿主】加入四层体系,
-#   承载 unit-mac-02 温备主库 53 模型(源只读单向)的冷备副本, 路径
-#   unit-node-03:/mnt/x99-cold-archive/model-fleet-cold (ext4 13T, PVE dir x99-cold-archive)。
-#   X99 无 primary 模型(不跑推理)故不加入 nodes 列表; 模型级 hosts 增量在同步校验后按实际落盘登记。
-#   同步链路: u02→X99→unit-nas-01, 由 tools/model_fleet/x99-cold-sync.sh (MBP 编排 tar 流)执行。
+# 2026-12-17 阶段2冷备登记(append-only, 创造者裁定链路方向):
+#   创造者裁定冷备直接落 NAS 外置盘(四层体系原定义), 不走 X99 中间跳 —— 链路 unit-mac-02(源只读)
+#   → unit-nas-01:/mnt/@usb/sdb/model-fleet-cold, 由 tools/model_fleet/u02-nas-cold-sync.sh
+#   (MBP 编排 tar 流, LAN 优先, 三机无互信)执行; 清单增量 25 模型/327GB(其余 28 已在 NAS)。
+#   X99(unit-node-03) 保持受限准入宿主(阶段1成果), 不承担冷备中转、不跑推理、不加入 nodes 列表。
 version: 1
 total_unique_models: 63
 generated_at: '2026-12-16T03:48:36.393669Z'

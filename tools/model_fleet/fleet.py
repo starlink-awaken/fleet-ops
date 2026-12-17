@@ -138,6 +138,25 @@ echo -n "LLMSTER="; find -L ~/.lmstudio/llmster -maxdepth 3 -name llmster -type 
     print("=== NAS 冷备盘 ===")
     rc, out, _ = run(ssh_cmd(NAS_HOST, "df -h /mnt/@usb/sdb | tail -1"), timeout=30)
     print("  ", out.strip() if rc == 0 else "UNREACHABLE")
+    # 冷备完成度（呈报件阶段2第3项，2026-12-17）：SSOT 模型数 vs NAS 实际落盘目录数。
+    #   SSOT 中 hosts 含 unit-nas-01 的模型应全部在 NAS 冷备目录；按目录数比对，缺失即告警。
+    try:
+        inv = parse_inventory(Path(args.inventory))
+        expect = sum(1 for m in inv if "unit-nas-01" in (m.get("hosts") or []))
+    except Exception:
+        expect = -1
+    rc, out, _ = run(
+        ssh_cmd(NAS_HOST, f"find {COLD_ROOT} -mindepth 2 -maxdepth 2 -type d ! -name '._*' 2>/dev/null | wc -l | tr -d ' '"),
+        timeout=30,
+    )
+    actual = out.strip() if rc == 0 else "UNREACHABLE"
+    if expect >= 0 and actual.isdigit():
+        covered = int(actual) >= expect
+        print(f"  冷备完成度: SSOT应备={expect} / NAS实有={actual} / {'OK' if covered else 'INCOMPLETE'}")
+        if not covered:
+            unhealthy += 1
+    else:
+        print(f"  冷备完成度: UNKNOWN (SSOT={expect}, NAS={actual})")
     print(f"\n健康节点: {len(NODES)-unhealthy}/{len(NODES)}")
     return 0 if unhealthy == 0 else 1
 

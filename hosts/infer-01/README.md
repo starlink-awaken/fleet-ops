@@ -9,9 +9,13 @@ tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106
 
 > 反代路径（2026-12-17 订正 · 属主裁定 P2）：mac04 的 `tailscale serve` 远程 dial
 > `100.68.80.44:18500` 时源地址会落到 LAN IP（`192.168.77.204`）而非 utun0，导致 TCP 卡在
-> `SYN_SENT`，因此走 SSH 隧道。**2026-12-17 起隧道改由 mac04 侧常驻守护**：
-> unit-mac-04 用户域 LaunchAgent `com.fleetops.doc-backup-tunnel`
-> （模板 `hosts/unit-mac-04/launchd/com.fleetops.doc-backup-tunnel.plist.tmpl`）运行
+> `SYN_SENT`，因此走 SSH 隧道。**2026-12-17 起隧道改由 mac04 侧常驻守护；同日再迁系统域
+> LaunchDaemon（开机无人登录即自启）**：
+> unit-mac-04 系统域 LaunchDaemon `com.fleetops.doc-backup-tunnel`
+> （`/Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist`，模板
+> `hosts/unit-mac-04/launchd-daemon/com.fleetops.doc-backup-tunnel.plist.tmpl`，
+> 安装脚本 `scripts/install_unit_mac04_doc_backup_tunnel.sh`）以 `UserName=xiamingxing`
+> 运行
 > `ssh -N -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519_standby -L
 > 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@100.68.80.44`，在 mac04 侧监听
 > `127.0.0.1:18500`；mac04 的 `tailscale serve` target 为 `http://127.0.0.1:18500`
@@ -26,7 +30,7 @@ tailnet 服务 `svc:doc-backup` 由 tagged service host `unit-mac-04`（`100.106
 | `conf/doc-backup.toml` | 部署到 `~/.config/fleet-ops/doc-backup.toml`（`documents` + `ai-history` 两个 job） |
 | `launchd/com.fleetops.doc-backup-run.plist.tmpl` | 每日 04:35 定时备份 |
 | `launchd/com.fleetops.doc-backup-server.plist.tmpl` | HTTP 服务（仅监听 tailnet IPv4 `100.68.80.44:18500`，KeepAlive） |
-| ~~`launchd/com.fleetops.doc-backup-tunnel.plist.tmpl`~~ | **2026-12-17 已退役**（反向隧道停用；模板移至 `hosts/unit-mac-04/launchd/`，改由 mac04 侧 `ssh -L` 常驻守护） |
+| ~~`launchd/com.fleetops.doc-backup-tunnel.plist.tmpl`~~ | **2026-12-17 已退役**（反向隧道停用；模板移至 `hosts/unit-mac-04/launchd-daemon/`，改由 mac04 侧系统域 `ssh -L` LaunchDaemon 常驻守护） |
 | `scripts/sync_infer01.sh` | 仓库内 `scripts/sync_infer01.sh`：幂等部署脚本 |
 
 > 传输说明：`unit-nas-01` 的 UGREEN rsync server 模式拒绝 argv 路径（`invalid path`），

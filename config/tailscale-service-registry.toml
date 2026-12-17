@@ -773,7 +773,7 @@ expose = "serve"
 protocol = "http"
 health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
 tier = "T1"
-note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。【2026-12-17 二次订正（属主裁定：改系统 LaunchDaemon）】隧道由用户域 Agent 升级为系统域 LaunchDaemon /Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist（UserName=xiamingxing、RunAtLoad+KeepAlive、绝对 UserKnownHostsFile 与 id_ed25519_standby、HOME 显式）⇒ 开机无人登录即自启（mac-04 无自动登录）；用户域 Agent 已退役（plist 改名 .retired-daemon-migration-20261217）。实测：system 域 state=running、18500 监听进程为 ssh、回环 200、VIP 200；KeepAlive 杀进程后 14s 内 pid 22998→23566 自愈且回环 200。"
 
 [[service]]
 

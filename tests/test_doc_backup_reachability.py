@@ -1,13 +1,18 @@
 """doc-backup 可达性回归测试（P2 改由 unit-mac-04 侧常驻隧道后）。
 
-## 背景（2026-12-17 属主裁定 P2）
+## 背景（2026-12-17 属主裁定 P2；同日再迁系统域）
 
 doc-backup 后端在 infer-01（100.68.80.44:18500）；svc:doc-backup 由 unit-mac-04 的
 tailscale serve 代理到 127.0.0.1:18500。原先 127.0.0.1:18500 由 MBP 上的
 `ssh -R` 反向隧道进程提供（会话级，MBP 登录会话一断就没了），2026-12-17 改为
-**unit-mac-04 用户域 LaunchAgent `com.fleetops.doc-backup-tunnel` 常驻 `ssh -L`**：
-  ssh -N -o ExitOnForwardFailure=yes -i ~/.ssh/id_ed25519_standby
-      -L 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@100.68.80.44
+**unit-mac-04 侧常驻隧道**：
+
+  1) 第一版：用户域 LaunchAgent（gui/501）—— 依赖 console 登录会话，重启无人登录时不会起；
+  2) **终态（2026-12-17 二次裁定）**：系统域 LaunchDaemon
+     `/Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist`
+     （模板 `hosts/unit-mac-04/launchd-daemon/com.fleetops.doc-backup-tunnel.plist.tmpl`，
+     UserName=xiamingxing，RunAtLoad+KeepAlive，ssh -L 127.0.0.1:18500:100.68.80.44:18500）
+     ⇒ 开机无人登录即自启。
 
 本测试分两层：
   1. 契约测试（任何环境都跑）：模板/注册表/退役方向不被改回去；
@@ -23,7 +28,8 @@ import unittest
 import urllib.request
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-TUNNEL_TMPL = REPO / "hosts" / "unit-mac-04" / "launchd" / "com.fleetops.doc-backup-tunnel.plist.tmpl"
+TUNNEL_TMPL = REPO / "hosts" / "unit-mac-04" / "launchd-daemon" / "com.fleetops.doc-backup-tunnel.plist.tmpl"
+OLD_AGENT_TMPL = REPO / "hosts" / "unit-mac-04" / "launchd" / "com.fleetops.doc-backup-tunnel.plist.tmpl"
 OLD_TMPL = REPO / "hosts" / "infer-01" / "launchd" / "com.fleetops.doc-backup-tunnel.plist.tmpl"
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 
@@ -38,10 +44,10 @@ def _http_ok(url: str, timeout: float = 10.0) -> int:
 
 
 class DocBackupTunnelContractTest(unittest.TestCase):
-    """契约：隧道方向与关键参数写死在 mac-04 侧模板里，不得回退为 MBP ssh -R。"""
+    """契约：隧道是系统域 LaunchDaemon（开机无人登录即自启），不得回退为 MBP ssh -R。"""
 
-    def test_mac04_launchagent_template_exists_and_is_resident(self):
-        self.assertTrue(TUNNEL_TMPL.exists(), f"缺少 mac-04 隧道模板: {TUNNEL_TMPL}")
+    def test_mac04_daemon_template_exists_and_is_resident(self):
+        self.assertTrue(TUNNEL_TMPL.exists(), f"缺少 mac-04 系统域隧道模板: {TUNNEL_TMPL}")
         text = TUNNEL_TMPL.read_text(encoding="utf-8")
         # 转发方向：本机 -L 127.0.0.1:18500 -> infer-01 18500（不是 -R）
         self.assertIn("<string>-L</string>", text)
@@ -52,10 +58,23 @@ class DocBackupTunnelContractTest(unittest.TestCase):
         self.assertIn("StrictHostKeyChecking=yes", text)
         self.assertIn("IdentitiesOnly=yes", text)
         self.assertIn("ExitOnForwardFailure=yes", text)
+        # 系统域 LaunchDaemon 必需：显式 UserName + 绝对 known_hosts + HOME
+        # （LaunchDaemon 无登录会话上下文，不能依赖 ~ 展开或用户 env）
+        self.assertIn("<key>UserName</key>", text)
+        self.assertIn("UserKnownHostsFile=__HOME__/.ssh/known_hosts", text)
+        self.assertIn("<key>HOME</key>", text)
         # 常驻语义
         self.assertIn("<key>KeepAlive</key>", text)
         self.assertIn("<key>RunAtLoad</key>", text)
         self.assertIn("<string>com.fleetops.doc-backup-tunnel</string>", text)
+
+    def test_user_agent_template_removed(self):
+        self.assertFalse(OLD_AGENT_TMPL.exists(),
+                         "用户域 LaunchAgent 模板应已迁到 launchd-daemon/（否则又会装出依赖登录会话的 Agent）")
+        self.assertEqual(list((REPO / "hosts" / "unit-mac-04" / "launchd").glob("*")) if (REPO / "hosts" / "unit-mac-04" / "launchd").exists() else [], [],
+                         "hosts/unit-mac-04/launchd/ 下不应再留隧道模板")
+        self.assertTrue((REPO / "scripts" / "install_unit_mac04_doc_backup_tunnel.sh").exists(),
+                        "缺少系统 daemon 安装脚本 scripts/install_unit_mac04_doc_backup_tunnel.sh")
 
     def test_infer01_reverse_tunnel_template_retired(self):
         self.assertFalse(OLD_TMPL.exists(),
@@ -78,17 +97,19 @@ class DocBackupTunnelContractTest(unittest.TestCase):
 
 @unittest.skipUnless(LIVE, LIVE_REASON)
 class DocBackupReachabilityLiveTest(unittest.TestCase):
-    """真实可达性（opt-in）：VIP 与 mac-04 回环 18500 都要 200，且 18500 由 ssh 隧道监听。"""
+    """真实可达性（opt-in）：VIP 与 mac-04 回环 18500 都要 200，且 18500 由系统域 ssh 隧道监听。"""
 
     def test_vip_doc_backup_http_200(self):
         code = _http_ok("http://doc-backup.starling-lungfish.ts.net/")
         self.assertEqual(code, 200)
 
-    def test_mac04_loopback_18500_200_and_listener_is_ssh_tunnel(self):
+    def test_mac04_loopback_18500_200_and_system_domain_tunnel(self):
         cmd = (
             "curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 8 "
             "http://127.0.0.1:18500/ ; echo ; "
-            "lsof -nP -iTCP:18500 -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1}'"
+            "lsof -nP -iTCP:18500 -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1}' ; "
+            "launchctl print system/com.fleetops.doc-backup-tunnel 2>/dev/null "
+            "| grep -m1 'state =' | sed 's/^[[:space:]]*//'"
         )
         p = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "unit-mac-04", cmd],
@@ -96,11 +117,13 @@ class DocBackupReachabilityLiveTest(unittest.TestCase):
         )
         self.assertEqual(p.returncode, 0, f"ssh 探测失败: {p.stderr.strip()[:200]}")
         lines = [l.strip() for l in p.stdout.splitlines() if l.strip()]
-        self.assertGreaterEqual(len(lines), 2, f"探测输出异常: {p.stdout!r}")
-        code, comm = lines[0], lines[1]
+        self.assertGreaterEqual(len(lines), 3, f"探测输出异常: {p.stdout!r}")
+        code, comm, state = lines[0], lines[1], lines[2]
         self.assertEqual(code, "200", f"mac-04 回环 18500 非 200: {code}")
         self.assertEqual(comm, "ssh",
-                         f"18500 的监听进程应为常驻 ssh -L 隧道（got {comm!r}），不是 sshd 会话级转发")
+                         f"18500 的监听进程应为系统域常驻 ssh -L 隧道（got {comm!r}）")
+        self.assertEqual(state, "state = running",
+                         f"系统域 LaunchDaemon 未运行: {state!r}")
 
 
 if __name__ == "__main__":

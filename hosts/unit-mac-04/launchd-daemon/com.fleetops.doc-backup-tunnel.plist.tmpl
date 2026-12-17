@@ -4,6 +4,8 @@
 <dict>
 	<key>Label</key>
 	<string>com.fleetops.doc-backup-tunnel</string>
+	<key>UserName</key>
+	<string>__USER__</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/bin/ssh</string>
@@ -21,14 +23,18 @@
 		<string>IdentitiesOnly=yes</string>
 		<string>-o</string>
 		<string>StrictHostKeyChecking=yes</string>
+		<string>-o</string>
+		<string>UserKnownHostsFile=__HOME__/.ssh/known_hosts</string>
 		<string>-i</string>
 		<string>__HOME__/.ssh/id_ed25519_standby</string>
 		<string>-L</string>
 		<string>127.0.0.1:18500:100.68.80.44:18500</string>
-		<string>xiamingxing@100.68.80.44</string>
+		<string>__USER__@100.68.80.44</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:__HOME__/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
 		<key>LC_ALL</key>

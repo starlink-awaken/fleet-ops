@@ -84,3 +84,5 @@ ssh <源机> "cd ~/.lmstudio/models/<pub> && tar cf - <model> | \
 
 **状态**：全量同步进行中（后台任务）；完成后按 `MISMATCH=0` 结果补录最终校验。X99 不加入 nodes 列表（无 primary 模型），其 13T 冷备根留作独立归档能力、本轮不用。旧 `x99-cold-sync.sh` 作废（已完成 1 模型 Jackrong 5.5GB 在 X99+NAS，无害保留）。
 
+
+**最终结果（2026-12-17）**：`=== DONE ok=53 fail=0 ===`；权威校验 `--verify` = **53 模型 bad=0**（源与 NAS 大小全一致）。本批补传 23 模型（另 30 已存在幂等跳过）；ManniX-ITA 12GB 等大件逐项校验 OK。SSOT `models-inventory.yaml` 已给 53 模型 hosts 增量登记 `unit-nas-01`（YAML 合法，总数仍 63）。证据：`genesis-collaboration/evidence/x99-stage2-20261217/COLD-SYNC-CLOSEOUT.md`。冷备层现覆盖 u02 温备主库 53 模型全集，0 差异。

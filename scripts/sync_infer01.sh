@@ -5,8 +5,8 @@
 #   hosts/infer-01/bin/doc-backup                  -> ~/.local/bin/doc-backup (755)
 #   hosts/infer-01/conf/doc-backup.toml            -> ~/.config/fleet-ops/doc-backup.toml
 #   hosts/infer-01/launchd/*.plist.tmpl (__HOME__) -> ~/Library/LaunchAgents/*.plist
-#     （含 server / run 两个用户域 LaunchAgent；tunnel 已于 2026-12-17 迁至
-#      unit-mac-04，模板见 hosts/unit-mac-04/launchd/）
+#     （含 server / run / archive-index / archive-verify 四个用户域 LaunchAgent；tunnel 已于
+#      2026-12-17 迁至 unit-mac-04，模板见 hosts/unit-mac-04/launchd/）
 #
 # 幂等契约：内容一致的文件不重写（mtime 不变）；plist 内容一致且已加载则不动
 #           launchd 作业。--check 只比对漂移，不写任何东西（退出码 1 = 有漂移）。
@@ -54,17 +54,26 @@ install_file() {
 # 1. bin
 install_file "$ROOT/hosts/infer-01/bin/doc-backup" "$HOME/.local/bin/doc-backup" 755
 
+# 1b. lib（doc-backup 的只读模块包；与部署后的 bin 相对布局一致：~/.local/lib/doc_backup）
+for src_py in "$ROOT"/hosts/infer-01/lib/doc_backup/*.py; do
+  [ -f "$src_py" ] || continue
+  install_file "$src_py" "$HOME/.local/lib/doc_backup/$(basename "$src_py")" 644
+done
+
 # 2. conf
 install_file "$ROOT/hosts/infer-01/conf/doc-backup.toml" "$HOME/.config/fleet-ops/doc-backup.toml" 644
 
 # 3. launchd plists
+#    固定服务端解释器为 Homebrew python3.13（__PYTHON__）：python3.15 在高并发 daemon 线程 +
+#    socket 场景存在线程启动死锁；可用 DOC_BACKUP_PYTHON 覆盖（仅影响 server plist 渲染）。
+PYTHON_BIN="${DOC_BACKUP_PYTHON:-/opt/homebrew/bin/python3.13}"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 for tmpl in "$ROOT"/hosts/infer-01/launchd/*.plist.tmpl; do
   base="$(basename "$tmpl" .tmpl)"
   label="${base%.plist}"
   dst="$HOME/Library/LaunchAgents/$base"
   rendered="$(mktemp "${TMPDIR:-/tmp}/doc-backup-plist.XXXXXX")"
-  sed "s|__HOME__|$HOME|g" "$tmpl" > "$rendered"
+  sed -e "s|__HOME__|$HOME|g" -e "s|__PYTHON__|$PYTHON_BIN|g" "$tmpl" > "$rendered"
 
   changed=0
   if [ ! -f "$dst" ] || ! cmp -s "$rendered" "$dst"; then

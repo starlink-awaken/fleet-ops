@@ -6,6 +6,10 @@ bind = "100.68.80.44"
 port = 18500
 token_file = "~/.config/fleet-ops/doc-backup-token"
 max_age_hours = 26
+# 只读管理台的数据源（Phase 1/2）：归档索引本地镜像在 state_dir，
+# 模型 SSOT 与健康快照从 fleet-ops 工作副本读取；不修改这些源文件。
+fleet_ops_repo = "/Users/xiamingxing/Project/fleet-ops"
+archive_index_max_age_hours = 36
 
 [[job]]
 name = "documents"

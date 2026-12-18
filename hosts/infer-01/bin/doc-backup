@@ -17,8 +17,11 @@ import errno
 import fcntl
 import hmac
 import http.server
+import ipaddress
 import json
 import os
+import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -33,6 +36,18 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+# 只读模块包：归档 / 模型 / 备份任务 / 系统汇总 / Web 页面
+from doc_backup import archives as archive_mod  # noqa: E402
+from doc_backup import jobs as jobs_mod  # noqa: E402
+from doc_backup import models as models_mod  # noqa: E402
+from doc_backup import system as system_mod  # noqa: E402
+from doc_backup import web as web_mod  # noqa: E402
+from doc_backup.common import ApiError, parse_int  # noqa: E402
+
 try:
     import tomllib
 except ModuleNotFoundError:  # py<3.11
@@ -44,6 +59,9 @@ except ModuleNotFoundError:  # py<3.11
 DEFAULT_CONFIG = Path("~/.config/fleet-ops/doc-backup.toml").expanduser()
 DEFAULT_STATE_DIR = Path("~/.local/state/doc-backup").expanduser()
 HOME = Path.home()
+
+# 服务自报版本：/api/system service.version、/api/status version、/system 页面与 HTTP Server 头。
+VERSION = "2.0.0"
 
 LOG_TAIL_LINES = 20
 # unit-nas-01 的 UGREEN rsync server 拒绝 argv 路径（invalid path），改用 NAS 本机
@@ -80,6 +98,7 @@ def load_config(path: str | Path) -> dict:
     server.setdefault("port", 18500)
     server.setdefault("token_file", "~/.config/fleet-ops/doc-backup-token")
     server.setdefault("max_age_hours", 26)
+    server.setdefault("version", VERSION)
     jobs = []
     for raw in data.get("job", []):
         job = dict(raw)
@@ -134,6 +153,36 @@ def update_job_state(state_dir: Path, job_name: str, entry: dict) -> None:
     state = load_state(state_dir)
     cur = state["jobs"].get(job_name, {})
     cur.update(entry)
+    state["jobs"][job_name] = cur
+    save_state(state_dir, state)
+
+
+def record_snapshot_state(state_dir: Path, job_name: str, job: dict, result: dict) -> None:
+    """把成功快照元数据追加进 state（Web 仅读 state，不实时 SSH 列举 NAS）。"""
+    snap = result.get("snapshot")
+    if not snap:
+        return
+    _host, base = split_dest(job.get("dest", ""))
+    base_norm = base.rstrip("/")
+    ts = str(snap)
+    entry = {
+        "ts": ts,
+        "path": f"{base_norm}/snapshots/{ts}/",
+        "status": "success" if result.get("status") == "ok" else str(result.get("status") or "unknown"),
+        "retention": int(job.get("keep", 7) or 7),
+        "source": "run",
+        "error": result.get("error"),
+    }
+    state = load_state(state_dir)
+    cur = state["jobs"].get(job_name, {})
+    rows = cur.get("snapshots")
+    if not isinstance(rows, list):
+        rows = []
+    rows = [r for r in rows if isinstance(r, dict) and r.get("path") != entry["path"]]
+    rows.insert(0, entry)
+    rows.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+    max_rows = min(50, max(10, int(job.get("keep", 7) or 7) * 2))
+    cur["snapshots"] = rows[:max_rows]
     state["jobs"][job_name] = cur
     save_state(state_dir, state)
 
@@ -230,33 +279,147 @@ def split_dest(dest: str) -> tuple[str | None, str]:
         return host, path
     raise ValueError(f"dest 需要 host:/abs/path 或 /abs/path 形式: {dest}")
 
+def local_ipv4_interfaces() -> list[tuple[str, str, str]]:
+    """枚举本机 IPv4 接口：返回 (iface, addr, netmask)；macOS 用 ifconfig -a，Linux 回退 ip -4 -o addr。"""
+    try:
+        p = subprocess.run(["ifconfig", "-a"], capture_output=True, text=True,
+                           errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows: list[tuple[str, str, str]] = []
+    iface = ""
+    for line in p.stdout.splitlines():
+        m_if = re.match(r"^([A-Za-z0-9_.-]+):", line)
+        if m_if:
+            iface = m_if.group(1)
+            continue
+        if not line[:1].isspace():
+            continue
+        m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\s+netmask\s+(0x[0-9a-fA-F]+|\d+\.\d+\.\d+\.\d+)", line)
+        if m:
+            rows.append((iface, m.group(1), m.group(2)))
+    if rows or p.returncode == 0:
+        return rows
+    try:
+        q = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True,
+                           errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in q.stdout.splitlines():
+        m = re.match(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+        if m:
+            rows.append((m.group(1), m.group(2), m.group(3)))
+    return rows
+
+
+def lan_source_candidates(lan_host: str) -> list[str]:
+    """返回本机与 lan_host 同网段的 IPv4 源地址（按网卡优先：en12/2.5G 等 en* 高序号在前）。"""
+    try:
+        host_ip = socket.gethostbyname(lan_host)
+    except OSError:
+        return []
+    try:
+        host_int = int(ipaddress.IPv4Address(host_ip))
+    except ValueError:
+        return []
+    cands: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for iface, addr, mask in local_ipv4_interfaces():
+        try:
+            ip = ipaddress.IPv4Address(addr)
+            mask_int = int(mask, 16) if mask.startswith("0x") else int(ipaddress.IPv4Address(mask))
+        except ValueError:
+            continue
+        if mask_int == 0 or ip.is_loopback or ip.is_link_local or addr in seen:
+            continue
+        if (int(ip) & mask_int) != (host_int & mask_int):
+            continue
+        seen.add(addr)
+        cands.append((iface, addr))
+
+    def _rank(item: tuple[str, str]) -> tuple[int, int, str]:
+        iface, addr = item
+        m_en = re.match(r"^en(\d+)$", iface)
+        if iface == "en12":  # 2.5G USB 网卡优先
+            return (0, 0, addr)
+        if m_en:
+            return (1, -int(m_en.group(1)), addr)
+        return (2, 0, addr)
+
+    cands.sort(key=_rank)
+    return [addr for _iface, addr in cands]
+
+
+def probe_lan_source(lan_host: str, src_ip: str) -> tuple[bool, str]:
+    """绑定本机源地址探测 LAN 主机的 ssh(22) 与 rsync daemon(18730)。
+
+    返回 (是否可用于 LAN 传输, 详情)。22 必须可达；18730 若连接被拒（daemon 尚未按需启动）
+    仍视为可用，由 ensure_rsync_daemon 启动后再绑定源地址校验；其余 18730 错误则改用下一候选。
+    """
+    try:
+        with socket.create_connection((lan_host, 22), timeout=5, source_address=(src_ip, 0)):
+            pass
+    except OSError as exc:
+        return False, str(exc) or exc.__class__.__name__
+    try:
+        with socket.create_connection((lan_host, RSYNC_DAEMON_PORT), timeout=2,
+                                      source_address=(src_ip, 0)):
+            return True, "ssh+rsync"
+    except OSError as exc:
+        if exc.errno == errno.ECONNREFUSED or exc.errno == 61:
+            return True, "ssh（rsync daemon 尚未启动）"
+        return False, f"rsync 探测失败: {exc}"
+
+
 def resolve_job_dest(job: dict, logger: RunLogger | None = None) -> tuple[dict, str]:
-    """解析 job 的有效 dest：dest_lan 的 ssh 端口可达则优先走 LAN，否则回退 dest。"""
+    """解析 job 的有效 dest：按同网段源地址绑定探测 LAN，全部失败才回退 tailscale。"""
     host, base = split_dest(job["dest"])
     label = f"tailscale({host})" if host else "local"
+    src_ip: str | None = None
     lan_dest = job.get("dest_lan")
     if lan_dest:
         lan_host, lan_base = split_dest(str(lan_dest))
         if lan_host:
-            last_exc: OSError | None = None
-            lan_ok = False
-            for attempt in range(1, 4):
-                try:
-                    with socket.create_connection((lan_host, 22), timeout=5):
-                        lan_ok = True
-                    break
-                except OSError as exc:
-                    last_exc = exc
+            candidates = lan_source_candidates(lan_host)
+            selected: str | None = None
+            unbound_ok = False
+            errs: list[str] = []
+            for src in candidates:
+                last_err = "unknown"
+                for attempt in range(1, 4):
+                    ok, detail = probe_lan_source(lan_host, src)
+                    if ok:
+                        selected = src
+                        break
+                    last_err = detail
                     if attempt < 3:
                         time.sleep(1.0)
-            if lan_ok:
+                if selected:
+                    break
+                errs.append(f"{src}: {last_err}")
+            if not candidates:
+                # 无法枚举本机接口时保留旧的未绑定探测路径（兼容非 macOS / 接口解析失败）
+                last_err = "unknown"
+                for attempt in range(1, 4):
+                    try:
+                        with socket.create_connection((lan_host, 22), timeout=5):
+                            unbound_ok = True
+                        break
+                    except OSError as exc:
+                        last_err = str(exc) or exc.__class__.__name__
+                        if attempt < 3:
+                            time.sleep(1.0)
+                if not unbound_ok:
+                    errs.append(last_err)
+            if selected or unbound_ok:
                 host, base = lan_host, lan_base
-                label = f"lan({lan_host})"
+                src_ip = selected
+                label = f"lan({lan_host})" + (f" src={src_ip}" if src_ip else "")
             elif logger is not None:
-                err = str(last_exc) or (last_exc.__class__.__name__ if last_exc else "unknown")
-                logger.log(f"LAN 探测失败（{lan_host}:22）: {err}，回退 tailscale")
+                logger.log(f"LAN 探测失败（{lan_host}:22）: {'; '.join(errs) or 'unknown'}，回退 tailscale")
     effective = dict(job)
     effective["dest"] = f"{host}:{base}" if host else base
+    effective["_src_ip"] = src_ip
     return effective, label
 
 def local_source_ip(host: str, port: int = RSYNC_DAEMON_PORT) -> str | None:
@@ -276,12 +439,12 @@ def local_source_ip(host: str, port: int = RSYNC_DAEMON_PORT) -> str | None:
             continue
     return None
 
-def rsync_hosts_allow(host: str) -> list[str]:
-    """rsync daemon 的 hosts allow：本机到该 host 的源 IP + 默认 tailnet IP（去重）。"""
+def rsync_hosts_allow(host: str, src_ip: str | None = None) -> list[str]:
+    """rsync daemon 的 hosts allow：选中的 LAN 源 IP / 路由源 IP + 默认 tailnet IP（去重）。"""
     allowed: list[str] = []
-    src_ip = local_source_ip(host, RSYNC_DAEMON_PORT)
-    if src_ip:
-        allowed.append(src_ip)
+    for ip in (src_ip, local_source_ip(host, RSYNC_DAEMON_PORT)):
+        if ip and ip not in allowed:
+            allowed.append(ip)
     if RSYNC_CLIENT_ALLOW not in allowed:
         allowed.append(RSYNC_CLIENT_ALLOW)
     return allowed
@@ -376,23 +539,25 @@ def run_cmd(cmd: list[str], logger: RunLogger | None = None, timeout: int | None
     )
 
 
-def ssh_exec(host: str, command: str) -> tuple[int, str, str]:
-    p = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
-        capture_output=True, text=True, timeout=120,
-    )
+def ssh_exec(host: str, command: str, src_ip: str | None = None) -> tuple[int, str, str]:
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if src_ip:
+        cmd += ["-b", src_ip]
+    cmd += [host, command]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     return p.returncode, p.stdout, p.stderr
 
 
-def ssh_write(host: str, command: str, data: str) -> tuple[int, str, str]:
-    p = subprocess.run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, command],
-        input=data, capture_output=True, text=True, timeout=120,
-    )
+def ssh_write(host: str, command: str, data: str, src_ip: str | None = None) -> tuple[int, str, str]:
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if src_ip:
+        cmd += ["-b", src_ip]
+    cmd += [host, command]
+    p = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=120)
     return p.returncode, p.stdout, p.stderr
 
 
-def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
+def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger, src_ip: str | None = None) -> None:
     """确保 host 上的 rsync daemon 运行，且包含 cfg 中所有指向该 host 的 job 模块。"""
     modules: list[tuple[str, str]] = []
     for job in cfg.get("jobs", []):
@@ -402,7 +567,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     if not modules:
         return
 
-    rc, out, err = ssh_exec(host, 'printf %s "$HOME"')
+    rc, out, err = ssh_exec(host, 'printf %s "$HOME"', src_ip=src_ip)
     if rc != 0 or not out.strip():
         raise RuntimeError(f"无法获取 {host} 的 HOME: {(err or out).strip()[:300]}")
     rhome = out.strip()
@@ -425,7 +590,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         f"lock file = {lock_path}",
         "max connections = 2",
     ]
-    allowed_hosts = " ".join(rsync_hosts_allow(host))
+    allowed_hosts = " ".join(rsync_hosts_allow(host, src_ip=src_ip))
     for name, base in modules:
         lines.extend([
             "",
@@ -438,13 +603,18 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
 
     def port_open() -> bool:
         try:
-            with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
-                return True
+            if src_ip:
+                with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1,
+                                              source_address=(src_ip, 0)):
+                    return True
+            else:
+                with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
+                    return True
         except OSError:
             return False
 
     # 配置相同且 daemon 在跑时不动它（避免频繁重启导致端口竞争）
-    rc, cur_conf, _err = ssh_exec(host, f"cat {shlex.quote(conf_path)} 2>/dev/null || true")
+    rc, cur_conf, _err = ssh_exec(host, f"cat {shlex.quote(conf_path)} 2>/dev/null || true", src_ip=src_ip)
     if rc == 0 and cur_conf == conf_text and port_open():
         logger.log(f"rsync daemon 已在运行: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
         return
@@ -460,7 +630,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
         f"rm -f {shlex.quote(pid_path)}; fi"
     )
     rc, out, err = ssh_write(
-        host, stop_cmd + f" && cat > {shlex.quote(conf_path)}", conf_text)
+        host, stop_cmd + f" && cat > {shlex.quote(conf_path)}", conf_text, src_ip=src_ip)
     if rc != 0:
         raise RuntimeError(f"写入 {host} rsyncd 配置失败: {(err or out).strip()[:300]}")
 
@@ -470,7 +640,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
             break
         time.sleep(0.25)
     else:
-        ssh_exec(host, f"pkill -9 -f {shlex.quote(daemon_pattern)} 2>/dev/null || true")
+        ssh_exec(host, f"pkill -9 -f {shlex.quote(daemon_pattern)} 2>/dev/null || true", src_ip=src_ip)
         for _ in range(40):
             if not port_open():
                 break
@@ -481,7 +651,7 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     rc, out, err = ssh_exec(
         host,
         f"nohup /usr/bin/rsync --daemon --config={shlex.quote(conf_path)} "
-        f"</dev/null >/dev/null 2>&1 & echo started")
+        f"</dev/null >/dev/null 2>&1 & echo started", src_ip=src_ip)
     if rc != 0:
         raise RuntimeError(f"启动 {host} rsync daemon 失败: rc={rc} {(err or out).strip()[:300]}")
 
@@ -496,37 +666,39 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger) -> None:
     logger.log(f"rsync daemon 就绪: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
 
 
-def remote_list_snapshots(host: str | None, base: str) -> list[str]:
+def remote_list_snapshots(host: str | None, base: str, src_ip: str | None = None) -> list[str]:
     if host is None:
         snaps = Path(base) / "snapshots"
         if not snaps.is_dir():
             return []
         return sorted(p.name for p in snaps.iterdir() if p.is_dir())
-    rc, out, _err = ssh_exec(host, f"ls -1 {shlex.quote(base + '/snapshots')} 2>/dev/null || true")
+    rc, out, _err = ssh_exec(host, f"ls -1 {shlex.quote(base + '/snapshots')} 2>/dev/null || true",
+                             src_ip=src_ip)
     if rc != 0:
         return []
     return sorted(x.strip() for x in out.splitlines() if x.strip() and "/" not in x)
 
 
-def remote_mkdir(host: str | None, path: str) -> None:
+def remote_mkdir(host: str | None, path: str, src_ip: str | None = None) -> None:
     if host is None:
         Path(path).mkdir(parents=True, exist_ok=True)
         return
-    rc, out, err = ssh_exec(host, f"mkdir -p {shlex.quote(path)}")
+    rc, out, err = ssh_exec(host, f"mkdir -p {shlex.quote(path)}", src_ip=src_ip)
     if rc != 0:
         raise RuntimeError(f"ssh mkdir 失败 {path}: {(err or out).strip()[:300]}")
 
 
-def remote_rm_rf(host: str | None, path: str) -> None:
+def remote_rm_rf(host: str | None, path: str, src_ip: str | None = None) -> None:
     if host is None:
         shutil.rmtree(path, ignore_errors=True)
         return
-    rc, out, err = ssh_exec(host, f"rm -rf {shlex.quote(path)}")
+    rc, out, err = ssh_exec(host, f"rm -rf {shlex.quote(path)}", src_ip=src_ip)
     if rc != 0:
         raise RuntimeError(f"ssh rm 失败 {path}: {(err or out).strip()[:300]}")
 
 
-def remote_update_latest(host: str | None, base: str, ts_name: str) -> None:
+def remote_update_latest(host: str | None, base: str, ts_name: str,
+                         src_ip: str | None = None) -> None:
     target = f"snapshots/{ts_name}"
     if host is None:
         basep = Path(base)
@@ -537,7 +709,7 @@ def remote_update_latest(host: str | None, base: str, ts_name: str) -> None:
         return
     link = shlex.quote(base + "/latest")
     cmd = f"ln -sfn {shlex.quote(target)} {link}"
-    rc, out, err = ssh_exec(host, cmd)
+    rc, out, err = ssh_exec(host, cmd, src_ip=src_ip)
     if rc != 0:
         raise RuntimeError(f"ssh latest 失败: {(err or out).strip()[:300]}")
 
@@ -631,7 +803,7 @@ def append_race_excludes(exclude_file: Path, src: Path, paths: list[str]) -> int
 
 def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: str,
                  prev_snapshot: str | None, exclude_file: Path, logger: RunLogger,
-                 job_name: str) -> tuple[int, int]:
+                 job_name: str, src_ip: str | None = None) -> tuple[int, int]:
     if host is None:
         dest_arg = f"{base}/snapshots/{ts_name}/{subdir}"
         link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
@@ -643,6 +815,9 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
         # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
         link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
         cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
+        if src_ip:
+            # 直连 rsync daemon 时绑定 LAN 源地址，避免路由误落默认网关
+            cmd.append(f"--address={src_ip}")
     if link_dest:
         cmd.append(f"--link-dest={link_dest}")
     cmd.append(f"--exclude-from={exclude_file}")
@@ -679,15 +854,17 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
 def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     """执行一个 job，返回写入 state 的结果字典（不负责更新 state.json）。"""
     name = job["name"]
+    started_wall = datetime.now(timezone.utc).isoformat()
     started = time.time()
     ts_name = snapshot_name()
     host, base = split_dest(job["dest"])
+    src_ip = job.get("_src_ip")
     base_norm = base.rstrip("/")
     snapshots_root = f"{base_norm}/snapshots"
     snap_root = f"{snapshots_root}/{ts_name}"
 
     # 1. 准备快照目录与上一成功快照
-    existing = remote_list_snapshots(host, base_norm)
+    existing = remote_list_snapshots(host, base_norm, src_ip=src_ip)
     prev = existing[-1] if existing else None
     if prev == ts_name:
         # 同一秒内重跑：等一秒避免时间戳碰撞
@@ -703,14 +880,14 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     if not present_sources:
         raise RuntimeError("没有可备份的源目录")
 
-    remote_mkdir(host, snap_root)
+    remote_mkdir(host, snap_root, src_ip=src_ip)
     for _src, subdir in present_sources:
-        remote_mkdir(host, f"{snap_root}/{subdir}")
+        remote_mkdir(host, f"{snap_root}/{subdir}", src_ip=src_ip)
 
     sqlite_files = [Path(os.path.expanduser(p)) for p in job.get("sqlite", []) or []]
     sqlite_present = [p for p in sqlite_files if p.exists()]
     if sqlite_present:
-        remote_mkdir(host, f"{snap_root}/_sqlite")
+        remote_mkdir(host, f"{snap_root}/_sqlite", src_ip=src_ip)
 
     rc_total = 0
     skipped_dataless_total = 0
@@ -732,7 +909,8 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                 update_job_state(state_dir, name, {"skipped_dataless": skipped_dataless_total})
             except Exception:  # noqa: BLE001
                 pass
-            rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name)
+            rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name,
+                                          src_ip=src_ip)
             if race_added:
                 skipped_dataless_race_total += race_added
                 try:
@@ -757,7 +935,10 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
             rel_sqlite = f"snapshots/{ts_name}/_sqlite/{db.name}"
             if host:
                 dest_arg = f"rsync://{host}:{RSYNC_DAEMON_PORT}/{name}/{rel_sqlite}"
-                cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids", str(local_copy), dest_arg]
+                cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
+                if src_ip:
+                    cmd.append(f"--address={src_ip}")
+                cmd.extend([str(local_copy), dest_arg])
             else:
                 dest_arg = f"{base_norm}/{rel_sqlite}"
                 cmd = [rsync_bin(), "-a", "--numeric-ids", str(local_copy), dest_arg]
@@ -771,8 +952,11 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     duration = round(time.time() - started, 2)
     if rc_total != 0:
         # 失败：不更新 latest，不删旧快照
+        finished_at = datetime.now(timezone.utc).isoformat()
         return {
-            "last_run": datetime.now(timezone.utc).isoformat(),
+            "started_at": started_wall,
+            "finished_at": finished_at,
+            "last_run": finished_at,
             "status": "error",
             "snapshot": None,
             "duration_s": duration,
@@ -784,21 +968,24 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
         }
 
     # 4. 成功：更新 latest 符号链接，清理旧快照
-    remote_update_latest(host, base_norm, ts_name)
-    all_snaps = remote_list_snapshots(host, base_norm)
+    remote_update_latest(host, base_norm, ts_name, src_ip=src_ip)
+    all_snaps = remote_list_snapshots(host, base_norm, src_ip=src_ip)
     keep_n = int(job.get("keep", 7) or 7)
     kept, to_delete = plan_retention(all_snaps, keep_n)
     for old in to_delete:
         try:
             logger.log(f"[{name}] 删除旧快照 {old}")
-            remote_rm_rf(host, f"{snapshots_root}/{old}")
+            remote_rm_rf(host, f"{snapshots_root}/{old}", src_ip=src_ip)
         except Exception as exc:  # noqa: BLE001
             logger.log(f"[{name}] 删除旧快照失败 {old}: {exc}")
 
     # 剪枝完成后重新统计实际保留的快照（删除失败/目录残留也能如实反映）
-    remaining = remote_list_snapshots(host, base_norm)
+    remaining = remote_list_snapshots(host, base_norm, src_ip=src_ip)
+    finished_at = datetime.now(timezone.utc).isoformat()
     return {
-        "last_run": datetime.now(timezone.utc).isoformat(),
+        "started_at": started_wall,
+        "finished_at": finished_at,
+        "last_run": finished_at,
         "status": "ok",
         "snapshot": ts_name,
         "snapshot_count": len(remaining),
@@ -844,9 +1031,12 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
     try:
         for job in effective_jobs:
             name = job["name"]
-            started_iso = datetime.now(timezone.utc).isoformat()
+            started_dt = datetime.now(timezone.utc)
+            started_iso = started_dt.isoformat()
             update_job_state(state_dir, name, {
                 "last_run": started_iso,
+                "started_at": started_iso,
+                "finished_at": None,
                 "status": "running",
                 "snapshot": None,
                 "duration_s": None,
@@ -860,22 +1050,32 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
             try:
                 job_host, _job_base = split_dest(job["dest"])
                 if job_host and job_host not in daemon_ready:
-                    ensure_rsync_daemon(job_host, effective_cfg, logger)
+                    ensure_rsync_daemon(job_host, effective_cfg, logger, src_ip=job.get("_src_ip"))
                     daemon_ready.add(job_host)
                 result = run_job(job, state_dir, logger)
             except Exception as exc:  # noqa: BLE001
                 logger.log(f"[{name}] 异常: {exc}")
+                finished_dt = datetime.now(timezone.utc)
+                finished_iso = finished_dt.isoformat()
                 result = {
-                    "last_run": datetime.now(timezone.utc).isoformat(),
+                    "started_at": started_iso,
+                    "finished_at": finished_iso,
+                    "last_run": finished_iso,
                     "status": "error",
                     "snapshot": None,
-                    "duration_s": None,
+                    "duration_s": round((finished_dt - started_dt).total_seconds(), 2),
                     "exit": 1,
                     "error": str(exc),
                     "skipped_dataless_race": 0,
                     "log_tail": list(logger.tail),
                 }
+            result = dict(result)
+            finished_at = result.get("finished_at") or result.get("last_run") or datetime.now(timezone.utc).isoformat()
+            result["started_at"] = started_iso
+            result["finished_at"] = finished_at
+            result["last_run"] = finished_at
             update_job_state(state_dir, name, result)
+            record_snapshot_state(state_dir, name, job, result)
             logger.log(f"[{name}] 完成 status={result['status']} snapshot={result.get('snapshot')} "
                        f"duration={result.get('duration_s')}s")
             if result.get("status") != "ok":
@@ -1102,6 +1302,7 @@ def aggregate_status(cfg: dict, state_dir: Path) -> dict:
         jobs_out.append(st)
     return {
         "generated_at": now.isoformat(),
+        "version": cfg.get("server", {}).get("version") or VERSION,
         "healthy": health["healthy"],
         "failing": health["failing"],
         "max_age_hours": float(cfg["server"].get("max_age_hours", 26)),
@@ -1143,35 +1344,95 @@ class Runtime:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "doc-backup/1"
+    server_version = f"doc-backup/{VERSION}"
+    timeout = 60
+
+    @staticmethod
+    def _is_client_disconnect(exc: BaseException) -> bool:
+        return isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError))
+
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
 
     @property
     def rt(self) -> Runtime:
         return self.server.runtime  # type: ignore[attr-defined]
 
-    def _send_json(self, code: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    SECURITY_HEADERS = [
+        ("Content-Security-Policy",
+         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+         "script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Frame-Options", "DENY"),
+    ]
+
+    def _send_body(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Request-Id", getattr(self, "request_id", "-"))
+        for key, value in self.SECURITY_HEADERS:
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_body(code, body, "application/json; charset=utf-8")
+
     def _send_html(self, code: int, html: str) -> None:
-        body = html.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_body(code, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
+        self._send_body(code, text.encode("utf-8"), content_type)
+
+    def _api_error(self, exc: ApiError) -> None:
+        payload = {
+            "ok": False,
+            "error": {
+                "code": getattr(exc, "code", "INTERNAL_ERROR"),
+                "message": getattr(exc, "message", str(exc)),
+                "request_id": getattr(self, "request_id", "-"),
+            },
+        }
+        self._send_json(getattr(exc, "status", 500), payload)
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
         sys.stderr.write("[http] %s - %s\n" % (self.address_string(), fmt % args))
 
     def do_GET(self) -> None:  # noqa: N802
-        path = self.path.split("?", 1)[0]
+        self.request_id = secrets.token_hex(16)
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            self._dispatch_get(path, params)
+        except ApiError as exc:
+            self._api_error(exc)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_client_disconnect(exc):
+                self.close_connection = True
+                return
+            self.log_message("internal error: %s", exc)
+            if path.startswith("/api/") or path == "/archives/INDEX.md":
+                self._api_error(ApiError("服务内部错误"))
+            else:
+                self._send_html(500, web_mod._shell(
+                    "", "错误",
+                    '<div class="card">' + web_mod._error_block(
+                        "页面渲染失败", "服务内部错误", "INTERNAL_ERROR",
+                        request_id=self.request_id) + "</div>",
+                    web_mod.iso(web_mod.utc_now())))
+
+    def _dispatch_get(self, path: str, params: dict) -> None:
+        if path == "/livez":
+            self._send_json(200, {"ok": True})
+            return
         if path == "/healthz":
             state = load_state(self.rt.state_dir)
             health = compute_health(self.rt.cfg, state)
@@ -1182,14 +1443,92 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                       "max_age_hours": float(self.rt.cfg["server"].get("max_age_hours", 26))})
             return
         if path == "/api/status":
-            self._send_json(200, aggregate_status(self.rt.cfg, self.rt.state_dir))
+            payload = aggregate_status(self.rt.cfg, self.rt.state_dir)
+            try:
+                adata = archive_mod.load_archive_index(self.rt.cfg, self.rt.state_dir)
+                idx = adata["index"]
+                payload["archives"] = {
+                    "status": "ok",
+                    "files": idx["entry_count"],
+                    "bytes": idx["total_bytes"],
+                    "freshness": idx["freshness"],
+                    "updated_at": idx["updated_at"],
+                }
+            except ApiError as exc:
+                payload["archives"] = {"status": "unknown", "error": exc.code}
+            try:
+                mdata = models_mod.load_models(self.rt.cfg)
+                ms = mdata["summary"]
+                payload["models"] = {
+                    "status": "ok",
+                    "count": ms["model_count"],
+                    "bytes": ms["total_size_bytes"],
+                    "total_size_display": ms["total_size_display"],
+                    "health_generated_at": ms.get("health_generated_at"),
+                }
+            except ApiError as exc:
+                payload["models"] = {"status": "unknown", "error": exc.code}
+            self._send_json(200, payload)
+            return
+        if path == "/api/jobs":
+            self._send_json(200, jobs_mod.api_jobs(self.rt.cfg, self.rt.state_dir, params))
+            return
+        m = re.fullmatch(r"/api/jobs/([^/]+)/snapshots", path)
+        if m:
+            self._send_json(200, jobs_mod.api_snapshots(self.rt.cfg, self.rt.state_dir, m.group(1), params))
+            return
+        if path == "/api/archives/verify":
+            self._send_json(200, archive_mod.load_archive_verify(self.rt.cfg, self.rt.state_dir))
+            return
+        if path == "/api/archives":
+            self._send_json(200, archive_mod.api_archives(self.rt.cfg, self.rt.state_dir, params))
+            return
+        if path == "/api/models":
+            self._send_json(200, models_mod.api_models(self.rt.cfg, self.rt.state_dir, params))
+            return
+        if path == "/api/system":
+            self._send_json(200, system_mod.build_system(self.rt.cfg, self.rt.state_dir))
+            return
+        if path == "/api/audit":
+            limit = parse_int(params, "limit", 20, minimum=1, maximum=200)
+            self._send_json(200, system_mod.read_audit(self.rt.state_dir, limit))
+            return
+        if path == "/archives/INDEX.md":
+            self._send_text(200, archive_mod.read_archive_markdown(self.rt.cfg, self.rt.state_dir),
+                            "text/markdown; charset=utf-8")
             return
         if path in ("/", "/index.html"):
-            self._send_html(200, DASHBOARD_HTML)
+            self._send_html(200, web_mod.render_dashboard(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/jobs":
+            self._send_html(200, web_mod.render_jobs(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/archives":
+            self._send_html(200, web_mod.render_archives(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/models":
+            self._send_html(200, web_mod.render_models(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/system":
+            self._send_html(200, web_mod.render_system(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
             return
         self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._dispatch_post()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_client_disconnect(exc):
+                self.close_connection = True
+                return
+            self.log_message("internal error: %s", exc)
+            try:
+                self._send_json(500, {"error": "internal server error"})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
+    def _dispatch_post(self) -> None:
+        self.request_id = secrets.token_hex(16)
         path = self.path.split("?", 1)[0]
         if path != "/api/v1/run":
             self._send_json(404, {"error": "not found"})
@@ -1209,17 +1548,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 body = json.loads(raw.decode("utf-8"))
             except (ValueError, UnicodeDecodeError):
+                system_mod.append_audit(self.rt.state_dir, "-", "invalid_json", self.request_id)
                 self._send_json(400, {"error": "invalid json"})
                 return
             if not isinstance(body, dict):
+                system_mod.append_audit(self.rt.state_dir, "-", "invalid_body", self.request_id)
                 self._send_json(400, {"error": "body must be a JSON object"})
                 return
 
         job = body.get("job")
         if job is not None and not isinstance(job, str):
+            system_mod.append_audit(self.rt.state_dir, "-", "invalid_job", self.request_id)
             self._send_json(400, {"error": "job must be a string"})
             return
         if job is not None and get_job(self.rt.cfg, job) is None:
+            system_mod.append_audit(self.rt.state_dir, job, "unknown_job", self.request_id)
             self._send_json(404, {"error": f"unknown job: {job}"})
             return
 
@@ -1227,10 +1570,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if lock_held(self.rt.state_dir) or any(
             st.get("status") == "running" for st in state.get("jobs", {}).values()
         ):
+            system_mod.append_audit(self.rt.state_dir, job or "all", "conflict", self.request_id)
             self._send_json(409, {"error": "backup already running"})
             return
 
         spawn_run(self.rt.config_path, self.rt.state_dir, job)
+        system_mod.append_audit(self.rt.state_dir, job or "all", "accepted", self.request_id)
         self._send_json(202, {"accepted": True, "job": job or "all"})
 
     def do_HEAD(self) -> None:  # noqa: N802
@@ -1241,6 +1586,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class DocBackupHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
     def __init__(self, addr, runtime: Runtime):
         self.runtime = runtime
@@ -1282,6 +1628,9 @@ def main(argv: list[str] | None = None) -> int:
     p_status.add_argument("--json", action="store_true", help="机器可读 JSON")
 
     sub.add_parser("serve", help="启动 HTTP 面板/API 服务")
+    sub.add_parser("archive-index-refresh", help="从 NAS 拉取归档索引到本地镜像")
+    sub.add_parser("capacity-refresh", help="SSH 到 NAS 刷新容量缓存（请求路径不重扫描）")
+    sub.add_parser("archive-verify", help="SSH 流式校验 NAS 归档 sha256sums.txt，摘要写入本地 archive-verify.json")
 
     args = ap.parse_args(argv)
     cfg = load_config(config_path(args.config))
@@ -1293,6 +1642,18 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_status(cfg, state_dir, args.json)
     if args.cmd == "serve":
         return cmd_serve(cfg, state_dir)
+    if args.cmd == "archive-index-refresh":
+        meta = archive_mod.refresh_archive_index(cfg, state_dir)
+        print(json.dumps(meta, ensure_ascii=False))
+        return 0
+    if args.cmd == "capacity-refresh":
+        payload = system_mod.refresh_capacity(cfg, state_dir)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    if args.cmd == "archive-verify":
+        payload = archive_mod.verify_archive(cfg, state_dir)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if payload.get("ok_boolean") else 1
     return 2
 
 

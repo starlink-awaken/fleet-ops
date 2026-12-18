@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import re
@@ -41,6 +42,7 @@ bind = "100.68.80.44"
 port = 18500
 token_file = "{token_file}"
 max_age_hours = 26
+fleet_ops_repo = "{(tmp / 'fleet-ops').as_posix()}"
 
 [[job]]
 name = "alpha"
@@ -193,59 +195,194 @@ class ExcludeTest(unittest.TestCase):
 
 
 class DestTest(unittest.TestCase):
-    def test_resolve_dest_prefers_reachable_lan(self):
-        job = {
+    def _job(self):
+        return {
             "name": "alpha",
             "dest": "unit-nas-01:/backup/alpha",
             "dest_lan": "192.168.77.235:/backup/alpha",
         }
-        with mock.patch.object(doc_backup.socket, "create_connection",
-                               return_value=mock.MagicMock()) as m:
+
+    def test_resolve_dest_prefers_reachable_lan_with_source_binding(self):
+        job = self._job()
+        with mock.patch.object(doc_backup, "lan_source_candidates",
+                               return_value=["192.168.77.217", "192.168.77.2"]) as cands, \
+             mock.patch.object(doc_backup, "probe_lan_source",
+                               return_value=(True, "ssh+rsync")) as probe:
             eff, label = doc_backup.resolve_job_dest(job)
         self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
-        self.assertEqual(label, "lan(192.168.77.235)")
+        self.assertEqual(label, "lan(192.168.77.235) src=192.168.77.217")
+        self.assertEqual(eff["_src_ip"], "192.168.77.217")
         self.assertEqual(job["dest"], "unit-nas-01:/backup/alpha")
-        self.assertEqual(m.call_count, 1)
-        self.assertEqual(m.call_args.kwargs.get("timeout"), 5)
+        cands.assert_called_once_with("192.168.77.235")
+        probe.assert_called_once_with("192.168.77.235", "192.168.77.217")
 
-    def test_resolve_dest_retries_lan_probe_then_succeeds(self):
-        job = {
-            "name": "alpha",
-            "dest": "unit-nas-01:/backup/alpha",
-            "dest_lan": "192.168.77.235:/backup/alpha",
-        }
+    def test_probe_lan_source_binds_kwarg_for_ssh_and_rsync_ports(self):
         with mock.patch.object(doc_backup.socket, "create_connection",
-                               side_effect=[OSError("first"), mock.MagicMock()]) as m, \
+                               return_value=mock.MagicMock()) as m:
+            ok, detail = doc_backup.probe_lan_source("192.168.77.235", "192.168.77.217")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "ssh+rsync")
+        self.assertEqual(m.call_count, 2)
+        first, second = m.call_args_list
+        self.assertEqual(first.args[0], ("192.168.77.235", 22))
+        self.assertEqual(first.kwargs.get("timeout"), 5)
+        self.assertEqual(first.kwargs.get("source_address"), ("192.168.77.217", 0))
+        self.assertEqual(second.args[0], ("192.168.77.235", 18730))
+        self.assertEqual(second.kwargs.get("source_address"), ("192.168.77.217", 0))
+
+    def test_probe_lan_source_accepts_pending_rsync_daemon(self):
+        refused = OSError(61, "Connection refused")
+        with mock.patch.object(doc_backup.socket, "create_connection",
+                               side_effect=[mock.MagicMock(), refused]):
+            ok, detail = doc_backup.probe_lan_source("192.168.77.235", "192.168.77.217")
+        self.assertTrue(ok)
+        self.assertIn("rsync daemon 尚未启动", detail)
+
+    def test_probe_lan_source_rejects_rsync_timeout(self):
+        timeout_exc = OSError(60, "Operation timed out")
+        with mock.patch.object(doc_backup.socket, "create_connection",
+                               side_effect=[mock.MagicMock(), timeout_exc]):
+            ok, detail = doc_backup.probe_lan_source("192.168.77.235", "192.168.77.217")
+        self.assertFalse(ok)
+        self.assertIn("rsync 探测失败", detail)
+
+    def test_resolve_dest_retries_same_source_then_succeeds(self):
+        job = self._job()
+        with mock.patch.object(doc_backup, "lan_source_candidates",
+                               return_value=["192.168.77.217"]), \
+             mock.patch.object(doc_backup, "probe_lan_source",
+                               side_effect=[(False, "first"),
+                                            (True, "ssh+rsync")]) as probe, \
              mock.patch.object(doc_backup.time, "sleep") as sl:
             eff, label = doc_backup.resolve_job_dest(job)
         self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
-        self.assertEqual(label, "lan(192.168.77.235)")
-        self.assertEqual(m.call_count, 2)
+        self.assertEqual(label, "lan(192.168.77.235) src=192.168.77.217")
+        self.assertEqual(probe.call_count, 2)
         self.assertEqual(sl.call_count, 1)
 
+    def test_resolve_dest_tries_next_source_address_on_failure(self):
+        job = self._job()
+        side_effect = [(False, "no route")] * 3 + [(True, "ssh+rsync")]
+        with mock.patch.object(doc_backup, "lan_source_candidates",
+                               return_value=["192.168.77.217", "192.168.77.2"]), \
+             mock.patch.object(doc_backup, "probe_lan_source",
+                               side_effect=side_effect) as probe, \
+             mock.patch.object(doc_backup.time, "sleep") as sl:
+            eff, label = doc_backup.resolve_job_dest(job)
+        self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
+        self.assertEqual(eff["_src_ip"], "192.168.77.2")
+        self.assertEqual(label, "lan(192.168.77.235) src=192.168.77.2")
+        self.assertEqual(probe.call_count, 4)
+        self.assertEqual(probe.call_args_list[-1], mock.call("192.168.77.235", "192.168.77.2"))
+        self.assertEqual(sl.call_count, 2)
+
     def test_resolve_dest_falls_back_to_tailscale_and_logs(self):
-        job = {
-            "name": "alpha",
-            "dest": "unit-nas-01:/backup/alpha",
-            "dest_lan": "192.168.77.235:/backup/alpha",
-        }
+        job = self._job()
         logger = mock.MagicMock()
-        with mock.patch.object(doc_backup.socket, "create_connection",
-                               side_effect=OSError("unreachable")) as m, \
+        with mock.patch.object(doc_backup, "lan_source_candidates",
+                               return_value=["192.168.77.217", "192.168.77.2"]), \
+             mock.patch.object(doc_backup, "probe_lan_source",
+                               return_value=(False, "unreachable")) as probe, \
              mock.patch.object(doc_backup.time, "sleep") as sl:
             eff, label = doc_backup.resolve_job_dest(job, logger=logger)
         self.assertEqual(eff["dest"], "unit-nas-01:/backup/alpha")
         self.assertEqual(label, "tailscale(unit-nas-01)")
-        self.assertEqual(m.call_count, 3)
-        self.assertTrue(all(c.kwargs.get("timeout") == 5 for c in m.call_args_list))
-        self.assertEqual(sl.call_count, 2)
+        self.assertIsNone(eff["_src_ip"])
+        self.assertEqual(probe.call_count, 6)
+        self.assertEqual(sl.call_count, 4)
         logger.log.assert_called_once_with(
-            "LAN 探测失败（192.168.77.235:22）: unreachable，回退 tailscale")
+            "LAN 探测失败（192.168.77.235:22）: "
+            "192.168.77.217: unreachable; 192.168.77.2: unreachable，回退 tailscale")
+
+    def test_resolve_dest_without_local_candidates_uses_unbound_probe(self):
+        job = self._job()
+        with mock.patch.object(doc_backup, "lan_source_candidates", return_value=[]), \
+             mock.patch.object(doc_backup.socket, "create_connection",
+                               return_value=mock.MagicMock()) as m:
+            eff, label = doc_backup.resolve_job_dest(job)
+        self.assertEqual(eff["dest"], "192.168.77.235:/backup/alpha")
+        self.assertEqual(label, "lan(192.168.77.235)")
+        self.assertIsNone(eff["_src_ip"])
+        self.assertEqual(m.call_count, 1)
+        self.assertEqual(m.call_args.args[0], ("192.168.77.235", 22))
+        self.assertEqual(m.call_args.kwargs.get("timeout"), 5)
+
+    def test_lan_source_candidates_filters_subnet_and_prefers_en12(self):
+        ifaces = [
+            ("en0", "192.168.47.67", "0xfffff800"),
+            ("en10", "192.168.77.2", "0xffffff00"),
+            ("utun0", "100.68.80.44", "0xffffffff"),
+            ("en12", "192.168.77.217", "0xffffff00"),
+            ("lo0", "127.0.0.1", "0xff000000"),
+            ("en13", "169.254.198.80", "0xffff0000"),
+        ]
+        with mock.patch.object(doc_backup, "local_ipv4_interfaces", return_value=ifaces), \
+             mock.patch.object(doc_backup.socket, "gethostbyname", return_value="192.168.77.235"):
+            self.assertEqual(doc_backup.lan_source_candidates("192.168.77.235"),
+                             ["192.168.77.217", "192.168.77.2"])
+
+    def test_local_ipv4_interfaces_parses_ifconfig_output(self):
+        sample = (
+            "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\n"
+            "\tinet 127.0.0.1 netmask 0xff000000\n"
+            "en12: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n"
+            "\tinet 192.168.77.217 netmask 0xffffff00 broadcast 192.168.77.255\n"
+            "\tinet6 fe80::1%en12 prefixlen 64 tentative\n"
+            "en10: flags=8863<UP> mtu 1500\n"
+            "\tinet 192.168.77.2 netmask 0xffffff00 broadcast 192.168.77.255\n"
+        )
+        proc = mock.MagicMock(returncode=0, stdout=sample)
+        with mock.patch.object(doc_backup.subprocess, "run", return_value=proc):
+            rows = doc_backup.local_ipv4_interfaces()
+        self.assertEqual(rows, [
+            ("lo0", "127.0.0.1", "0xff000000"),
+            ("en12", "192.168.77.217", "0xffffff00"),
+            ("en10", "192.168.77.2", "0xffffff00"),
+        ])
+
+    def test_ssh_exec_and_write_bind_source_address_when_given(self):
+        proc = mock.MagicMock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(doc_backup.subprocess, "run", return_value=proc) as run:
+            doc_backup.ssh_exec("192.168.77.235", "hostname", src_ip="192.168.77.217")
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[:5], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
+            self.assertIn("-b", cmd)
+            self.assertEqual(cmd[cmd.index("-b") + 1], "192.168.77.217")
+            self.assertEqual(cmd[-2:], ["192.168.77.235", "hostname"])
+            doc_backup.ssh_write("192.168.77.235", "cat > f", "data", src_ip="192.168.77.217")
+            cmd2 = run.call_args.args[0]
+            self.assertEqual(cmd2[cmd2.index("-b") + 1], "192.168.77.217")
+            self.assertEqual(cmd2[-2], "192.168.77.235")
+        with mock.patch.object(doc_backup.subprocess, "run", return_value=proc) as run:
+            doc_backup.ssh_exec("unit-nas-01", "hostname")
+            self.assertNotIn("-b", run.call_args.args[0])
+
+    def test_rsync_source_uses_address_flag_for_daemon_with_src_ip(self):
+        logger = mock.MagicMock()
+        proc = mock.MagicMock(returncode=0, stderr="")
+        with mock.patch.object(doc_backup, "run_cmd", return_value=proc) as rc:
+            ret, _ = doc_backup.rsync_source(
+                Path("/src"), "Documents", "192.168.77.235", "/backup/documents",
+                "20261218T000000Z", None, Path("/tmp/x.exclude"), logger, "documents",
+                src_ip="192.168.77.217")
+        self.assertEqual(ret, 0)
+        cmd = rc.call_args.args[0]
+        self.assertIn("--address=192.168.77.217", cmd)
+        self.assertEqual(cmd[-1],
+                         "rsync://192.168.77.235:18730/documents/snapshots/20261218T000000Z/Documents")
+        with mock.patch.object(doc_backup, "run_cmd", return_value=proc) as rc2:
+            doc_backup.rsync_source(
+                Path("/src"), "Documents", "192.168.77.235", "/backup/documents",
+                "20261218T000000Z", None, Path("/tmp/x.exclude"), logger, "documents")
+        self.assertNotIn("--address", " ".join(rc2.call_args.args[0]))
 
     def test_rsync_hosts_allow_contains_source_ip_and_tailnet_ip(self):
         with mock.patch.object(doc_backup, "local_source_ip", return_value="192.168.77.2"):
             self.assertEqual(doc_backup.rsync_hosts_allow("192.168.77.235"),
                              ["192.168.77.2", "100.68.80.44"])
+            self.assertEqual(
+                doc_backup.rsync_hosts_allow("192.168.77.235", src_ip="192.168.77.217"),
+                ["192.168.77.217", "192.168.77.2", "100.68.80.44"])
         with mock.patch.object(doc_backup, "local_source_ip", return_value="100.68.80.44"):
             self.assertEqual(doc_backup.rsync_hosts_allow("unit-nas-01"),
                              ["100.68.80.44"])
@@ -290,6 +427,71 @@ class SnapshotTest(unittest.TestCase):
             self.assertTrue(rm_mock.called)
             self.assertEqual(result["snapshot_count"], 4)
             self.assertEqual(result["snapshot_count"], len(list(snaps.iterdir())))
+
+    def test_cmd_run_records_started_at_and_finished_at(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            token_file = tmp / "token"
+            token_file.write_text("test-token\n", encoding="utf-8")
+            cfg_path = _write_config(tmp, token_file)
+            cfg = doc_backup.load_config(cfg_path)
+            state_dir = tmp / "state"
+            seen_running = {}
+
+            def fake_run_job(job, sd, logger):
+                st = json.loads((Path(sd) / "state.json").read_text(encoding="utf-8"))["jobs"]["alpha"]
+                seen_running.update(st)
+                finished = datetime.now(timezone.utc).isoformat()
+                return {
+                    "started_at": "2000-01-01T00:00:00+00:00",
+                    "finished_at": finished,
+                    "last_run": finished,
+                    "status": "ok",
+                    "snapshot": "20261218T000000Z",
+                    "duration_s": 1.25,
+                    "exit": 0,
+                    "error": None,
+                }
+
+            with mock.patch.object(doc_backup, "resolve_job_dest",
+                                   side_effect=lambda job, logger=None: (dict(job, _path_label="lan(test)"), "lan(test)")), \
+                 mock.patch.object(doc_backup, "ensure_rsync_daemon", return_value=None), \
+                 mock.patch.object(doc_backup, "run_job", side_effect=fake_run_job):
+                rc = doc_backup.cmd_run(cfg, state_dir, "alpha")
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_running["status"], "running")
+            self.assertTrue(seen_running["started_at"])
+            self.assertIsNone(seen_running["finished_at"])
+            final = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["jobs"]["alpha"]
+            self.assertEqual(final["status"], "ok")
+            self.assertEqual(final["started_at"], seen_running["started_at"])
+            self.assertNotEqual(final["started_at"], "2000-01-01T00:00:00+00:00")
+            self.assertTrue(final["finished_at"])
+            self.assertEqual(final["last_run"], final["finished_at"])
+            self.assertEqual(final["snapshot"], "20261218T000000Z")
+            self.assertEqual(final["duration_s"], 1.25)
+
+    def test_cmd_run_records_finished_at_on_exception(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            token_file = tmp / "token"
+            token_file.write_text("test-token\n", encoding="utf-8")
+            cfg = doc_backup.load_config(_write_config(tmp, token_file))
+            state_dir = tmp / "state"
+            with mock.patch.object(doc_backup, "resolve_job_dest",
+                                   side_effect=lambda job, logger=None: (dict(job, _path_label="lan(test)"), "lan(test)")), \
+                 mock.patch.object(doc_backup, "ensure_rsync_daemon", return_value=None), \
+                 mock.patch.object(doc_backup, "run_job", side_effect=RuntimeError("boom")):
+                rc = doc_backup.cmd_run(cfg, state_dir, "alpha")
+            self.assertEqual(rc, 1)
+            final = json.loads((state_dir / "state.json").read_text(encoding="utf-8"))["jobs"]["alpha"]
+            self.assertEqual(final["status"], "error")
+            self.assertEqual(final["error"], "boom")
+            self.assertTrue(final["started_at"])
+            self.assertTrue(final["finished_at"])
+            self.assertEqual(final["last_run"], final["finished_at"])
+            self.assertIsInstance(final["duration_s"], (int, float))
+            self.assertGreaterEqual(final["duration_s"], 0)
 
     def test_plan_retention_fewer_than_keep(self):
         kept, deleted = doc_backup.plan_retention(["20260101T000000Z"], 7)
@@ -392,6 +594,61 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code, 503)
         self.assertEqual([f["job"] for f in json.loads(body)["failing"]], ["alpha"])
 
+    def test_livez_does_not_read_state_and_healthz_running_is_503(self):
+        (self.state_dir / "state.json").write_text("{not valid json", encoding="utf-8")
+        code, body, headers = _http(self.base + "/livez")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        self.assertIn("application/json", headers.get("Content-Type", ""))
+
+        self._set_state({
+            "alpha": {"status": "running", "started_at": self._now(),
+                      "last_run": self._now(), "finished_at": None},
+            "beta": {"status": "ok", "last_run": self._now()},
+        })
+        code, body, _ = _http(self.base + "/healthz")
+        self.assertEqual(code, 503)
+        self.assertEqual([f["job"] for f in json.loads(body)["failing"]], ["alpha"])
+        code, body, _ = _http(self.base + "/livez")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+
+    def test_error_block_renders_request_id_and_escapes(self):
+        html = doc_backup.web_mod._error_block(
+            "标题", "消息", "E_CODE", "/retry", request_id='<script>"x')
+        self.assertIn("E_CODE · request_id: &lt;script&gt;&quot;x", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn('class="retry"', html)
+
+        plain = doc_backup.web_mod._error_block("标题", "消息", "E_CODE", "/retry")
+        self.assertIn("E_CODE", plain)
+        self.assertNotIn("request_id", plain)
+
+        only_id = doc_backup.web_mod._error_block("标题", "消息", request_id="rid-123")
+        self.assertIn("request_id: rid-123", only_id)
+        no_meta = doc_backup.web_mod._error_block("标题", "消息")
+        self.assertNotIn("err-code", no_meta)
+
+    def test_page_error_includes_handler_request_id(self):
+        (self.state_dir / "archive-index.jsonl").unlink(missing_ok=True)
+        code, html, headers = _http(self.base + "/archives")
+        self.assertEqual(code, 200)
+        rid = headers.get("X-Request-Id", "")
+        self.assertTrue(rid)
+        self.assertIn(f"request_id: {rid}", html)
+        self.assertIn("DATA_SOURCE_UNAVAILABLE", html)
+
+    def test_appshell_states_theme_and_keyboard_markup(self):
+        code, html, _ = _http(self.base + "/")
+        self.assertEqual(code, 200)
+        for needle in (
+            'id="themeToggle"', "fms-theme", "localStorage.getItem",
+            "localStorage.setItem", "prefers-color-scheme", "data-theme",
+            "Escape", "focus-visible", "drawerBackdrop", "lastTrigger.focus()",
+            "skeleton", "empty-state", "error-state",
+        ):
+            self.assertIn(needle, html, needle)
+
     def test_status_and_dashboard(self):
         self._set_state({
             "alpha": {"status": "ok", "last_run": self._now(), "snapshot": "20261215T000000Z",
@@ -408,7 +665,10 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
         self.assertIn("doc-backup", html)
-        self.assertIn("立即备份", html)
+        self.assertIn("总览", html)
+        self.assertIn("归档库", html)
+        self.assertIn("模型库", html)
+        self.assertNotIn("立即备份", html)
         self.assertNotIn("https://cdn", html)
 
     def test_post_auth_401(self):
@@ -468,6 +728,697 @@ class ServerTest(unittest.TestCase):
                            headers={"Authorization": f"Bearer {self.token}"}, body=b"{not json")
         self.assertEqual(code, 400)
 
+    # ── Phase 1/2: 归档 / 模型 / 任务 / 系统只读 API 与页面 ──────────────
+
+    def _seed_archive(self, items=None):
+        entries = items or [
+            {"path": "agent-sessions-20261217/claude/abc/session.jsonl", "bytes": 1200,
+             "mtime": "2026-12-17T10:00:00Z", "sha256": "a" * 64},
+            {"path": "sessions-bulk-20261217/rollout-2026-12-16.jsonl.zst", "bytes": 900,
+             "mtime": "2026-12-17T11:00:00Z", "sha256": "b" * 64},
+            {"path": "model-fleet-20261217/workspace/projects-archived-20261217.tar", "bytes": 300,
+             "mtime": "2026-12-17T12:00:00Z", "sha256": "c" * 64},
+        ]
+        (self.state_dir / "archive-index.jsonl").write_text(
+            "\n".join(json.dumps(e, ensure_ascii=False) for e in entries) + "\n", encoding="utf-8")
+        (self.state_dir / "archive-index.md").write_text("# 归档索引\n\n示例 INDEX。\n", encoding="utf-8")
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (self.state_dir / "archive-index-meta.json").write_text(json.dumps({
+            "source": "/home/xiamingxing/backups/archive/index.jsonl",
+            "updated_at": now, "fetched_at": now, "entry_count": len(entries),
+        }), encoding="utf-8")
+
+    def _seed_models(self):
+        repo = self.tmp / "fleet-ops"
+        ssot = repo / "tools" / "model_fleet" / "ssot" / "models-inventory.yaml"
+        ssot.parent.mkdir(parents=True, exist_ok=True)
+        ssot.write_text("""version: 1
+total_unique_models: 2
+generated_at: '2026-12-16T03:48:36.393669Z'
+
+nodes:
+  - mbp
+  - unit-mac-03
+  - unit-mac-02
+  - unit-mac-04
+  - unit-nas-01
+
+models:
+  - path: Duckets/Qwen4-35B-A3B-Splash-4bit
+    bytes: 30421598262  # 28.33 GB
+    files: 21
+    hosts: [unit-mac-04,mbp,unit-mac-02,unit-nas-01]
+    primary: unit-mac-04
+    layer_suggestion: warm
+  - path: qwen/qwen3-8b-test
+    bytes: 1000
+    files: 2
+    hosts: [mbp]
+    primary: mbp
+    layer_suggestion: hot
+""", encoding="utf-8")
+        health = repo / "evidence" / "model-fleet" / "health-20261217T132659Z.json"
+        health.parent.mkdir(parents=True, exist_ok=True)
+        health.write_text("""=== 节点健康 ===
+  unit-mac-04    app=0.4.31+1   llmster=llmster    port=1   models=33   OK
+  unit-mac-03    app=NONE       llmster=NONE       port=0   models=?    CHECK
+  unit-mac-01    app=0.4.31+1   llmster=llmster    port=1   models=14   OK
+  unit-mac-02    app=NONE       llmster=NONE       port=0   models=?    CHECK
+  mbp            app=0.4.31+1   llmster=           port=2   models=5    OK
+=== NAS 冷备盘 ===
+   /dev/sdb         13T  922G   12T   8% /mnt/@usb/sdb
+  SSOT 副本: OK
+  冷备完成度: SSOT应备=63 / NAS实有=63 / OK
+
+健康节点: 3/5
+""", encoding="utf-8")
+
+    def test_api_jobs_and_snapshots(self):
+        code, body, _ = _http(self.base + "/api/jobs")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual([j["name"] for j in data["jobs"]], ["alpha", "beta"])
+        self.assertIsNone(data["jobs"][0]["last_run"])
+        self.assertEqual(data["jobs"][0]["keep"], 2)
+        self.assertEqual(data["jobs"][0]["schedule"], "04:35")
+        self.assertIn("/snapshots/<ts>/", data["jobs"][0]["dest"])
+
+        self._set_state({"alpha": {"status": "ok", "last_run": self._now(), "snapshot": "20261215T000000Z",
+                                   "duration_s": 3.2, "snapshot_count": 2}})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual([j["name"] for j in data["jobs"]], ["alpha"])
+        self.assertEqual(data["jobs"][0]["last_run"]["status"], "success")
+        self.assertEqual(data["jobs"][0]["last_run"]["snapshot"], "20261215T000000Z")
+
+        code, body, _ = _http(self.base + "/api/jobs?job=nope")
+        self.assertEqual(code, 404)
+        self.assertEqual(json.loads(body)["error"]["code"], "JOB_NOT_FOUND")
+
+        code, body, _ = _http(self.base + "/api/jobs/alpha/snapshots")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertFalse(data["history_available"])
+        self.assertEqual(data["snapshots"], [])
+        code, body, _ = _http(self.base + "/api/jobs/nope/snapshots")
+        self.assertEqual(code, 404)
+        self.assertEqual(json.loads(body)["error"]["code"], "JOB_NOT_FOUND")
+
+    def test_api_jobs_last_run_passes_through_new_timestamps(self):
+        started = "2026-12-18T04:08:18.123456+00:00"
+        finished = "2026-12-18T04:13:34.717734+00:00"
+        self._set_state({"alpha": {
+            "status": "ok",
+            "last_run": finished,
+            "started_at": started,
+            "finished_at": finished,
+            "duration_s": 310.7,
+            "snapshot": "20261218T040821Z",
+            "error": None,
+        }})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        lr = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(lr["status"], "success")
+        self.assertEqual(lr["started_at"], started)
+        self.assertEqual(lr["finished_at"], finished)
+        self.assertEqual(lr["snapshot"], "20261218T040821Z")
+        self.assertIsNone(lr["error"])
+        self.assertNotIn("started_at_derived", lr)
+
+    def test_api_jobs_last_run_derives_started_at_for_legacy_state(self):
+        completed = "2026-12-18T04:13:34.717734+00:00"
+        self._set_state({"alpha": {
+            "status": "ok",
+            "last_run": completed,
+            "duration_s": 310.7,
+            "snapshot": "20261218T040821Z",
+        }})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        lr = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(lr["status"], "success")
+        self.assertEqual(lr["finished_at"], completed)
+        self.assertEqual(lr["started_at"], "2026-12-18T04:08:24Z")
+        self.assertNotEqual(lr["started_at"], completed)
+        self.assertTrue(lr["started_at_derived"])
+        self.assertEqual(lr["snapshot"], "20261218T040821Z")
+
+    def test_api_jobs_last_run_legacy_does_not_label_completion_as_start(self):
+        completed = "2026-12-18T04:13:34+00:00"
+        self._set_state({"alpha": {"status": "ok", "last_run": completed, "duration_s": None}})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        lr = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(lr["finished_at"], completed)
+        self.assertIsNone(lr["started_at"])
+        self.assertNotIn("started_at_derived", lr)
+
+    def test_api_jobs_last_run_running_state_unaffected(self):
+        started = "2026-12-18T04:08:18+00:00"
+        self._set_state({"alpha": {
+            "status": "running",
+            "started_at": started,
+            "finished_at": None,
+            "last_run": started,
+            "duration_s": None,
+        }})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        lr = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(lr["status"], "running")
+        self.assertEqual(lr["started_at"], started)
+        self.assertIsNone(lr["finished_at"])
+        self.assertNotIn("started_at_derived", lr)
+
+    def test_api_jobs_last_run_legacy_running_state_unaffected(self):
+        started = "2026-12-18T04:08:18+00:00"
+        self._set_state({"alpha": {"status": "running", "last_run": started}})
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        lr = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(lr["status"], "running")
+        self.assertEqual(lr["started_at"], started)
+        self.assertIsNone(lr["finished_at"])
+
+    def test_api_archives_and_errors(self):
+        self._seed_archive()
+        code, body, _ = _http(self.base + "/api/archives?q=no-such-keyword&limit=10")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["index"]["entry_count"], 3)
+        self.assertEqual(data["total"], 0)
+        code, body, _ = _http(self.base + "/api/archives?q=rollout&limit=10")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["items"][0]["name"], "rollout-2026-12-16.jsonl.zst")
+        self.assertEqual(data["items"][0]["category"], "codex_session")
+        self.assertEqual(data["items"][0]["hash_status"], "recorded")
+        self.assertEqual(data["limit"], 10)
+        self.assertEqual(data["offset"], 0)
+        self.assertEqual(data["index"]["freshness"], "current")
+
+        for bad in ("limit=0", "limit=abc", "offset=-1", "sort=bogus", "q=" + "x" * 201):
+            code, body, _ = _http(self.base + "/api/archives?" + bad)
+            self.assertEqual(code, 400, bad)
+            self.assertEqual(json.loads(body)["error"]["code"], "INVALID_QUERY")
+
+        (self.state_dir / "archive-index.jsonl").unlink()
+        code, body, _ = _http(self.base + "/api/archives")
+        self.assertEqual(code, 503)
+        self.assertEqual(json.loads(body)["error"]["code"], "DATA_SOURCE_UNAVAILABLE")
+        self.assertTrue(json.loads(body)["ok"] is False)
+
+    def test_api_models_and_errors(self):
+        self._seed_models()
+        code, body, _ = _http(self.base + "/api/models?limit=10")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["summary"]["model_count"], 2)
+        self.assertEqual(data["summary"]["tiers"], ["cold_nas", "warm_backup", "warm_ready", "hot_local"])
+        self.assertEqual(len(data["tiers"]), 4)
+        self.assertEqual(data["tiers"][0]["node"], "unit-nas-01")
+        self.assertEqual(data["tiers"][0]["path"], "/mnt/@usb/sdb/model-fleet-cold")
+        self.assertTrue(any(n["id"] == "unit-mac-04" for n in data["nodes"]))
+        self.assertEqual(data["total"], 2)
+
+        code, body, _ = _http(self.base + "/api/models?q=qwen3-8b-test&limit=1")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(data["total"], 1)
+        self.assertEqual(data["items"][0]["path"], "qwen/qwen3-8b-test")
+
+        for bad in ("limit=0", "limit=abc", "offset=-1", "sort=bogus", "q=" + "x" * 201):
+            code, body, _ = _http(self.base + "/api/models?" + bad)
+            self.assertEqual(code, 400, bad)
+            self.assertEqual(json.loads(body)["error"]["code"], "INVALID_QUERY")
+
+        ssot = self.tmp / "fleet-ops" / "tools" / "model_fleet" / "ssot" / "models-inventory.yaml"
+        ssot.unlink()
+        code, body, _ = _http(self.base + "/api/models")
+        self.assertEqual(code, 503)
+        self.assertEqual(json.loads(body)["error"]["code"], "DATA_SOURCE_UNAVAILABLE")
+
+    def test_api_system_and_status_extension(self):
+        self._seed_archive()
+        self._seed_models()
+        code, body, _ = _http(self.base + "/api/system")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        for key in ("service", "agents", "data_sources", "checks", "security"):
+            self.assertIn(key, data)
+        self.assertEqual(data["service"]["name"], "doc-backup")
+        for check in data["checks"]:
+            self.assertIn("checked_at", check)
+            self.assertIn("source", check)
+        self.assertTrue(data["security"]["token_configured"])
+        self.assertIn(data["security"]["public_exposure"], ("unknown", True, False))
+        self.assertTrue(data["security"]["assets_self_contained"])
+
+        code, body, _ = _http(self.base + "/api/status")
+        status = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual([j["name"] for j in status["jobs"]], ["alpha", "beta"])
+        self.assertEqual(status["archives"]["status"], "ok")
+        self.assertEqual(status["archives"]["files"], 3)
+        self.assertEqual(status["models"]["status"], "ok")
+        self.assertEqual(status["models"]["count"], 2)
+
+    def test_version_reported_in_system_status_header_and_page(self):
+        self.assertEqual(doc_backup.VERSION, "2.0.0")
+        self.assertEqual(doc_backup.load_config(str(self.cfg_path))["server"]["version"],
+                         doc_backup.VERSION)
+        code, body, headers = _http(self.base + "/api/system")
+        self.assertEqual(code, 200)
+        sys_data = json.loads(body)
+        self.assertEqual(sys_data["service"]["version"], doc_backup.VERSION)
+
+        code, body, headers = _http(self.base + "/api/status")
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)["version"], doc_backup.VERSION)
+        self.assertIn(f"doc-backup/{doc_backup.VERSION}", headers.get("Server", ""))
+
+        code, html, _ = _http(self.base + "/system")
+        self.assertEqual(code, 200)
+        self.assertIn("2.0.0", html)
+        self.assertIn("版本", html)
+
+    def test_pages_navigation_security_and_no_external_urls(self):
+        self._seed_archive()
+        self._seed_models()
+        expected = {"总览": "/", "备份任务": "/jobs", "归档库": "/archives",
+                    "模型库": "/models", "系统": "/system"}
+        for label, path in expected.items():
+            code, html, headers = _http(self.base + path)
+            self.assertEqual(code, 200, path)
+            self.assertIn("text/html", headers.get("Content-Type", ""))
+            self.assertIn("Content-Security-Policy", headers)
+            self.assertIn("nosniff", headers.get("X-Content-Type-Options", ""))
+            self.assertNotIn(self.token, html)
+            self.assertNotIn("Bearer ", html)
+            self.assertNotIn("http://", html)
+            self.assertNotIn("https://", html)
+            self.assertNotIn("cdn.", html)
+            for nav in expected:
+                self.assertIn(nav, html, path)
+
+        code, body, headers = _http(self.base + "/archives/INDEX.md")
+        self.assertEqual(code, 200)
+        self.assertIn("text/markdown", headers.get("Content-Type", ""))
+        self.assertIn("归档索引", body)
+
+        # 归档索引缺失时页面仍 200 降级，不抛 500
+        (self.state_dir / "archive-index.jsonl").unlink()
+        code, html, _ = _http(self.base + "/archives")
+        self.assertEqual(code, 200)
+        self.assertIn("DATA_SOURCE_UNAVAILABLE", html)
+        code, html, _ = _http(self.base + "/")
+        self.assertEqual(code, 200)
+
+    def test_html_escaping_and_get_no_side_effects(self):
+        self._seed_archive([
+            {"path": "agent-sessions-20261217/claude/<script>alert(1)</script>.jsonl",
+             "bytes": 12, "mtime": "2026-12-17T10:00:00Z", "sha256": "d" * 64},
+        ])
+        self._seed_models()
+        state_path = self.state_dir / "state.json"
+        code, html, _ = _http(self.base + "/archives")
+        self.assertEqual(code, 200)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        for path in ("/api/status", "/api/jobs", "/api/archives", "/api/models", "/api/system",
+                     "/", "/jobs", "/archives", "/models", "/system"):
+            code, _, _ = _http(self.base + path)
+            self.assertEqual(code, 200, path)
+        self.assertFalse(state_path.exists())
+        self.assertEqual(self.spawned, [])
+
+
+    def test_audit_post_outcomes_and_read(self):
+        # 401 不写审计；读接口无记录时明确 available=false。
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", body=b'{"job":"alpha"}')
+        self.assertEqual(code, 401)
+        code, body, _ = _http(self.base + "/api/audit")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertFalse(data["available"])
+        self.assertEqual(data["items"], [])
+        code, body, _ = _http(self.base + "/api/audit?limit=0")
+        self.assertEqual(code, 400)
+        self.assertEqual(json.loads(body)["error"]["code"], "INVALID_QUERY")
+
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
+                   "X-Request-Id": "req-test-1"}
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", headers=headers,
+                           body=b"{bad")
+        self.assertEqual(code, 400)
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", headers=headers,
+                           body=b'{"job":"nope"}')
+        self.assertEqual(code, 404)
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", headers=headers,
+                           body=b'{"job":"alpha"}')
+        self.assertEqual(code, 202)
+        self._set_state({"alpha": {"status": "running"}})
+        code, _, _ = _http(self.base + "/api/v1/run", method="POST", headers=headers,
+                           body=b'{"job":"alpha"}')
+        self.assertEqual(code, 409)
+
+        code, body, _ = _http(self.base + "/api/audit?limit=3")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["available"])
+        self.assertEqual(data["total"], 4)
+        self.assertEqual([x["result"] for x in data["items"]], ["conflict", "accepted", "unknown_job"])
+        self.assertTrue(all("token" not in json.dumps(x) and self.token not in json.dumps(x) for x in data["items"]))
+        self.assertEqual(data["items"][1]["job"], "alpha")
+
+    def test_snapshot_state_history_written_sorted_and_paged(self):
+        job = {"dest": "unit-nas-01:/tmp/backups/alpha", "keep": 2}
+        for ts in ("20261215T010000Z", "20261217T010000Z", "20261216T010000Z"):
+            doc_backup.record_snapshot_state(self.state_dir, "alpha", job, {
+                "status": "ok", "snapshot": ts, "duration_s": 2, "error": None})
+        state = doc_backup.load_state(self.state_dir)
+        rows = state["jobs"]["alpha"]["snapshots"]
+        self.assertEqual([r["ts"] for r in rows], ["20261217T010000Z", "20261216T010000Z", "20261215T010000Z"])
+        self.assertEqual(rows[0]["path"], "/tmp/backups/alpha/snapshots/20261217T010000Z/")
+        code, body, _ = _http(self.base + "/api/jobs/alpha/snapshots?limit=1&page=2")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertTrue(data["history_available"])
+        self.assertEqual(data["total"], 3)
+        self.assertEqual(data["page"], 2)
+        self.assertEqual(data["snapshots"][0]["ts"], "20261216T010000Z")
+        code, body, _ = _http(self.base + "/jobs")
+        self.assertEqual(code, 200)
+        self.assertIn("快照历史", body)
+        self.assertIn("20261217T010000Z", body)
+
+    def test_archive_paging_sort_and_page_param_validation(self):
+        entries = [
+            {"path": "agent-sessions-20261217/a.jsonl", "bytes": 100, "mtime": "2026-12-17T10:00:00Z", "sha256": "a" * 64},
+            {"path": "sessions-bulk-20261217/b.zst", "bytes": 300, "mtime": "2026-12-17T11:00:00Z", "sha256": "b" * 64},
+            {"path": "model-fleet-20261217/c.tar", "bytes": 200, "mtime": "2026-12-17T12:00:00Z", "sha256": "c" * 64},
+            {"path": "model-fleet-20261217/d.bin", "bytes": 50, "mtime": "2026-12-17T13:00:00Z", "sha256": "d" * 64},
+        ]
+        self._seed_archive(entries)
+        code, body, _ = _http(self.base + "/api/archives?limit=2&page=1&sort=size:desc")
+        p1 = json.loads(body)
+        code, body, _ = _http(self.base + "/api/archives?limit=2&page=2&sort=size:desc")
+        p2 = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(p1["page"], 1)
+        self.assertEqual(p2["page"], 2)
+        self.assertEqual(p1["total"], 4)
+        ids = [x["id"] for x in p1["items"]] + [x["id"] for x in p2["items"]]
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(len(set(ids)), 4)
+        self.assertEqual([x["size_bytes"] for x in p1["items"]], [300, 200])
+        code, body, _ = _http(self.base + "/api/archives?category=codex_session&sort=bytes&order=asc")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual([x["size_bytes"] for x in data["items"]], [300])
+        for bad in ("page=0", "page=abc", "sort=bogus:dir", "order=bogus"):
+            code, body, _ = _http(self.base + "/api/archives?" + bad)
+            self.assertEqual(code, 400, bad)
+            self.assertEqual(json.loads(body)["error"]["code"], "INVALID_QUERY")
+        code, body, _ = _http(self.base + "/archives?category=model_archive&sort=size:desc&page=1&limit=1")
+        self.assertEqual(code, 200)
+        self.assertIn("page=2", body)
+        self.assertIn("sort=size", body)
+
+    def test_models_stale_health_tiers_capacity_and_detail(self):
+        self._seed_models()
+        repo = self.tmp / "fleet-ops"
+        health = repo / "evidence" / "model-fleet" / "health-20261215T132659Z.json"
+        health.parent.mkdir(parents=True, exist_ok=True)
+        health.write_text((health.parent / "health-20261217T132659Z.json").read_text(encoding="utf-8"), encoding="utf-8")
+        (health.parent / "health-20261217T132659Z.json").unlink()
+        code, body, _ = _http(self.base + "/api/models?limit=1&page=2&sort=size:desc")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(data["page"], 2)
+        self.assertEqual(data["summary"]["health_freshness"], "stale")
+        self.assertTrue(data["tiers"])
+        self.assertIn("size_bytes", data["tiers"][0])
+        self.assertIn("notes", data["items"][0])
+        for bad in ("page=0", "page=abc", "sort=badfield", "order=up"):
+            code, body, _ = _http(self.base + "/api/models?" + bad)
+            self.assertEqual(code, 400, bad)
+        code, body, _ = _http(self.base + "/models?sort=name&tier=cold_nas")
+        self.assertEqual(code, 200)
+        self.assertIn("查看详情", body)
+        self.assertIn("模型健康快照已过期", body)
+
+    def test_models_without_health_snapshot_is_unknown(self):
+        self._seed_models()
+        for f in (self.tmp / "fleet-ops" / "evidence" / "model-fleet").glob("health-*.json"):
+            f.unlink()
+        code, body, _ = _http(self.base + "/api/models")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        self.assertEqual(data["summary"]["health_freshness"], "unknown")
+        self.assertTrue(all(n["status"] == "unknown" for n in data["nodes"]))
+        code, body, _ = _http(self.base + "/models")
+        self.assertEqual(code, 200)
+        self.assertIn("unknown", body)
+
+    def test_system_checks_capacity_cache_and_audit_section(self):
+        self._seed_archive()
+        self._seed_models()
+        code, body, _ = _http(self.base + "/api/system")
+        data = json.loads(body)
+        self.assertEqual(code, 200)
+        ids = {c["id"] for c in data["checks"]}
+        for required in ("service-health", "backup-freshness", "archive-index", "model-inventory", "model-health", "nas-capacity"):
+            self.assertIn(required, ids)
+        for c in data["checks"]:
+            for key in ("id", "status", "message", "checked_at", "source"):
+                self.assertIn(key, c)
+        self.assertFalse(data["capacity"]["nas"]["available"])
+        self.assertTrue(all(r["status"] == "unknown" for r in data["capacity"]["nas"]["roots"]))
+        self.assertIn("age=", next(c["message"] for c in data["checks"] if c["id"] == "archive-index"))
+        self.assertFalse(data["audit"]["available"])
+        code, body, _ = _http(self.base + "/system")
+        self.assertEqual(code, 200)
+        self.assertIn("NAS 容量", body)
+        self.assertIn("最近审计", body)
+
+        (self.state_dir / "capacity.json").write_text(json.dumps({
+            "source": "unit-nas-01", "generated_at": self._now(),
+            "roots": [{"name": "archive", "path": "/home/xiamingxing/backups/archive",
+                       "status": "ok", "size_bytes": 2048, "size_display": "2K"}],
+        }), encoding="utf-8")
+        code, body, _ = _http(self.base + "/api/system")
+        data = json.loads(body)
+        self.assertTrue(data["capacity"]["nas"]["available"])
+        root = next(r for r in data["capacity"]["nas"]["roots"] if r["name"] == "archive")
+        self.assertEqual(root["size_bytes"], 2048)
+        self.assertEqual(next(r for r in data["capacity"]["nas"]["roots"] if r["name"] == "office")["status"], "unknown")
+
+    def test_system_fixture_backup_timeout_index_missing_model_stale(self):
+        old = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
+        self._set_state({
+            "alpha": {"status": "ok", "last_run": old},
+            "beta": {"status": "ok", "last_run": old},
+        })
+        self._seed_models()
+        repo = self.tmp / "fleet-ops"
+        health = repo / "evidence" / "model-fleet" / "health-20261215T132659Z.json"
+        health.parent.mkdir(parents=True, exist_ok=True)
+        (health.parent / "health-20261217T132659Z.json").rename(health)
+        code, body, _ = _http(self.base + "/api/system")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        checks = {c["id"]: c for c in data["checks"]}
+        self.assertEqual(checks["backup-freshness"]["status"], "degraded")
+        self.assertIn("需要关注", checks["backup-freshness"]["message"])
+        self.assertEqual(checks["archive-index"]["status"], "unknown")
+        self.assertIn("归档索引不可用", checks["archive-index"]["message"])
+        self.assertEqual(checks["model-health"]["status"], "degraded")
+        self.assertNotEqual(checks["backup-freshness"]["status"], "ok")
+        code, body, _ = _http(self.base + "/system")
+        self.assertEqual(code, 200)
+        self.assertIn('data-status="degraded">降级</span>', body)
+        self.assertIn('data-status="unknown">未知</span>', body)
+        self.assertIn("归档索引不可用", body)
+
+    def test_archive_verify_parse_load_and_api(self):
+        arch = doc_backup.archive_mod
+        lines = [
+            "sessions-bulk/ok.jsonl.zst: OK",
+            "sessions-bulk/bad.jsonl.zst: FAILED",
+            "sessions-bulk/miss.jsonl.zst: FAILED open or read",
+            "sha256sum: sessions-bulk/none.jsonl.zst: No such file or directory",
+            "sha256sum: WARNING: 2 computed checksums did NOT match",
+            "noise line without status",
+        ]
+        parsed = [arch.classify_verify_line(x) for x in lines]
+        self.assertEqual(parsed, [
+            ("ok", "sessions-bulk/ok.jsonl.zst"),
+            ("failed", "sessions-bulk/bad.jsonl.zst"),
+            ("missing", "sessions-bulk/miss.jsonl.zst"),
+            ("missing", "sessions-bulk/none.jsonl.zst"),
+            None, None,
+        ])
+        summary = arch.summarize_verify_lines(lines)
+        self.assertEqual(summary["total"], 4)
+        self.assertEqual(summary["ok"], 1)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["missing"], 2)
+        self.assertEqual(len(summary["failures"]), 3)
+        self.assertEqual({f["reason"] for f in summary["failures"]}, {"failed", "missing"})
+
+        code, body, _ = _http(self.base + "/api/archives/verify")
+        self.assertEqual(code, 200)
+        first = json.loads(body)
+        self.assertIs(first["ok"], True)
+        self.assertFalse(first["available"])
+        missing = arch.load_archive_verify(self.cfg, self.state_dir)
+        self.assertTrue(missing["ok"])
+        self.assertFalse(missing["available"])
+        self.assertIn("message", missing)
+
+        verify_file, max_age = arch.verify_path(self.cfg, self.state_dir)
+        self.assertEqual(max_age, 168.0)
+        verify_file.write_text("{bad json", encoding="utf-8")
+        broken = arch.load_archive_verify(self.cfg, self.state_dir)
+        self.assertFalse(broken["available"])
+        self.assertIn("error", broken)
+
+        row = {
+            "status": "completed", "started_at": self._now(), "finished_at": self._now(),
+            "duration_s": 1.2, "total": 4, "ok": 3, "failed": 1, "missing": 0,
+            "ok_boolean": False, "sha256sums_sha256": "d" * 64,
+            "failures": [{"path": "x", "reason": "failed"}], "error": None,
+        }
+        verify_file.write_text(json.dumps(row), encoding="utf-8")
+        loaded = arch.load_archive_verify(self.cfg, self.state_dir)
+        self.assertIs(loaded["ok"], True)
+        self.assertTrue(loaded["available"])
+        self.assertEqual(loaded["failed"], 1)
+        self.assertEqual(loaded["ok_count"], 3)
+        code, body, _ = _http(self.base + "/api/archives/verify")
+        self.assertEqual(code, 200)
+        payload = json.loads(body)
+        self.assertIs(payload["ok"], True)
+        self.assertEqual(payload["total"], 4)
+        self.assertEqual(payload["ok_count"], 3)
+
+    def test_system_archive_integrity_states_and_page(self):
+        arch = doc_backup.archive_mod
+        self._seed_models()
+        verify_file, _ = arch.verify_path(self.cfg, self.state_dir)
+        # 无记录：unknown，绝不当作 ok。
+        system = json.loads(_http(self.base + "/api/system")[1])
+        chk = {c["id"]: c for c in system["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "unknown")
+        self.assertEqual(chk["source"], "archive-verify.json")
+        self.assertIn("尚无", chk["message"])
+        code, page, _ = _http(self.base + "/system")
+        self.assertEqual(code, 200)
+        self.assertIn("归档一致性校验", page)
+        self.assertIn("archive-integrity", page)
+
+        def _verify(status="completed", ok=True, failed=0, missing=0, *, age_h=0.1, running=False):
+            if running:
+                row = {"status": "running", "started_at": self._now(), "total": 5,
+                       "ok": 2, "failed": 0, "missing": 0}
+            else:
+                finished = (datetime.now(timezone.utc) - timedelta(hours=age_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ")
+                row = {"status": status, "started_at": finished, "finished_at": finished,
+                       "duration_s": 2.0, "total": 4, "ok": 4 - failed - missing,
+                       "failed": failed, "missing": missing,
+                       "ok_boolean": bool(ok and failed == 0 and missing == 0),
+                       "sha256sums_sha256": "e" * 64, "failures": [], "error": None}
+            verify_file.write_text(json.dumps(row), encoding="utf-8")
+
+        _verify(age_h=0.1)
+        chk = {c["id"]: c for c in json.loads(_http(self.base + "/api/system")[1])["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "ok")
+        self.assertIn("age=", chk["message"])
+        self.assertIn("max=", chk["message"])
+
+        _verify(age_h=200)
+        chk = {c["id"]: c for c in json.loads(_http(self.base + "/api/system")[1])["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "unknown")
+        self.assertIn("max_age", chk["message"])
+
+        verify_file.write_text(json.dumps({
+            "status": "completed", "started_at": "bad", "finished_at": "bad",
+            "total": 1, "ok": 1, "failed": 0, "missing": 0, "ok_boolean": True,
+        }), encoding="utf-8")
+        chk = {c["id"]: c for c in json.loads(_http(self.base + "/api/system")[1])["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "unknown")
+        self.assertIn("时间不可解析", chk["message"])
+
+        _verify(failed=1, ok=False)
+        chk = {c["id"]: c for c in json.loads(_http(self.base + "/api/system")[1])["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "fail")
+        self.assertIn("failed=1", chk["message"])
+
+        _verify(running=True)
+        chk = {c["id"]: c for c in json.loads(_http(self.base + "/api/system")[1])["checks"]}["archive-integrity"]
+        self.assertEqual(chk["status"], "unknown")
+        self.assertIn("校验进行中", chk["message"])
+        data = json.loads(_http(self.base + "/api/system")[1])
+        self.assertTrue(data["archive_verify"]["available"])
+        self.assertEqual(data["archive_verify"]["status"], "running")
+
+    def test_archive_verify_streaming_interrupt_writes_partial_state(self):
+        arch = doc_backup.archive_mod
+        verify_file, _ = arch.verify_path(self.cfg, self.state_dir)
+
+        class FakeStdout:
+            def __init__(self):
+                self._i = 0
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                if self._i == 0:
+                    self._i += 1
+                    return "sessions-bulk/part.jsonl.zst: OK\n"
+                raise KeyboardInterrupt()
+
+        class FakeProc:
+            def __init__(self):
+                self.stdout = FakeStdout()
+                self.stderr = io.StringIO("")
+                self.terminated = False
+
+            def poll(self):
+                return None if not self.terminated else 0
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+        proc = FakeProc()
+        fake_hash = SimpleNamespace(
+            returncode=0, stdout="a" * 64 + "  /home/xiamingxing/backups/archive/sha256sums.txt\n",
+            stderr="")
+        with mock.patch.object(arch.subprocess, "run", return_value=fake_hash), \
+             mock.patch.object(arch.subprocess, "Popen", return_value=proc):
+            row = arch.verify_archive(self.cfg, self.state_dir)
+        self.assertEqual(row["status"], "interrupted")
+        self.assertEqual(row["ok"], 1)
+        self.assertEqual(row["total"], 1)
+        self.assertFalse(row["ok_boolean"])
+        self.assertTrue(proc.terminated)
+        self.assertIn("interrupted", row["error"])
+        on_disk = json.loads(verify_file.read_text(encoding="utf-8"))
+        self.assertEqual(on_disk["status"], "interrupted")
+        self.assertEqual(on_disk["sha256sums_sha256"], "a" * 64)
 
 class DatalessRaceTest(unittest.TestCase):
     def test_parse_edeadlk_stderr_paths_with_spaces_and_quotes(self):

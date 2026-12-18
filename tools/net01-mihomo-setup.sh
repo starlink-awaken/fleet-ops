@@ -45,8 +45,19 @@ install_mihomo() {
   sudo gzip -dc /tmp/mihomo.gz > /tmp/mihomo
   sudo install -m 755 /tmp/mihomo "$MIHOMO_BIN"
   rm -f /tmp/mihomo /tmp/mihomo.gz
-  "$MIHOMO_BIN" --version 2>&1 | head -1 || true
   log "mihomo 已安装到 $MIHOMO_BIN"
+}
+
+install_mihomo_local() {
+  # 从本地二进制安装（境外 443 不通时，二进制由 MBP 经代理下载后 scp 过来）
+  local src="${1:-/tmp/mihomo-amd64}"
+  if [ ! -f "$src" ]; then
+    log "错误：本地二进制 $src 不存在" >&2
+    exit 1
+  fi
+  log "从本地二进制安装: $src"
+  sudo install -m 755 "$src" "$MIHOMO_BIN"
+  log "mihomo 已安装到 $MIHOMO_BIN ($(file "$MIHOMO_BIN" | cut -d: -f2))"
 }
 
 install_unit() {
@@ -115,8 +126,9 @@ uninstall() {
 
 case "${1:-}" in
   install) install_mihomo; install_unit; prepare_config_dir ;;
+  install-local) install_mihomo_local "${2:-/tmp/mihomo-amd64}"; install_unit; prepare_config_dir ;;
   start) start_service ;;
   verify) verify ;;
   uninstall) uninstall ;;
-  *) echo "用法: $0 {install|start|verify|uninstall}" >&2; exit 1 ;;
+  *) echo "用法: $0 {install|install-local [二进制路径]|start|verify|uninstall}" >&2; exit 1 ;;
 esac

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check staged Clash config every 2 minutes
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=120
+Unit=net01-clash-apply.service
+
+[Install]
+WantedBy=timers.target

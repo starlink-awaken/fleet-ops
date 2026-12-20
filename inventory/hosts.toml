@@ -397,10 +397,10 @@ tier = "T2"
 zone = "lab"
 os = "linux"
 status = "active"
-role_deployed = false  # 2026-12-16 X99-A 受限准入（冷备层宿主），阶段1执行中；不做推理、不接生产 VM、1TB NVMe 保持隔离
+role_deployed = false  # 2026-12-17 维持受限准入；未部署生产 VM 或推理角色，1TB NVMe 保持隔离
 reach = "lan"
 lan_ip = "192.168.77.239"
-notes = "2026-12-04 经单位 Studio 固定主机密钥登录核对。主机名 unit-node-03.unit.internal，PVE 9.2.2，独立宿主且未见 VM 或 CT。vmbr0 静态地址 192.168.77.239/24，桥接 nic0，永久 MAC 22:24:4d:05:c0:22，1 Gbps 全双工。A、B 均以同一 MAC 连到 8006，路由器 DHCP 地址池仍待核对。MBP 经 B 使用 fleet-x99-observer 实测版本和三个 PVE 服务状态。系统盘是 512 GB KIOXIA NVMe，包含 local 与 local-lvm。另有 1 TB NVMe、两块 3 TB SATA 和一块 14 TB SATA，当前均未挂载或登记为 PVE 存储，签名检查未显示识别项。两块 3 TB 和一块 14 TB SATA 短自检通过。1 TB NVMe 两次原生短自检均报告第 2 段失败（盘标记 a6062af0349d），暂停用作虚拟机或备份存储。A 已启用独立 LAN HTTPS 定时观测，验证 PVE 证书身份和匿名端点应答。候验读数已从 A、B 的跨站运维摘要及 MBP HawkUI 实测读回。Tailscale 已从官方签名源安装，守护屏蔽，专用接口防火墙通过隔离实测并已加载。2026-12-05 经 studio-ts 完成基础无长草加固：硬件实测双路 Xeon E5-2686 v4 (36C/72T) / 125.8 GiB RAM，machine-id 30febf1ca3be4cca81c803dbdaf9dc11；禁用收费企业源并切换 Debian 13 trixie pve-no-subscription；安装 lm-sensors 与 prometheus-node-exporter (仅绑 127.0.0.1:9100，4799 条指标含 smartmon/nvme 定时采集)；设置 journald 上限 500M；注入 MBP id_ed25519_um870 公钥；创建只读 PVEAuditor 账号 audit@pve!monitor (privsep=1，凭据 chmod 600 落盘 work-agent/.secrets/pve-token-unit-node-03) 并经 studio-ts 验通 API HTTP 200；后续清单曾登记 1 TB NVMe 跨位置抽样读写和 SHA-256 回读通过，原始偏移和摘要回执待核。2026-12-05 10:15 按同一盘标记原生复查：SMART 总体通过、介质错误计数为零，两次短自检仍报第 2 段失败（结果 7）。故障归因与完整容量验证仍待实证，盘继续隔离。候验状态继续保留，M4 正式采集、Tailnet 授权连接、路由器静态保留和四块空盘的存储落地仍待完成。"
+notes = "2026-12-04 经单位 Studio 固定主机密钥登录核对。主机名 unit-node-03.unit.internal，PVE 9.2.2，独立宿主且未见 VM 或 CT。vmbr0 静态地址 192.168.77.239/24，桥接 nic0，永久 MAC 22:24:4d:05:c0:22，1 Gbps 全双工。A、B 均以同一 MAC 连到 8006，路由器 DHCP 地址池仍待核对。MBP 经 B 使用 fleet-x99-observer 实测版本和三个 PVE 服务状态。系统盘是 512 GB KIOXIA NVMe，包含 local 与 local-lvm。另有 1 TB NVMe、两块 3 TB SATA 和一块 14 TB SATA，当前均未挂载或登记为 PVE 存储，签名检查未显示识别项。两块 3 TB 和一块 14 TB SATA 短自检通过。1 TB NVMe 两次原生短自检均报告第 2 段失败（盘标记 a6062af0349d），暂停用作虚拟机或备份存储。A 已启用独立 LAN HTTPS 定时观测，验证 PVE 证书身份和匿名端点应答。候验读数已从 A、B 的跨站运维摘要及 MBP HawkUI 实测读回。Tailscale 已从官方签名源安装，守护屏蔽，专用接口防火墙通过隔离实测并已加载。2026-12-05 经 studio-ts 完成基础无长草加固：硬件实测双路 Xeon E5-2686 v4 (36C/72T) / 125.8 GiB RAM，machine-id 30febf1ca3be4cca81c803dbdaf9dc11；禁用收费企业源并切换 Debian 13 trixie pve-no-subscription；安装 lm-sensors 与 prometheus-node-exporter (仅绑 127.0.0.1:9100，4799 条指标含 smartmon/nvme 定时采集)；设置 journald 上限 500M；注入 MBP id_ed25519_um870 公钥；创建只读 PVEAuditor 账号 audit@pve!monitor (privsep=1，凭据 chmod 600 落盘 work-agent/.secrets/pve-token-unit-node-03) 并经 studio-ts 验通 API HTTP 200；后续清单曾登记 1 TB NVMe 跨位置抽样读写和 SHA-256 回读通过，原始偏移和摘要回执待核。2026-12-05 10:15 按同一盘标记原生复查：SMART 总体通过、介质错误计数为零，两次短自检仍报第 2 段失败（结果 7）。故障归因与完整容量验证仍待实证，盘继续隔离。候验状态继续保留，M4 正式采集、Tailnet 授权连接、路由器静态保留和四块空盘的存储落地仍待完成。 2026-12-17 阶段1回执确认 14TB SATA 已登记 PVE x99-cold-archive，ext4 UUID 69120fa8-c13e-425c-a3b8-06b769241004，fstab 持久挂载已验证；三块 SATA SMART 长测通过，1TB NVMe 故障盘仍隔离。Tailnet 登录回执显示 100.100.127.9，执行机与 X99 双向 ping 通过，MBP 观察无 pong，全网可达性未证。阶段2经裁定由 unit-mac-02 直达 NAS 冷备，53 模型按大小校验无差异，X99 不作中转、不跑推理、不接生产 VM。"
 
 [[host]]
 id = "exec-host-01"
@@ -1719,6 +1719,18 @@ capacity_managed = false   # 2026-12-05: 1 TB USB 外置盘, 实测占用仅 964
                            #   只显示用量比例 ⇒ 登记它只是"别把现场多出来的卷当成漂移告警"
 purpose = "单位 Studio 的 1 TB USB 外置盘（EZEX-60WN4A2）—— ⚠ 空盘, 非 Time Machine 目标盘"
 note = "⚠ 2026-12-05 实测（unit-mac-04 · disk4 物理盘 EZEX-60WN4A2 · 1.0 TB USB 固定盘 · 非磁带 → APFS 容器 disk5 → 卷 TimeMachine · UUID 123E6409-F3CC-4154-B5C3-94952AF1DCDF）。⚠ 实测占用仅 964 KiB（只有 .Spotlight-V100 索引与 .fseventsd, 无任何备份数据）⇒ ⇒ 它【不是】Time Machine 目标盘, 只是卷名恰为 TimeMachine：tmutil destinationinfo = 'No destinations configured' + /Library/Preferences/com.apple.TimeMachine 仅 PreferencesVersion=6。⚠ 接入痕迹 = 12-04 14:28（Spotlight 索引）/ 16:11（fseventsd）⇒ 与 2026-12-04 模型盘迁往 unit-mac-04 同日。⚠ 登记它是为了消解面板『现场多出未登记卷(TIMEMACHINE)』告警（该告警为真：台账确实漏登记了现场在挂的外置盘）⇒ ⇒ 登记 ≠ 承认它有业务角色。⚠ 若日后拿它做备份目标盘, 需先 tmutil destinationinfo 确认已配置, 再改 capacity_managed。"
+
+[[volume]]
+id = "infer-01-weights"
+host = "infer-01"
+role = "weights"
+uuid = "A967C413-E7EC-4E4F-B195-577EE3AA8AAB"  # Data 卷实测 UUID (diskutil info)
+mount = "/System/Volumes/Data"
+protocol = "internal"
+size_bytes = 1999000000000
+state = "mounted"
+purpose = "MBP 本机 LM Studio/omlxc 模型权重 (lmstudio-community, mlx-community 等; lms-resident 常驻 splash)"
+note = "2026-12-20 magpie 池治理: 本机 splash 常驻需要 weights 角色可解析, 此前 infer-01 未登记该角色导致 lms-resident 每轮让路"
 
 [[volume]]
 id = "infer-01-store"

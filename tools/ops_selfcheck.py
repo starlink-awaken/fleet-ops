@@ -125,21 +125,29 @@ def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, 
     return last_rc, last_out
 
 
-def backend_probe_cmd(eps) -> str:
-    """构造「从网关逐口探后端」的远端命令。
+def backend_probe_cmd(eps, rounds: int = 3, gap: int = 10) -> str:
+    """构造「从网关逐口探后端」的远端命令（**多轮**）。
 
-    ⚠ 2026-12-21：这个命令里的 $h / $p / $e / $ok **必须由远端 shell 展开** ⇒
+    ⚠ 2026-12-21 这个命令里的 $h / $p / $e / $ok **必须由远端 shell 展开** ⇒
       Python 字符串里**不能**出现反斜杠 —— 否则远端收到的是字面量 "$h"，
       nc 去连一个名叫 "$h" 的主机 ⇒ 永远失败，且 echo 打出字面量 "$e"
       ⇒ 状态键与端点对不上 ⇒ 4.9 判据形同虚设（我自己踩过，单测已锁死）。
+
+    ⚠ 为什么多轮：站点 tailnet 分钟级抖动（unit-ops-01 的控制面轮询每 2 分钟被掐断
+      ⇒ netmap 长期陈旧）⇒ **单轮探测会把"恰好落在掉线窗口"报成"后端不可达"**。
+      ⇒ 跑 rounds 轮，调用方按"通了几轮"分类：全通 / 时通时不通 / 全不通。
+      每轮间隔 gap 秒 ⇒ 能跨过约一轮的抖动窗口。
     """
-    return ("for e in " + " ".join(f"{ip}:{port}" for _n, _r, ip, port in eps) + "; do "
-            "p=${e%:*}; h=${e#*:}; "
-            "ok=0; "
-            "for i in 1 2; do "
-            "if nc -z -w 3 $h $p >/dev/null 2>&1; then ok=1; break; fi; sleep 2; "
+    lst = " ".join(f"{ip}:{port}" for _n, _r, ip, port in eps)
+    return ("for r in " + " ".join(str(i + 1) for i in range(rounds)) + "; do "
+            "for e in " + lst + "; do "
+            # ⚠ h/p 的含义别搞反：% 去掉最短后缀 ⇒ **host**；# 去掉最短前缀 ⇒ **port**
+            "h=${e%:*}; p=${e#*:}; "
+            "if nc -z -w 3 $h $p >/dev/null 2>&1; then echo OK $r $e; "
+            "else echo DOWN $r $e; fi; "
             "done; "
-            "if [ $ok = 1 ]; then echo OK $e; else echo DOWN $e; fi; done")
+            "sleep " + str(gap) + "; "
+            "done")
 
 
 def _gw_cred() -> str:
@@ -454,30 +462,48 @@ def main() -> int:
         # ⚠ 重试次数给到 6：站点 tailnet 抖动会让 home→网关的 SSH 整段失败，
         #   而这条探测是整个自检里**唯一直接回答"网关能不能到后端"**的判据
         #   ⇒ 它因抖动失败 = 自检没验成（不是后端坏了）。
-        rc_b, out_b = ssh(args.gw_host, cmd, timeout=90, retries=3)
-        states = {}
+        rc_b, out_b = ssh(args.gw_host, cmd, timeout=180, retries=2)
+        # 多轮结果聚合：每个端点统计"通了几轮" ⇒ 全通 / 时通时不通 / 全不通
+        hits: dict[str, int] = {}
+        rounds_seen: dict[str, int] = {}
         for line in (out_b or "").splitlines():
             parts = line.split()
-            if len(parts) == 2:
-                states[parts[1]] = parts[0]
-        down = []
-        for name, role, ip, port in eps:
-            key = f"{ip}:{port}"
-            st = states.get(key, "UNKNOWN")
-            if st != "OK":
-                down.append(f"{name}[{role}] {key}={st}")
-        if not states:
+            if len(parts) == 3 and parts[0] in ("OK", "DOWN"):
+                _st, _r, ep = parts
+                rounds_seen[ep] = rounds_seen.get(ep, 0) + 1
+                if _st == "OK":
+                    hits[ep] = hits.get(ep, 0) + 1
+        if not rounds_seen:
             # 探测**本身**失败（SSH 到网关不通/无输出）⇒ 与"后端不可达"必须分开报，
             # 否则会把链路抖动说成后端故障。
             problems.append(
                 f"网关 upstream 后端探测未完成（SSH 到 {args.gw_host} 不通或无输出，rc={rc_b}）"
                 f" ⇒ 本轮无法判定网关到后端的可达性（不是后端判定为不可达）")
-        elif down:
-            problems.append(
-                f"网关 upstream 后端不可达（从网关 {args.gw_host} 探测）: {', '.join(down[:4])}"
-                f" ⇒ 这些路径在网关上会 502")
         else:
-            infos.append(f"网关 upstream 后端全部可达（{len(eps)} 个，从网关视角探测）")
+            down, flaky = [], []
+            for name, role, ip, port in eps:
+                key = f"{ip}:{port}"
+                seen = rounds_seen.get(key, 0)
+                got = hits.get(key, 0)
+                if seen == 0:
+                    down.append(f"{name}[{role}] {key}=UNKNOWN")
+                elif got == seen:
+                    continue
+                elif got > 0:
+                    flaky.append(f"{name}[{role}] {key}={got}/{seen}")
+                else:
+                    down.append(f"{name}[{role}] {key}=0/{seen}")
+            if down:
+                problems.append(
+                    f"网关 upstream 后端不可达（从网关 {args.gw_host} 探测）: {', '.join(down[:4])}"
+                    f" ⇒ 这些路径在网关上会 502")
+            if flaky:
+                problems.append(
+                    f"网关 upstream 后端**间歇可达**（从网关 {args.gw_host} 探测）: "
+                    f"{', '.join(flaky[:4])} ⇒ 配置正确但链路在抖（站点 tailnet 间歇不通）")
+            if not down and not flaky:
+                infos.append(
+                    f"网关 upstream 后端全部可达（{len(eps)} 个，从网关视角多轮探测）")
     else:
         infos.append("网关 upstream 后端探测：跳过（拿不到 gateway_failover.BACKENDS）")
 

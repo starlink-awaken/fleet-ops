@@ -235,21 +235,34 @@ class GatewayProbeCommandTest(unittest.TestCase):
     EPS = [("ops_console_be", "primary", "100.111.221.105", 18634)]
 
     def _run(self, nc_exit):
+        """跑一次探针命令；桩 nc 把**收到的实参**写进文件供断言。
+
+        桩必须校验参数顺序：真实 nc 拿到「host=端口、port=IP」会直接报
+        「port number invalid」⇒ 探针恒 DOWN；而一个只看退出码的桩会把
+        这种颠倒放过去 ⇒ 所以桩要记录实参。
+        """
         import os
         import subprocess
         import tempfile
 
         nl = chr(10)
+        self.nc_args = ""
         with tempfile.TemporaryDirectory() as d:
             stub = os.path.join(d, "nc")
+            rec = os.path.join(d, "nc.args")
             with open(stub, "w", encoding="utf-8") as f:
-                f.write("#!/bin/sh" + nl + "exit %d" % nc_exit + nl)
+                f.write("#!/bin/sh" + nl
+                        + 'echo "$@" > ' + rec + nl
+                        + "exit %d" % nc_exit + nl)
             os.chmod(stub, 0o755)
             env = dict(os.environ)
             env["PATH"] = d + os.pathsep + env.get("PATH", "")
-            cmd = sc.backend_probe_cmd(self.EPS)
+            cmd = sc.backend_probe_cmd(self.EPS, rounds=1, gap=0)
             p = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
                                timeout=60, stdin=subprocess.DEVNULL, env=env)
+            if os.path.exists(rec):
+                with open(rec, encoding="utf-8") as f:
+                    self.nc_args = f.read().strip()
             return p.stdout.strip()
 
     def test_command_keeps_shell_vars_for_remote_shell(self):
@@ -257,14 +270,26 @@ class GatewayProbeCommandTest(unittest.TestCase):
         self.assertNotIn(chr(92) + "$", cmd,
                          "命令里出现反斜杠+美元 ⇒ 远端 bash 收到字面量 $h/$e ⇒ 探针失效")
         self.assertIn("$h $p", cmd)
-        self.assertIn("echo OK $e", cmd)
+        self.assertIn("echo OK $r $e", cmd)
         self.assertIn("100.111.221.105:18634", cmd)
 
     def test_reachable_backend_reports_ok(self):
-        self.assertEqual(self._run(0), "OK 100.111.221.105:18634")
+        self.assertEqual(self._run(0), "OK 1 100.111.221.105:18634")
 
     def test_unreachable_backend_reports_down(self):
-        self.assertEqual(self._run(1), "DOWN 100.111.221.105:18634")
+        self.assertEqual(self._run(1), "DOWN 1 100.111.221.105:18634")
+
+    def test_probe_passes_host_then_port_in_that_order(self):
+        """桩 nc 收到的实参必须是「host 在前、port 在后」。
+
+        ⚠ 2026-12-21 实测踩过：命令里写成 p=...%:* / h=...#*: ⇒ host 与 port
+        **颠倒** ⇒ 真实 nc 报「port number invalid」⇒ 4.9 判据恒 DOWN，
+        而只看退出码的桩测试放过去了。本条用「桩记录实参」锁死顺序。
+        """
+        self._run(0)
+        args = self.nc_args.split()
+        self.assertEqual(args[-2:], ["100.111.221.105", "18634"],
+                         f"nc 实参顺序错了（host 必须在 port 前）：{args}")
 
 
 if __name__ == "__main__":

@@ -245,7 +245,7 @@ def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
     ⚠⚠⚥ **重点拦住「同名不同物」与「同 UUID 记成两个角色」**:
     ⚠ ① 同一台机上【两个角色指向同一个 mount】⇒ ⇒ 那不是两个角色,是一个卷两个角色(须显式登记)
     ⚠ ② 同一个 uuid 出现在两台机上 ⇒ ⇒ 那不是两台机的盘,是同一块盘(须显式登记 former_host)
-    ⚠ ③ mount 必须在 /Volumes/ 下(⚠ 内置盘不算外置卷)
+    ⚠ ③ 外置卷 mount 必须在 /Volumes/ 下，protocol=internal 允许系统内置卷路径
     ⚠ ④ role + host 必须唯一(⚠ 同一台机一个角色只能有一个挂载点)
     """
     errors: list[str] = []
@@ -277,8 +277,12 @@ def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
             seen_role_host.add((hid, role))
 
         mount = vol.get("mount", "")
-        if not mount.startswith("/Volumes/"):
-            errors.append(f"{vid}: mount={mount!r} 不在 /Volumes/ 下(⚠ 内置盘不算外置卷)")
+        protocol = str(vol.get("protocol") or "").lower()
+        valid_mount = mount.startswith("/Volumes/")
+        if protocol == "internal":
+            valid_mount = mount.startswith("/System/Volumes/") or mount == "/"
+        if not valid_mount:
+            errors.append(f"{vid}: mount={mount!r} 与 protocol={protocol or 'UNKNOWN'} 不匹配")
         elif (hid, mount) in seen_mount:
             errors.append(f"{vid}: 同一台机两个角色指向同一个 mount {mount!r}"
                           f"(⚠ 那是一个卷两个角色,须显式登记而不是拆成两条)")

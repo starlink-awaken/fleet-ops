@@ -263,7 +263,7 @@ class NewDeclaredEntries(unittest.TestCase):
 
     # ⚠ 实机形态照抄中枢 crontab(2026-12-11 11:29 实测, 行 52 / 行 54)
     LIVE_SERVICE = ("*/30 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
-                    "/opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8 "
+                    "/opt/homebrew/bin/python3.13 tools/service_inventory.py --write "
                     ">/dev/null 2>&1")
     LIVE_TASK = ("*/10 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
                  "/opt/homebrew/bin/python3.13 tools/task_inventory.py --write "

@@ -110,7 +110,11 @@ class SocketResolveTest(unittest.TestCase):
 
     def test_no_usable_socket_reports_unusable(self):
         # 所有候选都不存在时，应给出"无可用 socket"而不是当成非 brew 节点
-        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [None]), \
+        # ⚠ 2026-12-21 订正(hermetic): 必须把 TS_BIN 指向一个【存在的】路径 ⇒
+        #   resolve_socket() 在 TS_BIN 不存在时会提前返回"非 brew 节点" ⇒ 本分支不可达 ⇒
+        #   旧版依赖本机存在 /opt/homebrew/bin/tailscale ⇒ CI(ubuntu)上没有 ⇒ 把 CI 拉红。
+        with mock.patch.object(serve_guard, "TS_BIN", sys.executable), \
+             mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [None]), \
              mock.patch.object(serve_guard, "_ts", return_value=(1, "", "refused")):
             sock, reason = serve_guard.resolve_socket()
         self.assertIsNone(sock)
@@ -123,7 +127,10 @@ class SocketResolveTest(unittest.TestCase):
         b = tempfile.NamedTemporaryFile(suffix=".sock", delete=False)
         a.close(); b.close()
         self.addCleanup(lambda: [Path(f.name).unlink(missing_ok=True) for f in (a, b)])
-        with mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
+        # ⚠ 2026-12-21 订正(hermetic): 同上, TS_BIN 必须是【存在的】路径,
+        #   否则 resolve_socket() 提前返回, 候选探测分支永远走不到(CI ubuntu 上没有 brew CLI)。
+        with mock.patch.object(serve_guard, "TS_BIN", sys.executable), \
+             mock.patch.object(serve_guard, "SOCKET_CANDIDATES", [a.name, b.name]), \
              mock.patch.object(serve_guard, "_ts",
                                side_effect=lambda s, *args: (0, "{}", "") if s == b.name else (1, "", "")):
             sock, _ = serve_guard.resolve_socket()

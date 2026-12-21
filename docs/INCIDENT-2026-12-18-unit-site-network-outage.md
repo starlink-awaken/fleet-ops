@@ -577,6 +577,79 @@ cd /Users/xiamingxing/Project/fleet-ops
 - **⚠ 一处命名债**：unit 名仍是 `ts-proxy-tunnel-wg-hk`（底座已不是 WG）—— 保留是为了不打断 watchdog 的 `17893:ts-proxy-tunnel-wg-hk.service` 配对与 `generated/ports.json` 登记（两者都在并发轨道在途域）⇒ 差异以 unit 内的注释段为准；**改名需与并发轨道一起做**。
 
 
+### 十五、只读复检工具 `tools/check-tailscale-underlay.sh`（2026-12-21 19:0x CST）：把「底座又断了」变成一条可执行的判据
+
+> 动机：§5.9 十四的迁移做完了，但**可观测性只存在于一次性手测里** —— 底座再断时，
+> 现场没有一条命令能立刻说清「17893 还在不在 / peer 看不看得见 / TCP 通不通 / 走直连还是 DERP」。
+> 本节补上这个缺口：**一个只读工具 + 一组契约测试 + 一条可复制的复检命令**。
+
+#### 一、为什么必须新写一个工具（而不是复用 `tools/check-wg-return-path.sh`）
+
+| 事实 | 证据 |
+|---|---|
+| 旧工具测的是 **WireGuard 回程**（抓包 + 三态入站探测），**不测 Tailscale 底座** | `tools/check-wg-return-path.sh` 的核心是 `wg show` / `tcpdump udp port 51820`；底座迁走后这些读数全部归零 |
+| 新底座的关键失效模式**只有三个**，且都需要远端读数才能判 | ① 17893 不监听（unit 报 active 的**假绿**）；② peer 在 netmap 里看不见（**ACL 可见性**）；③ TCP 22 不通 / e2e 不通 |
+| 这些读数**分散在四处**，手测容易漏项 | `ss -ltn` / `systemctl show -p ExecStart` / `tailscale status --json` / `tailscale ping` / `nc` / `curl --proxy` |
+
+⇒ 结论：旧工具**留证**（WireGuard 那段历史不再复现，但结论要留着），新工具**管当下**（Tailscale 底座的日常复检）。
+
+#### 二、工具设计（`tools/check-tailscale-underlay.sh`）
+
+- **全程只读**：不写远端文件、不改配置、不动 ACL、不重启 unit、不改防火墙；**本地也不落临时文件**
+  （因此没有 `mktemp`/`trap`，也就没有「清理逻辑本身出错」这一类风险）。
+- **判据不退回「unit 报 active 就算数」**：`SOCKS_LISTENING` 是主判据，`UNIT_STATE` 只作回显
+  ⇒ 这正是旧底座「17893 从未 bind 而 unit 报 active」的假绿坑。
+- **底座形态必须认得出**：从 `ExecStart` 解析目标 ⇒ `tailnet(100.102.71.17)` / `wireguard(10.200.77.x)` / `unknown`；
+  **一旦退回 WireGuard 直接判 FAILED**（那条链路实测不通，见第二节订正 2）。
+- **可见性跟着 ACL 走**：peer 查找同时认 `TailscaleIPs`（1.104.x 的字段名）、`Addresses`（旧字段名）、
+  `AllowedIPs`（带 `/32` 的 CIDR，要剥后缀）⇒ 避免因 tailscale 版本差异把「可见」误判成「不可见」。
+- **探测带控制探针**：除 `site → cloud:22` 外，另有 `CONTROL_TCP22_SELF`（站点打自己 tailnet IP 的 22 端口）
+  ⇒ 控制探针不过就判 DEGRADED，**不拿不可信的探针结果下断言**（沿用 §5.9 十三「三态不可混同」的纪律）。
+- **端口在听 ≠ 隧道真建链**：另有**云端侧交叉核对** —— 在 hk-vm 上数来自站点 tailnet IP 的 `established` 会话
+  ⇒ 这条读数直接证明 SSH 隧道真的建立了（实测云端可见 `100.102.71.17:22 ← 100.100.39.106:60458`）。
+- **ACL 核对可选且只读**：`--check-acl` 只做 `GET`（**没有 `POST`/`PUT`/`If-Match`**），判 `present / present-variant / absent`；
+  token 从 `~/.config/fleet-ops/tskey` 读入后**只进请求头，不回显**。
+- **退出码**：`0`=OK / `2`=DEGRADED / `3`=FAILED / `4`=UNDETERMINED / `5`=PRECONDITION（SSH 不可达或参数错）。
+
+#### 三、首次落盘时改掉的四处**实测发现的缺陷**（不是风格问题）
+
+| # | 缺陷 | 怎么发现的 | 改法 |
+|---|---|---|---|
+| 1 | peer 查找用 `p.get("Addresses")`，但**站点 tailscale 1.104.7 的 peer 里根本没有这个键**（值恒为 `None`）⇒ 「可见」永远判成「不可见」 | 真机取 `tailscale status --json` 的 peer 键集：只有 `TailscaleIPs` | 三字段并存判定 |
+| 2 | `AllowedIPs` 里是 `100.102.71.17/32` 这种 **CIDR**，直接等值比较必然落空 | 同上 | `split("/")[0]` 剥后缀 |
+| 3 | `ssh_read` 把「远端命令非零退出码」（例如 unit 不存在 ⇒ exit 1）当成「连不上」⇒ 每次读数白白重试 5 次 × 3 秒 | 第一次真机跑就发现读数慢得离谱 | 区分 `ssh` 自身的 `255` 与远端命令的退出码，**只对 255 重试** |
+| 4 | 远端命令里 `grep -c` 在 pipefail 下会因 SIGPIPE 变成 race | `shellcheck` 报 SC2337 | 改用 `case`/`awk` 判据，不走 `grep -q` 管道 |
+
+⚠ 另有一处**接口层面的坑**（值得单独记）：`~/.ssh/config` 里 `exec-host-01` 自带 `ProxyCommand ssh-hop-fallback`
+⇒ **它会盖掉 `-J`**（实测 `ssh -J unit-mac-02 exec-host-01` 仍走原 ProxyCommand 且 banner 超时）
+⇒ 走跳板时必须用**站点 LAN 地址**（`root@192.168.77.10`）而不是别名，工具的 `--help` 里已写明。
+
+#### 四、验证（C 级实测，2026-12-21 19:0x）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| ✅ 真机跑通 | `bash tools/check-tailscale-underlay.sh --site root@192.168.77.10 --jump unit-mac-02` | `VERDICT=OK`，**exit 0**；读数：`SOCKS_LISTENING=1` / `UNIT_UNDERLAY=tailnet` / `UNIT_DEPS_TAILSCALED=yes` / `UNIT_DEPS_WGQUICK=no` / `PEER_VISIBLE=yes` / `TRANSPORT=direct` / `TCP22=open` / `CONTROL_TCP22_SELF=open` / `E2E_HTTP=302` / `CLOUD_TUNNEL_SESSIONS=1` |
+| ✅ 带 ACL 核对 | 同上加 `--check-acl` | `ACL_RULE=present`，仍 `VERDICT=OK` / exit 0 |
+| ✅ 反证（假绿坑仍被抓住） | 同上加 `--socks-port 17999`（该端口没在听） | `VERDICT=FAILED 17893 未监听（unit 报 active 也不作数 —— 这正是旧底座的假绿坑）`，**exit 3** |
+| ✅ 参数错 | `--bogus` | usage + **exit 5** |
+| ✅ 帮助 | `--help` | usage + **exit 0** |
+| ✅ 密钥不外泄 | 把 `~/.config/fleet-ops/tskey` 的值拿去 grep 工具输出 | **无命中**（工具输出里没有任何 token 形状的串） |
+| ✅ 静态检查 | `bash -n` + `shellcheck` | `bash -n` 通过；`shellcheck` **0 告警**（1 处 SC2029 已用带理由的 `disable` 消掉） |
+
+#### 五、仓内改动
+
+| 路径 | 改动 |
+|---|---|
+| `tools/check-tailscale-underlay.sh` | **新增**（只读诊断工具；274 行；含 `--jump`/`--check-acl`/`--ssh-retries` 等选项；文件模式 `755`，与 `tools/check-wg-return-path.sh` 一致 ⇒ 可直接 `./tools/…` 调用） |
+| `tests/test_check_tailscale_underlay.py` | **新增 23 条契约测试**：存在性/默认值/退出码文档、**只读性**（禁 18 个变更类 token）、**不许在诊断工具里写 ACL**、**token 不回显**、本地不落临时文件、远端只跑只读查询、判据不许退回「unit active 就算数」、底座退回 WireGuard 必须判 FAILED、控制探针必须在、云端交叉核对必须在、`TailscaleIPs`/`Addresses`/`AllowedIPs` 三字段并存、`shellcheck` 零告警（版本下限 0.9）、`bash -n` 通过、默认 unit 名/端口与仓内真源一致、**工具必须在 CI shellcheck 名单里** ⇒ **23 passed** |
+| `.github/workflows/ci.yml` | shellcheck 步骤**新增 `tools/check-tailscale-underlay.sh`**（该文件本轮只改这一行，并补了增补理由注释） |
+| `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` | 本节落档 |
+
+✅ **已进 CI 的 shellcheck 名单**：`.github/workflows/ci.yml` 的 shellcheck 步骤新增 `tools/check-tailscale-underlay.sh`
+⇒ 它是日常值班第一眼要看的只读诊断器 ⇒ **带着 shellcheck 告警进仓 = 让值班的人先读告警再读故障**。
+⚠ 版本差异已实测排除：本工具在 **shellcheck 0.9.0（CI ubuntu runner 的版本）与 0.12.0（本机）上都是 0 告警**（0.9.0 用官方 release 的 darwin 二进制实测）；
+⇒ 契约测试里的 `shellcheck` 零告警断言设**版本下限 0.9**（更旧则 skip —— 版本差异不该被误报成「工具引入的告警」）。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

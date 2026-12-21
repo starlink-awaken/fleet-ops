@@ -565,7 +565,7 @@ cd /Users/xiamingxing/Project/fleet-ops
 | ✅ 下游单位机 | 各机 `tailscale status --json` | unit-mac-01 / 02 / 03 = `Running` + `Online=True` + `Health=[]`（⚠ unit-mac-04 当时 SSH 通道不稳，未取到读数 ⇒ **该项未验证**，不写成「全绿」） |
 | ✅ 站点 ↔ cloud-vps-02 连通性 | exec-host-01 `tailscale ping 100.102.71.17` | `pong from cloud-vps-02 (100.102.71.17) via 143.203.52.36:41641 in 156~171 ms`（**直连 UDP**，非 DERP） |
 | ✅ TCP 22 | `nc -z -v 100.102.71.17 22` | `open` |
-| ⚠ 出口 IP 探针 | `curl --proxy socks5h://127.0.0.1:17893 https://api.ipify.org` | `connection to proxy closed` ⇒ **该目标不可达**，未取到出口 IP 读数（不影响控制面/DERP 这两个真实用途） |
+| ⚠ 出口 IP 探针 | `curl --proxy socks5h://127.0.0.1:17893 https://api.ipify.org` | `connection to proxy closed` ⇒ **该目标不可达**，未取到出口 IP 读数（不影响控制面/DERP 这两个真实用途）⇒ ✅ **机理见 §5.9 十六**：该目标是**授权白名单外**（不是网络故障） |
 
 #### 六、⚠ 本轮副作用、未做事项与仍然待办的
 
@@ -573,7 +573,7 @@ cd /Users/xiamingxing/Project/fleet-ops
 - **未做**：未改代理 upstream 顺序（仍是 17893 → 17891 → 17892）；未动 `wg-quick` 的持久化配置（hk-vm 与 exec-host-01 两侧的 `/etc/wireguard/wg-tsproxy.conf` **均未改**）；未改网关/5G CPE；未改并发轨道在途文件；**未改** `README.md` / `install.sh` / 台账（见第四节）。
 - **⚠ WG 兜底：属主已授权「一并修」，但实测证明原修法（去钉死 endpoint）不成立** —— hk-vm 的 endpoint 本来就是**自动学习**的（见第二节订正 1）⇒ 该修法**未执行**，WG 链路**当前仍不通**。⇒ 结论：**WG 兜底这条路要换修法**（可试：给站点 CPE 配一个稳定的 UDP 端口映射 / 把 WG 源端口固定在已映射端口上），属**现场任务**。
 - **⚠ 仍未坐实（P）**：站点侧入站丢弃的**确切层级**（CPE NAT 表 / conntrack 超时 / 网关 DNAT / 运营商侧）仍未取得配置证据 ⇒ 需现场查 `http://192.168.77.1`（VOLANS OpenWrt 21.02）与 5G CPE 管理面。
-- **⚠ 一处既有现象（非本次引入）**：经 SSH 转发通道访问 `derp*.tailscale.com` 会被掐断（`connection to proxy closed`），而 hk-vm **自己直连** derp20c 是 200 ⇒ 掐断发生在 **hk-vm 侧 sshd 的转发目的地限制**（不是它的出口）⇒ 与台账 §0.55 §四 记的「三条 SOCKS 上行对 derp\* 直接掐断」同源，**该条至今未坐实成因**；⚠ 但**在线路径不受影响**：代理当前把 derp\* 走 `via=direct`（实测 `proxy17890 -> derp20c http=200 t=1.47s`）。
+- **⚠ 一处既有现象（非本次引入）**：经 SSH 转发通道访问 `derp*.tailscale.com` 会被掐断（`connection to proxy closed`），而 hk-vm **自己直连** derp20c 是 200 ⇒ 掐断发生在 **hk-vm 侧 sshd 的转发目的地限制**（不是它的出口）⇒ 与台账 §0.55 §四 记的「三条 SOCKS 上行对 derp\* 直接掐断」同源，**该条至今未坐实成因**；⚠ 但**在线路径不受影响**：代理当前把 derp\* 走 `via=direct`（实测 `proxy17890 -> derp20c http=200 t=1.47s`）。⇒ ✅ **该条已于 §5.9 十六 坐实（C 级）**：落点不是 `sshd_config` 而是 hk-vm `/root/.ssh/authorized_keys` 里该密钥的 **`permitopen` 白名单**（只放行 Tailscale 控制面 5 个目的地）⇒ **设计如此，不是故障**。
 - **⚠ 一处命名债**：unit 名仍是 `ts-proxy-tunnel-wg-hk`（底座已不是 WG）—— 保留是为了不打断 watchdog 的 `17893:ts-proxy-tunnel-wg-hk.service` 配对与 `generated/ports.json` 登记（两者都在并发轨道在途域）⇒ 差异以 unit 内的注释段为准；**改名需与并发轨道一起做**。
 
 
@@ -649,6 +649,68 @@ cd /Users/xiamingxing/Project/fleet-ops
 ⇒ 它是日常值班第一眼要看的只读诊断器 ⇒ **带着 shellcheck 告警进仓 = 让值班的人先读告警再读故障**。
 ⚠ 版本差异已实测排除：本工具在 **shellcheck 0.9.0（CI ubuntu runner 的版本）与 0.12.0（本机）上都是 0 告警**（0.9.0 用官方 release 的 darwin 二进制实测）；
 ⇒ 契约测试里的 `shellcheck` 零告警断言设**版本下限 0.9**（更旧则 skip —— 版本差异不该被误报成「工具引入的告警」）。
+
+### 十六、17893 隧道的「目的地白名单」已坐实（2026-12-21 19:3x CST）：§5.9 十四 的 `connection to proxy closed` 与待办「derp* 被掐断」**同一件事**
+
+> 本节是对 §5.9 十四 第六节那条「⚠ 出口 IP 探针 ⇒ `connection to proxy closed`」的**机理补全**，
+> 同时把待办清单里「⚠ 既有现象待坐实：经 SSH 转发通道访问 derp*.tailscale.com 被掐断」
+> 从 **P 级推定**升到 **C 级实测**。
+
+#### 一、实测：同一根隧道，目标不同结果不同
+
+在 exec-host-01 上**逐个目标**经 `socks5h://127.0.0.1:17893` 探测（2026-12-21 19:2x）：
+
+| 目标 | 经 17893 的结果 | 是否在白名单里 |
+|---|---|---|
+| `https://controlplane.tailscale.com/` | **http=302** | ✅ |
+| `https://login.tailscale.com/` | **http=302** | ✅ |
+| `https://derp20c.tailscale.com/` | **http=000** | ❌ |
+| `https://api.ipify.org/` | **http=000** | ❌ |
+| `https://www.baidu.com/` | **http=000** | ❌ |
+
+=> **同一条隧道、同一时刻、同一台机器**，只是目标不同 ⇒⇒ **掐断点不在网络层，在 SSH 转发授权层**。
+
+#### 二、机理（C 级）：hk-vm 侧 `authorized_keys` 的 `permitopen` 列表
+
+- 站点隧道用的私钥：`exec-host-01` 的 `/etc/tailscale-proxy/id_ed25519`
+  ⇒ 指纹 **`SHA256:f407f01rZ9rrhcGzisbglasX8afreF+xUtuOKZ5MdHQ`**
+  ⇒ 在 hk-vm 的 `/root/.ssh/authorized_keys` 里对应第 3 行、注释 **`um870-ts-controlplane-proxy`**。
+- 该行的 options（实测原文）：
+
+  ```
+  restrict,port-forwarding,
+  permitopen="controlplane.tailscale.com:443",
+  permitopen="controlplane.tailscale.com:80",
+  permitopen="login.tailscale.com:443",
+  permitopen="log.tailscale.com:443",
+  permitopen="log.tailscale.io:443",
+  command="/bin/false"
+  ```
+
+- ⇒ **该密钥只允许转发到那 5 个目的地**（Tailscale 控制面 3 主机 + 登录/日志），**其余一律拒绝**
+  ⇒⇒ `derp20c.tailscale.com` / `api.ipify.org` / `www.baidu.com` 被拒 = **设计如此，不是故障**。
+- `command="/bin/false"` 同一行也解释了台账里那条「hk-vm 的 root SSH 对代理密钥是受限转发账号（远程命令被替换成 `/bin/false` ⇒ exit 1 无输出）」。
+
+#### 三、由此澄清的三件事
+
+1. **§5.9 十四 的「出口 IP 探针失败」不是异常** —— `api.ipify.org` 本就不在白名单里 ⇒
+   **当时写的「该目标不可达，未取到出口 IP 读数」是对的，但没说清「不可达」是授权所致** ⇒ 本节补上。
+2. **待办「derp* 被掐断」已闭合（C 级）** —— §5.9 十四 猜的是「hk-vm 侧 sshd 的转发目的地限制」，
+   **方向正确，但落点更精确：是 `authorized_keys` 的 `permitopen` 列表，不是 `sshd_config`**。
+   （hk-vm 的 `/etc/ssh/sshd_config` 与 `sshd_config.d/*.conf` 里**没有** `PermitOpen`/`DisableForwarding`
+   的全局限制 —— 那两处 `Match` 块只针对 `fleet-v6-observer` / `fleet-vps-observer` 两个专用账号。）
+3. **在线路径为何不受影响** —— 代理层把 `derp*` 走 `via=direct`（不走这条隧道）⇒
+   与 §5.9 十四 的结论一致；**这条隧道的定位本来就是「控制面专用」，不是通用出口**。
+
+#### 四、对 §5.9 十五 新工具的影响（已内建，无需改代码）
+
+- 工具的 e2e 探针目标选的是 `controlplane.tailscale.com` ⇒ **正好在白名单里** ⇒
+  「e2e 302」这个判据测的正是**这条隧道被授权的那部分能力**（而不是它不被授权的部分）。
+- ⚠ **因此这个 e2e 判据的正确读法是**：`302` ⇒ 隧道可用；`000` ⇒ 隧道**或其授权**坏了
+  （两者在当前白名单下**不可区分**）⇒ 工具已把这一层如实写进 DEGRADED/FAILED 的措辞，
+  且**没有**用它去断言「derp* 通路」—— 那是代理层 `via=direct` 的职责，两条路径不混判。
+- ⚠ 若将来要把 `derp*` 也纳入这条隧道，**必须先在 hk-vm 的 `permitopen` 里加目的地**
+  （属主授权 + 改 `authorized_keys`）⇒ **本轮未改**（只读取证）。
 
 ## 6. 遗留登记
 

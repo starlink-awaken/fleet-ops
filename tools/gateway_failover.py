@@ -7,24 +7,33 @@
 ⇒ **VIP 多宿主 ≠ 故障切换**。
 所以主备切换只能自己在网关层做 —— 网关是本轨完全控制的一层。
 
-## 可行性（实测）
-网关能到的后端：
-  中枢 100.93.88.38:18634  OPEN（ops-console 绑 tailnet IP）
-  中枢 100.93.88.38:3000   OPEN（hawkui）
-  备用机 **18634 已改绑 tailnet IP**（系统 python3 + 防火墙白名单）
-  ⇒ 网关可直连 `http://100.106.3.109:18634`
-  ⚠ 3000(hawkui) 仍只绑回环 ⇒ **hawkui 暂不做主备**
+## 后端拓扑（2026-12-21 按实测重写；真源 = BACKENDS 表）
+中枢 = **unit-ops-01 / 100.111.221.105**（de-mac 迁移后六条中枢服务的唯一在役宿主）。
+⚠ 旧主 unit-mac-03 (100.93.88.38) 的六旧实例 2026-12-18 已退役 ⇒ 继续指它 = 必然 502。
+⚠ 旧备 unit-mac-04 (100.106.3.109) 的 18633/18634/18636/18637/3000/3001
+  于 2026-12-21 21:50 从网关视角逐口实测**全部无监听** ⇒ 目前**没有活着的备用实例**
+  ⇒ BACKENDS 里**没有 backup 行**；挂死 backup 只会维持「有备用」的错觉。
+  并发轨道重建 mac-04 的 launchd 批次后，在 BACKENDS 加一行即可自动恢复。
+
+## 机制要点（都是实测踩出来的）
+- 后端清单的**唯一真源**是 BACKENDS：upstream 块、ops_selfcheck 的网关侧探测、
+  契约测试三处共用同一份 ⇒ 不会再出现「网关指着已退役主机而无人发现」。
+- `tailscale serve` **按 Host 路由**且**原样透传 Host** ⇒
+  Host 头必须是 serve 注册时用的节点 FQDN（unit-ops-01.starling-lungfish.ts.net）；
+  观察台还额外要求把该 FQDN 加进自己的 `--allow-host` 白名单（否则 421）。
+- 网关**没有 MagicDNS**（systemd-resolved stub）⇒ upstream 只能写 tailnet IP。
+- nginx 的 `max_fails`/`fail_timeout` 是**被动**健康检查：要等真实请求失败才切换；
+  只配 backup 不配 `proxy_next_upstream` ⇒ 主后端挂了仍持续 502（实测）。
 
 ## 边界（诚实）
-- 只有 **hawkui(3000) + ops-console(18634)** 在两个后端都有
-- observatory(18633)/services-api(18636)/hub(18637) **只有中枢有** ⇒ 这些不做主备
-- nginx 的 `max_fails`/`fail_timeout` 是**被动**健康检查：要等真实请求失败才切换
 - 这是**降级**手段，不替代 F4 完整接管（后者还要求数据面一致 + 人工演练）
+- 备用位空缺 ⇒ 当前**没有自动故障转移能力**（只有一条活路）
 
 ## 用法
     python3 tools/gateway_failover.py --check     # 只检查，不改
     python3 tools/gateway_failover.py --render    # 输出新配置到 stdout
     python3 tools/gateway_failover.py --apply     # 写远端 + nginx -t + reload
+    python3 tools/gateway_failover.py --apply --gw-host ops@192.168.77.237
 """
 from __future__ import annotations
 
@@ -35,49 +44,88 @@ import sys
 GW_HOST = "ops@100.127.82.84"
 CONF = "/etc/nginx/conf.d/fleet-gateway.conf"
 
-# 中枢后端（主）
-HUB = "100.93.88.38"
-# 备用机后端（备）—— 必须走 :80，因为 3000/18634 只绑回环
+# ── 后端拓扑（2026-12-21 按实测重写）────────────────────────────────────
+# 中枢后端（主）：de-mac 迁移收口后，六条中枢服务的**唯一在役宿主**是
+# unit-ops-01（实测：6 个 systemd 单元 running，单元名自述 "migrated from Mac"；
+# 127.0.0.1 上 3000/18633/18634/18636/18637/18690 全 LISTEN；台账 §5.9 十七）。
+# ⚠ 旧值 100.93.88.38（unit-mac-03）的六旧实例已于 2026-12-18 14:53 退役
+#   （实测该机已无 serve 配置、无相关监听）⇒ 继续指它 = 网关必然 502。
+HUB = "100.111.221.105"
+# tailscale 的 serve **按 Host 路由**，只认**自己节点的名字**
+# ⇒ 代理到新中枢时 Host 头必须是 unit-ops-01（既不是旧名，也不是 VIP 名）。
+HUB_HOST = "unit-ops-01"
+OLD_HUB_HOST = "unit-mac-03"      # 迁移前的中枢节点名（Host 头订正用）
+# 备用机后端（备）—— ⚠ 2026-12-21 21:50 实测该机**六个端口全无监听**
+# ⇒ 目前没有活着的备用实例（BACKENDS 里因此没有 backup 行）；
+#   并发轨道重建 mac-04 的 launchd 批次后，把 backup 行加回 BACKENDS 即可。
 STB = "100.106.3.109"
+STB_HOST = "unit-mac-04"
 
-UPSTREAMS = '''
-# ── 主备 upstream（2026-12-13 加，F4 控制面）────────────────────
-# 为什么用 upstream 而不是 VIP：实测 Tailscale VIP 多宿主不做故障切换
-# （kill 中枢后持续 502）。nginx 的 max_fails/fail_timeout 是被动检查，
-# 有真实请求失败即摘除该后端、fail_timeout 后自动探回。
-upstream ops_console_be {
-    # 主：中枢（绑 tailnet IP）
-    server %(hub)s:18634 max_fails=2 fail_timeout=30s;
-    # 备：unit-mac-04（系统 python3 在防火墙白名单内，绑 tailnet IP）
-    # backup = 平时不接流量，只有主全挂才用
-    server %(stb)s:18634 max_fails=2 fail_timeout=30s backup;
+# ── 单一真源：upstream 名 → [(角色, IP, 端口)] ─────────────────────────
+# 为什么要有这张表：upstream 块、ops_selfcheck 的网关后端探测、契约测试
+# 三处都要同一份后端清单；各写一份必然漂 —— 实测 2026-12-21：网关仍指着
+# 已退役的 unit-mac-03，而仓内**没有任何检查**发现过这件事。
+# ⚠ 备用位的现状（2026-12-21 21:5x 从**网关视角**逐口实测）：
+#   unit-mac-04 (100.106.3.109)：
+#     - 18633（观察台备用）：tailnet 端口**可连**，且 serve 按 Host 路由正确
+#       （Host=unit-mac-04... → 502；其他 Host → 404）⇒ **路由在、应用不在**
+#       ⇒ 502 ⇒ 备用**不可服务**（该机 launchd 批次 2026-12-18 已退役，
+#         并发轨道正在重建 ops-console/services-api/fleet-hub，观察台不在批次内）
+#     - 18634/18636/18637/3000/3001：端口**无监听**
+#   ⇒⇒ 现在**没有任何可服务的备用实例** ⇒⇒ 五条 upstream 一律 primary-only。
+#   ⚠ 探针口径（我自己踩的坑，写下来免得再犯）：Ubuntu 的 netcat-openbsd
+#     **不支持 -G**（nc: invalid option -- 'G' ⇒ 非 0 退出 ⇒ 被误读成「端口关闭」，
+#     一度误判 mac-04 六端口全死）⇒ 站点侧一律用 nc -z -w 3 或 bash /dev/tcp。
+#   ⇒ 挂死 backup 不会让 failover 更快，只会让「有备用」的错觉持续
+#     （本仓既定口径：不把计划/候选写成正式运行完成）。
+#   ⇒ 并发轨道正在用 launchd 批次重建 mac-04 的 ops-console/services-api/
+#     fleet-hub（**不含观察台**）；等那批实例**实测在监听**之后，
+#     在这里加一行 ("backup", STB, 18634) 即可 ——
+#     渲染、收敛、契约测试三处会自动跟上（BACKENDS 是唯一真源）。
+BACKENDS = {
+    "ops_console_be":  [("primary", HUB, 18634)],
+    "services_api_be": [("primary", HUB, 18636)],
+    "fleet_hub_be":    [("primary", HUB, 18637)],
+    "hawkui_be":       [("primary", HUB, 3000)],
+    "observatory_be":  [("primary", HUB, 18633)],
 }
-# 2026-12-14：hawkui 主备已可用 —— 备用机跑在 **3001**（3000 被 Grafana 占），
-# 并在 ACL 的 `tag:net → tag:hub` 里加了 `tcp:3001`（实测网关可直连 200）。
-upstream hawkui_be {
-    server %(hub)s:3000 max_fails=2 fail_timeout=30s;
-    server %(stb)s:3001 max_fails=2 fail_timeout=30s backup;
+
+# 每个 upstream 的 why（渲染时写进配置 ⇒ 配置本身要能自解释）
+_UPSTREAM_WHY = {
+    "ops_console_be": "运维台（控制面，F4 的接管目标）",
+    "services_api_be": "服务管理 API（/v1/services、/v1/alerts 等六条路径）",
+    "fleet_hub_be": "舰队导航门户（网关根路径 /）",
+    "hawkui_be": "HawkUI 面板",
+    "observatory_be": "世界观察台（只读；serve 按 Host 路由 ⇒ Host 必须是本节点 FQDN）",
 }
-# 2026-12-14：observatory **必须走 serve**（代码硬编码只绑回环，是安全设计）。
-# 难点：serve 只认**自己节点的名字** ⇒ 主备需要**不同的 Host**。
-# 解法：proxy_intercept_errors + error_page 到命名 location 换 Host 重试
-#      （实测：只配 upstream 不配 proxy_intercept_errors 会一直回 404，
-#        backup 永不启用 —— 因为上游的 404 被当成正常响应）。
-upstream observatory_be {
-    server %(hub)s:18633 max_fails=2 fail_timeout=30s;
-    server %(stb)s:18633 max_fails=2 fail_timeout=30s backup;
-}
-#
-# 2026-12-14 新增：services-api / fleet-hub 已部署到备用机（系统 python3 + 绑 tailnet IP）
-upstream services_api_be {
-    server %(hub)s:18636 max_fails=2 fail_timeout=30s;
-    server %(stb)s:18636 max_fails=2 fail_timeout=30s backup;
-}
-upstream fleet_hub_be {
-    server %(hub)s:18637 max_fails=2 fail_timeout=30s;
-    server %(stb)s:18637 max_fails=2 fail_timeout=30s backup;
-}
-''' % {"hub": HUB, "stb": STB}
+
+
+def _render_upstreams() -> str:
+    """由 BACKENDS 渲染 upstream 块 —— 模板与机器可读表不可能各写一份。"""
+    blocks = []
+    for name, servers in BACKENDS.items():
+        lines = ["upstream %s {" % name, "    # %s" % _UPSTREAM_WHY.get(name, "")]
+        for role, ip, port in servers:
+            if role == "backup":
+                lines.append("    # 备：%s（%s）" % (STB_HOST, ip))
+                lines.append("    # backup = 平时不接流量，只有主全挂才用")
+                lines.append("    server %s:%d max_fails=2 fail_timeout=30s backup;" % (ip, port))
+            else:
+                lines.append("    # 主：中枢 %s（%s）" % (HUB_HOST, ip))
+                lines.append("    server %s:%d max_fails=2 fail_timeout=30s;" % (ip, port))
+        lines.append("}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+UPSTREAMS = (
+    "\n# ── 主备 upstream（F4 控制面）────────────────────────────────\n"
+    "# 为什么用 upstream 而不是 VIP：实测 Tailscale VIP 多宿主不做故障切换\n"
+    "# （kill 中枢后持续 502）。nginx 的 max_fails/fail_timeout 是被动检查，\n"
+    "# 有真实请求失败即摘除该后端、fail_timeout 后自动探回。\n"
+    "# ⚠ 后端清单的**单一真源**是 BACKENDS（见上）⇒ 改后端只改那张表。\n"
+    + _render_upstreams() + "\n"
+)
 
 
 def ssh(cmd: str, timeout: int = 30) -> tuple[int, str, str]:
@@ -107,20 +155,36 @@ def check(conf: str) -> dict:
 
 
 def _ensure_upstreams(conf: str) -> str:
-    """幂等补入所有 upstream 块（已有则不重复插）。"""
-    missing = [blk for name, blk in _upstream_blocks() if name not in conf]
-    if not missing:
-        return conf
-    idx = conf.find("    server {")
-    if idx < 0:
+    """把配置里的 upstream 块**收敛到 BACKENDS 声明的拓扑**（存在即替换，不只补缺）。
+
+    ⚠ 2026-12-21 订正：原实现只在 upstream **名字缺失**时插入 ⇒ 后端 IP 换了
+      也不会更新已存在的块（实测：网关仍指着已退役的 unit-mac-03，而工具报
+      「已完整」）⇒ 改为按 BACKENDS 渲染结果**替换**同名块。
+    """
+    import re as _re
+    for name, blk in _upstream_blocks():
+        pattern = _re.compile(r"^upstream %s \{.*?^\}\n" % _re.escape(name), _re.S | _re.M)
+        if pattern.search(conf):
+            conf = pattern.sub(lambda _m, b=blk: b + "\n", conf, count=1)
+            continue
         idx = conf.find("server {")
-    if idx < 0:
-        return conf
-    indent = "    " if conf[idx:idx + 4] == "    " else ""
-    block = "\n".join(
-        (indent + ln) if ln.strip() else ln
-        for ln in "\n".join(missing).splitlines())
-    return conf[:idx] + block + "\n\n" + conf[idx:]
+        if idx < 0:
+            return conf
+        block = "\n".join(blk.splitlines())
+        conf = conf[:idx] + block + "\n\n" + conf[idx:]
+    return conf
+
+
+def _rewrite_hosts(conf: str) -> str:
+    """把主后端的 Host 头从迁移前的中枢节点名换成新中枢的 serve 注册名。
+
+    为什么必须：tailscale 的 serve **按 Host 路由** ⇒ Host 头必须与 serve 注册时
+    的名字一致（拿旧名 unit-mac-03 配新 IP ⇒ 直接 404，不是 502）。
+    ⚠ 只改主后端；命名 location @observatory_standby 用的是**备用机**的名字
+      （unit-mac-04），必须原样保留 ⇒ 故按完整的 "Host <name>." 前缀替换。
+    """
+    return conf.replace("Host %s.starling-lungfish.ts.net" % OLD_HUB_HOST,
+                        "Host %s.starling-lungfish.ts.net" % HUB_HOST)
 
 
 def _upstream_blocks():
@@ -222,19 +286,58 @@ def _rewrite_locations(conf: str) -> str:
     return "".join(out_lines)
 
 
-def _add_obs_standby(conf: str) -> str:
-    """补 @observatory_standby 命名 location（幂等）。
+def _obs_backup():
+    """返回 observatory_be 的备用项（(role, ip, port)）或 None。
 
-    为什么需要：observatory 的 serve **只认自己节点的名字**
-    （主 unit-mac-03 / 备 unit-mac-04）⇒ upstream 无法对两端设同一 Host。
-    解法：主路径用中枢 Host；上游返回 404/421/502/503 时
-    `error_page` 转到此命名 location，**换备用机的 Host** 重试。
-    ⇒ 不改 observatory 代码，也不破坏它「只绑回环」的安全设计。
+    单一真源在 BACKENDS ⇒ 备用位的有无只看那张表，不看现场。
+    """
+    for role, ip, port in BACKENDS.get("observatory_be", []):
+        if role == "backup":
+            return (role, ip, port)
+    return None
+
+
+def _remove_obs_standby(conf: str) -> str:
+    """删掉 @observatory_standby 命名 location（当 BACKENDS 没有备用时）。
+
+    为什么必须删：它硬编码直连 unit-mac-04:18633，而该机 2026-12-21 21:50
+    实测**无监听** ⇒ 留着 = 一条指向死实例的「备用通道」；
+    更糟的是主路径一旦 404/421/502/503 就会 error_page 跳过去 ⇒
+    用户被引到一个死地址，比直接 502 更难排查。
+    """
+    import re as _re
+    conf = _re.sub(r"\n    location @observatory_standby \{.*?\n    \}\n", "\n", conf,
+                   flags=_re.S)
+    # ⚠ 必须连同**引用**一起清掉：/observatory/ 里有
+    #   `error_page 404 421 502 503 = @observatory_standby;`
+    # 留着它 ⇒ nginx -t 报 "unknown named location @observatory_standby" ⇒
+    #   整份配置被 reload 闸门拒掉（网关会一直跑旧配置）。
+    had_ref = bool(_re.search(r"error_page[^\n]*= @observatory_standby;", conf))
+    conf = _re.sub(r"\n[ \t]*error_page[^\n]*= @observatory_standby;\n", "\n", conf)
+    if had_ref:
+        # proxy_intercept_errors 只服务于上面那条 error_page ⇒ 一并去掉
+        conf = _re.sub(r"\n[ \t]*proxy_intercept_errors on;\n", "\n", conf)
+    return conf
+
+
+def _add_obs_standby(conf: str) -> str:
+    """按 BACKENDS 维护 @observatory_standby 命名 location（幂等）。
+
+    为什么需要它（**当存在备用实例时**）：observatory 经 tailscale serve
+    暴露，serve **按 Host 路由**（只认注册时用的节点名）⇒ upstream 无法对
+    主备两端设同一 Host。解法：主路径用主节点 Host；上游返回
+    404/421/502/503 时 `error_page` 转到此命名 location，**换备用机 Host** 重试。
+
+    ⚠ 2026-12-21：BACKENDS 里**没有备用行**（mac-04 六端口实测全无监听）
+    ⇒ 本函数改为**删除**该命名 location（见 _remove_obs_standby）。
+    备用实例重建后，在 BACKENDS 加一行 ("backup", STB, 18633) 即可自动恢复。
 
     ⚠ 命名 location **必须位于 server 层级**，不能在其它 location 内部
     （实测：插错层级 ⇒ nginx -t 报
      `named location "@x" can be on the server level only`）。
     """
+    if not _obs_backup():
+        return _remove_obs_standby(conf)
     if "location @observatory_standby" in conf:
         # 已存在时也要确保里面有 auth_basic off（幂等补丁）：
         # 命名 location 继承 server 级 auth ⇒ 不关会导致"主挂后跳过来变 401"。
@@ -285,81 +388,69 @@ def _add_obs_standby(conf: str) -> str:
 
 
 def _add_probe(conf: str) -> str:
-    """补 /console-health 免 auth 探活端点（幂等）。
+    """补/校正 /console-health 与 /observatory-health 免 auth 探活端点（幂等）。
 
     为什么必须：生产 /console/ 有 basic auth，复核者与我们都无密码
     ⇒ codex 2.2 判定「生产网关切换没有端到端证据」。
     该端点只回后端 healthz，不含业务数据，可安全免 auth。
+
+    ⚠ 幂等的关键（2026-12-21 重写）：同名 location **只能有一个**
+      （重复插 ⇒ nginx -t 报 "duplicate location"）⇒
+      **已有就校正内容、没有才插入**；旧实现只"缺失才加"，
+      于是模板改了却写不进生产（实测踩过）。
     """
-    # ⚠ 不能在这里"两个都在就返回" —— 那样会跳过下面「更新已存在的
-    #   observatory-health」逻辑（实测：改了模板却怎么都写不进生产）。
-    # 幂等由下方"缺失才加 / 存在则校正"的分支保证。
-    probe = (
-        "\n    # 主备探活（2026-12-14 加）：免 auth，走**同一 upstream**，\n"
-        "    # 用于端到端验证「主挂时是否真的切到备用」。只回后端标识，不含任何数据。\n"
-        "    location = /console-health {\n"
-        "        auth_basic off;\n"
-        "        limit_except GET { deny all; }\n"
-        "        proxy_pass_request_body off;\n"
-        # 后端有 Host 白名单：不带 Host 一律 404（实测中枢/备用都是）
-        "        proxy_set_header Host unit-mac-03.starling-lungfish.ts.net;\n"
-        "        proxy_next_upstream error timeout http_502 http_503 http_504;\n"
-        "        proxy_next_upstream_tries 2;\n"
-        "        proxy_connect_timeout 3s;\n"
-        "        proxy_pass http://ops_console_be/;\n"  # 用 / 不用 /healthz：中枢 ops-console 没有 healthz（404）
-        "        add_header X-Gateway-Probe 'console' always;\n"
-        "    }\n"
+    import re as _re
+
+    probes = (
+        ("location = /console-health",
+         ("\n    # 主备探活（2026-12-14 加）：免 auth，走**同一 upstream**，\n"
+          "    # 用于端到端验证「主挂时是否真的切到备用」。只回后端标识，不含任何数据。\n"
+          "    location = /console-health {\n"
+          "        auth_basic off;\n"
+          "        limit_except GET { deny all; }\n"
+          "        proxy_pass_request_body off;\n"
+          # 后端有 Host 白名单：不带 Host 一律 404（实测中枢/备用都是）
+          "        proxy_set_header Host %(hub)s.starling-lungfish.ts.net;\n"
+          "        proxy_next_upstream error timeout http_502 http_503 http_504;\n"
+          "        proxy_next_upstream_tries 2;\n"
+          "        proxy_connect_timeout 3s;\n"
+          "        proxy_pass http://ops_console_be/;\n"  # 用 / 不用 /healthz：中枢 ops-console 没有 healthz（404）
+          "        add_header X-Gateway-Probe 'console' always;\n"
+          "    }\n") % {"hub": HUB_HOST}),
+        # ⚠ 2026-12-21：探活改为走**同一个 upstream**（不再是"直探备用机"）。
+        #   原因：备用机六端口实测全无监听 ⇒ 直探备用机只会恒 502，
+        #   而这个端点存在的意义是回答「观察台后端可达吗」⇒ 应探真实主上游。
+        ("location = /observatory-health",
+         ("\n    # observatory 探活（免 auth；走同一 upstream，只回答『观察台可达吗』）\n"
+          "    location = /observatory-health {\n"
+          "        auth_basic off;\n"
+          "        limit_except GET { deny all; }\n"
+          "        proxy_pass_request_body off;\n"
+          "        proxy_set_header Host %(hub)s.starling-lungfish.ts.net;\n"
+          "        proxy_connect_timeout 3s;\n"
+          "        proxy_pass http://observatory_be/world.html;\n"
+          "    }\n") % {"hub": HUB_HOST}),
     )
-    # 锚点必须是 **8443 块内**的位置（生产 /console/ 在 8443 块）
-    #   /readiness 是 8443 块里已有的免 auth 端点 ⇒ 插在它前面
-    probe2 = (
-        "\n    # observatory 探活（免 auth；**直接探备用机** —— 只回答"
-        "『备用是否可用』，不参与 /observatory/ 的自动切换判定）\n"
-        "    location = /observatory-health {\n"
-        "        auth_basic off;\n"
-        "        limit_except GET { deny all; }\n"
-        "        proxy_pass_request_body off;\n"
-        "        proxy_set_header Host unit-mac-04.starling-lungfish.ts.net;\n"
-        "        proxy_connect_timeout 3s;\n"
-        "        proxy_pass http://%(stb)s:18633/world.html;\n"
-        "    }\n"
-    ) % {"stb": STB}
-    # ⚠ 只在**缺失**时追加对应探活（否则会重复插 /console-health ⇒
-    #   nginx -t 报 "duplicate location"）。
-    add = ""
-    if "location = /console-health" not in conf:
-        add += probe
-    if "location = /observatory-health" not in conf:
-        add += probe2
-    else:
-        # 已存在：若还是老的 observations_be 版本，替换为「直连备用机」版
-        import re as _re
+
+    for anchor, desired in probes:
         # ⚠ 不能用 `[^}]*` —— 块内 `limit_except GET { deny all; }` 自带 `}`
         #   会让匹配提前结束（实测）。用「到下一个顶层 }」的模式。
-        m2 = _re.search(
-            r"    location = /observatory-health \{.*?\n    \}", conf, _re.S)
-        if m2 and "ops_console_be" not in m2.group(0):
-            block2 = m2.group(0)
-            if "observatory_be" in block2:
-                fixed = (
-                    "    location = /observatory-health {\n"
-                    "        auth_basic off;\n"
-                    "        limit_except GET { deny all; }\n"
-                    "        proxy_pass_request_body off;\n"
-                    "        proxy_set_header Host unit-mac-04.starling-lungfish.ts.net;\n"
-                    "        proxy_connect_timeout 3s;\n"
-                    "        proxy_pass http://%(stb)s:18633/world.html;\n"
-                    "    }" % {"stb": STB}
-                )
-                conf = conf.replace(block2, fixed, 1)
-                add = ""
-    probe = add if add else ""
-    if not probe:
-        return conf
-    for marker in ("    location = /readiness {", "    location /console/ {",
-                   "    location /hawkui/"):
-        if marker in conf:
-            return conf.replace(marker, probe + "\n" + marker, 1)
+        # ⚠ 连同 location **上面那几行注释**一起匹配 —— 否则替换后
+        #   旧注释残留、新块又带一遍 ⇒ 注释逐轮翻倍（实测 render 不幂等）。
+        pat = _re.compile(r"(?:\n    #[^\n]*)*\n    %s \{.*?\n    \}\n"
+                          % _re.escape(anchor), _re.S)
+        m = pat.search(conf)
+        if m:
+            if m.group(0) != desired:
+                conf = conf[:m.start()] + desired + conf[m.end():]
+            continue
+        # 锚点必须是 **8443 块内**的位置（生产 /console/ 在 8443 块）
+        #   /readiness 是 8443 块里已有的免 auth 端点 ⇒ 插在它前面
+        for marker in ("    location = /readiness {", "    location /console/ {",
+                       "    location /hawkui/"):
+            if marker in conf:
+                conf = conf.replace(marker, desired + "\n" + marker, 1)
+                break
     return conf
 
 
@@ -379,7 +470,9 @@ def render(conf: str) -> str:
         # 早返回也要补齐后来新增的 upstream 与 location 改写（幂等）
         out = _ensure_upstreams(out)
         out = _rewrite_locations(out)
-        return _add_probe(_add_obs_standby(out))
+        # ⚠ _rewrite_hosts 必须**最后**做：_add_probe 会新插入一段探活配置，
+        #   那段里的 Host 头同样是旧中枢名 ⇒ 顺序反了就漏改。
+        return _rewrite_hosts(_add_probe(_add_obs_standby(out)))
     new = conf
     # 1) 在 http {} 内最前面插 upstream。找第一个 "server {" 之前插。
     idx = new.find("    server {")
@@ -422,15 +515,23 @@ def render(conf: str) -> str:
                     f"        proxy_pass http://{up}{path};")
         new = pat.sub(_sub, new)
 
-    return _add_probe(_add_obs_standby(new))
+    return _rewrite_hosts(_add_probe(_add_obs_standby(new)))
 
 
 def main() -> int:
+    global GW_HOST
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--render", action="store_true")
     ap.add_argument("--apply", action="store_true")
+    # ⚠ 2026-12-21 新增：站点 tailnet 抖动时，改走站点 LAN（192.168.77.237）
+    #   或经 unit-mac-03 跳板 ⇒ 目标机必须可覆盖，否则工具直接不可用。
+    ap.add_argument("--gw-host", default=None,
+                    help="网关 SSH 目标（默认 %s）" % GW_HOST)
     args = ap.parse_args()
+
+    if args.gw_host:
+        GW_HOST = args.gw_host
 
     conf = read_conf()
     st = check(conf)

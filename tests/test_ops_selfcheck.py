@@ -174,7 +174,9 @@ class ObservationFailClosedTest(unittest.TestCase):
         from unittest import mock
         import time as _t
 
-        def fake_ssh(host, cmd, timeout=25):
+        # ⚠ 2026-12-21：ssh() 新增 retries 参数（站点 tailnet 抖动 ⇒ 连接层失败有界重试）
+        #   ⇒ 桩函数必须一起收下这个 kwarg，否则 mock 会直接 TypeError。
+        def fake_ssh(host, cmd, timeout=25, retries=2):
             if '/api/observe' in cmd:
                 return 0, payload
             if 'crontab -l' in cmd and 'grep -vE' in cmd:
@@ -220,6 +222,50 @@ class ObservationFailClosedTest(unittest.TestCase):
         r = self._verdict_with_observe('{"other": 1}')
         self.assertEqual(r['verdict'], 'ISSUES')
         self.assertTrue(any('观测面' in p for p in r['problems']))
+
+class GatewayProbeCommandTest(unittest.TestCase):
+    """4.9 判据的远端命令必须让**远端 shell** 展开 h / p / e 这几个变量。
+
+    回归（2026-12-21 实测）：命令里的美元符号被写成反斜杠+美元 ⇒ 远端收到的是
+    字面量 "$h" ⇒ nc 去连一个名叫 "$h" 的主机 ⇒ 永远失败；echo 打出字面量 "$e"
+    ⇒ 状态键与端点对不上 ⇒ **4.9 判据从未真正探过后端**（表现恒为 UNKNOWN）。
+    本类用**真跑该命令**（桩 nc）锁死这条。
+    """
+
+    EPS = [("ops_console_be", "primary", "100.111.221.105", 18634)]
+
+    def _run(self, nc_exit):
+        import os
+        import subprocess
+        import tempfile
+
+        nl = chr(10)
+        with tempfile.TemporaryDirectory() as d:
+            stub = os.path.join(d, "nc")
+            with open(stub, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh" + nl + "exit %d" % nc_exit + nl)
+            os.chmod(stub, 0o755)
+            env = dict(os.environ)
+            env["PATH"] = d + os.pathsep + env.get("PATH", "")
+            cmd = sc.backend_probe_cmd(self.EPS)
+            p = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True,
+                               timeout=60, stdin=subprocess.DEVNULL, env=env)
+            return p.stdout.strip()
+
+    def test_command_keeps_shell_vars_for_remote_shell(self):
+        cmd = sc.backend_probe_cmd(self.EPS)
+        self.assertNotIn(chr(92) + "$", cmd,
+                         "命令里出现反斜杠+美元 ⇒ 远端 bash 收到字面量 $h/$e ⇒ 探针失效")
+        self.assertIn("$h $p", cmd)
+        self.assertIn("echo OK $e", cmd)
+        self.assertIn("100.111.221.105:18634", cmd)
+
+    def test_reachable_backend_reports_ok(self):
+        self.assertEqual(self._run(0), "OK 100.111.221.105:18634")
+
+    def test_unreachable_backend_reports_down(self):
+        self.assertEqual(self._run(1), "DOWN 100.111.221.105:18634")
+
 
 if __name__ == "__main__":
     unittest.main()

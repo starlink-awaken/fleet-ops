@@ -32,12 +32,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # 后端探测表：(名称, 后端地址, 路径, Host 头或 None)
 # Host 头是 tailscale serve 的路由依据（不带会 404）
+#
+# ⚠ 2026-12-21 订正：原值指向 unit-mac-03 (100.93.88.38) —— 那台的六旧实例
+#   2026-12-18 已退役 ⇒ 每个探针都要等满 5s 超时 ⇒ 5 个探针串起来 >25s
+#   ⇒ 独立复核方的 /readiness 必然超时（实测 curl 000）⇒ 复核通道等于断的。
+#   ⇒ 改指 unit-ops-01 (100.111.221.105)（de-mac 迁移后唯一在役中枢），
+#     Host 用其 node 级 serve 注册名（serve 按 Host 路由）。
+#   ⚠ 后端清单的**唯一真源**是 tools/gateway_failover.py 的 BACKENDS 表
+#     （同一份清单也驱动 upstream 渲染与 ops_selfcheck 的网关侧探测）。
 TARGETS = [
-    ("hawkui", "http://100.93.88.38:3000/api/overview", "unit-mac-03.starling-lungfish.ts.net"),
-    ("world-observatory", "http://100.93.88.38:18633/world.html", "unit-mac-03.starling-lungfish.ts.net"),
-    ("ops-console", "http://100.93.88.38:18634/healthz", "unit-mac-03.starling-lungfish.ts.net"),
-    ("services-api", "http://100.93.88.38:18636/v1/healthz", "unit-mac-03.starling-lungfish.ts.net"),
-    ("fleet-hub", "http://100.93.88.38:18637/healthz", "unit-mac-03.starling-lungfish.ts.net"),
+    ("hawkui", "http://100.111.221.105:3000/api/overview", "unit-ops-01.starling-lungfish.ts.net"),
+    ("world-observatory", "http://100.111.221.105:18633/world.html", "unit-ops-01.starling-lungfish.ts.net"),
+    ("ops-console", "http://100.111.221.105:18634/healthz", "unit-ops-01.starling-lungfish.ts.net"),
+    ("services-api", "http://100.111.221.105:18636/v1/healthz", "unit-ops-01.starling-lungfish.ts.net"),
+    ("fleet-hub", "http://100.111.221.105:18637/healthz", "unit-ops-01.starling-lungfish.ts.net"),
 ]
 TIMEOUT_S = 5
 

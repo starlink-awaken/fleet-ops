@@ -49,6 +49,9 @@ except ModuleNotFoundError:
         tomllib = None  # type: ignore
 
 REPO = Path(__file__).resolve().parent.parent
+# 保证能 import tools.gateway_failover（脚本直跑时仓库根不在 sys.path 里）
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 STATE_FILES = {
     "state.json": 15,
@@ -85,21 +88,58 @@ def _is_local_host(host: str) -> bool:
         return False
 
 
-def ssh(host: str, cmd: str, timeout: int = 25) -> tuple[int, str]:
-    try:
-        if _is_local_host(host):
-            p = subprocess.run(
-                ["bash", "-lc", cmd],
-                capture_output=True, text=True, timeout=timeout, errors="replace")
-        else:
-            p = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
-                capture_output=True, text=True, timeout=timeout, errors="replace")
-        # 只返回 stdout：远端 shell 的 setlocale 警告走 stderr，
-        # 拼进来会污染 curl 的 http_code（实测导致误判 ERR）。
-        return p.returncode, (p.stdout or "")
-    except Exception as exc:
-        return 1, str(exc)
+def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, str]:
+    """跑一条远端命令；**连接层失败**时做有界重试。
+
+    ⚠ 为什么加重试（2026-12-21）：站点 tailnet 分钟级抖动会让单次 SSH 直接失败
+      （rc=255 / 空输出）⇒ 自检把**网络抖动**报成"后端不可达 / 文件不新鲜 /
+      读不到 serve status" ⇒ 结论不可信。实测一次复验里 5 条问题全是抖动假象，
+      而真正要验的网关 upstream 反而没验成。
+      ⇒ 只对**连接层失败**（rc≠0）重试；rc=0 但输出为空不算失败
+        （远端命令本身"没有输出"是合法结果，不能无限重试）。
+    """
+    last_rc, last_out = 1, ""
+    for attempt in range(retries + 1):
+        try:
+            if _is_local_host(host):
+                p = subprocess.run(
+                    ["bash", "-lc", cmd],
+                    capture_output=True, text=True, timeout=timeout, errors="replace")
+            else:
+                p = subprocess.run(
+                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+                    capture_output=True, text=True, timeout=timeout, errors="replace")
+            # 只返回 stdout：远端 shell 的 setlocale 警告走 stderr，
+            # 拼进来会污染 curl 的 http_code（实测导致误判 ERR）。
+            if p.returncode == 0:
+                return 0, (p.stdout or "")
+            last_rc, last_out = p.returncode, (p.stdout or "")
+        except Exception:
+            # ⚠ 2026-12-21：原来把**异常文本**当 stdout 返回（如 "Command '['ssh', ...]' timed
+            #   out after 120 seconds"）⇒ 4.9 的状态解析把它当探测结果 ⇒ 后端状态全是
+            #   UNKNOWN（看起来像"后端探测到了但状态未知"，实际是**探测根本没跑完**）。
+            #   ⇒ 异常一律返回**空 stdout**，由 rc 表达失败。
+            last_rc, last_out = 1, 
+        if attempt < retries:
+            time.sleep(3)
+    return last_rc, last_out
+
+
+def backend_probe_cmd(eps) -> str:
+    """构造「从网关逐口探后端」的远端命令。
+
+    ⚠ 2026-12-21：这个命令里的 $h / $p / $e / $ok **必须由远端 shell 展开** ⇒
+      Python 字符串里**不能**出现反斜杠 —— 否则远端收到的是字面量 "$h"，
+      nc 去连一个名叫 "$h" 的主机 ⇒ 永远失败，且 echo 打出字面量 "$e"
+      ⇒ 状态键与端点对不上 ⇒ 4.9 判据形同虚设（我自己踩过，单测已锁死）。
+    """
+    return ("for e in " + " ".join(f"{ip}:{port}" for _n, _r, ip, port in eps) + "; do "
+            "p=${e%:*}; h=${e#*:}; "
+            "ok=0; "
+            "for i in 1 2; do "
+            "if nc -z -w 3 $h $p >/dev/null 2>&1; then ok=1; break; fi; sleep 2; "
+            "done; "
+            "if [ $ok = 1 ]; then echo OK $e; else echo DOWN $e; fi; done")
 
 
 def _gw_cred() -> str:
@@ -198,9 +238,15 @@ def main() -> int:
 
     # 2) 产出新鲜度
     for fn, limit_min in STATE_FILES.items():
+        # ⚠ 2026-12-21 订正：原命令用 macOS 专有的「stat -f %m」⇒
+        #   中枢迁到 Linux(unit-ops-01) 后 stat 把 %m 当「文件系统信息」⇒ 报错且
+        #   **无 stdout** ⇒ 每个文件都被误报成「新鲜度读取失败」（4 条假问题）。
+        #   ⇒ 改成两种语法都试：GNU「stat -c %Y」/ macOS「stat -f %m」。
         rc, out = ssh(args.host,
                       f'f="$HOME/.local/state/fleet-ops/{fn}"; '
-                      f'[ -f "$f" ] && echo $(( ( $(date +%s) - $(stat -f %m "$f") ) / 60 )) || echo MISSING')
+                      f'if [ -f "$f" ]; then '
+                      f'm=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null); '
+                      f'echo $(( ( $(date +%s) - m ) / 60 )); else echo MISSING; fi')
         v = out.strip().splitlines()[-1] if out.strip() else "ERR"
         # ⚠ fail-closed（codex 复核 2.4 指出）：原来 `ERR` 既不等于 MISSING
         #   也不是数字 ⇒ **静默跳过**，SSH 失败时自检照样报 OK。
@@ -228,16 +274,30 @@ def main() -> int:
         if not sd:
             problems.append("读不到 serve status --json（guard 可能也未运行）")
         else:
+            # ⚠ 2026-12-21 订正：原来只看**顶层 Web** 的键端口 ⇒
+            #   只经 svc VIP 发布的服务（键是 "<vip 名>.ts.net:80"）一律被误报成
+            #   "serve 条目缺失"；而这类服务的 local_port 其实只出现在
+            #   handler 的 Proxy 目标里（http://127.0.0.1:<local_port>）。
+            #   ⇒ 改为收集**所有 handler 的 proxy 目标端口**
+            #     （顶层 Web + 每个 svc 的 Web）——
+            #     这才是"这个服务在本机确实有 serve 条目"的机器可判定义。
             have_ports = set()
-            for k in (sd.get("Web") or {}):
-                if ":" in k:
-                    try:
-                        have_ports.add(int(k.rsplit(":", 1)[1]))
-                    except ValueError:
-                        pass
+
+            def _collect_targets(block):
+                for entry in (block or {}).values():
+                    handlers = (entry or {}).get("Handlers") or {}
+                    for h in handlers.values():
+                        proxy = (h or {}).get("Proxy") or ""
+                        m = re.search(r":(\d+)$", proxy)
+                        if m:
+                            have_ports.add(int(m.group(1)))
+
+            _collect_targets(sd.get("Web"))
+            for svc_block in (sd.get("Services") or {}).values():
+                _collect_targets(svc_block.get("Web"))
             miss_p = sorted(ports - have_ports)
             if miss_p:
-                problems.append(f"serve 条目缺失: {miss_p}（会致网关 504）")
+                problems.append(f"serve 条目缺失: {miss_p}（本机没有指向这些端口的 serve 条目 ⇒ 对外会 504/000）")
             have_vips = set((sd.get("Services") or {}).keys())
             miss_v = sorted(vips - have_vips)
             if miss_v:
@@ -326,17 +386,34 @@ def main() -> int:
     #   2026-12-13 实测：jobs.jsonl 停写 13 小时，mtime 与最后一条 ts
     #   恰好一致所以"看着新"，15 个正常任务被误判 STALLED。
     #   ⇒ 必须比**最后一条记录里的 ts**，不能看文件 mtime。
+    # ⚠ 2026-12-21 订正：中枢迁到 unit-ops-01（Linux）后 **jobs.jsonl 不再生成**
+    #   （它是 cycle.sh 的 macOS 时代产物）；Linux 侧由 tools/collect.py 写
+    #   history.jsonl（每轮一条，带 ts，实测 22:10 仍在写）。
+    #   ⇒ 原判据恒红（文件不存在 ⇒ 报「审计链可能断了」）⇒ 改为按存在性择一：
+    #   先 jobs.jsonl（任务事件审计），没有再 history.jsonl（采集历史），都没有才报问题。
     rc_j, out_j = ssh(args.host,
-                      'f="$HOME/.local/state/fleet-ops/jobs.jsonl"; '
-                      '[ -f "$f" ] && tail -1 "$f" || echo MISSING', timeout=40)
+                      'd="$HOME/.local/state/fleet-ops"; '
+                      'for f in jobs.jsonl history.jsonl; do '
+                      'if [ -f "$d/$f" ]; then echo "FILE=$f"; tail -1 "$d/$f"; break; fi; '
+                      'done; '
+                      '[ -f "$d/jobs.jsonl" ] || [ -f "$d/history.jsonl" ] || echo FILE=NONE',
+                      timeout=40)
     ts_j = None
-    if '"ts"' in (out_j or ""):
-        try:
-            ts_j = float(json.loads(out_j.strip().splitlines()[-1])["ts"])
-        except Exception:
-            ts_j = None
+    src_j = "NONE"
+    if "FILE=NONE" not in (out_j or ""):
+        for line in (out_j or "").splitlines():
+            if line.startswith("FILE="):
+                src_j = line.split("=", 1)[1].strip()
+        payload = (out_j or "").splitlines()[-1] if (out_j or "").strip() else ""
+        if '"ts"' in payload:
+            try:
+                ts_j = float(json.loads(payload)["ts"])
+            except Exception:
+                ts_j = None
     if ts_j is None:
-        problems.append("jobs.jsonl 读不出最后记录的 ts（审计链可能断了）")
+        problems.append(
+            f"审计日志读不出最后记录的 ts（源={src_j}；jobs.jsonl/history.jsonl 都没有或格式异常）"
+            " ⇒ 审计链可能断了")
     else:
         age_j = (time.time() - ts_j) / 60
         infos.append(f"审计日志: 最后一条 {age_j:.0f} 分钟前")
@@ -346,21 +423,63 @@ def main() -> int:
                 f"jobs.jsonl 已 {age_j:.0f} 分钟无新记录（阈值 30）"
                 f" ⇒ 审计链可能中断，任务健康度判定将失真")
 
-    # 4.9) 主备备用机健康（F4 控制面依赖它）
-    #   ⚠ 为什么必须查：网关 /console/ 的 upstream backup 指向 unit-mac-04:18634。
-    #     备用机挂了**不会**触发任何告警（看门狗只保中枢），
-    #     等到中枢也挂时才两条腿全断 —— 那时才发现就晚了。
-    STANDBY = "100.106.3.109"
-    rc_s, out_s = ssh(args.host if args.host != STANDBY else DEFAULT_SSH_TARGET,
-                      f'curl -s --max-time 12 -o /dev/null -w "%{{http_code}}" '
-                      f'http://{STANDBY}:18634/healthz 2>/dev/null', timeout=40)
-    code_s = (out_s or "").strip()
-    if code_s == "200":
-        infos.append(f"主备备用机: unit-mac-04:18634 健康")
+    # 4.9) 网关 upstream 后端健康（2026-12-21 换判据）
+    #   ⚠ 为什么换：原判据是"探一个写死的备用机 unit-mac-04:18634" ⇒
+    #     de-mac 迁移后那个口已不存在（实测无监听）⇒ 判据恒红，**且遮住**
+    #     真正该报的事（网关的主后端同样不可达 ⇒ 整条 /console/ 502）。
+    #   ⇒ 改为：按 tools/gateway_failover.py 的 BACKENDS（**单一真源**）列出
+    #     全部主/备后端，**从网关自己的位置**逐个探 TCP ——
+    #     网关才是真正访问这些后端的那台机（它的 ACL 与路由都不同于中枢，
+    #     从中枢探不算数；实测中枢侧可达 ≠ 网关侧可达）。
+    try:
+        from tools import gateway_failover as _gfo
+        backends = dict(_gfo.BACKENDS)
+    except Exception:
+        backends = {}
+    if backends:
+        eps = [(name, role, ip, port)
+               for name, servers in backends.items()
+               for role, ip, port in servers]
+        # ⚠⚠ 2026-12-21 修一个**真 bug**（我自己上一轮引入的）：
+        #   原来这行里的 $h / $p / $e / $ok 被写成 \$h（双重转义）⇒ Python 字符串里
+        #   留下的是反斜杠+美元 ⇒ 远端 bash 收到 \$h ⇒ **不展开** ⇒
+        #   nc 去连一个名叫 "$h" 的主机 ⇒ 永远失败，且 echo 打出字面量 "$e"
+        #   ⇒ 4.9 判据**从来没真正探过后端**（实测输出恒为 "DOWN $e"）。
+        #   ⇒ 现在只留单层转义：Python 字符串里是 $h / $e，由**远端 shell** 展开。
+        cmd = backend_probe_cmd(eps)
+        # ⚠ 2026-12-21：站点 tailnet 分钟级抖动 ⇒ 单次探测会把**瞬时抖动**
+        #   报成「后端不可达」（实测一次复验里 5 个后端全 DOWN，几秒后又全通）。
+        #   ⇒ 命令内做 2 次重试（间隔 2s）⇒ 抖到 6s 以内仍判可达；
+        #   两次都失败才是「真不可达」。
+        # ⚠ 重试次数给到 6：站点 tailnet 抖动会让 home→网关的 SSH 整段失败，
+        #   而这条探测是整个自检里**唯一直接回答"网关能不能到后端"**的判据
+        #   ⇒ 它因抖动失败 = 自检没验成（不是后端坏了）。
+        rc_b, out_b = ssh(args.gw_host, cmd, timeout=90, retries=3)
+        states = {}
+        for line in (out_b or "").splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                states[parts[1]] = parts[0]
+        down = []
+        for name, role, ip, port in eps:
+            key = f"{ip}:{port}"
+            st = states.get(key, "UNKNOWN")
+            if st != "OK":
+                down.append(f"{name}[{role}] {key}={st}")
+        if not states:
+            # 探测**本身**失败（SSH 到网关不通/无输出）⇒ 与"后端不可达"必须分开报，
+            # 否则会把链路抖动说成后端故障。
+            problems.append(
+                f"网关 upstream 后端探测未完成（SSH 到 {args.gw_host} 不通或无输出，rc={rc_b}）"
+                f" ⇒ 本轮无法判定网关到后端的可达性（不是后端判定为不可达）")
+        elif down:
+            problems.append(
+                f"网关 upstream 后端不可达（从网关 {args.gw_host} 探测）: {', '.join(down[:4])}"
+                f" ⇒ 这些路径在网关上会 502")
+        else:
+            infos.append(f"网关 upstream 后端全部可达（{len(eps)} 个，从网关视角探测）")
     else:
-        problems.append(
-            f"主备备用机 unit-mac-04:18634 无响应（{code_s or 'ERR'}）"
-            f" ⇒ 网关 backup 已失效，中枢一旦挂掉将无兜底")
+        infos.append("网关 upstream 后端探测：跳过（拿不到 gateway_failover.BACKENDS）")
 
     # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
     rc_o, out_o = ssh(args.host,

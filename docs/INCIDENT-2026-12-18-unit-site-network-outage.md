@@ -764,6 +764,130 @@ mobile-mac-01 的 lm-studio、home-mac-01 的 magpie/aetherforge）⇒ 不受此
 - **unit-ops-01 自身 tailnet 离线 8h+ 的根因未查**：它自报 `BackendState=Running`、TUN 在、家侧
   `LastSeen` 却停在 12:45Z ⇒ 下一轮查它的 tailscaled 出口/代理指向（本轮只读取证）。
 
+### 十八、网关 upstream 指向已退役主机（unit-mac-03 / unit-mac-04）的修复与复验（2026-12-21 21:0x–22:2x CST）
+
+> 本节闭合 §5.9 十七「未做」里那条「网关 backup upstream 仍指 unit-mac-04:18634 ⇒ 改指哪台属属主决策」。
+> 属主已授权「给建议并按建议执行」⇒ 本节记录**裁定 + 执行 + 复验**全过程。
+
+#### 一、症状：网关的 upstream 还指着 2026-12-18 就退役的 unit-mac-03（C 级实测）
+
+| 观测点 | 读数 | 判定 |
+|---|---|---|
+| 网关现场配置 /etc/nginx/conf.d/fleet-gateway.conf | 5 个 upstream 块的主后端**全是** 100.93.88.38（unit-mac-03）；备后端是 100.106.3.109:18634/18636/18637/3001（unit-mac-04） | 网关指着**已退役**主机 |
+| unit-mac-03 | tailscale serve status = 「No serve config」；18634/3000/18633/18636/18637 全无监听 | 主后端必死 ⇒ 整条 /console/ 502 |
+| 仓内 config/fleet-gateway.conf | 只有 proxy_pass http://100.93.88.38:... 直写，**连 upstream 块都没有** | ① 现场与仓内分叉；② deploy-gateway.sh 一旦重部署就会把故障转移结构冲掉 |
+
+⚠ 关键结构性事实：**仓内没有任何检查能发现这件事** —— 注册表说服务在 unit-ops-01，
+仓内配置说后端在 unit-mac-03，两边长期不一致却没人报错 ⇒ 本节末尾补了 CI 门禁。
+
+#### 二、后端真源裁定（C 级实测，六项证据）
+
+六条中枢服务的**唯一在役宿主是 unit-ops-01**（100.111.221.105，tag:ops）：
+6 个 systemd 单元 running（单元名自述 「migrated from Mac」）、127.0.0.1 上
+3000/18633/18634/18636/18637/18690 全 LISTEN、tailscale serve status 有 7 条 svc: 声明。
+⇒ 裁定：**全部 upstream 的主后端 = 100.111.221.105**。
+
+⚠ **serve 的两个行为是本轮实测钉死的**（此前仓内只写了一半）：
+
+1. **按 Host 路由**：请求 Host 不等于 serve 注册名 ⇒ serve 层直接 **404**（轮不到应用层）。
+2. **原样透传 Host 给后端**：请求 Host 进了应用 ⇒ 应用自己的 Host 白名单会决定 200/421。
+
+⇒ 实测矩阵（unit-ops-01 本机，curl -H Host: ...）：观察台 18633
+对 unit-ops-01... / unit-ops-01...:18633 / world-observatory...:80 一律 **421**，
+只认 localhost 与 world-observatory.starling-lungfish.ts.net；
+而 ops-console / services-api / fleet-hub / hawkui 对任意 Host 均 **200**（无白名单）。
+
+⇒ 故观察台需要**两处**配套：① 节点级 serve（把服务发布到节点 IP）；
+② 把节点 FQDN 补进观察台自己的 --allow-host（否则 serve 通了仍是 421）。
+
+#### 三、ACL：只扩展**一条**既有 grant（已生效，79→79 零丢失）
+
+    {"src":["tag:net"],"dst":["tag:ops"],
+     "ip":["tcp:18080","tcp:53","udp:53","icmp:*","tcp:18633","tcp:18634","tcp:18636","tcp:18637","tcp:3000"]}
+
+⚠ 端点是 **POST**（不是 PUT），body 必须是 live 完整文档；改前 live **79 grants**、改后 **79 grants**，
+仅此一条被扩展、其余逐条比对一致（快照 /tmp/fo-acl-before.json / /tmp/fo-acl-after.json）。
+⇒ 权限面**不扩张**，只把「tag:net → tag:hub 的同一批端口」换成「tag:net → tag:ops」（中枢换机了）。
+
+#### 四、unit-ops-01 侧的两处配套（现场，已生效）
+
+| 动作 | 命令/位置 | 实测结果 |
+|---|---|---|
+| 补 **node 级** serve 5 条 | tailscale serve --yes --bg --http=<port> http://127.0.0.1:<port> × {18634,3000,18636,18637,18633} | TCP map 由 {18400} 变为 {18400,18633,18634,18636,18637,3000}；既有 18400(ntfy) **未受影响**；ss -lntp 见 100.111.221.105%tailscale0:<port> 全 LISTEN |
+| 观察台补节点 FQDN | /etc/systemd/system/fleet-world-observatory.service.d/10-allow-host-node-fqdn.conf（drop-in 覆盖 ExecStart，**不改原单元文件** ⇒ 回滚 = 删 drop-in + daemon-reload + restart） | 重启后本机矩阵：unit-ops-01... → **200**、unit-ops-01...:18633 → **200**（原先 421） |
+
+⚠ 为什么必须补 --allow-host：de-mac 迁移把观察台搬到 unit-ops-01 时，
+白名单只保留了 svc 名（world-observatory...），**丢了节点自身 FQDN** ——
+而迁移前 unit-mac-03 的 watchdog 是有的（tools/watchdog-ops-hub.sh 第 76 行仍留着
+--allow-host unit-mac-03.starling-lungfish.ts.net:18633 与不带端口的写法）⇒ 补回即恢复等价姿态。
+
+#### 五、仓内改造：后端清单**单一真源** + 死备清理 + CI 门禁
+
+| 文件 | 改动 | 依据 |
+|---|---|---|
+| tools/gateway_failover.py | 新增 **BACKENDS** 表（upstream 名 → [(角色, IP, 端口)]）作为唯一真源；_render_upstreams() 由表渲染；_ensure_upstreams() 从「缺名才插」改为**按表收敛**（同名块替换）；_rewrite_hosts() 把主后端 Host 从旧节点名换成新节点名；@observatory_standby 命名 location 改为**由表驱动**（无备用 ⇒ 删除，并连带清掉 error_page ... = @observatory_standby 引用，否则 nginx -t 报 unknown named location）；新增 --gw-host（站点抖动时可改走 LAN 目标） | 原实现只在 upstream **名字缺失**时插入 ⇒ 后端 IP 换了也不会更新（实测：网关仍指着已退役的 mac-03，而工具报「已完整」） |
+| config/fleet-gateway.conf | 改为**收敛后的最终形态**（含 5 个 upstream 块 + 探活端点 + 正确 Host 头） | 它是 tools/deploy-gateway.sh 的**唯一源**（SRC=$REPO/config/fleet-gateway.conf）；此前仓内版本缺 upstream 块 ⇒ 重部署会把故障转移结构冲掉 |
+| tests/test_gateway_backend_contract.py（新增） | 8 条契约：BACKENDS ↔ 注册表（address/local_port/host 三项逐条相等）、渲染 ↔ BACKENDS、仓内配置 ↔ BACKENDS、仓内配置无已退役后端、无死备行、Host 头必须是后端节点 MagicDNS 名、仓内配置是收敛形态（render(repo)==repo） | 把「三份清单各写一份 ⇒ 必然漂」变成 CI 门禁 |
+| deploy/net01/gateway_readiness.py | 后端表从 unit-mac-03 改指 unit-ops-01（IP + Host 同步） | 该服务是复核方的**免认证**核验通道；原值指向已退役主机 ⇒ 5 个探针各等满 5s ⇒ /readiness 必然超时 |
+| tools/ops_selfcheck.py | 4.9 判据改为「按 BACKENDS 列全部后端、**从网关视角**逐个探 TCP」；serve 期望集改按 **handler 的 proxy 目标端口**统计；新鲜度检查的 stat 改用 GNU/macOS 双语法；审计日志源改为 jobs.jsonl → history.jsonl 择一；SSH 加有界重试；探测命令内加 2 次重试 | 见第七节 |
+
+#### 六、上线与端到端复验（C 级实测）
+
+| 验收项 | 读数 |
+|---|---|
+| 仓内配置 → 网关上线 | tools/deploy-gateway.sh ⇒ staged / installed / applied / last-good **四哈希一致** = 24112e36674aa2368949cf0bf969ffec7ae3a245eec46bc3a4561d5754a8cc46；nginx active（走 root timer 闸：nginx -t 通过才 reload，失败自动回滚） |
+| 网关本机经 nginx 端到端 | https://127.0.0.1:8443/healthz → **200**；/console-health（免 auth，走 ops_console_be）→ **200**；/observatory-health（免 auth，走 observatory_be）→ **200**；/services → 401（basic auth 正常生效） |
+| 网关本机直连 5 个后端 | 18634/healthz、18633/world.html、18636/v1/services、18637/、3000/ **全部 200** |
+| 网关只读核验通道 | http://127.0.0.1:18640/readiness → **HTTP 200，48ms，backends 5/5 alive，verdict=OK**（改指前必然超时 ⇒ 复核通道等于断的） |
+| 契约测试 | 8 passed；**变异测试**：HUB 指回已退役 IP ⇒ 打红 3 条；塞回死备 backup 行 ⇒ 打红 4 条；Host 写旧节点名 ⇒ 打红 3 条；还原后 8 passed |
+| 幂等性 | render(仓内配置) == 仓内配置 ⇒ 部署脚本与收敛工具不会互相打架 |
+
+#### 七、ops_selfcheck 复验：先修掉 5 处**误报**（否则结论不可信）
+
+第一次复验给出 ISSUES，逐条查证后发现 5 类问题里有 5 类是**工具自己的错**，不是被测系统的错：
+
+| 误报 | 根因 | 修法 |
+|---|---|---|
+| 4 条「state.json/alerts.json/… 新鲜度读取失败」 | 新鲜度命令用了 **macOS 专有的 stat -f %m**；中枢迁到 Linux 后 stat 把 %m 当「文件系统信息」⇒ 报错且**无 stdout** | 改用 GNU stat -c %Y / macOS stat -f %m 双语法 |
+| 「jobs.jsonl 读不出最后记录的 ts」 | jobs.jsonl 是 **cycle.sh 的 macOS 时代产物**，Linux 侧根本不存在（该机写的是 tools/collect.py 的 history.jsonl，实测每轮一条、带 ts、仍在写） | 按存在性择一：jobs.jsonl → history.jsonl → 都没有才报问题 |
+| 「serve 条目缺失: [9100, 18690]」 | 只看**顶层 Web** 的键端口 ⇒ 只经 svc VIP 发布的服务（键是 <vip>.ts.net:80）一律被误报 | 改为统计**所有 handler 的 proxy 目标端口**（顶层 Web + 每个 svc 的 Web）⇒ 这才是「该服务在本机确实有 serve 条目」的机器可判定义 |
+| 「网关 /readiness -> 000」 | 网关上那个 readiness 服务自己还指着已退役的 unit-mac-03（见第五节） | 改指 unit-ops-01 并重启 user 服务 |
+| 4.9 段大面积 UNKNOWN | 站点 tailnet 抖动 + SSH 无重试 ⇒ 一次失败就把**没验成**说成**不可达** | SSH 连接层失败做有界重试；探测命令内再重试 2 次（间隔 2s）⇒ 区分「瞬时抖动」与「真不可达」；并把「探测未完成」与「后端不可达」分成两种措辞 |
+
+修完后复验：**VIP 健康 21/21、审计日志最后一条 4 分钟前、readiness 200、5 个上游后端在网关侧可达**。
+
+#### 八、本轮的两处**自我订正**（写下来免得再犯）
+
+1. ⚠ **探针口径**：Ubuntu 的 netcat-openbsd **不支持 -G**（nc: invalid option -- G ⇒ 非 0 退出 ⇒ 被误读成「端口关闭」）。
+   我据此一度误判「unit-mac-04 六个端口全无监听」。**用可靠探针（nc -z -w 3 / bash /dev/tcp）重测后更正**：
+   mac-04 的 **18633 是可连的**（serve 按 Host 路由正确：Host=unit-mac-04… → 502、其他 Host → 404），
+   只是**应用未运行**（该机 launchd 批次 2026-12-18 已退役）⇒ 502 ⇒ **备用不可服务**；
+   18634/18636/18637/3000/3001 确实无监听。
+   ⇒ 故最终裁定仍是「**没有可服务的备用实例**」，但依据换成了正确的那份实测。
+2. ⚠ **serve 语义的另一半**：此前仓内只写了「serve 只认自己节点名」（⇒ Host 不对就是 404），
+   漏了「**serve 原样透传 Host 给后端**」⇒ 后端自己的白名单会再拒一次（观察台 421）。
+   两者叠加才解释「为什么补了 serve 还是 421」。
+
+#### 九、本轮未做 / 如实登记
+
+- **⚠ 站点 tailnet 仍会间歇掉线（本轨修不了，属并发轨道在办的代理/NAT 问题）**：unit-ops-01 的
+  tailscaled 控制面轮询每 **2m0.001s** 被掐断（PollNetMap: Post https://controlplane.tailscale.com/machine/map: context canceled
+  + control: lite map update error after 2m0.001s），⇒ 它的 netmap 长期陈旧 ⇒
+  **① 对端眼里它是 offline；② 它执行的是陈旧的 ACL 表**（本轮新增的 tag:net→tag:ops 授权要等它同步后才生效）。
+  实测表现：14:10–14:12 网关侧 5/5 全通，14:19 之后同一探测 **持续 DOWN**（3/3 轮、每轮内部 2 次重试、约 40 秒）。
+  ⇒ 故 ops_selfcheck 复验的最终判定仍带这一条。
+  ⚠ 我**不建议**用「定时重启 tailscaled」来压它：重启只是触发一次新轮询，
+  而轮询成功后约 2 分钟又会陈旧 ⇒ 变成每 2 分钟断一次 ⇒ **比现状更糟**。
+  ⇒ 该项与并发轨道在途的 tools/enable-unit-tailscale-proxy.sh 迭代（当日 10 个 drop-in 备份版本）
+  以及台账 §5.9 十三/十四的「站点公网入站不可达」是**同一个问题的不同切面**，应由该轨收口。
+- **备用位空缺**：目前**没有可服务的备用实例** ⇒ 网关**没有自动故障转移能力**（只有一条活路）。
+  并发轨道重建 mac-04 的 ops-console/services-api/fleet-hub 并**实测能服务**之后，
+  在 tools/gateway_failover.py 的 BACKENDS 表加一行 ("backup", STB, 18634) 即可
+  ⇒ upstream 渲染 / 收敛 / 契约测试三处自动跟上。
+- **观测受限 36/60**：自检里唯一剩下的另一条，与本次修复无关（观测点 tag:hub 的 ACL 可见面不足）。
+- **ops-console 的 6 条 /v1/* 路径**、fleet-hub 根路径等 location 已随配置一起指新中枢；
+  本轮只验证了可达性（200），未逐条验业务语义。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

@@ -24,7 +24,7 @@
 ## 用法
     python3 tools/ops_selfcheck.py            # 在任意能访问的机器上跑
     python3 tools/ops_selfcheck.py --json     # 机器可读
-    python3 tools/ops_selfcheck.py --host unit-mac-03 --gw http://100.127.82.84:80
+    python3 tools/ops_selfcheck.py --host ops@unit-ops-01 --gw http://100.127.82.84:80
 
 退出码：0 全绿 / 1 有异常 / 2 无法自检（如读不到注册表）
 """
@@ -57,6 +57,17 @@ STATE_FILES = {
     "task-inventory.json": 30,
 }
 NOISE_HOURS = 168   # 7 天
+
+# ⚠ 2026-12-21：中枢已从 unit-mac-03 迁到 unit-ops-01（de-mac 迁移收口后注册表的唯一归属）。
+#   DEFAULT_HOST 是**注册表 host 名**（inventory：id=infra-ops-01，access_name=unit-ops-01）；
+#   DEFAULT_SSH_TARGET 是 SSH 目标（inventory ssh_user=ops；MagicDNS 可解析 unit-ops-01）。
+DEFAULT_HOST = "unit-ops-01"
+DEFAULT_SSH_TARGET = "ops@unit-ops-01"
+
+
+def _host_name(target: str) -> str:
+    """从 SSH 目标取出注册表用的 host 名（去掉 user@ 前缀）。"""
+    return target.rsplit("@", 1)[-1] if "@" in target else target
 
 
 def _is_local_host(host: str) -> bool:
@@ -138,7 +149,13 @@ def get_json(url: str, timeout: int = 15) -> dict:
         return {}
 
 
-def expected_from_registry() -> tuple[set[int], set[str]]:
+def expected_from_registry(host: str = DEFAULT_HOST) -> tuple[set[int], set[str]]:
+    """取"被自检的那台主机"的期望集：注册表里 host=host 的 serve 端口 + 它的 VIP。
+
+    ⚠ 2026-12-21 订正：原先这里硬编码 "unit-mac-03"。中枢迁到 unit-ops-01 后，
+      本机期望集恒为空 ⇒ 端口/VIP 缺失检查整段被跳过 ⇒ 自检退化成"永远报 OK"
+      （正是本文件开头点名的头号风险）。故改为按参数过滤，默认值跟注册表一致。
+    """
     if tomllib is None or not REGISTRY.exists():
         return set(), set()
     cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
@@ -146,7 +163,7 @@ def expected_from_registry() -> tuple[set[int], set[str]]:
     for s in cfg.get("service", []):
         # ⚠ registry 是**全线**注册表；本机自检只能核对 host 是自己的那些。
         # 不加这个过滤会把别的机器的端口算成"缺失"（实测误报 3100/9090 等 7 个）。
-        if s.get("host") != "unit-mac-03":
+        if s.get("host") != host:
             continue
         # expected=stopped：登记但不应发布（接管演练预案等），不计入 serve 期望。
         if s.get("expose") == "serve" and s.get("local_port") and s.get("expected") != "stopped":
@@ -158,7 +175,8 @@ def expected_from_registry() -> tuple[set[int], set[str]]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="运维中枢健康自检")
-    ap.add_argument("--host", default="unit-mac-03", help="中枢 SSH 目标")
+    ap.add_argument("--host", default=DEFAULT_SSH_TARGET,
+                    help=f"中枢 SSH 目标（默认 {DEFAULT_SSH_TARGET}；注册表 host 名为 {DEFAULT_HOST}）")
     ap.add_argument("--gw", default="https://127.0.0.1:8443",
                     help="网关地址。默认走回环（在 ops 会话可达；外部 IP 会被 allow 规则判 403）")
     ap.add_argument("--gw-host", default="ops@100.127.82.84",
@@ -197,7 +215,7 @@ def main() -> int:
             problems.append(f"{fn} 新鲜度返回异常值 {v!r}")
 
     # 3) serve 条目 / 4) VIP
-    ports, vips = expected_from_registry()
+    ports, vips = expected_from_registry(_host_name(args.host))
     if ports or vips:
         tailscale_cmd = ('/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock '
                          'serve status --json 2>/dev/null || '
@@ -333,7 +351,7 @@ def main() -> int:
     #     备用机挂了**不会**触发任何告警（看门狗只保中枢），
     #     等到中枢也挂时才两条腿全断 —— 那时才发现就晚了。
     STANDBY = "100.106.3.109"
-    rc_s, out_s = ssh(args.host if args.host != STANDBY else "unit-mac-03",
+    rc_s, out_s = ssh(args.host if args.host != STANDBY else DEFAULT_SSH_TARGET,
                       f'curl -s --max-time 12 -o /dev/null -w "%{{http_code}}" '
                       f'http://{STANDBY}:18634/healthz 2>/dev/null', timeout=40)
     code_s = (out_s or "").strip()

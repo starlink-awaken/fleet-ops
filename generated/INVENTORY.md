@@ -3,7 +3,7 @@
 > 由 `tools/inventory_gen.py` 从 `inventory/hosts.toml` 生成 —— **请勿手改**。
 > 要改机器请改清单再 `make gen`；本文件是清单的**可读投影**，不是第二个事实源。
 
-共 **39** 台。
+共 **41** 台。
 
 | 统一访问名 / 显示名 | 稳定 id | 别名 | 域 | 角色 | 节点类型 | 层级 | 系统 | 状态 | 可达方式 | 地址 | 原 SSH 入口 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -24,6 +24,8 @@
 | `unit-bot-08` / 单位 Bot 08 | `bot-08` | — | 单位/实验 | backup | Bot、存储 | T2 | linux | 在役 | tailnet 直连 + 同网段直连(bot-08-lan) | 100.84.1.123 | `root@bot-08` |
 | `unit-node-04` / 单位计算节点 04 · i9 | `compute-i9-01` | compute-i9, compute-i9-ts | 单位/实验 | compute | 算力 | T2 | linux | 在役 | tailnet 直连 + 同网段直连(compute-i9-lan) | 100.99.19.109 | `root@compute-i9` |
 | `unit-hv-02` / 单位虚拟化宿主 02 · UM870 | `exec-host-01` | um870 | 单位/实验 | hypervisor | 算力、存储 | T0 | linux | 在役 | tailnet 直连 + 同网段直连(um870-lan) | 100.100.39.106 | `root@um870` |
+| `unit-node-06` / Fleet service container A · 285H-01 LXC101 | `fleet-svc-a` | — | 单位/实验 | compute | 应用 | T1 | linux | 在役 | tailnet 直连 | 100.124.26.48 | `root@fleet-svc-a` |
+| `unit-node-07` / Fleet service container B · 285H-03 LXC101 | `fleet-svc-b` | — | 单位/实验 | compute | 应用 | T1 | linux | 在役 | tailnet 直连 | 100.120.125.119 | `root@fleet-svc-b` |
 | `unit-ops-02` / Genesis 观测服务主实例 · genesis-obs-01 | `genesis-obs-01` | genesis-obs-01 | 单位/实验 | infra-ops | 管理、应用 | T0 | linux | 在役 | tailnet 直连 | 100.108.26.53 | `?@genesis-obs-01` |
 | `unit-net-01` / 单位网络服务节点 01 · 235H | `infra-net-01` | unit-node-02 | 单位/实验 | infra-net | 网络 | T0 | linux | 在役 | tailnet 直连 | 100.127.82.84 | `ops@infra-net-01` |
 | `unit-ops-01` / 单位运维节点 01 · 235H | `infra-ops-01` | 235h, infra-ops | 单位/实验 | infra-ops | 管理 | T0 | linux | 在役 | tailnet 直连 + 同网段直连(infra-ops-lan) | 100.111.221.105 | `ops@infra-ops-01` |
@@ -54,7 +56,7 @@
 | 家庭 | 在役 | 1 |
 | 家庭 | 可选/可离线 | 2 |
 | 家庭 | 已退役 | 1 |
-| 单位/实验 | 在役 | 24 |
+| 单位/实验 | 在役 | 26 |
 | 单位/实验 | 设计中 | 1 |
 | 随身 | 在役 | 1 |
 | 随身 | 已退役 | 1 |
@@ -76,6 +78,8 @@
 - **`285h-01`** —— Intel Core Ultra 9 285H(16C/16T)/24GB/1TB NVMe —— 生产应用宿主(PVE 9.2, 与 um870(exec-host-01)同管理平面)。2026-11-09 预登记; Ready-to-Install 方案 work-agent/docs/2026-11-09-285H-TRIAD-BOOTSTRAP.md。历史预登记：lan_ip .33 曾为占位、status=proposed 不进采集。2026-11-24 运维准入：OS hostname=285h-01，FQDN=285h-01.unit.internal；LAN 192.168.77.33/24、网关/DNS 192.168.77.1、nic1 MAC c8:ff:bf:0d:3a:9b 已实测；Tailscale unit-hv-01/100.101.117.120 Running。MBP 原有 id_ed25519_um870 与家庭中枢原有 id_ed25519 公钥已受控追加，私钥未复制；MBP LAN/TS 与家庭中枢 TS 的 root SSH 均以 StrictHostKeyChecking/BatchMode/IdentitiesOnly、禁连接复用通过，控制台与 SSH machine-id 摘要一致。21:11 一次空载重启后 21:14:35 双路读回新 boot_id，authorized_keys、host key、machine-id、MAC 均保留，四服务 active，无 VM/CT/cluster。证据位于 ~/.local/state/work-agent/closeouts/20261124-pve-ssh-admission/（console-before.json、mbp-strict-ssh-admission.json、hub-strict-ssh-admission.json、post-reboot-mbp-strict-ssh-v2.json）。active 仅表示运维可达，role_deployed=false；VM/恢复/生产角色未验，远端 collector 发布另验；同网段 LAN 退路使用 unit-hv-01-lan/285h-01-lan。2026-12-01 复核与公钥对齐：已换接 nic1 上线（192.168.77.33 / 100.101.117.120），硬件序列号 STI9322610290031，PVE 9.2.2 与 Tailscale 1.104.7 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），双端 SSH 实测通过。
 - **`285h-02`** —— 同 285h-01 硬件。历史 Ubuntu 裸机计划已由用户本轮决定改为独立 PVE；稳定资产 ID 285h-02 保留，旧 proposed 名 unit-node-01 不作为活动别名。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-04，FQDN unit-hv-04.unit.internal；LAN 192.168.77.34、nic1 MAC c8:ff:bf:0d:3a:65；Tailscale unit-hv-04/100.110.196.119 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-11-30 复核与公钥对齐：PVE 9.2.2 与 Tailscale 1.104.7 (100.110.196.119) 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），MBP LAN/Tailnet 与 control-01 跨站点严格 SSH 均实测通过。 2026-12-04 14:2x 临时关机(用户指令「几个 285」): systemctl poweroff(MBP root SSH 实测执行); 关机后 LAN 192.168.77.34:22 connection refused、无 ping, 已取证。
 - **`285h-03`** —— 同 285h-01 硬件。历史预登记：lan_ip .35 曾为占位；Staging/隔离测试/恢复演练与 PBS 重建仅为候选角色，未部署。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-03，FQDN unit-hv-03.unit.internal；LAN 192.168.77.35、nic1 MAC c8:ff:bf:0d:3a:db；Tailscale unit-hv-03/100.115.136.50 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-12-01 复核与公钥对齐：已换接 nic1 上线（192.168.77.35 / 100.115.136.50），硬件序列号 STI9322610290013，PVE 9.2.2 与 Tailscale 1.104.7 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），双端 SSH 实测通过。 2026-12-04 14:2x 临时关机(用户指令「几个 285」): systemctl poweroff(MBP root SSH 实测执行); 关机后 LAN 192.168.77.35:22 connection refused、无 ping, 已取证。
+- **`fleet-svc-a`** —— LXC 101 on 285H-01(unit-hv-01), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=false/LastSeen=2026-12-21T11:35:24Z;站点 LAN 实测 192.168.77.205:22 OPEN、3000/18633/18634/9115 无监听(容器内无对应 systemd 单元)⇒ 注册表的 genesis-blackbox(fleet-svc-a:9115) 属登记在册但实测未在跑。ACL 无 MBP/hv→tag:genesis-svc 放行(仅 autogroup:admin 与 tag:genesis-svc 自身可入),故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。
+- **`fleet-svc-b`** —— LXC 101 on 285H-03(unit-hv-03), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=true;LAN 地址仍 UNKNOWN(closeout 记 DHCP 且无固定地址)⇒ 本次未能直连取证,注册表的 doc-backup(fleet-svc-b:18500) 服务状态 UNKNOWN。ACL 无 MBP/hv→tag:genesis-svc 放行,故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。
 - **`bot-02`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。2026-11-30 V6.2 接入完成: MBP id_ed25519 公钥已对齐、OS hostname 已改为 unit-bot-02、Debian 13 升级与 base 基线已落地、tailscale 1.104.7 已入网并晋升 reach=tailnet (100.82.35.75)。
 - **`bot-03`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。2026-11-30 V6.2 接入完成: 修复 11-10 中断内核依赖、MBP id_ed25519 公钥已对齐、OS hostname 已改为 unit-bot-03、Debian 13 升级与 base 基线已落地、tailscale 1.104.7 已入网并晋升 reach=tailnet (100.105.254.65)。
 - **`bot-04`** —— Macmini5,1(2011 Mac mini)裸金属, Debian 13, 16GB。2026-11-04 认知修正: 非um870的VM(qm/pct均无), 是独立物理机。2026-11-30 V6.2 接入完成: MBP id_ed25519 公钥已对齐、OS hostname 已改为 unit-bot-04、Debian 13 升级与 base 基线已落地、tailscale 1.104.7 已入网并晋升 reach=tailnet (100.107.14.44)。

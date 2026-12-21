@@ -351,6 +351,37 @@ Host unit-hv-03-lan 285h-03-lan
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
+Host fleet-svc-a unit-node-06
+    User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    # LAN 优先(同网段 nc:22 探测通即走 LAN, 否则回退 tailnet)
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
+Match host fleet-svc-a exec "nc -z -G 1 192.168.77.205 22 >/dev/null 2>&1"
+    HostName 192.168.77.205
+Match host fleet-svc-a
+    HostName 100.124.26.48
+Match host unit-node-06 exec "nc -z -G 1 192.168.77.205 22 >/dev/null 2>&1"
+    HostName 192.168.77.205
+Match host unit-node-06
+    HostName 100.124.26.48
+
+Host fleet-svc-b unit-node-07
+    HostName 100.120.125.119
+    User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
+    StrictHostKeyChecking accept-new
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+
 Host bot-02 unit-bot-02
     User root
     IdentityFile ~/.ssh/id_ed25519_um870

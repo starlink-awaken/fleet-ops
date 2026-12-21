@@ -87,7 +87,9 @@ class DocBackupTunnelContractTest(unittest.TestCase):
                 tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]}
         s = svcs.get("doc-backup")
         self.assertIsNotNone(s, "注册表缺少 doc-backup 条目")
-        self.assertEqual(s.get("host"), "unit-mac-04")
+        # 2026-12-21：隧道归属随迁移改到 fleet-svc-b（注册表是唯一权威；
+        # unit-mac-04 侧的 LaunchDaemon 模板仍留在仓内，属遗留待清理项）。
+        self.assertEqual(s.get("host"), "fleet-svc-b")
         self.assertEqual(s.get("local_port"), 18500)
         self.assertEqual(s.get("serve_target"), "http://127.0.0.1:18500")
         self.assertEqual(s.get("health_path"), "/")

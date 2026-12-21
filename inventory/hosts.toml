@@ -299,6 +299,43 @@ ssh_keys = ["id_ed25519_um870", "id_ed25519"]
 notes = "同 285h-01 硬件。历史预登记：lan_ip .35 曾为占位；Staging/隔离测试/恢复演练与 PBS 重建仅为候选角色，未部署。2026-11-25 运维监控准入：PVE 9.2.2，OS 主机名 unit-hv-03，FQDN unit-hv-03.unit.internal；LAN 192.168.77.35、nic1 MAC c8:ff:bf:0d:3a:db；Tailscale unit-hv-03/100.115.136.50 已认证。MBP LAN/TS 严格公钥 SSH 与物理身份已核；中央现有公钥已受控准入，中央严格固定 host key 的按需只读采集 rc0、17 项指标、pwauth 指标为 0；定时采集验收另验。active 仅表示运维监控资格，role_deployed=false；无 VM/CT/cluster，生产角色、恢复演练与集群均未验。2026-12-01 复核与公钥对齐：已换接 nic1 上线（192.168.77.35 / 100.115.136.50），硬件序列号 STI9322610290013，PVE 9.2.2 与 Tailscale 1.104.7 在线，已补齐 MBP id_ed25519 公钥（authorized_keys 共 5 条），双端 SSH 实测通过。 2026-12-04 14:2x 临时关机(用户指令「几个 285」): systemctl poweroff(MBP root SSH 实测执行); 关机后 LAN 192.168.77.35:22 connection refused、无 ping, 已取证。"
 
 [[host]]
+id = "fleet-svc-a"
+access_name = "unit-node-06"
+display_name = "Fleet service container A · 285H-01 LXC101"
+aliases = []
+role = "compute"
+node_types = ["app"]
+tier = "T1"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "tailnet"
+tailnet_name = "fleet-svc-a"
+tailnet_ip = "100.124.26.48"
+lan_ip = "192.168.77.205"
+ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
+notes = "LXC 101 on 285H-01(unit-hv-01), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=false/LastSeen=2026-12-21T11:35:24Z;站点 LAN 实测 192.168.77.205:22 OPEN、3000/18633/18634/9115 无监听(容器内无对应 systemd 单元)⇒ 注册表的 genesis-blackbox(fleet-svc-a:9115) 属登记在册但实测未在跑。ACL 无 MBP/hv→tag:genesis-svc 放行(仅 autogroup:admin 与 tag:genesis-svc 自身可入),故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。"
+
+[[host]]
+id = "fleet-svc-b"
+access_name = "unit-node-07"
+display_name = "Fleet service container B · 285H-03 LXC101"
+aliases = []
+role = "compute"
+node_types = ["app"]
+tier = "T1"
+zone = "lab"
+os = "linux"
+status = "active"
+reach = "tailnet"
+tailnet_name = "fleet-svc-b"
+tailnet_ip = "100.120.125.119"
+ssh_user = "root"
+ssh_keys = ["id_ed25519_um870", "id_ed25519"]
+notes = "LXC 101 on 285H-03(unit-hv-03), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=true;LAN 地址仍 UNKNOWN(closeout 记 DHCP 且无固定地址)⇒ 本次未能直连取证,注册表的 doc-backup(fleet-svc-b:18500) 服务状态 UNKNOWN。ACL 无 MBP/hv→tag:genesis-svc 放行,故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。"
+
+[[host]]
 id = "bot-02"
 access_name = "unit-bot-02"
 display_name = "单位 Bot 02"

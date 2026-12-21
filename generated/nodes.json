@@ -298,6 +298,41 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-node-06",
+      "aliases": [],
+      "display_name": "Fleet service container A · 285H-01 LXC101",
+      "id": "fleet-svc-a",
+      "lan_ip": "192.168.77.205",
+      "node_types": [
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "compute",
+      "status": "active",
+      "tailnet_ip": "100.124.26.48",
+      "tailnet_name": "fleet-svc-a",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "access_name": "unit-node-07",
+      "aliases": [],
+      "display_name": "Fleet service container B · 285H-03 LXC101",
+      "id": "fleet-svc-b",
+      "node_types": [
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "compute",
+      "status": "active",
+      "tailnet_ip": "100.120.125.119",
+      "tailnet_name": "fleet-svc-b",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-bot-02",
       "aliases": [],
       "display_name": "单位 Bot 02",

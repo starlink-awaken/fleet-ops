@@ -1,15 +1,27 @@
-"""P3 对齐回归：unit-mac-04 上绑 tailnet IP 的备用条目写实为 expose=native。
+"""服务迁移后的注册表接缝合同（中枢已落到 unit-ops-01）。
 
-## 背景（2026-12-17 实测）
+## 背景（2026-12-21 真机实测钉死）
 
-ops-console-local(18634)、services-api-standby(18636)、fleet-hub-standby(18637)
-三条目原标 expose="none"（「不暴露」），但实测进程均绑 tailnet IP 100.106.3.109
-（非回环），从本机直连可达（/=200、/v1/services=200、/=200）。属主裁定 P3 对齐为
-expose="native"（直连可达、不 serve）。
+2026-12-18 的 de-mac 迁移把六条 T0 服务带离 unit-mac-03；2026-12-21 的注册表提交
+（ae99b1c）把它们的唯一登记归属统一改为 unit-ops-01（100.111.221.105）。同日在
+site LAN 上实测 unit-ops-01（192.168.77.31）：
 
-本测试锁住两件事：
-  1. 三条目保持 expose=native（回退成 none 会让 --check 跳过真实暴露面）；
-  2. native 分支在 --apply 下绝不发出 `serve --bg`（只做直连探测）。
+  - 6 个 systemd 单元在跑，单元名自述 "migrated from Mac"：
+    fleet-hawkui / fleet-world-observatory / fleet-ops-console /
+    fleet-services-api / fleet-fleet-hub / fleet-model-fleet；
+  - 127.0.0.1 上 3000/18633/18634/18636/18637/18690 全部 LISTEN（python3）；
+  - `tailscale serve status` 显示 7 个 svc: 声明（hawkui-fleet / world-observatory /
+    ops-console / services-api / fleet-hub / model-fleet / genesis-metrics-exporter）
+    ⇒ **VIP 代理点锚在 unit-ops-01**；
+  - 反证：fleet-svc-a（192.168.77.205）上无这些端口的监听、无对应 systemd 单元
+    ⇒「服务在 fleet-svc-a/b」的说法已过期（注册表曾一度登记到那里）。
+
+本测试锁住三件事：
+  1. 六条 T0 服务的唯一登记归属是 unit-ops-01（地址/端口/暴露口径齐全）；
+  2. unit-mac-04 上的旧 standby 别名（ops-console-local / services-api-standby /
+     fleet-hub-standby）**不得复活**（2026-12-21 已按幽灵条目删除）；
+  3. unit-mac-04 仍标 expose=none 的条目只应是回环绑定的那两个口（8000 / 7431）——
+     3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出。
 """
 from __future__ import annotations
 
@@ -26,35 +38,68 @@ from tools import apply_tailscale_services as ats
 REPO = pathlib.Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 
-NATIVE_PORTS = {
-    "ops-console-local": 18634,
-    "services-api-standby": 18636,
-    "fleet-hub-standby": 18637,
+# 六条中枢服务的唯一登记归属（2026-12-21 实测：unit-ops-01 上 systemd 单元 + serve 声明都在）
+# tier 逐条对齐注册表：五条面板是 T0，model-fleet 是 T2（模型服务，非中枢面板）
+MIGRATED = {
+    "hawkui-fleet": ("unit-ops-01", "100.111.221.105", 3000, "T0"),
+    "world-observatory": ("unit-ops-01", "100.111.221.105", 18633, "T0"),
+    "ops-console": ("unit-ops-01", "100.111.221.105", 18634, "T0"),
+    "services-api": ("unit-ops-01", "100.111.221.105", 18636, "T0"),
+    "fleet-hub": ("unit-ops-01", "100.111.221.105", 18637, "T0"),
+    "model-fleet": ("unit-ops-01", "100.111.221.105", 18690, "T2"),
 }
 
+# 已删除的 unit-mac-04 standby 别名（2026-12-21 按幽灵条目删除，不得复活）
+RETIRED_ALIASES = ("ops-console-local", "services-api-standby", "fleet-hub-standby")
 
-class StandbyNativeEntriesTest(unittest.TestCase):
-    def test_three_entries_are_native(self):
-        sm = {s["name"]: s for s in tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]}
-        for name, port in NATIVE_PORTS.items():
-            s = sm.get(name)
-            self.assertIsNotNone(s, f"{name} 应仍在注册表")
-            self.assertEqual(s.get("expose"), "native",
-                             f"{name} 绑 tailnet IP，应保持 expose=native（不得回退为 none）")
-            self.assertEqual(s.get("local_port"), port)
-            self.assertTrue(str(s.get("health_path", "")).startswith("/"), f"{name} health_path 需以 / 开头")
-            self.assertNotEqual(s.get("expected"), "stopped", f"{name} 进程在跑，不得标 expected=stopped")
 
-    def test_no_expose_none_entry_owns_a_tailnet_bound_port(self):
-        """对齐后：unit-mac-04 上仍标 none 的条目只应是回环绑定（3000/8000/9115/7431）。"""
+class ServiceMigrationRegistryTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.services = {
+            item["name"]: item
+            for item in tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]
+        }
+
+    def test_migrated_services_have_one_canonical_host(self):
+        for name, (host, address, port, tier) in MIGRATED.items():
+            with self.subTest(name=name):
+                service = self.services.get(name)
+                self.assertIsNotNone(service, f"{name} 应仍在注册表")
+                self.assertEqual(service.get("host"), host)
+                self.assertEqual(service.get("address"), address)
+                self.assertEqual(service.get("local_port"), port)
+                self.assertEqual(service.get("expose"), "serve")
+                self.assertEqual(service.get("tier"), tier)
+                self.assertTrue(str(service.get("health_path", "")).startswith("/"))
+
+    def test_retired_standby_aliases_do_not_reappear(self):
+        names = set(self.services)
+        for name in RETIRED_ALIASES:
+            self.assertNotIn(name, names)
+
+    def test_all_migrated_services_have_explicit_owner(self):
+        for name in MIGRATED:
+            owner = self.services[name].get("owner")
+            self.assertIsInstance(owner, str)
+            self.assertTrue(owner.strip())
+
+    def test_unit_mac04_none_entries_are_loopback_only(self):
+        """unit-mac-04 上仍标 none 的条目只应是回环绑定：8000 / 7431。
+
+        3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出 unit-mac-04，
+        集合变了必须按实测绑定重新核对 expose 口径，而不是照抄旧集合。
+        """
         sm = [s for s in tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]
               if s.get("host") == "unit-mac-04" and s.get("expose") == "none"]
         ports = {s["local_port"] for s in sm}
-        self.assertEqual(ports, {3000, 8000, 9115, 7431},
+        self.assertEqual(ports, {8000, 7431},
                          "unit-mac-04 的 none 条目集合变了：请按实测绑定重新核对 expose 口径")
 
 
 class NativeApplyNeverServesTest(unittest.TestCase):
+    """expose=native 的条目在 --apply 下绝不能下发 serve --bg（只做直连探测）。"""
+
     def _run_apply(self, name):
         calls = []
 
@@ -77,12 +122,12 @@ class NativeApplyNeverServesTest(unittest.TestCase):
         return rc, calls, buf.getvalue()
 
     def test_native_apply_issues_no_serve_bg(self):
-        for name in NATIVE_PORTS:
-            rc, calls, out = self._run_apply(name)
-            self.assertEqual(rc, 0, f"{name} --apply 应成功返回 0")
-            self.assertEqual([c for c in calls if "serve --bg" in c], [],
-                             f"{name} 是 native，绝不应下发 serve --bg")
-            self.assertIn("[native]", out)
+        name = "ops-origin-unit-ops-01"      # 注册表里现存的 native 条目（中枢本机，18080）
+        rc, calls, out = self._run_apply(name)
+        self.assertEqual(rc, 0, f"{name} --apply 应成功返回 0")
+        self.assertEqual([c for c in calls if "serve --bg" in c], [],
+                         f"{name} 是 native，绝不应下发 serve --bg")
+        self.assertIn("[native]", out)
 
 
 if __name__ == "__main__":

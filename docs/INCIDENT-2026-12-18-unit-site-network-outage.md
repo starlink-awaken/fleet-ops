@@ -712,6 +712,58 @@ cd /Users/xiamingxing/Project/fleet-ops
 - ⚠ 若将来要把 `derp*` 也纳入这条隧道，**必须先在 hk-vm 的 `permitopen` 里加目的地**
   （属主授权 + 改 `authorized_keys`）⇒ **本轮未改**（只读取证）。
 
+### 十七、服务注册表配套项补齐 + 中枢落位的实测订正（2026-12-21 20:0x–21:0x CST）
+
+#### 一、先把「六条中枢服务到底跑在哪台机」钉死（C 级实测，两个方向都给了反证）
+
+注册表 `config/tailscale-service-registry.toml` 在 2026-12-21 有两次提交（`ae99b1c` 六条面板服务迁
+unit-ops-01、`a0d1e6d` genesis-metrics-exporter 迁 unit-ops-01），而同一工作树里还留着一份
+**方向相反**的在途测试（期望服务在 `fleet-svc-a/b`）。本轮不采信任何一方，按实测裁决：
+
+| 观测路径 | 读数 | 判定 |
+|---|---|---|
+| unit-ops-01（`192.168.77.31`，经站点 LAN 登录） | 6 个 systemd 单元 running，单元名自述 "migrated from Mac"：`fleet-hawkui` / `fleet-world-observatory` / `fleet-ops-console` / `fleet-services-api` / `fleet-fleet-hub` / `fleet-model-fleet` | 服务在 unit-ops-01 ✅ |
+| 同上 | `127.0.0.1` 上 3000/18633/18634/18636/18637/18690 全部 LISTEN（python3） | 同上 ✅ |
+| 同上 | `tailscale serve status` 有 7 条 `svc:` 声明（hawkui-fleet / world-observatory / ops-console / services-api / fleet-hub / model-fleet / genesis-metrics-exporter） | **这 7 条 VIP 的代理点锚在 unit-ops-01** ✅ |
+| fleet-svc-a（`192.168.77.205`） | 3000/18633/18634/9115 无监听、无对应 systemd 单元 | 服务**不在** fleet-svc-a/b ✅（反证） |
+| 家侧 `tailscale status` | unit-ops-01 `Online=false / LastSeen=2026-12-21T12:45:27Z`；fleet-svc-a/b `Online=true` | 容器在线但空转；中枢离线 |
+
+⇒ **已提交的注册表指向 unit-ops-01 是对的**；在途测试写的 `fleet-svc-a/b` 方向已过期（写于
+13:05，早于 17:57 的 `ae99b1c`）⇒ 本轮按实测方向重写该测试，不按在途稿。
+⇒ ⚠ **由此坐实一个单点故障**：本轮迁移涉及的 7 条 `svc:` 声明全在 unit-ops-01，而它自
+2026-12-21 12:45Z 起在 tailnet 上不可达 ⇒ 家侧那批 VIP 的 http=000 **不是后端挂了，是代理点
+自己出不去**（后端 127.0.0.1 上全在听）。注册表里其余 VIP 分属别的主机
+（unit-ops-02 的 genesis-* 五件套、unit-net-01 的 alerts、unit-mac-04 的 cockpit/kos/omlx-*、
+mobile-mac-01 的 lm-studio、home-mac-01 的 magpie/aetherforge）⇒ 不受此单点影响。
+⇒ ⚠ closeout 阶段七「VIP 不通 = 容器侧 svc 声明待审批」的假设**被本轮实测取代**：容器里既没有
+服务也没有 svc 声明，声明在 unit-ops-01 上。
+⚠ `doc-backup` 的 VIP（声明在 fleet-svc-b）http=000 **未钉死**：fleet-svc-b 的 LAN 地址 UNKNOWN
+且 ACL 不放行 MBP/hv → tag:genesis-svc 直连 ⇒ 其服务状态本轮只能标 UNKNOWN。
+
+#### 二、本轮补齐的配套项（仓内）
+
+| 文件 | 改动 | 依据 |
+|---|---|---|
+| `inventory/hosts.toml` | 新增 `fleet-svc-a` / `fleet-svc-b` 两条 `[[host]]`（含 LAN/tailnet 地址与实测注记） | 注册表的 `genesis-blackbox`(fleet-svc-a) / `doc-backup`(fleet-svc-b) 引用它们，而 `tools/norm_check.py` 要求 host 必须在 hosts.toml（id/access_name/tailnet_name 三重索引）⇒ 缺这两条 = 两条硬违规 |
+| `config/exposure.toml` | `ports` 补 8 个：3000/4000/7890/8890/9090/9290/18080/18700 | 注册表 × hosts.toml 的 zone 映射：home/mobile 区（= 固定探测的两个资产 control-01 / infer-01）上**注册在册**的监听口必须在 IPv6 入站暴露探测的覆盖内，否则是探测盲区 |
+| `tools/v6_fixed_transport.py` | `PORTS` 同步为同 20 项 | 固定模式启动时 `v6_exposure.py` 断言 `tuple(ports) == PORTS`，不同步直接拒绝启动 |
+| `tests/test_exposure_ports_contract.py`（新增） | 4 条契约 | 把上面两条不变式变成 CI 门禁：① exposure.toml ↔ 固定传输端口一致；② 注册表在探测区的监听口 ⊆ 探测端口；③ 探测点/资产与 zone 一致 |
+| `tests/test_registry_standby_native.py` | 按实测重写 | 旧版固化的是 2026-12-17 的 unit-mac-04 拓扑（要求三条 standby 别名复活、none 集合 = {3000,8000,9115,7431}）⇒ 与新注册表冲突，是那 3 条红灯的根因 |
+| `tests/test_doc_backup_reachability.py` | 期望 host 改为 fleet-svc-b | 注册表是唯一权威 |
+| `tools/ops_selfcheck.py` + `tests/test_ops_selfcheck.py` | `expected_from_registry(host)` 按参数过滤、默认中枢改 unit-ops-01 | 原先硬编码 `host == "unit-mac-03"` ⇒ 服务迁走后本机期望集恒空 ⇒ 端口/VIP 缺失检查整段被跳过 ⇒ 自检退化成「永远报 OK」（该测试文件开头点名的头号风险） |
+
+#### 三、本轮未做 / 待授权（如实登记）
+
+- **远端观察脚本的 PORTS 同步（2 台 VPS）**：远端 `/usr/local/libexec/work-agent-fleet-v6/fleet_v6_fixed_probe.py`
+  的端口清单**不在本仓**，是三方一致里的第三方 ⇒ 未授权的外部变更，本轮只改仓内两份 ⇒ 固定模式对这
+  8 个端口只会给 unknown（fail-closed，不会假绿，但等于这 8 个口暂时失明）。
+- **网关 backup upstream 仍指 unit-mac-04:18634**：迁移后该口已不在 mac-04（实测无监听）⇒
+  `ops_selfcheck` 的 4.9 段会持续报「主备备用机无响应」⇒ 改指哪台属属主决策（可指 unit-ops-01:18634）。
+- **unit-mac-04 侧的 doc-backup 隧道模板仍在仓内**（`hosts/unit-mac-04/launchd-daemon/com.fleetops.doc-backup-tunnel.plist.tmpl`
+  等），而注册表已指向 fleet-svc-b ⇒ 遗留待清理；删除属破坏性动作，本轮未执行。
+- **unit-ops-01 自身 tailnet 离线 8h+ 的根因未查**：它自报 `BackendState=Running`、TUN 在、家侧
+  `LastSeen` 却停在 12:45Z ⇒ 下一轮查它的 tailscaled 出口/代理指向（本轮只读取证）。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

@@ -221,6 +221,34 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-node-06",
+      "aliases": [],
+      "display_name": "Fleet service container A · 285H-01 LXC101",
+      "id": "fleet-svc-a",
+      "legacy_profile_alias": "fleet-svc-a",
+      "os": "linux",
+      "ssh_access_state": "generated",
+      "ssh_alias": "fleet-svc-a",
+      "ssh_eligible": true,
+      "ssh_target": "unit-node-06",
+      "status": "active",
+      "zone": "lab"
+    },
+    {
+      "access_name": "unit-node-07",
+      "aliases": [],
+      "display_name": "Fleet service container B · 285H-03 LXC101",
+      "id": "fleet-svc-b",
+      "legacy_profile_alias": "fleet-svc-b",
+      "os": "linux",
+      "ssh_access_state": "generated",
+      "ssh_alias": "fleet-svc-b",
+      "ssh_eligible": true,
+      "ssh_target": "unit-node-07",
+      "status": "active",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-bot-02",
       "aliases": [],
       "display_name": "单位 Bot 02",

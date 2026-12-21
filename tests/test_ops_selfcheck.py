@@ -63,16 +63,19 @@ class RegistryScopeTest(unittest.TestCase):
 
     def test_expected_only_includes_this_host(self):
         ports, vips = sc.expected_from_registry()
-        # 本机（unit-mac-03）应含 3000/18633/18634/18636/18637
-        for p in (3000, 18633, 18634, 18636, 18637):
-            self.assertIn(p, ports, f"本机端口 {p} 应在期望集里")
+        # 2026-12-21：中枢已迁到 unit-ops-01（注册表 host 名），期望集按它算
+        for p in (3000, 18633, 18634, 18636, 18637, 18690, 9100):
+            self.assertIn(p, ports, f"中枢端口 {p} 应在期望集里")
         # 别的机器的端口不该出现
-        for p in (3100, 8090, 9090, 9093, 9099, 9100, 9210):
+        # （9100 随 genesis-metrics-exporter 迁到 unit-ops-01，已不属于"别的机器"）
+        for p in (3100, 8090, 9090, 9093, 9099, 9210, 8766):
             self.assertNotIn(p, ports, f"端口 {p} 属别的机器，不该算本机缺失")
 
     def test_expected_vips_present(self):
         _, vips = sc.expected_from_registry()
-        for v in ("svc:ops-console", "svc:hawkui-fleet", "svc:world-observatory"):
+        for v in ("svc:ops-console", "svc:hawkui-fleet", "svc:world-observatory",
+                  "svc:services-api", "svc:fleet-hub", "svc:model-fleet",
+                  "svc:genesis-metrics-exporter"):
             self.assertIn(v, vips, f"{v} 应在 VIP 期望集里")
 
     def test_expected_stopped_serve_not_counted(self):
@@ -103,7 +106,9 @@ protocol = "http"
             old = sc.REGISTRY
             sc.REGISTRY = reg
             try:
-                ports2, _ = sc.expected_from_registry()
+                # 合成注册表用 unit-mac-03 作 host，故显式传 host 参数
+                # （工具默认已随中枢迁移改为 unit-ops-01）
+                ports2, _ = sc.expected_from_registry("unit-mac-03")
             finally:
                 sc.REGISTRY = old
         self.assertIn(3000, ports2)

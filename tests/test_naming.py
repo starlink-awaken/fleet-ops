@@ -30,6 +30,9 @@ MAPPING = {
     'compute-i9-01': 'unit-node-04', 'infra-net-01': 'unit-net-01',
     'unit-node-03': 'unit-node-03',   # 2026-12-10: X99 PVE 纳管（status=proposed, reach=lan）
     'unit-nas-01': 'unit-nas-01',
+    # 2026-12-21: fleet-svc-a/b = 285H-01/03 的 LXC 101（注册表 genesis-blackbox /
+    # doc-backup 的宿主，详见 INCIDENT §5.9 十七）
+    'fleet-svc-a': 'unit-node-06', 'fleet-svc-b': 'unit-node-07',
     'unit-mac-03': 'unit-mac-03',
     'unit-mac-04': 'unit-mac-04',
     **{f'bot-{n:02}': f'unit-bot-{n:02}' for n in range(1, 9)},

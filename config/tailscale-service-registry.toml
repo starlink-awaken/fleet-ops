@@ -265,7 +265,7 @@ note = "LLM Gateway；已绑 tailnet"
 [[service]]
 
 name = "aetherforge-infer-01"
-owner = "UNKNOWN"
+owner = "aetherforge"
 host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 4000
@@ -507,16 +507,18 @@ tier = "T2"
 note = "lab 网关 worker；审计实测 /health 200；bot-05:8080 后端死(502经宿主反代)未登记，交 lab owner 处置"
 
 # ── 家庭中枢/工作室应用面（2026-12-11 审计续批入册）──────────────────
+# 2026-12-21 订正: aetherforge-openai-proxy-4000 原登记在 home-mac-01, 实测该机
+# 4000 端口超时(无此服务)。网关实际运行在 mobile-mac-01 (见 aetherforge-infer-01,
+# --bind tailnet 直绑 100.68.80.44:4000/9290), 此条退役。
 [[service]]
 
-name = "aetherforge-openai-proxy-4000"
-owner = "UNKNOWN"
-vip = "svc:aetherforge"
-vip_port = 80
-host = "home-mac-01"
-address = "100.64.110.118"
-local_port = 4000
+name = "aetherforge-openai-proxy-9290"
+owner = "aetherforge"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 9290
 expose = "native"
+protocol = "http"
 protocol = "http"
 health_path = "/"
 tier = "T1"

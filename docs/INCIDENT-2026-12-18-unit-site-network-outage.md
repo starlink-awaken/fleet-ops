@@ -486,6 +486,96 @@ cd /Users/xiamingxing/Project/fleet-ops
 - **未坐实（P/U）**：丢包的确切层级（运营商 CGNAT / 5G CPE / 网关 DNAT 表）**未取得配置证据** ⇒ 只能由现场登录 `http://192.168.77.1`（VOLANS OpenWrt 21.02）与 5G CPE 管理面，查端口映射与运营商侧入站策略来确认。
 - ⚠ **附带发现（与本节同源，建议一并处置）**：家侧 → 站点 exec-host-01 的 SSH **间歇失败**（13:0x–13:4x 之间多次 `Connection timed out during banner exchange`；直连 tailnet 与 home-mac-01 中继两条路都试过，单次成功率约 3/4）⇒ 复检工具已内置 SSH 读取重试（默认 5 次）⇒ **但这本身是站点入向 tailnet 不稳的又一处表现**，与 §5.8「间歇可达」同源。
 
+### 十四、17893 底座迁移（2026-12-21 17:0x–17:5x CST）：WireGuard → Tailscale/DERP ✅ 已上线并验证（含对十三节机理归因的**订正**）
+
+> 本节记录 §5.9 十三 留下的「待属主决策（三选一）」中 **① 推荐项**的执行全过程。
+> ⚠ 本节同时**订正**十三节的部分机理归因 —— 那两处是我当时**过度断言**的地方, 实测推翻了它们。
+
+#### 一、迁移前的状态（C 级实测，2026-12-21 15:1x–15:3x）
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠⚠⚥ **17893 的 SOCKS 监听器从未 bind 成功** | exec-host-01 `ss -ltn \| grep 1789` | 只有 `127.0.0.1:17890 / 17891 / 17892` 在听 ⇒ **17893 无监听** |
+| ⇒ unit 报 active 是**假绿** | `systemctl is-active ts-proxy-tunnel-wg-hk.service` | `active`（进程在，但服务没起） |
+| ⚠ WG 底座只发不收 | exec-host-01 `wg show` | 对端 `143.203.52.36:51820`：`transfer: 0 B received, 732.34 KiB sent` |
+| hk-vm 侧：这条链路**曾经正常** | hk-vm `wg show` | 该 peer `latest handshake: 4 days 15 hours ago`，`transfer: 621.80 MiB received` |
+| ⇒ 不是「从来没通」，是中途断的 | 同上 | 与十三节「结构上不可能建链」的说法**不完全一致**，见第二节订正 |
+
+#### 二、⚠⚠⚥ 订正：十三节的机理归因有两处被实测推翻
+
+**订正 1：「hk-vm 侧 endpoint 被钉死 / 陈旧」—— 错。**
+
+| 事实 | 命令 | 结果 |
+|---|---|---|
+| hk-vm 侧抓包：站点**当前**来源 | hk-vm `tcpdump -nn -i any "udp port 51820"`（17:50） | `In IP 61.148.245.169.31006 > 143.203.52.36.51820` |
+| hk-vm **确实向同一地址回包** | 同上 | `Out IP 143.203.52.36.51820 > 61.148.245.169.31006`（92B） |
+| 重启 exec-host-01 的 wg-quick 后源端口变了 | exec-host-01 `systemctl restart wg-quick@wg-tsproxy` | 站点源端口 `31006 → 43950` |
+| ⇒ **hk-vm 的 peer endpoint 自动跟着更新** | hk-vm `wg show dump` | `61.148.245.169:43950` ⇒ **WireGuard 的 roaming 正常工作** |
+| ⇒ 但站点仍是 0 B 接收 | exec-host-01 `wg show` | 重启后 `0 B received, 592 B sent` |
+
+⇒ **「endpoint 陈旧 / 需要钉死更新」是错的**（`wg syncconf` 也证实它**不会**清除已有 endpoint —— 这一点本身记下来，避免后人再试这条路）。
+
+**订正 2：丢弃点在「站点入站 NAT 缺映射」，而不是笼统的「入站静默丢弃」。**
+
+| 事实 | 命令 | 结果 |
+|---|---|---|
+| Tailscale 走的是**有映射**的端口 | exec-host-01 `tailscale netcheck` | `PortMapping: UPnP, NAT-PMP, PCP`；`IPv4: yes, 61.148.245.169:5982` |
+| ⇒ Tailscale 用 **PCP 申请了端口映射** ⇒ 入站可达 | 同上 | 同一次会话下 `tailscale ping 100.102.71.17` = `pong ... via 143.203.52.36:41641 in 166 ms` |
+| ⇒ WireGuard 用的是**随机临时源端口**、无映射 | exec-host-01 `wg show dump` | 本地端口 `51996`，对外被 CPE 映射成 `31006` / `43950`（外部端口由 CPE 决定） |
+| ⇒ 回包到达 CPE 后**没有对应 conntrack 映射** ⇒ 被丢 | hk-vm 抓包已证回包发出；站点侧 0 B 接收 | 两侧证据合并即此结论 |
+
+⇒ **结构性结论**：这条 WireGuard 底座要活，**必须依赖站点网关/5G CPE 对某个 UDP 端口做稳定映射**；而 Tailscale **自带端口映射协商** ⇒ 不依赖「临时端口的运气」⇒ **这才是迁到 Tailscale 的真正理由**（比「绕开入站不可达」更硬）。
+⚠ **仍然未坐实（P）**：CPE/网关侧到底配了什么（NAT 表 / 端口映射 / conntrack 超时）**未取得配置证据** ⇒ 仍需现场登录 `http://192.168.77.1` 与 5G CPE 管理面确认（见第六节）。
+
+#### 三、ACL 放通（唯一闸门 —— 节点可见性严格跟随 ACL）
+
+| 事实 | 命令 / 行号 | 结果 |
+|---|---|---|
+| ⚠ **可见性严格跟随 ACL** | exec-host-01 netmap 的 `PacketFilterRules`（以自己为 dst） | 出现的源 IP 与它能看到的 peer **一一对应**；看不到的 unit-mac-01/02、cloud-vps-*、genesis-obs-01、fleet-svc-* **一个都不在 ACL 里** |
+| ⇒ 改 ACL **同时**解决「看不见」与「连不上」 | 同上 | 实测：ACL 一改，peer 数 16 → **17**，立即 `pong from cloud-vps-02` |
+| ACL 改前 live 状态 | `GET /api/v2/tailnet/-/acl` | **77 grants**（⚠ 比本地快照 `config/tailscale-acl-applied-20261209.json` 的 28 条、以及 20261217 工程的 73 条都新 ⇒ **必须取 live，不得用本地快照覆盖**） |
+| 改后 | 同上 | **78 grants** |
+| ✅ **新增且仅新增这一条** | 同上 | `{"src":["tag:hv"],"dst":["100.102.71.17"],"ip":["tcp:22"]}`（最小暴露面：只放行 22，不放行整个 tag:worker） |
+| ✅ **零丢失** | 同上 | 旧 77 条逐条比对 `LOST: []`；`grants` 之外的所有段落（derpMap/tagOwners/ssh/nodeAttrs/autoApprovers/tests/hosts）**逐字节一致** |
+| 并发保护 | `If-Match: <ETag>` | 改前 ETag `45dcaedf…` → 改后 `39f2345a…`（412 即拒绝，不会覆盖并发写） |
+| 变更前快照 | 本机 | `/tmp/tsacl/live-backup-20261221-174814.json`（临时目录，未入库） |
+
+⚠ **注**：Tailscale ACL 的写入端点是 **POST**（`PUT` 返回 `405 method_not_allowed`），且 body 是**完整 ACL 文档**（不是 `{"acl": …}` 包装）—— 这两点值得记下来。
+⚠ **Admin API token 已轮换**：原 `~/.config/fleet-ops/tskey`（2026-12-18 创建）返回 `401 API token invalid`；本轮由属主新建一把并就地覆盖（`0600`）。⚠ 按 2026-12-17 的既有提醒，**这把新 token 同样建议轮换/撤销**（本仓任何文档都不记录 token 值）。
+
+#### 四、仓内改动（只动干净路径）
+
+| 路径 | 改动 |
+|---|---|
+| `hosts/exec-host-01/systemd/ts-proxy-tunnel-wg-hk.service` | 底座目标 `root@10.200.77.1` → `root@100.102.71.17`；依赖 `wg-quick@wg-tsproxy.service` → `tailscaled.service`；Description 改述；**新增一段带取证链的注释**（含 18.68 / RTO / PCP / PortMapping / roaming 关键词，供后人查依据） |
+| `tests/test_exec_host_tailscale_underlay.py` | **新增 8 条契约测试**：底座目标必须是 tailnet IP、不得退回 WG 地址、依赖里不得再有 wg-quick、传输不变量（端口/密钥/keepalive/自动恢复）不许动、Description 必须说 Tailscale、迁移依据必须留在 unit 里、退避仍由 drop-in 承担且不改 ExecStart、代理上游顺序仍 17893→17891→17892 |
+| ⚠ **刻意没动** | `hosts/exec-host-01/README.md`、`hosts/exec-host-01/install.sh`、`docs/PLAN-2026-12-05-unit-site-reliability.md` —— 三者都压着**并发轨道的在途改动** ⇒ 提交它们会把别人的在途工作一起带进本次提交，且并发轨道下次 `git add` 会把本次的段落**静默回退** ⇒ 本节的仓内落档改走干净的 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` |
+
+#### 五、部署与验证（C 级实测）
+
+| 项 | 命令 | 结果 |
+|---|---|---|
+| 备份 | exec-host-01 `cp -a` | `/etc/systemd/system/ts-proxy-tunnel-wg-hk.service.bak-20261221-175438`（回滚路径） |
+| 落盘 + 重启 | `install -m 0644` + `daemon-reload` + `restart` | `Active: active (running)`，drop-in `10-backoff.conf` 正常加载 |
+| ✅ **17893 真的在监听** | `ss -ltn` | `LISTEN 127.0.0.1:17893`（迁移前**从未**出现过） |
+| 隧道进程 | `ps -eo pid,cmd` | `ssh -NT … -D 127.0.0.1:17893 root@100.102.71.17` |
+| ✅ 经 17893 的 SOCKS5 e2e | `curl --proxy socks5h://127.0.0.1:17893 https://controlplane.tailscale.com/` | **http=302** t=1.36s |
+| ✅ 经代理 17890 的 e2e | `curl --proxy http://127.0.0.1:17890 …` | **http=302** t=0.53s |
+| ✅ watchdog 判定 | `/usr/local/bin/ts_proxy_watchdog.sh` | **rc=0，零 WARN / 零 HEAL**（只有「站点出口可达」INFO） |
+| ✅ 下游单位机 | 各机 `tailscale status --json` | unit-mac-01 / 02 / 03 = `Running` + `Online=True` + `Health=[]`（⚠ unit-mac-04 当时 SSH 通道不稳，未取到读数 ⇒ **该项未验证**，不写成「全绿」） |
+| ✅ 站点 ↔ cloud-vps-02 连通性 | exec-host-01 `tailscale ping 100.102.71.17` | `pong from cloud-vps-02 (100.102.71.17) via 143.203.52.36:41641 in 156~171 ms`（**直连 UDP**，非 DERP） |
+| ✅ TCP 22 | `nc -z -v 100.102.71.17 22` | `open` |
+| ⚠ 出口 IP 探针 | `curl --proxy socks5h://127.0.0.1:17893 https://api.ipify.org` | `connection to proxy closed` ⇒ **该目标不可达**，未取到出口 IP 读数（不影响控制面/DERP 这两个真实用途） |
+
+#### 六、⚠ 本轮副作用、未做事项与仍然待办的
+
+- **副作用（真实发生的）**：① tailnet ACL **加了一条 grant**（可回滚：按第三节的 ETag/快照反向 POST 即可）；② exec-host-01 的 `/etc/systemd/system/ts-proxy-tunnel-wg-hk.service` 被替换（旧件有备份）；③ exec-host-01 的 `~/.ssh/known_hosts` 新增 `100.102.71.17`（`StrictHostKeyChecking=accept-new` 写入）；④ exec-host-01 的 `wg-quick@wg-tsproxy` 被重启过一次（为验证「换源端口」假设；该 WG 链路本就 0 B 接收，**无在役流量被打断**）。
+- **未做**：未改代理 upstream 顺序（仍是 17893 → 17891 → 17892）；未动 `wg-quick` 的持久化配置（hk-vm 与 exec-host-01 两侧的 `/etc/wireguard/wg-tsproxy.conf` **均未改**）；未改网关/5G CPE；未改并发轨道在途文件；**未改** `README.md` / `install.sh` / 台账（见第四节）。
+- **⚠ WG 兜底：属主已授权「一并修」，但实测证明原修法（去钉死 endpoint）不成立** —— hk-vm 的 endpoint 本来就是**自动学习**的（见第二节订正 1）⇒ 该修法**未执行**，WG 链路**当前仍不通**。⇒ 结论：**WG 兜底这条路要换修法**（可试：给站点 CPE 配一个稳定的 UDP 端口映射 / 把 WG 源端口固定在已映射端口上），属**现场任务**。
+- **⚠ 仍未坐实（P）**：站点侧入站丢弃的**确切层级**（CPE NAT 表 / conntrack 超时 / 网关 DNAT / 运营商侧）仍未取得配置证据 ⇒ 需现场查 `http://192.168.77.1`（VOLANS OpenWrt 21.02）与 5G CPE 管理面。
+- **⚠ 一处既有现象（非本次引入）**：经 SSH 转发通道访问 `derp*.tailscale.com` 会被掐断（`connection to proxy closed`），而 hk-vm **自己直连** derp20c 是 200 ⇒ 掐断发生在 **hk-vm 侧 sshd 的转发目的地限制**（不是它的出口）⇒ 与台账 §0.55 §四 记的「三条 SOCKS 上行对 derp\* 直接掐断」同源，**该条至今未坐实成因**；⚠ 但**在线路径不受影响**：代理当前把 derp\* 走 `via=direct`（实测 `proxy17890 -> derp20c http=200 t=1.47s`）。
+- **⚠ 一处命名债**：unit 名仍是 `ts-proxy-tunnel-wg-hk`（底座已不是 WG）—— 保留是为了不打断 watchdog 的 `17893:ts-proxy-tunnel-wg-hk.service` 配对与 `generated/ports.json` 登记（两者都在并发轨道在途域）⇒ 差异以 unit 内的注释段为准；**改名需与并发轨道一起做**。
+
 
 ## 6. 遗留登记
 
@@ -496,3 +586,4 @@ cd /Users/xiamingxing/Project/fleet-ops
 - ✅ **修复脚本的预检硬闸已放行并完成注入（2026-12-19 07:19）**：出口恢复后两台预检均 `HTTP=302` ⇒ 注入实际执行完毕（备份 `/var/backups/fleet-ops/com.tailscale.tailscaled.plist.bak-20261219-0719xx`，终态 `Online=True` / `Health=[]`）⇒ 这条遗留关闭。⚠ 注入脚本本身已按 control-01 的 EIO 5 教训硬化（`sleep 6` + 只对 rc=5 有界重试 + 重试耗尽自动回滚备份），并有 2 条契约测试（反证已验）。
 - 本事件**未**由 launchd 迁移批次引起（见 §1 结论 6），两个批次的待执行动作彼此独立。
 - **WG 回程单通已归案（C，2026-12-21 13:1x–13:5x）**：根因 = **站点公网入口对入站连接「静默丢弃」**（从云端 hk-vm 外部视角对三个出口 IP × 22/80/443/17890 做 36 次探测 = 35 次 `Connection timed out`、0 次 open、0 次 refused；**对照组同一条 nc 对云端本机 22 报 `open`、对本机关闭端口报 `Connection refused`** ⇒ 探针正常）⇒ `wg-tsproxy` **结构上不可能建链** ⇒ `ts-proxy-tunnel-wg-hk.service`（17893）的 SOCKS 端口永远 bind 不出来 ⇒ 代理宣称的 "RST-immune primary" **不可用**；**当前全站控制面只由 17892 一条直连 SSH 承载**。✅ 仓内已加只读复检工具 `tools/check-wg-return-path.sh`（两侧同步抓包 + 三态入站探测 + 自检）与 `tests/test_check_wg_return_path.py`（**17 条契约测试全过**）。⚠ **待属主决策（三选一）**：① **推荐**——在 tailnet ACL 放开 `site ↔ cloud-vps-02`（hk-vm），把 17893 的底座从 WireGuard 换成 Tailscale/DERP（**只需站点出站 ⇒ 完全绕开入站不可达**，且保住「无 RST」本意；实测 exec-host-01 的 tailscaled 健康、`cloud-vps-02` 只是**不在站点 netmap 里**）；② 现场收敛站点出口并向运营商申请入站能力（与「网关单一出口」+「5G CPE 欠费 2026-12-23 到期」一起决策）；③ 临时兜底 = 两跳经 home-mac-01（22 端口通，**需加公钥**，不建议常备）。⚠ 丢包的确切层级（运营商 CGNAT / 5G CPE / 网关 DNAT 表）**未取得配置证据（P）**，需现场查网关与 CPE 管理面确认。
+- ✅ **17893 底座已迁到 Tailscale/DERP（2026-12-21 17:0x–17:5x，属主已授权执行）**：上面那个「三选一」的 **① 推荐项已落地** —— tailnet ACL 加了 `{"src":["tag:hv"],"dst":["100.102.71.17"],"ip":["tcp:22"]}`（⚠ ACL 写端点是 **POST** 不是 PUT，body 是完整 ACL 文档；改前 live 是 **77 grants**，改后 78，**仅新增这一条、零丢失**，其余段落逐字节一致），unit 的 SSH 目标从 WireGuard 地址 `10.200.77.1` 改为 tailnet IP `100.102.71.17`，依赖从 `wg-quick@wg-tsproxy` 改为 `tailscaled.service` ⇒ 实测 **17893 恢复 LISTEN**（迁移前从未 bind 成功）、经 17893 访问控制面 **http=302**、watchdog **rc=0 零告警**、`tailscale ping 100.102.71.17` = **pong via 143.203.52.36:41641 ~166 ms**、TCP 22 open。⚠ **同时订正了十三节的两处机理归因**（「hk-vm endpoint 被钉死」是错的 —— WireGuard roaming 正常；真正的丢弃点是**站点入站 NAT 缺端口映射**，而 Tailscale 用 **PCP 申请了映射**才进得来）⇒ 详见 §5.9 十四。

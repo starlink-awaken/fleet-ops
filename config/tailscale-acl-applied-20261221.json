@@ -1,0 +1,1292 @@
+{
+  "derpMap": {
+    "Regions": {
+      "900": {
+        "RegionID": 900,
+        "RegionCode": "shanghai",
+        "RegionName": "Shanghai",
+        "Nodes": [
+          {
+            "Name": "sh1",
+            "RegionID": 900,
+            "HostName": "derp.fshwjw.top",
+            "DERPPort": 8443,
+            "STUNPort": 3478
+          }
+        ]
+      },
+      "901": {
+        "RegionID": 901,
+        "RegionCode": "bjc",
+        "RegionName": "Beijing",
+        "Nodes": [
+          {
+            "Name": "bj",
+            "RegionID": 901,
+            "HostName": "derp.fshwjw.top",
+            "CertName": "derp.fshwjw.top",
+            "DERPPort": 8443,
+            "STUNPort": 3478
+          }
+        ]
+      },
+      "902": {
+        "RegionID": 902,
+        "RegionCode": "bjc2",
+        "RegionName": "Beijing-Cold",
+        "Nodes": [
+          {
+            "Name": "bj2",
+            "RegionID": 902,
+            "HostName": "120.48.23.127",
+            "CertName": "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593",
+            "DERPPort": 8443,
+            "STUNPort": 3478,
+            "IPv4": "120.48.23.127"
+          }
+        ]
+      }
+    }
+  },
+  "tagOwners": {
+    "tag:MBP": [
+      "autogroup:admin"
+    ],
+    "tag:hub": [
+      "autogroup:admin"
+    ],
+    "tag:ops": [
+      "autogroup:admin"
+    ],
+    "tag:net": [
+      "autogroup:admin"
+    ],
+    "tag:hv": [
+      "autogroup:admin"
+    ],
+    "tag:inference": [
+      "autogroup:admin"
+    ],
+    "tag:storage": [
+      "autogroup:admin"
+    ],
+    "tag:worker": [
+      "autogroup:admin"
+    ],
+    "tag:client-limited": [
+      "autogroup:admin"
+    ],
+    "tag:unit-ops-pilot": [
+      "autogroup:admin"
+    ],
+    "tag:genesis-svc": [
+      "autogroup:admin"
+    ]
+  },
+  "grants": [
+    {
+      "src": [
+        "host:home-mac-01-node"
+      ],
+      "dst": [
+        "host:unit-node-04-node"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "tag:MBP",
+        "tag:hub",
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker",
+        "tag:client-limited",
+        "tag:unit-ops-pilot",
+        "tag:genesis-svc"
+      ],
+      "ip": [
+        "*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:9443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:ops"
+      ],
+      "ip": [
+        "tcp:18080"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:8006"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:storage"
+      ],
+      "ip": [
+        "tcp:443",
+        "tcp:80",
+        "tcp:9999",
+        "tcp:18730"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "host:unit-bot-05-node"
+      ],
+      "ip": [
+        "tcp:8007"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:8080"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:net",
+        "tag:hv",
+        "tag:worker",
+        "tag:storage",
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53",
+        "tcp:9443"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:8006"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "host:unit-bot-05-node"
+      ],
+      "ip": [
+        "tcp:8007"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:worker"
+      ],
+      "ip": [
+        "tcp:8080"
+      ]
+    },
+    {
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:net"
+      ],
+      "dst": [
+        "tag:ops"
+      ],
+      "ip": [
+        "tcp:18080",
+        "tcp:53",
+        "udp:53",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "tag:storage"
+      ],
+      "ip": [
+        "tcp:22",
+        "tcp:445",
+        "tcp:2049",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "host:unit-bot-05-node"
+      ],
+      "ip": [
+        "tcp:8007"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "tag:hv"
+      ],
+      "ip": [
+        "tcp:22",
+        "tcp:8006",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "tag:inference"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434",
+        "icmp:*",
+        "tcp:4000",
+        "tcp:1234"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker",
+        "tag:client-limited"
+      ],
+      "dst": [
+        "tag:ops",
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:53",
+        "udp:53"
+      ]
+    },
+    {
+      "src": [
+        "tag:client-limited"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "icmp:*",
+        "tcp:3425",
+        "tcp:18634",
+        "tcp:3001"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "host:mbp-node",
+        "tag:client-limited"
+      ],
+      "ip": [
+        "tcp:22",
+        "icmp:*"
+      ]
+    },
+    {
+      "src": [
+        "host:unit-mac-01-node"
+      ],
+      "dst": [
+        "host:unit-mac-03-node"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:inference",
+        "tag:worker",
+        "tag:storage",
+        "tag:hv",
+        "tag:ops",
+        "tag:net"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:3000",
+        "tcp:18633",
+        "tcp:443",
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "host:mbp-node"
+      ],
+      "ip": [
+        "tcp:11434",
+        "tcp:1234",
+        "tcp:18080",
+        "tcp:4000",
+        "tcp:8000",
+        "tcp:9290",
+        "tcp:18500"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "host:home-mac-01-node",
+        "host:unit-mac-03-node",
+        "host:unit-mac-04-node"
+      ],
+      "dst": [
+        "host:unit-mac-04-node"
+      ],
+      "ip": [
+        "tcp:9000"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:443",
+        "tcp:80",
+        "tcp:8443"
+      ]
+    },
+    {
+      "src": [
+        "tag:net"
+      ],
+      "dst": [
+        "tag:hub"
+      ],
+      "ip": [
+        "tcp:18633",
+        "tcp:18634",
+        "tcp:18636",
+        "tcp:18637",
+        "tcp:3000",
+        "tcp:3001"
+      ]
+    },
+    {
+      "src": [
+        "tag:net"
+      ],
+      "dst": [
+        "tag:inference"
+      ],
+      "ip": [
+        "tcp:8000",
+        "tcp:8001",
+        "tcp:8002",
+        "tcp:11434"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "tag:net"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:hawkui-fleet"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:ops-console"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:world-observatory"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:omlx-studio-01"
+      ],
+      "ip": [
+        "tcp:443",
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:alerts"
+      ],
+      "ip": [
+        "tcp:80",
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:alerts"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:aetherforge"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:aetherforge"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:omlx-gateway"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:omlx-gateway"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:lm-studio"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:lm-studio"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:magpie"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:magpie"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:omlx-studio-01"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:cockpit"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:hawkui-fleet"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:ops-console"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:world-observatory"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:cockpit"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-prometheus"
+      ],
+      "ip": [
+        "tcp:9090"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-grafana"
+      ],
+      "ip": [
+        "tcp:3000"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-alertmanager"
+      ],
+      "ip": [
+        "tcp:9093"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-loki"
+      ],
+      "ip": [
+        "tcp:3100"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-metrics-exporter"
+      ],
+      "ip": [
+        "tcp:9100"
+      ]
+    },
+    {
+      "src": [
+        "autogroup:admin",
+        "tag:hub",
+        "host:mbp-node",
+        "host:unit-mac-04-node",
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "svc:genesis-alert-sink"
+      ],
+      "ip": [
+        "tcp:9099"
+      ]
+    },
+    {
+      "src": [
+        "host:mbp-node"
+      ],
+      "dst": [
+        "host:unit-hv-02-node",
+        "host:unit-node-04-node",
+        "host:unit-mac-04-node",
+        "host:unit-nas-01-node"
+      ],
+      "ip": [
+        "tcp:9100"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:kos"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:kos"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "host:unit-mac-04-node"
+      ],
+      "ip": [
+        "tcp:9115",
+        "tcp:9098"
+      ]
+    },
+    {
+      "src": [
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "tag:genesis-svc"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:services-api"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:services-api"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:fleet-hub"
+      ],
+      "ip": [
+        "tcp:443"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "svc:fleet-hub"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "tag:ops",
+        "host:mbp-node"
+      ],
+      "dst": [
+        "svc:doc-backup"
+      ],
+      "ip": [
+        "tcp:80"
+      ]
+    },
+    {
+      "src": [
+        "tag:net"
+      ],
+      "dst": [
+        "host:mbp-node"
+      ],
+      "ip": [
+        "tcp:18500"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub",
+        "host:mbp-node",
+        "host:mobile-phone-01-node"
+      ],
+      "dst": [
+        "host:unit-ops-01-node"
+      ],
+      "ip": [
+        "tcp:8080"
+      ]
+    },
+    {
+      "src": [
+        "host:unit-mac-02-node",
+        "host:unit-mac-04-node"
+      ],
+      "dst": [
+        "autogroup:internet"
+      ],
+      "ip": [
+        "*"
+      ]
+    },
+    {
+      "src": [
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "host:mbp-node"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    },
+    {
+      "src": [
+        "tag:hub"
+      ],
+      "dst": [
+        "host:fleet-svc-a-node",
+        "host:fleet-svc-b-node"
+      ],
+      "ip": [
+        "tcp:3000",
+        "tcp:18633",
+        "tcp:18634",
+        "tcp:18500",
+        "tcp:18636",
+        "tcp:18637",
+        "tcp:18690"
+      ]
+    },
+    {
+      "src": [
+        "tag:genesis-svc"
+      ],
+      "dst": [
+        "host:fleet-svc-a-node"
+      ],
+      "ip": [
+        "tcp:9115"
+      ]
+    },
+    {
+      "src": [
+        "tag:hv"
+      ],
+      "dst": [
+        "100.102.71.17"
+      ],
+      "ip": [
+        "tcp:22"
+      ]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": [
+        "autogroup:member"
+      ],
+      "dst": [
+        "autogroup:self"
+      ],
+      "users": [
+        "autogroup:nonroot",
+        "root"
+      ]
+    },
+    {
+      "action": "check",
+      "src": [
+        "autogroup:admin"
+      ],
+      "dst": [
+        "tag:hub",
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker"
+      ],
+      "users": [
+        "autogroup:nonroot",
+        "root"
+      ]
+    },
+    {
+      "action": "accept",
+      "src": [
+        "tag:ops"
+      ],
+      "dst": [
+        "tag:hub",
+        "tag:ops",
+        "tag:net",
+        "tag:hv",
+        "tag:inference",
+        "tag:storage",
+        "tag:worker"
+      ],
+      "users": [
+        "autogroup:nonroot"
+      ]
+    }
+  ],
+  "nodeAttrs": [
+    {
+      "target": [
+        "tag:hub"
+      ],
+      "attr": [
+        "https"
+      ]
+    }
+  ],
+  "autoApprovers": {
+    "services": {
+      "svc:hawkui-fleet": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:ops-console": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:world-observatory": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:omlx-studio-01": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:alerts": [
+        "tag:net"
+      ],
+      "svc:aetherforge": [
+        "tag:hub"
+      ],
+      "svc:omlx-gateway": [
+        "tag:hub"
+      ],
+      "svc:lm-studio": [
+        "tag:hub"
+      ],
+      "svc:magpie": [
+        "tag:hub"
+      ],
+      "svc:cockpit": [
+        "tag:hub"
+      ],
+      "svc:genesis-prometheus": [
+        "tag:genesis-svc"
+      ],
+      "svc:genesis-grafana": [
+        "tag:genesis-svc"
+      ],
+      "svc:genesis-alertmanager": [
+        "tag:genesis-svc"
+      ],
+      "svc:genesis-loki": [
+        "tag:genesis-svc"
+      ],
+      "svc:genesis-metrics-exporter": [
+        "tag:genesis-svc"
+      ],
+      "svc:genesis-alert-sink": [
+        "tag:genesis-svc"
+      ],
+      "svc:kos": [
+        "tag:hub"
+      ],
+      "svc:services-api": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:fleet-hub": [
+        "tag:hub",
+        "tag:inference"
+      ],
+      "svc:doc-backup": [
+        "tag:hub"
+      ],
+      "svc:model-fleet": [
+        "tag:hub",
+        "tag:inference"
+      ]
+    }
+  },
+  "tests": [
+    {
+      "src": "tag:worker",
+      "deny": [
+        "tag:hv:22",
+        "tag:storage:445"
+      ]
+    },
+    {
+      "src": "tag:ops",
+      "accept": [
+        "tag:hv:22"
+      ]
+    },
+    {
+      "src": "tag:worker",
+      "accept": [
+        "tag:hub:443"
+      ]
+    },
+    {
+      "src": "tag:worker",
+      "deny": [
+        "tag:hub:22"
+      ]
+    },
+    {
+      "src": "tag:client-limited",
+      "deny": [
+        "tag:hub:22"
+      ]
+    }
+  ],
+  "hosts": {
+    "home-mac-01-node": "100.64.110.118",
+    "unit-node-04-node": "100.99.19.109",
+    "unit-mac-01-node": "100.85.78.34",
+    "unit-mac-03-node": "100.93.88.38",
+    "mbp-node": "100.68.80.44",
+    "unit-mac-04-node": "100.106.3.109",
+    "unit-hv-02-node": "100.100.39.106",
+    "unit-nas-01-node": "100.78.228.91",
+    "mobile-phone-01-node": "100.107.21.123",
+    "unit-ops-01-node": "100.111.221.105",
+    "unit-mac-02-node": "100.124.50.75",
+    "fleet-svc-a-node": "100.124.26.48",
+    "fleet-svc-b-node": "100.120.125.119",
+    "unit-bot-05-node": "100.71.54.25"
+  }
+}

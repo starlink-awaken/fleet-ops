@@ -1871,6 +1871,21 @@ open-conn-track: flow TCP 100.111.221.105:39656 > 100.106.3.109:18636 rejected d
   **3 条是「已推送的 `inventory/hosts.toml` 订正（880038b）没同批重生成派生物」**
   ⇒ 本轮按仓内规矩「改源必须同批重生成派生物」补上重生成提交；derp 那 4 条**不在本轮范围，未代改在途文件**。
 
+#### 九、第五轮全项自检（2026-12-22 12:52Z，直连 tailnet，已无跳板）
+
+```
+verdict: ISSUES（1 项）
+  · 网关受保护路径 /services 可达（已用凭据，服务清单 50 项）
+  · 网关 upstream 后端全部可达（8 个，从网关视角多轮探测）
+  · 审计日志: 最后一条 6 分钟前
+  · 服务观测: 共 60 项 · DOWN 36（其中观测受限 36，真 DOWN 0）
+  · VIP 健康: **未核验**（vip_health 未取到数据 rc=1：取 vipServices 失败 HTTP 401）⇒ 本轮不可知
+  · firing=16 crit=3 stale=7 silenced=0
+```
+
+- **唯一剩余项仍是既有项**「观测受限 36/60」（§5.9 十八以来就登记）⇒ 与本轮改动无关。
+- 链路侧已全绿：直连 tailnet，不再需要跳板（20:17 起 22 端口全 OPEN，relay=tencent-light）。
+- 本轮与第四轮（20:15）的差别只有一处，且是本轮的目标：**备用数据面从「12-13 快照」变成「与主同源」**。
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

@@ -25,6 +25,12 @@
     python3 tools/anycast_http_probe.py --check        # 只探测不告警（退出码 0 全绿 / 1 有 dead）
     python3 tools/anycast_http_probe.py --only metrics # 只探名字含 metrics 的 VIP
     python3 tools/anycast_http_probe.py --verbose      # 额外打印每个 VIP 的 pong from
+
+## 本机自愈（--self-heal-local）
+清除"本机 advertise、但 registry 期望 host 不是本机"的陈旧 svc serve——
+2026-12-21 unit-mac-04 遗留 genesis-metrics-exporter serve 即此类黑洞。
+默认 dry-run 只出计划；**--apply 才真清**（生产变更，须授权，且 --check 下禁用）。
+真源损坏（registry / serve status / 本机 IP 任一不可读）一律 fail-closed 退出 2，不动生产。
 """
 from __future__ import annotations
 
@@ -67,28 +73,46 @@ class RegistryError(RuntimeError):
     """registry 不可解析/不可用——巡检失去真源，属异常，不可静默放行。"""
 
 
-def expected_vips() -> dict[str, int]:
-    """从 registry 读 {svc:name -> vip_port}，排除 expected=stopped。
+class ServeStatusError(RuntimeError):
+    """本机 serve status 不可读/不可解析——自愈失去依据，fail-closed。"""
 
-    解析失败/文件缺失/tomllib 不可用一律抛 RegistryError：
-    巡检失去真源时静默跳过（旧行为）会让配置损坏无人知晓
-    （2026-12-22 实测 registry 出现重复键 protocol=... 导致解析失败，
-    旧脚本会打印 [skip] 后退出 0，巡检实际失效）。
-    """
+
+def _load_registry() -> dict:
+    """唯一真源解析入口；任何异常一律抛 RegistryError，绝不静默跳过。"""
     if tomllib is None:
         raise RegistryError("无 tomllib/tomli，无法解析 registry")
     if not REGISTRY.exists():
         raise RegistryError(f"registry 不存在: {REGISTRY}")
     try:
-        cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+        return tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001 - TOMLDecodeError 等
         raise RegistryError(f"registry 解析失败: {exc}") from exc
+
+
+def expected_vips() -> dict[str, int]:
+    """从 registry 读 {svc:name -> vip_port}，排除 expected=stopped。"""
     out: dict[str, int] = {}
-    for s in cfg.get("service", []):
+    for s in _load_registry().get("service", []):
         name = s.get("vip")
         if not name or s.get("expected") == "stopped":
             continue
         out[name] = int(s.get("vip_port") or 80)
+    return out
+
+
+def expected_services() -> dict[str, dict]:
+    """从 registry 读 {svc:name -> {host, address, port}}，供本机自愈比对。"""
+    out: dict[str, dict] = {}
+    for s in _load_registry().get("service", []):
+        name = s.get("vip")
+        if not name or s.get("expected") == "stopped":
+            continue
+        out[name] = {
+            "host": s.get("host", ""),
+            "address": s.get("address", ""),
+            "port": int(s.get("vip_port") or 80),
+            "note": str(s.get("note", "")),
+        }
     return out
 
 
@@ -142,12 +166,136 @@ def pong_from(ip: str) -> str:
     return ""
 
 
+# 可用 socket 前缀，由 local_advertised_services() 探测后缓存；clear 复用同一 socket。
+TS_PREFIX: list[str] = []
+
+
+def local_tailnet_ip() -> str | None:
+    """读本机 tailnet IPv4（100.x）；读不到即拒绝自愈。"""
+    for extra in ([], ["--socket=/var/run/tailscale.brew.sock"]):
+        try:
+            p = subprocess.run([TAILSCALE_BIN, *extra, "ip", "-4"],
+                               capture_output=True, text=True, timeout=10)
+        except Exception:  # noqa: BLE001
+            continue
+        for line in p.stdout.split():
+            if line.startswith("100."):
+                return line
+    return None
+
+
+def local_advertised_services() -> dict:
+    """读本机 `tailscale serve status --json` 的 Services 字段。
+
+    实测结构（unit-mac-04）：{"TCP":..., "Web":..., "Services": {"svc:name": {...}}}。
+    解析失败/无可用 socket 一律抛 ServeStatusError，fail-closed，绝不据此清生产服务。
+    """
+    global TS_PREFIX
+    last = ""
+    for extra in ([], ["--socket=/var/run/tailscale.brew.sock"]):
+        try:
+            p = subprocess.run([TAILSCALE_BIN, *extra, "serve", "status", "--json"],
+                               capture_output=True, text=True, timeout=15)
+        except Exception as exc:  # noqa: BLE001
+            last = f"{type(exc).__name__}: {exc}"
+            continue
+        if p.returncode == 0 and p.stdout.strip().startswith("{"):
+            try:
+                data = json.loads(p.stdout)
+            except Exception as exc:  # noqa: BLE001
+                raise ServeStatusError(f"serve status JSON 解析失败: {exc}") from exc
+            TS_PREFIX = [TAILSCALE_BIN, *extra]
+            return data.get("Services") or {}
+        last = (p.stderr or p.stdout or "").strip()[:200]
+    raise ServeStatusError(f"无法读取本机 serve status: {last}")
+
+
+# note 含这些词说明本机是有意的代理/备用/双活节点，地址不匹配不等于遗留漂移，
+# 严禁按 address 比对误清（2026-12-22 doc-backup 隧道代理即此类）。
+PROTECTED_NOTE_WORDS = ("隧道", "代理", "standby", "备用", "双活", "镜像", "回退", "rollback", "可回滚")
+
+
+def self_heal_local(apply: bool, only: str = "") -> dict:
+    """本机自愈：只清"本机 advertise、但 registry 期望 host 不是本机"的 serve。
+
+    安全边界（缺一不可）：
+    - registry 损坏 ⇒ fail-closed（expected_services 抛 RegistryError），不动生产；
+    - serve status 不可读/不可解析 ⇒ 抛 ServeStatusError，不动生产；
+    - 无法确定本机 tailnet IP ⇒ 不动生产；
+    - registry 未登记的服务 ⇒ 跳过，不碰他轨新服务；
+    - note 含代理/备用/双活等保护词 ⇒ 跳过，避免误清有意代理节点；
+    - --only 可把自愈限制到单个服务，降低一次清多个的风险；
+    - 默认 dry-run，仅 --apply 才执行 clear，且清后逐一复测 VIP。
+    """
+    expected = expected_services()
+    my_ip = local_tailnet_ip()
+    advertised = local_advertised_services()
+    stale: list[dict] = []
+    skipped_unregistered: list[str] = []
+    skipped_protected: list[dict] = []
+    for name in sorted(advertised):
+        if only and only not in name:
+            continue
+        meta = expected.get(name)
+        if not meta:
+            skipped_unregistered.append(name)
+            continue
+        if not my_ip:
+            raise ServeStatusError("无法确定本机 tailnet IP，拒绝自愈")
+        if meta["address"] and meta["address"] != my_ip:
+            hit = [w for w in PROTECTED_NOTE_WORDS if w in meta["note"]]
+            if hit:
+                skipped_protected.append({"service": name, "reason": "note 含保护词", "words": hit})
+                continue
+            stale.append({
+                "service": name,
+                "expected_host": meta["host"],
+                "expected_address": meta["address"],
+                "my_ip": my_ip,
+            })
+    plan: dict = {
+        "my_ip": my_ip,
+        "advertised": sorted(advertised),
+        "stale": stale,
+        "skipped_unregistered": skipped_unregistered,
+        "skipped_protected": skipped_protected,
+        "applied": [],
+        "results": [],
+    }
+    if not apply:
+        return plan
+    for item in stale:
+        name = item["service"]
+        try:
+            p = subprocess.run([*TS_PREFIX, "serve", "clear", name],
+                               capture_output=True, text=True, timeout=20)
+            item["clear_rc"] = p.returncode
+            item["clear_out"] = (p.stdout or p.stderr).strip()[:300]
+            plan["applied"].append(name)
+        except Exception as exc:  # noqa: BLE001
+            item["clear_rc"] = -1
+            item["clear_out"] = f"{type(exc).__name__}: {exc}"
+        ip = resolve_vip_ip(name)
+        if ip:
+            alive, code = probe_http(f"http://{ip}:{expected[name]['port']}/")
+            plan["results"].append({"service": name, "alive_after": alive, "http_after": code})
+    return plan
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="anycast/HTTP 健康巡检 + 告警")
     ap.add_argument("--check", action="store_true", help="只探测不告警")
     ap.add_argument("--only", default="", help="只探名字含此串的 VIP")
     ap.add_argument("--verbose", action="store_true", help="打印每个 VIP 的 pong from")
+    ap.add_argument("--self-heal-local", action="store_true",
+                    help="本机自愈：清本机 advertise 但 registry 期望非本机的 serve（默认 dry-run）")
+    ap.add_argument("--apply", action="store_true",
+                    help="与 --self-heal-local 配合才真正清除（生产变更，须授权；--check 下禁用）")
     args = ap.parse_args()
+
+    if args.apply and (not args.self_heal_local or args.check):
+        print("[ERROR] --apply 仅在 --self-heal-local 且非 --check 时可用", file=sys.stderr)
+        return 2
 
     try:
         vips = expected_vips()
@@ -185,6 +333,14 @@ def main() -> int:
             dead.append(name)
 
     print(json.dumps(results, ensure_ascii=False, indent=2))
+
+    if args.self_heal_local:
+        try:
+            plan = self_heal_local(apply=args.apply, only=args.only)
+        except (RegistryError, ServeStatusError) as exc:
+            print(f"[UNUSABLE] 本机自愈不可用: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps({"self_heal": plan}, ensure_ascii=False, indent=2))
 
     if not args.check:
         try:

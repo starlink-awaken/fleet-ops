@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+import ast
 import pathlib
 import plistlib
 import re
@@ -59,6 +60,33 @@ RETIRED_HOST_NAMES = ("unit-mac-03", "unit-mac-04")
 # 备用实例的部署契约（模板）：backup 行必须与它一致，见 test_backup_row_matches_standby_deployment
 STANDBY_TMPL = (REPO / "hosts" / "unit-mac-04" / "standby"
                 / "com.fleetops.ops-console-standby.plist.tmpl")
+
+# 网关只读就绪自检（独立部署到网关的免认证核验通道）
+READINESS_SCRIPT = REPO / "deploy" / "net01" / "gateway_readiness.py"
+
+# readiness 的后端名 ↔ upstream 名（一个 upstream 可有主/备两个探针）
+READINESS_TO_UPSTREAM = {
+    "hawkui": "hawkui_be",
+    "world-observatory": "observatory_be",
+    "ops-console": "ops_console_be",
+    "ops-console-standby": "ops_console_be",
+    "services-api": "services_api_be",
+    "fleet-hub": "fleet_hub_be",
+}
+
+
+def _readiness_targets() -> list:
+    """静态抽出 gateway_readiness.py 的 TARGETS（不执行该脚本）。
+
+    用 ast 而不是 import: 该脚本要**独立部署**到网关、不带仓内代码
+    ⇒ 运行时没法 import BACKENDS ⇒ 漂移只能在**契约测试**这一层兜住。
+    """
+    tree = ast.parse(READINESS_SCRIPT.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", "") == "TARGETS" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError("gateway_readiness.py 里找不到 TARGETS")
 
 TAILNET_SUFFIX = ".starling-lungfish.ts.net"
 
@@ -210,6 +238,52 @@ class GatewayBackendContract(unittest.TestCase):
         for h in hosts:
             self.assertEqual(h, expect,
                              f"Host 头 {h} 不是后端节点的 MagicDNS 名 {expect} ⇒ serve 会 404")
+
+    # ── 3b) 网关只读就绪通道的探针表 ↔ BACKENDS（双向）──────────────
+    def test_readiness_targets_match_backends(self):
+        """readiness 的探针表必须与 BACKENDS **双向**一致。
+
+        为什么要这条：deploy/net01/gateway_readiness.py 是独立部署到网关的
+        免认证核验通道，它自己那份 TARGETS 是**手写**的 ⇒ 天然会漂。
+        2026-12-22 之前它只探 5 个主后端 ⇒ 网关挂了备用位，复核方看到的
+        仍然是「5/5 全通」⇒ **看不出已经失去故障转移能力**。
+
+        - 漏探针 ⇒ 复核方看不到那个后端（备用位就是这种漏法）；
+        - 多探针 ⇒ 探一个已退役的后端（2026-12-21 就是这么超时 25s 的）。
+        """
+        rows = []
+        for entry in _readiness_targets():
+            self.assertEqual(len(entry), 4, "TARGETS 每项应是 (名称, 角色, URL, Host)")
+            name, role, url, host = entry
+            m = re.match(r"http://([0-9.]+):(\d+)", url or "")
+            self.assertIsNotNone(m, "readiness 的 URL 形态不对：%s" % url)
+            rows.append((name, role, m.group(1), int(m.group(2)), host))
+
+        # 1) 每个探针都必须对应 BACKENDS 里真实存在的 (角色, IP, 端口)
+        for name, role, ip, port, _host in rows:
+            upstream = READINESS_TO_UPSTREAM.get(name)
+            self.assertIsNotNone(upstream, "readiness 的 %s 没登记对应的 upstream" % name)
+            self.assertIn((role, ip, port), gf.BACKENDS[upstream],
+                          "readiness 的 %s（%s %s:%s）不在 BACKENDS[%s] 里"
+                          % (name, role, ip, port, upstream))
+
+        # 2) BACKENDS 里每个后端都必须有探针（漏了就等于对复核方隐藏）
+        covered = {(role, ip, port) for _n, role, ip, port, _h in rows}
+        for upstream, servers in gf.BACKENDS.items():
+            for role, ip, port in servers:
+                self.assertIn((role, ip, port), covered,
+                              "BACKENDS[%s] 的 %s %s:%s 在 readiness 里没有探针"
+                              % (upstream, role, ip, port))
+
+        # 3) 探针名不许重复
+        names = [r[0] for r in rows]
+        self.assertEqual(len(names), len(set(names)), "readiness 的后端名重复")
+
+        # 4) Host 头必须是**该后端所在节点**的 FQDN
+        role_host = {"primary": gf.HUB_HOST, "backup": gf.STB_HOST}
+        for name, role, _ip, _port, host in rows:
+            self.assertEqual(host, "%s%s" % (role_host[role], TAILNET_SUFFIX),
+                             "readiness 的 %s 的 Host 头不是它所在节点的 FQDN" % name)
 
     # ── 4) 幂等：仓内配置已经是收敛形态 ──────────────────────────────
     def test_repo_config_is_converged(self):

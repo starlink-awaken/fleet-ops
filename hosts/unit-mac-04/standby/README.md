@@ -163,3 +163,31 @@
     # 3) 仓内同步
     #    deploy/net01/gateway_readiness.py 的 TARGETS 删掉对应的备用探针行
     #    （契约测试会立刻报红 ⇒ 别忘了改测试与本文件）
+
+## 数据同源：反向拉取（2026-12-22 20:3x 起）
+
+备用三实例读的都是**本机** `~/.local/state/fleet-ops/` 下的采集产物，而本机**没有采集器**
+（crontab 只有 daily_patrol / standby_supervisor / anycast_http_probe 三条，无采集条目）
+⇒ 那几个文件原本是历史副本：实测 `service-inventory.json` 停在 **12-13 19:44**、`state.json` 停在 **12-10 16:50**
+⇒ 切换时网关能拿到 200，但内容是**陈旧快照**（假绿）。
+
+现在由本机**主动从中枢拉**（`scripts/standby_pull_inventory.sh`，cron 每 5 分钟一次）：
+
+- 方向：`mac-04(tag:hub) → 中枢(tag:ops) tcp:22`（该方向 ACL **已放行**）⇒ **ACL 零变更**；
+- 身份：`~/.ssh/id_ed25519_standby`（2026-12-12 已分发，对应中枢 authorized_keys 第 9 行
+  `standby-collector@unit-mac-04`）⇒ **不新增密钥、不新增分发**；
+- ⚠ 必须显式 `-i … -o IdentitiesOnly=yes`：ssh 默认只试 `id_rsa`/`id_ecdsa`/`id_ed25519`，
+  非标准文件名不会被自动提供 ⇒ 否则表现为 `Permission denied (publickey)`（**看起来像没授权，其实是没递密钥**）；
+- 拉取文件**只有三个**：`service-inventory.json` / `state.json` / `task-inventory.json`；
+  `access-counts.json` / `alerts.json` / `maintenance.json` 是**本地写**的 ⇒ 明确不拉；
+- 语义：远端只读（stat/cat）→ 临时文件 → 校验 JSON → 同目录 `mv` 原子替换 → 保留远端 mtime
+  ⇒ 远端不比本地新就跳过（幂等、不重复写盘）；中枢不可达时静默 exit 0（备用机不因上游故障自己报警）。
+
+实测（2026-12-22 20:3x–20:4x）：
+
+- 中枢与本机三个文件 sha256 **逐字节一致**；
+- 生产主备切换演练 **8/8 PASS**：基线 50 项 / 切换 **50 项**（与基线同数 ⇒ 不再是 12-13 快照的 61 项）/ 回切 50 项 / 负控 504；
+- cron 12:40:00Z 自动触发并幂等跳过。
+
+⚠ 这解决的是**内容陈旧**，不是**自主采集**：本机仍不探全舰队 ⇒ 采集中枢真挂时显示的是「最后已知状态」
+（L3 可恢复，不是 L4 自主接管）。台账见 §5.9 二十四。

@@ -1778,6 +1778,99 @@ open-conn-track: flow TCP 100.111.221.105:39656 > 100.106.3.109:18636 rejected d
   本轮所有「需要到站点」的结论都取到了（切换验证 8/8 全 PASS + nginx 生产侧日志），
   **唯一没取到的是「链路恢复后的第三轮干净自检」**。
 
+## 5.9 二十四、备用数据面「假绿」的根治：反向同步（**ACL 零变更**）
+
+#### 一、承接的问题
+
+§5.9 二十三 §七 登记的硬发现：主备**切换可用**（200），但备用实例返回的是 **2026-12-13 的陈旧快照**（61 项），
+主实例当时 55 项 ⇒ 故障转移**不保证内容同源/新鲜**（假绿）。
+
+#### 二、根因（实测，不是推测）
+
+备用三实例（18634/18636/18637）读的都是**本机** `~/.local/state/fleet-ops/` 下的采集产物
+（`tools/services_api.py:55` 的 INV/TASKS/ALERTS、`tools/ops_console.py:41` 的 STATE）。
+而 mac-04 **没有采集器**：该机 crontab 只有 3 条（daily_patrol / standby_supervisor / anycast_http_probe），
+**无任何采集条目** ⇒ 那几个文件是历史副本，不会再更新。修复前实测：
+
+| 文件 | mac-04 上的 mtime | 中枢上的 mtime |
+|---|---|---|
+| service-inventory.json | Dec 13 19:44 | Dec 22 20:31 |
+| state.json | Dec 10 16:50 | Dec 22 20:30 |
+| task-inventory.json | （缺） | Dec 22 20:30 |
+
+⇒ 根因**不是** ACL、也不是切换逻辑，而是**备用机上根本没有数据来源**。
+
+#### 三、为什么选「备用机主动拉」（而不是中枢推、也不是补 ACL）
+
+三条都是本轮当场量的：
+
+1. **ACL 方向**：`nc` 实测 中枢(tag:ops) → mac-04(tag:hub) 的 22/18634/18636/18637/9000 **全 CLOSED**；
+   而 mac-04(tag:hub) → 中枢(tag:ops) 的 tcp:22 **OPEN**（ssh 登得上）
+   ⇒ **「拉」是唯一零 ACL 变更就能通的方向**。
+2. **凭据已经就位**（不用新分发）：中枢 `~/.ssh/authorized_keys` 第 9 行 = `standby-collector@unit-mac-04`
+   （2026-12-12 已分发，备份 `authorized_keys.bak-standby-20261212-130148`），
+   mac-04 侧持私钥 `~/.ssh/id_ed25519_standby`（Dec 12 13:00）。
+3. **「中枢推」本来也不通**：中枢 `~/.ssh/` 只有 `authorized_keys`/`known_hosts`，**没有任何私钥**。
+
+⚠ **踩到的坑（可复盘）**：ssh 默认只试 `id_rsa`/`id_ecdsa`/`id_ed25519`，**非标准文件名不会被自动提供**
+⇒ 最初 `ssh ops@100.111.221.105` 报 `Permission denied (publickey)`，看起来像「没授权」，
+实际是「**没把密钥递过去**」⇒ 必须显式 `-i ~/.ssh/id_ed25519_standby -o IdentitiesOnly=yes`。
+
+#### 四、落地
+
+- 仓内：`scripts/standby_pull_inventory.sh`（幂等 / 原子替换 / JSON 校验 / 保留远端 mtime / 失败静默 exit 0）；
+- 契约测试：`tests/test_standby_pull_inventory_contract.py`（**12 条**：静态契约 6 + 功能契约 6，用假 ssh 模拟远端）；
+- mac-04：cron 每 5 分钟一次（`*/5 * * * *`），日志 `~/.local/state/fleet-ops/standby-pull/pull.log`；
+- 拉取集合**只有三个只读文件**：`service-inventory.json` / `state.json` / `task-inventory.json`。
+  ⚠ `access-counts.json`、`alerts.json`、`maintenance.json` 是**本地写**的（访问计数/告警/维护态），
+  覆盖会丢本地事实 ⇒ **明确不拉**。
+
+#### 五、验证证据（生产实测，2026-12-22 20:3x–20:4x CST）
+
+1. **数据同源**：中枢与 mac-04 三个文件 sha256 **逐字节一致**：
+   `service-inventory.json e6a2bf7e40f2862f…` / `state.json 4d73fcf9cebce0a3…` / `task-inventory.json 5f07a4b78dbc6c58…`
+2. **生产主备切换演练 8/8 PASS**（`tools/gateway_services_failover.py`，含负控）：
+   基线 200/**50 项** → 停主 → 切换 200/**50 项**（**与基线同数** ⇒ 不再是 12-13 快照的 61 项）→
+   复位/回切 200/50 项 → 负控 **http=504**（无活后端，符合预期）→ 负控复位。
+   ⇒ **「切换后内容正确」从 UNKNOWN 变成有生产证据的 PASS。**
+3. **cron 自动生效**：12:40:00Z 自动触发一轮，三项均判「远端不比本地新」而幂等跳过（不重复写盘）。
+4. **网关视角**备用三端口：18634 `/healthz`=200、18637 `/healthz`=200、18636 `/v1/healthz`=200
+   （18636 的健康路径是 `/v1/healthz`，打 `/healthz` 返回 404 属正常）；备用 `/v1/services` = **50 项**，与主一致。
+5. 网关 readiness：`backends_total=8, primary_alive=5, backup_alive=3, failover_ready=true`。
+
+#### 六、⚠ 订正 §八之四：那 9 次 ACL 拒绝的**真实来源是本轮自己的工具**
+
+- §八之四 把「中枢 → mac-04:18636 rejected due to acl」记成生产问题。本轮按时间戳对齐后**订正**：
+  那 9 条拒绝精确落在 **19:57:40–19:58:04**，正是**第三轮自检**从中枢发起对备用机的探测
+  （3 个源端口 × 3 次重试）；而生产侧采集器**根本不探**这三个端口 ——
+  注册表里 `ops-console`/`services-api`/`fleet-hub` 的 `host` 都是 `unit-ops-01`（中枢）不是 mac-04；
+  中枢 20:31 的 service-inventory.json 里 mac-04 的 22 行里**也没有**这三个端口 ⇒ **无生产流量受影响**。
+- ⇒ **修复点①（live ACL 加 `tag:ops → host:unit-mac-04 tcp:18634/18636/18637`）从「必要」降级为「可选」**：
+  唯一受益场景是「从中枢主动探测备用机健康」，而备用机健康**已经能由网关 readiness 观测到**（`backup_alive=3`）
+  ⇒ **本轮 ACL 零变更**，原「卡在缺 Admin token」的阻塞随之消解。
+  ⇒ 该 grant 可留作可选增强，但**前提是拿到有效 Admin token**（走 ETag 保护流程 + 零丢失校验）。
+
+#### 七、本轮顺带修掉的两个真 bug（都在 mac-04 上暴露，本机不复现）
+
+1. **bash 3.2 的多字节坑**：`$f` 紧跟中文全角冒号时，mac-04 的 bash（locale en_US.UTF-8）会把多字节字节
+   吃进变量名 ⇒ `set -u` 下报 `bash: f?: unbound variable` ⇒ **整条脚本挂掉**。
+   本机 bash 不复现 ⇒ 只能靠**静态检查**挡住 ⇒ 全部改成 `${VAR}` 形式，并加了一条契约测试锁住这个模式。
+2. **ssh 不递非标准文件名密钥**（见 §三 末尾）。
+
+#### 八、本节未做 / 如实登记
+
+- **live ACL 仍读不到**（`~/.config/fleet-ops/tskey` 对 `/api/v2/tailnet/-/acl` 仍 401）——但本轮**不需要改 ACL**（§六）；
+  ⇒ **「缺 Admin token」不再是阻塞项**，只剩「要不要做可选增强」这个选择。
+- **VIP 判据仍未核验**：同一把失效 tskey 卡住 `tools/vip_health.py`（HTTP 401）⇒ 换一把 token 可同时解掉它。
+- **备用机仍无自采能力**：它不探全舰队（那需要给每台被管机发采集公钥 = 凭据分发），
+  ⇒ 采集中枢**真挂**时，备用机显示的是「最后已知状态」（L3 可恢复，不是 L4 自主接管）。
+  本轮解决的是**内容陈旧**，不是**自主采集** —— 两者别混。
+- **中枢 netmap 陈旧**（控制面轮询被掐断）仍属并发轨道在办的代理/NAT 问题；本轮未动。
+- **CI**：main 仍红，7 条失败中 **4 条属并发轨道在途的 derp 改动**
+  （`test_derp_proxy_allowlist` 3 条 + `test_derp_fault_domain_audit` 1 条）；
+  **3 条是「已推送的 `inventory/hosts.toml` 订正（880038b）没同批重生成派生物」**
+  ⇒ 本轮按仓内规矩「改源必须同批重生成派生物」补上重生成提交；derp 那 4 条**不在本轮范围，未代改在途文件**。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

@@ -2348,6 +2348,16 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - **lint 基线**：`ruff check tools/ops_console.py` 改动前 22 项 / 改动后 **21 项** ⇒ **无新增 lint 债务**
   （仓内 CI 不跑 ruff；其余为既有 `BLE001` 类，与仓内其它文件同基线）。
 
+- **已提交态复算**（`git archive HEAD` 导出到 /tmp 后跑 `pytest tests/ -q`）：**2088 passed / 13 skipped**；两项失败均已定性为**非本节回归**：
+  - `tests/test_no_secrets.py`：导出副本**不是 git 仓** ⇒ `git ls-files -co --exclude-standard` 退出 128 ⇒ **已知环境假失败**
+    （真实仓库里该文件单跑全过；仓内 CI 亦不因此失败）。
+  - `tests/test_derp_dns_pin.py::test_apply_installs_the_pin_and_keeps_a_backup`：**满负载下偶发**
+    （沙箱脚本 `scripts/sync_derp_dns_pin.sh --apply` 返回非零 ⇒ `CalledProcessError`）；
+    单跑 **8/8 通过**（导出副本与真实仓库均通过），且**同一提交 CI 全绿**（run `51199332918`，全新 runner）
+    ⇒ 判为**负载/时序型 flake**，与本节改动无因果关系。
+    ⚠ 本次失败的具体 stderr 被收尾管道 `tail -6` 截断 ⇒ **触发原因记 U，不猜**；若再次出现，需带完整输出重跑取证。
+
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

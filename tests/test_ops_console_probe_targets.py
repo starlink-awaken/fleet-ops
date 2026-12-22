@@ -18,17 +18,16 @@
 用例 hermetic：临时注册表 + 内存清单 + mock 网络层 ⇒ 不碰任何真实机器。
 """
 
+import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import ops_console  # noqa: E402
-from unittest import mock
 
 REGISTRY_TPL = """
 schema = 1
@@ -244,6 +243,36 @@ class ProbeTargetContractTest(unittest.TestCase):
                          "http://127.0.0.1:3000/api/overview")
         self.assertEqual(items["remote-vip"]["probe_target"],
                          "http://100.96.80.6:9090/-/healthy")
+
+    def test_redirect_counts_as_alive(self):
+        """3xx 说明服务在应答 ⇒ 算活（仓内既有口径：302 = alive）。
+
+        2026-12-23 实测打脸：derp-tencent-sh 的 /derp/probe 回 302（服务活着），
+        但 urllib 默认跟随重定向到未监听的 443 ⇒ TLS record layer failure
+        ⇒ **服务活着却记成「真 DOWN」**。探针不跟随跳转 + 3xx 算活 ⇒ 纠正。
+        """
+
+        def _handler(_url, _hdr, _n):
+            raise urllib.error.HTTPError("http://x", 302, "Found", hdrs=None, fp=None)
+
+        items, _calls = self._run(_handler)
+        item = items["remote-native"]
+        self.assertEqual(item["state"], "UP_AUTH")
+        self.assertEqual(item["http"], 302)
+        self.assertNotIn("observer_blind", item, "3xx 是有应答，不该算受限")
+        self.assertIn("3xx", item.get("note", ""))
+
+    def test_probe_opener_does_not_follow_redirects(self):
+        """探针 opener 必须装着「不跟随 3xx」的 handler。
+
+        否则 urllib 会替服务做跳转决策，把「在应答」变成「追到未监听端口后的失败」。
+        """
+        handlers = [h for h in ops_console._NO_PROXY.handlers
+                    if isinstance(h, urllib.request.HTTPRedirectHandler)]
+        self.assertTrue(handlers, "探针 opener 缺少 HTTPRedirectHandler")
+        for h in handlers:
+            self.assertIsNone(h.redirect_request(None, None, 302, "Found", {}, "http://x/"),
+                              "探针期不得跟随重定向")
 
 
 if __name__ == "__main__":

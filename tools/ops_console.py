@@ -135,9 +135,26 @@ import ssl as _ssl
 # 内网服务多为自签证书；探测只关心"服务是否在应答"，不校验公信链。
 # 这是**探测专用**的宽松上下文，不影响任何对外 TLS 校验。
 _UNVERIFIED = _ssl._create_unverified_context()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """探测期**不跟随** 3xx 重定向。
+
+    ⚠ 2026-12-23 实测（derp-tencent-sh）：/derp/probe 回 **302** →
+      https://100.84.129.26/derp/probe（改指 443，而 derper 的 TLS 在 8443）
+      ⇒ urllib 默认跟随 ⇒ TLS record layer failure ⇒ **服务明明在应答却被记成「真 DOWN」**。
+    ⇒ 探针只问「有没有应答」，不替服务做跳转决策；3xx 按仓内既有口径（anycast/vip_health：
+      「401/403/404/302 都说明服务在应答 ⇒ alive」）算**有应答**。
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 _NO_PROXY = urllib.request.build_opener(
     urllib.request.ProxyHandler({}),
     urllib.request.HTTPSHandler(context=_UNVERIFIED),
+    _NoRedirectHandler(),
 )
 
 # 上游服务：本机回环探测（不经代理，避免 Clash 对 *.ts.net 的 502 假阳性）
@@ -627,7 +644,10 @@ def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) ->
                 # 但 502 表示后端确实有问题 ⇒ 标 UP_DEGRADED 比 UP 诚实。
                 # ⚠ 2026-12-23：HTTP 层有应答 ⇒ 该候选**终局**（服务在应答），
                 #   不再试下一个候选 —— 换候选只会把真应答掩盖成别的形态。
-                alive = exc.code in (401, 403, 421, 404)
+                # ⚠ 2026-12-23：3xx 也算「服务在应答」（仓内既有口径：302 = alive）。
+                #   配合 _NoRedirectHandler（探针不跟随重定向）⇒ 302 会以 HTTPError 形式
+                #   落到这里，而不是被 urllib 跟到未监听端口后变成假失败。
+                alive = exc.code in (401, 403, 421, 404) or 300 <= exc.code < 400
                 if not alive and item.get("expected") == "stopped":
                     item.update(state="STOPPED_DESIGN", http=exc.code,
                                 latency_ms=round((time.time() - t0) * 1000, 1),
@@ -646,6 +666,8 @@ def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) ->
                                     latency_ms=round((time.time() - t0) * 1000, 1),
                                     probe_scope=cand["scope"], probe_kind=cand["kind"],
                                     probe_target=url)
+                        if alive and 300 <= exc.code < 400:
+                            item["note"] = "3xx 重定向（服务在应答；探针不跟随跳转）"
                 return
             except Exception as exc:
                 # 连接层失败（refused/超时/DNS 失败）⇒ 换下一个候选继续试

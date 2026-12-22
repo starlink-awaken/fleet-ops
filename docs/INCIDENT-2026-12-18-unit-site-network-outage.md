@@ -2208,6 +2208,131 @@ INFO 侧：`/services` 受保护路径可达（51 项）、VIP 健康 **20/21** 
     （同样是脚本 60s 子进程超时）⇒ 两项**单跑均通过**；对照实验：origin/main 纯净导出该文件 **8 passed**
     ⇒ 判定为**负载型 flake**，与本轮改动无因果关系。
 
+## 5.9 二十七、按台账 §七 补齐 13 项观测 ACL grant（**授权写入**）+ 第八轮自检
+
+#### 一、承接与授权
+
+- 属主指令（2026-12-23 07:1x CST）：**按台账 §七 方案补齐剩余 13 项 ACL grant，复跑 ops_selfcheck 并提交验证结果**。
+  ⇒ 本节是本项目第一次**获授权写 live ACL**（此前各节一律 ACL 零变更）。
+- 前置状态：§5.9 二十六已把 17 项受限逐项定性为「ACL 缺口 13 + 真挂 3 + 路径侧未定 1」，
+  并在 §七 给出分组候选（G1–G6）；并发轨道 ACL 侧本轮无在途改动（live ACL 79 grants，与二十六节写入前一致）。
+
+#### 二、写入前的事实核对（不猜）
+
+- live ACL GET（只读）：http=200、15025 bytes、**79 grants / 14 hosts / 5 tests / 12 tagOwners**，ETag `"0780f476…"`。
+- ⚠ **选择器不能照抄注册表**：注册表 `host` 字段是 **access_name**，而 live ACL 的 hosts 段键名是 **tailnet 节点名**
+  （MBP 在注册表里叫 `mobile-mac-01`，在 ACL 里叫 `mbp-node`）⇒ 本节按 **IP 从 live ACL hosts 段反查选择器**，
+  反查不到（cloud-vps-03 / cloud-vps-06）才直写 IP。
+- 13 项目标 → 端点归并（注册表 `address` + `local_port` 逐条推导，非手抄）：
+  `host:mbp-node` → 4000/9290/18080；`host:home-mac-01-node` → 8090/9290/11434/18700；
+  `host:unit-mac-04-node` → 9000；`host:unit-mac-02-node` → 3000；`host:unit-mac-01-node` → 3425；
+  `100.84.129.26` → 80；`100.72.90.8` → 8443。
+  （`llm-gateway-infer-01` 与 `aetherforge-openai-proxy-9290` 是同一端点 9290 的两次登记 ⇒ 13 个服务 = 7 个端点组。）
+
+#### 三、变更内容（**只增不改**，逐项校验通过）
+
+新增 7 条 grant（src 统一 `tag:ops`，即中枢）：
+
+| 组 | grant | 覆盖服务 |
+|---|---|---|
+| G1 | `host:mbp-node` → tcp:4000/9290/18080 | aetherforge-infer-01、llm-gateway-infer-01、aetherforge-openai-proxy-9290、omlx-smart-gateway |
+| G2 | `host:home-mac-01-node` → tcp:8090/9290/11434/18700 | rclone-home-mac-01、aetherforge-openai-proxy-9290-home-mac01、ollama-home-mac-01、omlx-embed-home-mac-01 |
+| G3 | `host:unit-mac-04-node` → tcp:9000 | omlx-router |
+| G4 | `host:unit-mac-02-node` → tcp:3000 | code-server-unit-mac-02 |
+| G5 | `host:unit-mac-01-node` → tcp:3425 | magpie-studio-01 |
+| G6 | `100.84.129.26` → tcp:80；`100.72.90.8` → tcp:8443 | derp-tencent-sh、derp-bd-bj |
+
+同步新增 7 条 **ACL test**（服务端会跑，失败即拒绝写入 ⇒ 相当于服务端侧规则验证）。
+写入前校验：既有 **79 条 grants 逐条原样保留（顺序不变）**、既有 **5 条 test 原样保留**、
+其余顶层字段（derpMap / tagOwners / ssh / nodeAttrs / autoApprovers / hosts）**逐字节一致** ⇒ grants 79→86、tests 5→12。
+
+#### 四、写入过程：一次被拒（拒绝即零变更）+ 成功
+
+- 第 1 次 POST（带 `If-Match` ETag）→ **http=400**：`test(s) failed`，错误为
+  `[acl test error]: address host:mbp-node:4000: too many colons in address`。
+  ⇒ **ACL test 的地址语法不接受 `host:` 前缀**（须写 `mbp-node:4000`）；
+  ⇒ 拒绝后立刻回读核对：**grants 仍 79、tests 仍 5、ETag 未变 ⇒ 拒绝即零变更**（fail-closed 成立）。
+- 第 2 次 POST（test 地址去掉 `host:` 前缀，其余不变）→ **http=200，写入成功**；
+  服务端把 12 条 ACL test 全部跑通才接受（否则同样 400）⇒ **放行规则由服务端侧验证过**。
+- 写入后回读核对：grants **79 → 86**、tests **5 → 12**；**既有 79 条 grants 逐条一致**、既有 5 条 test 一致、
+  其余顶层字段全部一致；新 ETag `"8e4e9930c52798d4f75df994809f1a95168f9adcbf71172ee45861a6b19f9478"`。
+- 回滚材料：写入前的完整 live 文档已留档（仓内 `config/tailscale-acl-applied-20261223.json` 为**写入后**快照；
+  写入前快照保留在本轮工作目录，可按同样「完整文档 + If-Match」方式回滚）。
+
+#### 五、写入后效果（中枢侧实测）
+
+- 连续 4 轮复测 17 项：**有应答 10 → 11**（第 2 轮起 `omlx-embed-home-mac-01` 恢复 ⇒ netmap 下发有延迟）；
+  中枢 `tailscale ping 100.84.129.26` = pong via DERP(shanghai) 54ms、`curl` = **HTTP/1.1 302 Found**、`nc` succeeded。
+- ⚠ **精确性验证**：未获授权的 **家侧 MBP（tag:hub）** 访问同一 `100.84.129.26:80` 仍为 **000**
+  ⇒ 新 grant 只放行 `tag:ops`，**没有顺带放宽其他身份**。
+
+#### 六、顺带发现并修掉的**第三处探针口径错配**（3xx 被 urllib 跟随）
+
+- 现象：写入后中枢观测面出现「**真 DOWN 2**」，其中 `derp-tencent-sh` 被判真挂 —— 但端侧证据显示它**活着**
+  （宿主自连 `100.84.129.26:80/derp/probe` → **302**；curl 不跟随 = 302）。
+- 根因：`/derp/probe` 回 **302 → https://100.84.129.26/derp/probe**（改指 443，而 derper 的 TLS 在 8443）
+  ⇒ urllib **默认跟随重定向** ⇒ TLS record layer failure ⇒ **服务在应答却被记成「真 DOWN」**。
+  ⇒ 与仓内既有口径冲突（`tools/anycast_http_probe.py` / `tools/vip_health.py` 都写明「302 算 alive」）。
+- 修法（`tools/ops_console.py`）：装 `_NoRedirectHandler`（探测期 `redirect_request` 返回 None ⇒ 3xx 以 HTTPError 形式落回判定），
+  并把 **3xx 计入 alive**（`300 <= code < 400`）＋ note「3xx 重定向（服务在应答；探针不跟随跳转）」。
+- 契约测试新增 2 条（`tests/test_ops_console_probe_targets.py`）：3xx 判活不判受限；探针 opener 必须装不跟随 handler ⇒ 合计 **10 条**。
+- 部署：中枢 `tools/ops_console.py` 备份 `ops_console.py.bak-20261222T2327Z` 后同步（sha256 双向核对 `73f4faffaad1fbcabaa4` 一致）→ 重启 → active；
+  上游面板未受影响（hawkui 200 / observatory 200）。
+
+#### 七、第八轮 ops_selfcheck（2026-12-22T23:28:12Z，直连 tailnet）
+
+**verdict = ISSUES，problems 恰好 1 项**：
+
+- `真 DOWN 1 个（非观测受限）: code-server-unit-mac-02`
+
+INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1）`、`VIP 健康: 21/21 有响应`、
+`网关 upstream 后端全部可达（8 个）`、`网关受保护路径 /services 可达（51 项）`、审计链 2 分钟前、`firing=13 crit=4 stale=7 silenced=0`。
+
+⚠ **verdict 从第七轮的 OK 变成 ISSUES，是更诚实的结果，不是退步**：
+真挂（code-server）原先被埋进 35 项假盲里当噪音，现在以「真 DOWN」单独暴露出来。
+
+#### 八、剩余 5 项的定性（写 ACL 之后）
+
+| 服务 | 目标 | ACL | 现场实测 | 定性 |
+|---|---|---|---|---|
+| code-server-unit-mac-02 | 100.124.50.75:3000 | **已放行** | 端侧自连 `127.0.0.1:3000/healthz` = **000**、`100.124.50.75:3000/healthz` = 000（node 进程在、LISTEN 在、但 accept 后不产出 HTTP 应答） | **真挂（服务侧不响应）** |
+| omlx | 100.68.80.44:8000 | 未放行（§七按方案不补） | MBP 本机 `127.0.0.1:8000` = 000 | **服务未起**（先修服务，再谈观测） |
+| ollama | 100.68.80.44:11434 | 未放行（§七按方案不补） | MBP 本机 `127.0.0.1:11434` = 000 | **服务未起** |
+| lm-studio-home-pc-01 | 100.64.43.36:1234 | 未放行（§七按方案不补） | 宿主 win-y7000p-01 **offline 12h** | **宿主离线** |
+| pve-web-ui | 100.100.39.106:8006 | 已有 `g13`（tag:ops→tag:hv:8006） | 中枢 3/3 超时；家侧与 mac-03 均 200；unit-hv-02 在线（active; direct） | **路径侧未定（U）**，ACL 不是原因 |
+
+⇒ **观测受限 35 → 17 → 4**；**真 DOWN 0 → 0 → 1**（这 1 个是真问题）。
+
+#### 九、暴露面变化评估（本节的代价，如实记账）
+
+- 新增放行面 = `tag:ops`（中枢）可访问：mbp-node 4000/9290/18080、home-mac-01-node 8090/9290/11434/18700、
+  unit-mac-04-node 9000、unit-mac-02-node 3000、unit-mac-01-node 3425、100.84.129.26:80、100.72.90.8:8443。
+- **未放行的身份仍被拒**（实测：家侧 MBP → 100.84.129.26:80 = 000）⇒ 放行面没有外溢。
+- 未放行项：`omlx:8000`、`ollama:11434`（服务本身没起）、`lm-studio-home-pc-01`（宿主离线）—— 按 §七 方案**刻意不补**。
+- ⚠ 副作用登记：`unit-mac-02` 的 code-server 端口 3000 现在对中枢可见；该服务属 code-server（远端 IDE 入口），
+  是否长期保持暴露**由属主定**，本节按 §七 授权补齐，未额外加限制。
+
+#### 十、本节未做 / 如实登记
+
+- **`tools/vip_health.py` / `tools/anycast_http_probe.py` 的同类 3xx 口径未改**（它们同样用 urllib 默认跟随重定向，
+  与「302 算 alive」的既有口径不一致）。本节只改了 ops_console；这两个脚本跑在 cron 侧、部署路径另定 ⇒ **登记为待办**，不在本节扩范围。
+- **omlx:8000 / ollama:11434 服务未起**、**home-pc-01 宿主离线 12h**、**pve-web-ui 路径侧（U）**：均**未处置**（属他轨/待取证）。
+- **远端观察脚本 PORTS 跨仓欠账**仍未清（承接 §5.9 二十五 §十）：hk-vm 的 `fleet_v6_fixed_probe.py` 仍是 12 口旧清单，
+  仓内两份已 21 口 ⇒ 该脚本不在本仓 ⇒ 同步属对外部机器的变更 ⇒ **未授权不动**；另两台 VPS 仍未取到（未核验）。
+- **告警面 `crit` 由 3 增至 4**：已取到 4 条 crit 的 key = `unit-mac-04/fleet:log-rotation-lan`、`unit-mac-04/fleet:serve-e2e-local`、
+  `infer-01/swap`、`control-01/heartbeat:sqlite-backup-mbp` ⇒ **全部属 fleet 检查轨条目**，
+  与本轮观测面改动**无因果关系**（本轮改动只影响观测读数，不产生告警）；firing 总数 13 未变。
+- **并发轨道在工作树里那条未提交的注册表 note 改动**仍留在共享工作树 ⇒ 本节提交仍按显式路径只提本节 4 个文件。
+- 中枢 tailnet 仍间歇不通（`tailscale status` 里 unit-ops-01 仍显示 offline）⇒ 全部中枢侧探测走 tailnet 直连完成，
+  netmap 下发延迟已在 §五 如实记录（首 4 轮仍超时，诊断时已恢复）。
+
+#### 十一、提交与 CI
+
+- 提交：`fix(ops): 按台账 §七补齐观测 ACL grant 并修正 3xx 探针口径`（4 文件：`tools/ops_console.py`、
+  `tests/test_ops_console_probe_targets.py`、`docs/INCIDENT-2026-12-18-unit-site-network-outage.md`、
+  `config/tailscale-acl-applied-20261223.json`）。
+- 提交前：共享主树按**显式路径** `git add` + 暂存区白名单守卫（必须正好是这 4 个文件）。
+- CI：见下方追加的 run 号与结论（以本地实测为准）。
 
 ## 6. 遗留登记
 

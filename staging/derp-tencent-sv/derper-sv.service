@@ -1,0 +1,13 @@
+[Unit]
+Description=Tailscale DERP relay (tencent-sv, overseas)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/derper -hostname derp-sv.fshwjw.top -a :8444 -stun-port 3478 -certmode manual -certdir /etc/derper
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

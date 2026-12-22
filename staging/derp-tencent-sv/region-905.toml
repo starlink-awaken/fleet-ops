@@ -1,0 +1,12 @@
+# 候选，公网安全组放行并通过三项外部验收后再合入 config/derp_map.toml
+[[region]]
+region_id = 905
+code = "tencent-sv"
+name = "Tencent-SV"
+hostname = "43.173.115.36"
+ipv4 = "43.173.115.36"
+cert_name = "sha256-raw:42ca0373e60e39acff8f8f2781c138469115bbdacb75a3f65aa78ac66cfbfcb6"
+host_id = "tencent-sv"
+label = "derp-tencent-sv"
+port = 9443
+note = "2026-12-21 已完成主机侧部署。9443/3478 已加入 firewalld，但公网探测仍被上游安全组阻断。外部 TLS /derp/probe 与 STUN 通过后准入。"

@@ -1,0 +1,11 @@
+# 已通过主机与三点外部验收，线上控制面已收录
+[[region]]
+region_id = 906
+code = "tencent-light"
+name = "Tencent-Light"
+hostname = "82.156.154.76"
+ipv4 = "82.156.154.76"
+cert_name = "sha256-raw:f7ce816cf223569a904a9874c2c7a995106e00efd14ca7a991447106e43faa05"
+host_id = "tencent-light-01"
+label = "derp-tencent-light"
+port = 8443

@@ -23,7 +23,10 @@ class MacosHardeningScriptsTests(unittest.TestCase):
         for name in scripts:
             path = TOOLS_DIR / name
             self.assertTrue(path.is_file(), f"missing script: {path}")
-            proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+            proc = subprocess.run(
+                ["bash", "-n", str(path)], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=30,
+            )
             self.assertEqual(
                 proc.returncode,
                 0,
@@ -83,6 +86,8 @@ class MacosHardeningScriptsTests(unittest.TestCase):
                     ["bash", str(script), "--apply-plist-only", str(plist_path), proxy_url],
                     capture_output=True,
                     text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=30,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
@@ -141,6 +146,8 @@ class MacosHardeningScriptsTests(unittest.TestCase):
                 ["bash", str(script), "--apply-plist-only", str(plist_path)],
                 capture_output=True,
                 text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
@@ -167,6 +174,8 @@ class MacosHardeningScriptsTests(unittest.TestCase):
                 ["bash", str(script), "--stage-only", "--base-dir", str(base_dir), "http://192.168.77.10:17890"],
                 capture_output=True,
                 text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
             compose_path = base_dir / "docker-compose.yml"
@@ -192,7 +201,10 @@ class MacosHardeningScriptsTests(unittest.TestCase):
             fw_script = base_dir / "ensure-tailscale-ssh-fw.sh"
             self.assertTrue(fw_script.is_file())
             self.assertEqual(fw_script.stat().st_mode & 0o111, 0o111)
-            fw_syntax = subprocess.run(["bash", "-n", str(fw_script)], capture_output=True, text=True)
+            fw_syntax = subprocess.run(
+                ["bash", "-n", str(fw_script)], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=30,
+            )
             self.assertEqual(fw_syntax.returncode, 0, fw_syntax.stderr)
             fw_text = fw_script.read_text()
             self.assertIn("UG_SSH_INPUT", fw_text)
@@ -223,6 +235,8 @@ class MacosHardeningScriptsTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         self.assertIn("DRY_RUN_OK:", proc.stdout)
@@ -330,6 +344,8 @@ class EnableMacosTailscaleProxyBootstrapRetryTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=self._env(fakes, tmpdir),
+                stdin=subprocess.DEVNULL,
+                timeout=60,
             )
 
             self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
@@ -358,6 +374,8 @@ class EnableMacosTailscaleProxyBootstrapRetryTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=self._env(fakes, tmpdir),
+                stdin=subprocess.DEVNULL,
+                timeout=60,
             )
 
             self.assertEqual(proc.returncode, 1, proc.stderr or proc.stdout)

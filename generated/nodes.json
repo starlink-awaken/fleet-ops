@@ -565,7 +565,7 @@
     {
       "access_name": "cloud-vps-04",
       "aliases": [],
-      "display_name": "云端 VPS 04",
+      "display_name": "云端 VPS 04（DERP 908）",
       "id": "bj-aly",
       "node_types": [
         "network"
@@ -583,7 +583,7 @@
     {
       "access_name": "cloud-vps-05",
       "aliases": [],
-      "display_name": "云端 VPS 05",
+      "display_name": "云端 VPS 05（DERP 907 / Xray）",
       "id": "aly",
       "node_types": [
         "network"
@@ -592,9 +592,9 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "aly",
-      "status": "optional",
-      "tailnet_ip": "100.103.168.72",
-      "tailnet_name": "cloud-vps-05",
+      "status": "active",
+      "tailnet_ip": "",
+      "tailnet_name": "",
       "tier": "T2",
       "zone": "cloud"
     },

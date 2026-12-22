@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-02 LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.worldgenesis.memory-hub.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.worldgenesis.memory-hub</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>__HOME__/memory-hub/bin/memory_hub_gateway.py</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>MEMORY_HUB_WORKSPACE</key>
+		<string>__HOME__/memory-hub/workspace</string>
+		<key>MOS_STORE_PATH</key>
+		<string>__HOME__/memory-hub/runtime/mos/store.json</string>
+		<key>PYTHONPATH</key>
+		<string>__HOME__/memory-hub/bin</string>
+		<key>MEMORY_HUB_PORT</key>
+		<string>8090</string>
+		<key>MEMORY_HUB_PUBLIC</key>
+		<string>0</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/memory-hub/runtime/launchd.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/memory-hub/runtime/launchd.err.log</string>
+</dict>
+</plist>

@@ -101,5 +101,29 @@ class TransportVsServiceFailureTest(unittest.TestCase):
         self.assertEqual(status, "no-credential")
 
 
+class VipAttributionTest(unittest.TestCase):
+    """「没测到」必须与「没问题」分开说（第三处同源归因修正）。
+
+    ## 为什么
+    2026-12-22 20:15 实测：家侧 `~/.config/fleet-ops/tskey` **在**、`vip_health.py` **也在**，
+    但 vip_health 取 vipServices 收到 **HTTP 401**（同一把 token 对 live ACL 也是 401）
+    ⇒ 自检却把它报成「VIP 健康: 跳过（本机无 key 或无 vip_health.py）」
+    ⇒ **归因错误**，而且把「VIP 状态本轮不可知」伪装成了一条无害的 info。
+    """
+
+    def test_old_misleading_message_is_gone(self):
+        src = open(TOOL, encoding="utf-8").read()
+        self.assertNotIn("VIP 健康: 跳过（本机无 key 或无 vip_health.py）", src,
+                         "「取不到」与「没有 key」必须分开报")
+
+    def test_unverified_is_stated_explicitly(self):
+        src = open(TOOL, encoding="utf-8").read()
+        self.assertIn("未核验", src, "取不到 VIP 数据时必须明说未核验")
+
+    def test_reason_surfaces_vip_health_stderr(self):
+        src = open(TOOL, encoding="utf-8").read()
+        self.assertIn("pv.stderr", src, "要把 vip_health 的 stderr 原文带出来（如 HTTP 401）")
+
+
 if __name__ == "__main__":
     unittest.main()

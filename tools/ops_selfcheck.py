@@ -484,16 +484,30 @@ def main() -> int:
     #   ⇒ 结论：VIP 健康**在跑本工具的机器上直接探**（免 SSH），
     #           需要 key 在本地；无 key 时明确"跳过"，不谎报无响应。
     vips: list = []
+    vip_reason = ""
     kp = os.path.expanduser("~/.config/fleet-ops/tskey")
     vh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vip_health.py")
-    if os.path.exists(kp) and os.path.exists(vh):
+    # ⚠ 2026-12-22 归因修正：原来一律报「跳过（本机无 key 或无 vip_health.py）」，
+    #   但实测 **key 在、脚本也在**，vip_health 却因为**凭据失效**取不到 vipServices
+    #   （stderr: 取 vipServices 失败 HTTP 401）⇒ 报成「本机无 key」是**归因错误**，
+    #   而且会把「VIP 状态本轮不可知」伪装成一条无害的 info。
+    #   ⇒ 三种原因必须分开说：没有 key / 缺脚本 / 取数失败（带出 stderr 原文）。
+    if not os.path.exists(kp):
+        vip_reason = "本机无 key（~/.config/fleet-ops/tskey 不存在）"
+    elif not os.path.exists(vh):
+        vip_reason = "仓内缺 vip_health.py"
+    else:
         try:
             pv = subprocess.run([sys.executable, vh, "--json"],
                                 capture_output=True, text=True, timeout=240,
                                 errors="replace")
             vips = json.loads(pv.stdout) if pv.stdout.strip().startswith("[") else []
-        except Exception:
-            vips = []
+            if not vips:
+                tail = (pv.stderr or "").strip().splitlines()
+                vip_reason = ("vip_health 未取到数据（rc=%s）%s"
+                              % (pv.returncode, ("：" + tail[-1].strip()) if tail else ""))
+        except Exception as exc:
+            vip_reason = "vip_health 执行异常：%s" % exc
     if vips:
         dead = [v.get("name") for v in vips if not v.get("alive")]
         infos.append(f"VIP 健康: {len(vips) - len(dead)}/{len(vips)} 有响应")
@@ -518,7 +532,9 @@ def main() -> int:
                 problems.append(
                     f"VIP 无响应 {len(truly_dead)} 个: {', '.join(truly_dead[:4])}")
     else:
-        infos.append("VIP 健康: 跳过（本机无 key 或无 vip_health.py）")
+        # 「没测到」≠「没问题」⇒ 明确记未核验，并把原因带出来。
+        infos.append(f"VIP 健康: **未核验**（{vip_reason or '原因未知'}）"
+                     " ⇒ VIP 状态本轮不可知，不能读成「VIP 都好」")
 
     # 4.85) 审计日志内容新鲜度（不是 mtime！）
     #   2026-12-13 实测：jobs.jsonl 停写 13 小时，mtime 与最后一条 ts

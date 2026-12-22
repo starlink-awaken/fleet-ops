@@ -77,3 +77,41 @@ owner 授权后已应用到 Tailscale 控制面：
 - 从 `unit-ops-01`（经 `fleet-svc-b` LAN 跳板）实测 5 个观测 VIP：`100.96.80.6:9090 OPEN`、`100.107.228.14:3000 OPEN`、`100.75.140.191:9093 OPEN`、`100.122.55.191:3100 OPEN`、`100.93.186.188:9099 OPEN`（5/5）。
 - `unit-ops-01` 上 `anycast_http_probe.py --check` 由 14/20 恢复到 **20/20**（首轮 `svc:omlx-studio-01` 瞬时抖动，复测 20/20 全 alive）。
 - 回滚仍按第五节：从这 5 条 grant 的 `src` 移除 `host:unit-ops-01-node` 后重新应用。
+
+## 2026-12-22 21:31 CST 追加复核
+
+本机通过 Tailnet SSH 进入 `unit-ops-01` 重新复核，5 个观测 VIP 均为 TCP `OPEN`。
+使用 `curl --resolve` 保留 Tailscale Service Host 路由后，HTTP 结果为：
+Prometheus `401`、Grafana `302`、Alertmanager `401`、Loki `404`、alert-sink `404`。
+这些状态均来自后端应用，证明网络和 ACL 路径已恢复。
+
+`unit-ops-01` 直接解析 `*.starling-lungfish.ts.net` 失败，但这属于 DNS 接线问题，
+不构成新增 ACL 需求。该提案的 5 条 grant 已生效，后续不得重复提交；当前状态应视为
+`APPLIED_AND_RECHECKED`。
+
+## DNS 后续项
+
+`unit-ops-01` 的只读回读显示 `Tailscale DNS: disabled`，系统 resolver 使用
+`192.168.77.1`，MagicDNS 虽已在 tailnet 开启，但本机没有接收 Tailscale DNS resolver。
+因此 FQDN 解析失败的根因在节点 DNS 接线，不在 ACL。候选修复为在该节点执行
+`tailscale set --accept-dns=true`，这属于节点 DNS 配置变更，需要单独维护窗口和回退确认，
+本轮未执行。
+
+## 2026-12-22 21:36 CST DNS 修复回执
+
+已在 `unit-ops-01` 使用节点既有 `ops` 维护入口执行：
+
+```bash
+sudo tailscale set --accept-dns=true
+```
+
+回读显示 `Tailscale DNS: enabled`，`tailscale0` 已使用
+`100.100.100.100` 和 `fd7a:115c:a1e0::53`，5 个 `*.starling-lungfish.ts.net`
+服务域名均已解析。按 FQDN 访问结果保持为 Prometheus `401`、Grafana `302`、
+Alertmanager `401`、Loki `404`、alert-sink `404`。
+
+最终结论：服务 grants 已生效，DNS 已修复，当前不需要继续修改 ACL。回退命令为：
+
+```bash
+sudo tailscale set --accept-dns=false
+```

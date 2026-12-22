@@ -41,3 +41,11 @@ Region，不能作为今天控制面状态的完整读回。当前 Fleet Ops SSO
 和 TLS/STUN 现场检查均已通过。此订正没有重新读取或写入 Tailscale 控制面，
 因此不宣称 2026-12-22 的 live policy hash、ETag 或 grants 数量。任何 ACL
 写入仍须按本卡原定流程重新 GET、保存快照、validate、ETag 条件提交并回读。
+
+## 2026-12-22 21:29 CST 追加订正
+
+当前 live `tailscale debug derp-map` 仅含 Region `900、901、903、904、905、906、907`。
+Region 908 已从控制面和 `config/derp_map.toml` 移除，`39.105.203.11:8443` 当前连接拒绝。
+DERP 端点由 `derpMap` 管理，现阶段不需要新增或删除 grants。文件开头引用的
+`config/tailscale-acl-applied-20261221.json` 是历史快照，不能作为当前 ACL 的完整读回。
+后续若要改服务 grants，仍需重新 GET live policy、保存 ETag、validate、条件提交并回读。

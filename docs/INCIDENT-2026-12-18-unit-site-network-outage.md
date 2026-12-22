@@ -2195,6 +2195,20 @@ INFO 侧：`/services` 受保护路径可达（51 项）、VIP 健康 **20/21** 
 - 提交前：共享主树按**显式路径** `git add`（不 `git add -A`）+ 暂存区白名单守卫（必须正好是这 3 个文件）+ `scripts/ci/check_stale_index.py`。
 - CI：见下方追加的 run 号与结论（以本地实测为准）。
 
+
+#### 十一、CI 与已提交态复算（收口，2026-12-22 22:55–23:0x CST）
+
+- **CI**：run `51191701073`（head `2a5c514`）= **success**（job: test → success）。
+- **已提交态本地复算**（`git archive HEAD` 导出到 /tmp 后跑 `pytest tests/ -q`）：**2086 passed / 13 skipped**；
+  两项失败已定性为**环境/负载假阳性**，非本轮回归：
+  - `tests/test_no_secrets.py`：导出副本**不是 git 仓** ⇒ `git ls-files -co --exclude-standard` 退出 128
+    ⇒ 在真实仓库里单跑 **13 passed**（该导出副本假失败是既有已知现象）。
+  - `tests/test_watch_tailnet_recovery.py::test_streak_met_accepts_recovery`：全量并发负载下偶发；
+    另一轮全量里偶发的是 `tests/test_retire_zombie_tailscaled.py::test_apply_refuses_when_extension_missing`
+    （同样是脚本 60s 子进程超时）⇒ 两项**单跑均通过**；对照实验：origin/main 纯净导出该文件 **8 passed**
+    ⇒ 判定为**负载型 flake**，与本轮改动无因果关系。
+
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

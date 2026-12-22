@@ -331,9 +331,10 @@ status = "active"
 reach = "tailnet"
 tailnet_name = "fleet-svc-b"
 tailnet_ip = "100.120.125.119"
+lan_ip = "192.168.77.208"   # 2026-12-22 20:0x 实测:经 tailnet root SSH 登录后 `ip -4 addr` 读得(此前记 UNKNOWN)
 ssh_user = "root"
 ssh_keys = ["id_ed25519_um870", "id_ed25519"]
-notes = "LXC 101 on 285H-03(unit-hv-03), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=true;LAN 地址仍 UNKNOWN(closeout 记 DHCP 且无固定地址)⇒ 本次未能直连取证,注册表的 doc-backup(fleet-svc-b:18500) 服务状态 UNKNOWN。ACL 无 MBP/hv→tag:genesis-svc 放行,故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。"
+notes = "LXC 101 on 285H-03(unit-hv-03), 4C/6G/100G。身份与服务落位依据 world-genesis service-de-mac migration closeout(2026-12-18,T13 注册表归账)。2026-12-21 实测:家侧 tailscale status = Online=true/Active=true;LAN 地址仍 UNKNOWN(closeout 记 DHCP 且无固定地址)⇒ 本次未能直连取证,注册表的 doc-backup(fleet-svc-b:18500) 服务状态 UNKNOWN。ACL 无 MBP/hv→tag:genesis-svc 放行,故家侧与站点均无法直连其 tailnet IP。inventory 登记不等于服务可用性断言。【2026-12-22 20:0x 追加订正,不改上文】上述「LAN 地址仍 UNKNOWN」与「无法直连其 tailnet IP」均已作废:实测 root@100.120.125.119(id_ed25519) SSH 登录成功,`ip -4 addr` 读得 eth0=192.168.77.208/24,`tailscale ping` via DERP(aliyun-bj) 44ms、nc22=rc0;该机作为 LAN 跳板可直连单位网各节点(22/9100 OPEN)。"
 
 [[host]]
 id = "bot-02"

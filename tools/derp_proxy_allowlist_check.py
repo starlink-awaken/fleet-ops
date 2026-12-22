@@ -43,7 +43,6 @@ PROXY_SOURCE = ROOT / "tools" / "ts_controlplane_proxy.py"
 KNOWN_RETIRED: dict[str, str] = {
     "derp-bj2.fshwjw.top": "倒备(bd-bj 的 derp-bj2, 已退位但仍保留 IP pin)",
     "120.48.23.127": "倒备裸 IP(同上)",
-    "43.173.115.36": "候选备用(tencent-sv, 9443 + IP sha256-raw 证书, 尚未纳管为 region)",
 }
 
 

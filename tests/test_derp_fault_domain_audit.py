@@ -74,16 +74,31 @@ class DerpFaultDomainTests(unittest.TestCase):
             p.write_text("region_id = = 1\n", encoding="utf-8")
             self.assertEqual(audit.main(["--config", str(p), "--json"]), 3)
 
-    def test_live_repository_config_keeps_region_902_on_independent_domain(self):
+    def test_live_repository_config_has_proven_fault_domain_metadata(self):
         result = audit.audit(audit.load_regions(ROOT / "config" / "derp_map.toml"))
-        self.assertEqual(result["region_count"], 5)
+        self.assertEqual(result["region_count"], 7)
         self.assertEqual(result["verdict"], "REVIEW_REQUIRED")
         self.assertEqual(result["shared_fault_domains"], [{
             "endpoint": "derp.fshwjw.top:8443",
             "regions": [901, 900],
             "host_ids": ["tencent-sh"],
         }])
-        self.assertEqual(len(result["unjudgeable"]), 5)
+        self.assertEqual(result["unjudgeable"], [])
+        self.assertEqual(result["shared_physical_domains"], [{
+            "value": "host:tencent-sh",
+            "regions": [901, 900],
+            "host_ids": ["tencent-sh"],
+        }])
+        self.assertEqual(result["shared_provider_domains"], [{
+            "value": "Tencent Cloud",
+            "regions": [901, 900, 906, 905],
+            "host_ids": ["tencent-light-01", "tencent-sh", "tencent-sv"],
+        }])
+        self.assertEqual(result["shared_asn_domains"], [{
+            "value": "45090",
+            "regions": [901, 900, 906],
+            "host_ids": ["tencent-light-01", "tencent-sh"],
+        }])
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,6 +44,9 @@ hostname = "derp.fshwjw.top"
 ipv4 = ""                        # 用主机名解析(43.142.115.242), 不写死 IP
 cert_name = "derp.fshwjw.top"     # 2026-12-09 控制台已执行: CN 形式(与 region 900 同形), 不再用 sha256-raw 钉住
 host_id = "tencent-sh"           # 告警路由键(物理宿主)⇒ 900/901 同机 ⇒ 告警按 host 聚合
+physical_domain = "host:tencent-sh"
+provider = "Tencent Cloud"
+asn = 45090
 label = "derp-bj"                # 该 region 的显示身份(与 900 的 derp-sh 区分)
 port = 8443                      # 数据面端口(与控制台节点的 DERPPort 一致)
 note = "2026-12-05 决策: 901 从 bd-bj(0.0998 MB/s) 换到 tencent-sh 宿主(0.452 MB/s); 2026-12-09 15:2x 控制台已实际改完(CertName=CN 形式), bd-bj 退为倒备"
@@ -56,6 +59,9 @@ hostname = "derp.fshwjw.top"
 ipv4 = ""
 cert_name = ""
 host_id = "tencent-sh"
+physical_domain = "host:tencent-sh"
+provider = "Tencent Cloud"
+asn = 45090
 label = "derp-sh"
 port = 8443
 note = "官方备用(上海), 保持不动"
@@ -70,6 +76,9 @@ hostname = "176.122.177.208"
 ipv4 = "176.122.177.208"
 cert_name = "sha256-raw:19a396f21e4c641c875c87e140f802119a80470cae25508d1f73e33131a4e40b"
 host_id = "bwg3"
+physical_domain = "host:bwg3"
+provider = "IT7 Networks"
+asn = 25820
 label = "derp-bwg3"
 port = 8443
 note = "2026-12-21 受控部署完成: bwg3/176.122.177.208 为独立公网与物理故障域。AlmaLinux 9.8 x86_64，derper 1.102.4，TCP 8443/UDP 3478 已放行。IP 自签证书按 sha256-raw 固定，三点 TLS /derp/probe 与 tencent-sh STUN 实测通过。"
@@ -82,6 +91,9 @@ hostname = "143.203.52.36"
 ipv4 = "143.203.52.36"
 cert_name = "sha256-raw:57e332ae162d89cba515d740b1ea52de072cacc694232259e0b9189b90406f76"
 host_id = "hk-vm"
+physical_domain = "host:hk-vm"
+provider = "VH Global"
+asn = 42960
 label = "derp-hk"
 port = 8443
 note = "2026-12-21 受控部署完成: hk-vm/143.203.52.36 为香港独立公网与物理故障域。Debian 12 x86_64，derper 1.102.4，TCP 8443/UDP 3478 实测可达。IP 自签证书按 sha256-raw 固定，HTTPS /derp/probe HTTP 200，STUN ok，watchdog rc=0。"
@@ -94,6 +106,41 @@ hostname = "82.156.154.76"
 ipv4 = "82.156.154.76"
 cert_name = "sha256-raw:f7ce816cf223569a904a9874c2c7a995106e00efd14ca7a991447106e43faa05"
 host_id = "tencent-light-01"
+physical_domain = "host:tencent-light-01"
+provider = "Tencent Cloud"
+asn = 45090
 label = "derp-tencent-light"
 port = 8443
 note = "2026-12-21 重装 Rocky Linux 9.4 后受控部署完成。TCP 8443/UDP 3478 主机与公网验收通过，HTTPS /generate_204=204、/derp/probe=200、外部 STUN=ok。IP 自签证书按 sha256-raw 固定。"
+
+[[region]]
+region_id = 905
+code = "tencent-sv"
+name = "Tencent-SV"
+hostname = "43.173.115.36"
+ipv4 = "43.173.115.36"
+cert_name = "sha256-raw:42ca0373e60e39acff8f8f2781c138469115bbdacb75a3f65aa78ac66cfbfcb6"
+host_id = "tencent-sv"
+physical_domain = "host:tencent-sv"
+provider = "Tencent Cloud"
+asn = 132203
+label = "derp-tencent-sv"
+port = 9443
+note = "2026-12-22 受控准入：TCP 9443/UDP 3478 已由腾讯云安全组放行；本机、hk-vm、bwg3 三个独立观测点均 HTTPS /derp/probe=200、证书指纹一致、STUN Binding Success。"
+
+[[region]]
+region_id = 907
+code = "aliyun-us"
+name = "Alibaba-US"
+hostname = "47.253.89.56"
+ipv4 = "47.253.89.56"
+cert_name = "sha256-raw:d555617711e2b4e351938ca2be72a6ad069890b997ea2194e1c9098ba0ab6bd1"
+host_id = "aly"
+physical_domain = "host:aly"
+provider = "Alibaba Cloud"
+asn = 45102
+label = "derp-aly"
+port = 8443
+note = "2026-12-22 受控部署并准入完成: Rocky Linux 9.4；本机、hk-vm、bwg3 三点 HTTPS /derp/probe=200、证书指纹一致、STUN=ok；控制面 ETag 保护提交并回读确认。"
+
+# 2026-12-22 20:09: Region 908 aliyun-bj (39.105.203.11) 移除：unit 侧到该 DERP 长连接持续 reset，导致 NAS/hv04 不可达。ACL 已移除，derper 已停。

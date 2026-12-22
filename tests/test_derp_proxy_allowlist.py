@@ -52,11 +52,11 @@ class DerpProxyAllowlistTests(unittest.TestCase):
         self.assertIn("active_allowlist_hosts", payload["projection"])
         self.assertIsInstance(payload["exceptions"], list)
 
-    def test_projection_keeps_retired_and_candidate_exceptions_explicit(self):
+    def test_projection_keeps_retired_exceptions_explicit(self):
         result = mod.projection_check()
         exceptions = {item["host"]: item["reason"] for item in result["exceptions"]}
         self.assertIn("120.48.23.127", exceptions)
-        self.assertIn("43.173.115.36", exceptions)
+        self.assertIn("43.173.115.36", result["projection"]["active_allowlist_hosts"])
         self.assertNotIn("120.48.23.127", result["projection"]["active_allowlist_hosts"])
 
     def test_projection_reports_drift_without_losing_exception_reason(self):

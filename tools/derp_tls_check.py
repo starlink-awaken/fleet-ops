@@ -46,8 +46,10 @@ from fleetlib import local_host_id, state_dir as default_state_dir
 # HostName=derp.fshwjw.top, DERPPort 8443)——两个 region 身份、一个物理端点。
 # ⇒ ⇒ 两个条目的 host_id 相同(告警按 host 聚合, 见 update_alerts 的说明), 用 label 区分
 #      是哪个 region 的身份。
-# ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位, 现以 Region 902
-#   作为冷备保留并纳入本表拨测。Region 903/bwg3 是独立物理故障域的第四端点。
+# ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位，作为冷备保留，
+#   但不在当前八个现役 Region 的 `config/derp_map.toml` 拨测集合内。Region 903/bwg3、
+#   904/hk-vm、905/tencent-sv、906/tencent-light-01、907/aly 与 908/bj-aly
+#   是当前纳管的独立端点。
 DERP_MAP_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
 
 

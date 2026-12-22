@@ -36,7 +36,7 @@ MAP_HOST = "test-derp-host"
 
 
 # 生效 DERP 地图的仓内夹具从当前 DERP SSOT 派生。
-# 这样新增 Region（例如 906）或撤下冷备时，夹具不会继续伪造旧控制面。
+# 这样新增 Region（例如 908）或撤下冷备时，夹具不会继续伪造旧控制面。
 
 _REPO_ROWS = {
     row["region_id"]: row
@@ -237,13 +237,13 @@ class DerpTlsCheckTests(unittest.TestCase):
         该 region 本身不产生任何拨测, 也不产生 derp-tls / derp-cert 端点告警。
         """
         regions = dict(EFFECTIVE_MAP["Regions"])
-        regions["905"] = {
-            "RegionID": 905,
+        regions["909"] = {
+            "RegionID": 909,
             "RegionCode": "unregistered",
             "Nodes": [
                 {
                     "Name": "x",
-                    "RegionID": 904,
+                    "RegionID": 909,
                     "HostName": "derp.unregistered.example",
                     "IPv4": "",
                     "IPv6": "",
@@ -273,13 +273,13 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             # 地图进入 DRIFT: 未在册区域被记成 unsupported, 在册区域一个不少
             self.assertEqual(out["map_status"], "DRIFT")
-            self.assertEqual(out["unsupported_regions"], [905])
+            self.assertEqual(out["unsupported_regions"], [909])
             self.assertEqual(out["missing_regions"], [])
             # 只有一条 derp-map 告警(warn: 在册端点仍可用), 且不含任何端点告警
             self.assertEqual([c.args[:2] for c in m_send.call_args_list], [(MAP_HOST, "derp-map")])
             hid, check, sev, msg = m_send.call_args.args
             self.assertEqual((hid, check, sev), (MAP_HOST, "derp-map", "warn"))
-            self.assertIn("905", msg)
+            self.assertIn("909", msg)
             # 端点侧照常恢复, 未在册的 region 不在其中
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
             self.assertEqual(resolved, EXPECTED_RESOLVES)

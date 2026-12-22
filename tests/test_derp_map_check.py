@@ -84,7 +84,7 @@ def one_region_effective(node, region_id=901):
 class DerpMapCompareTests(unittest.TestCase):
     def test_matching_region_has_no_drift(self):
         expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
-        self.assertEqual(derp_map_check.compare(expected, EFFECTIVE), [])
+        self.assertEqual(derp_map_check.compare(expected, {"Regions": {"900": EFFECTIVE["Regions"]["900"]}}), [])
 
     def test_hostname_drift_is_reported(self):
         expected = [{"region_id": 901, "hostname": "derp.fshwjw.top", "ipv4": "",
@@ -102,6 +102,32 @@ class DerpMapCompareTests(unittest.TestCase):
         hits = drift_for(drift, "region")
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["region_id"], 907)
+
+    def test_unexpected_custom_region_is_reported(self):
+        expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        effective = {
+            "Regions": {
+                "900": {"RegionID": 900, "Nodes": [{"HostName": "derp.fshwjw.top"}]},
+                "902": {"RegionID": 902, "Nodes": [{"HostName": "old.example"}]},
+                "28": {"RegionID": 28, "Nodes": [{"HostName": "derp28d.tailscale.com"}]},
+            }
+        }
+        drift = derp_map_check.compare(expected, effective)
+        self.assertEqual(
+            [item for item in drift if item["field"] == "unexpected_region"],
+            [{"region_id": 902, "field": "unexpected_region",
+              "expected": "(不在仓内期望值)", "actual": "(控制面存在)"}],
+        )
+
+    def test_public_region_is_not_treated_as_extra_custom_region(self):
+        expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        effective = {
+            "Regions": {
+                "900": {"RegionID": 900, "Nodes": [{"HostName": "derp.fshwjw.top"}]},
+                "1": {"RegionID": 1, "Nodes": [{"HostName": "derp1i.tailscale.com"}]},
+            }
+        }
+        self.assertEqual(derp_map_check.compare(expected, effective), [])
 
     def test_cert_name_drift_is_reported_with_expected_and_actual(self):
         """证书指纹是本工具存在的唯一理由 ⇒ 指纹不符必须报出来。"""

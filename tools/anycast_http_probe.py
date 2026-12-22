@@ -406,6 +406,8 @@ def main() -> int:
                     help="本机自愈：清本机 advertise 但 registry 期望非本机的 serve（默认 dry-run）")
     ap.add_argument("--apply", action="store_true",
                     help="与 --self-heal-local 配合才真正清除（生产变更，须授权；--check 下禁用）")
+    ap.add_argument("--skip-vip-probe", action="store_true",
+                    help="跳过全量 VIP HTTP 探测，仅做 proxy 白名单/本机自愈（供 ACL 未放行业务 VIP 的节点使用）")
     args = ap.parse_args()
 
     if args.apply and (not args.self_heal_local or args.check):
@@ -413,7 +415,8 @@ def main() -> int:
         return 2
 
     try:
-        vips = expected_vips()
+        _load_registry()  # 真源损坏一律 fail-closed，skip 模式同样适用
+        vips = {} if args.skip_vip_probe else expected_vips()
     except RegistryError as exc:
         # 真源损坏 ⇒ 巡检失效，必须告警而非静默放行。
         print(f"[UNUSABLE] {exc}", file=sys.stderr)
@@ -426,7 +429,7 @@ def main() -> int:
         return 2
     if args.only:
         vips = {k: v for k, v in vips.items() if args.only in k}
-    if not vips:
+    if not vips and not args.skip_vip_probe:
         print("[skip] registry 无匹配 VIP", file=sys.stderr)
         return 0
 
@@ -479,7 +482,7 @@ def main() -> int:
             return 2
         print(json.dumps({"self_heal": plan}, ensure_ascii=False, indent=2))
 
-    if not args.check:
+    if not args.check and not args.skip_vip_probe:
         try:
             notify = _notify_import()
             if dead:
@@ -498,7 +501,10 @@ def main() -> int:
         if proxy_bad:
             print("[FAIL] CONNECT 代理白名单漂移（403），tailscaled 控制面有掉线风险", file=sys.stderr)
         return 1
-    print(f"[ok] {len(results)} 个 VIP 全部有响应", file=sys.stderr)
+    if args.skip_vip_probe:
+        print("[ok] 跳过全量 VIP 探测（仅代理白名单/本机自愈）", file=sys.stderr)
+    else:
+        print(f"[ok] {len(results)} 个 VIP 全部有响应", file=sys.stderr)
     return 0
 
 

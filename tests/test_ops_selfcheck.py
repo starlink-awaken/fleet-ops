@@ -292,5 +292,90 @@ class GatewayProbeCommandTest(unittest.TestCase):
                          f"nc 实参顺序错了（host 必须在 port 前）：{args}")
 
 
+class ProtectedPathCheckTest(unittest.TestCase):
+    """受保护路径（/services）的只读核验（2026-12-22 新增）。
+
+    ## 为什么单独立一组
+    `/readiness` 与 `/healthz` 是**免认证**通道 ⇒ 只能证明「网关活着」；
+    真正承载业务的是受 basic auth 保护的 `/services`、`/v1/*`、`/`。
+    备用位扩到 3/5 之后，「主挂时受保护路径会不会落到备用」是**待验证**项，
+    而验证它需要网关口令 ⇒ 判据必须能区分三种状态：
+    **已核验通过 / 已核验不通过 / 未核验（无凭据）** ——
+    尤其不能把「无凭据」静默当成「通过」（那就是假绿）。
+    """
+
+    def test_without_credential_reports_not_verified(self):
+        st, detail = sc.check_protected_path("ops@gw", "https://127.0.0.1:8443", "")
+        self.assertEqual(st, "no-credential")
+        self.assertIn("凭据", detail)
+
+    def test_ok_when_services_list_is_returned(self):
+        body = '{"services": [{"name": "a"}, {"name": "b"}]}'
+        orig = sc.ssh_stdin
+        sc.ssh_stdin = lambda *a, **k: (0, body + "\n__CODE__200")
+        try:
+            st, detail = sc.check_protected_path("ops@gw", "https://127.0.0.1:8443", "u:p")
+        finally:
+            sc.ssh_stdin = orig
+        self.assertEqual(st, "ok")
+        self.assertIn("2", detail)
+
+    def test_bad_on_401(self):
+        orig = sc.ssh_stdin
+        sc.ssh_stdin = lambda *a, **k: (0, "\n__CODE__401")
+        try:
+            st, detail = sc.check_protected_path("ops@gw", "https://127.0.0.1:8443", "u:p")
+        finally:
+            sc.ssh_stdin = orig
+        self.assertEqual(st, "bad")
+        self.assertIn("401", detail)
+
+    def test_bad_when_body_is_not_json(self):
+        """200 但正文不是服务清单 ⇒ 不能算通过（否则是假绿）。"""
+        orig = sc.ssh_stdin
+        sc.ssh_stdin = lambda *a, **k: (0, "<html>404</html>\n__CODE__200")
+        try:
+            st, _detail = sc.check_protected_path("ops@gw", "https://127.0.0.1:8443", "u:p")
+        finally:
+            sc.ssh_stdin = orig
+        self.assertEqual(st, "bad")
+
+
+class SshStdinCredentialHygieneTest(unittest.TestCase):
+    """凭据走 stdin：既不进 argv，也不被 ssh -n 关掉。"""
+
+    def _capture(self):
+        seen = {}
+
+        class _P:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            seen["kw"] = kw
+            return _P()
+
+        orig = sc.subprocess.run
+        sc.subprocess.run = fake_run
+        try:
+            sc.ssh_stdin("ops@gw", "curl -K -", stdin_data='user = "u:p"\n')
+        finally:
+            sc.subprocess.run = orig
+        return seen
+
+    def test_credential_not_in_argv(self):
+        seen = self._capture()
+        argv = " ".join(seen["cmd"])
+        self.assertNotIn("u:p", argv, "凭据不能出现在 argv 里")
+        self.assertIn("u:p", seen["kw"].get("input", ""), "凭据必须走 stdin")
+
+    def test_ssh_must_not_use_dash_n(self):
+        """-n 会把 stdin 关掉 ⇒ 远端 curl -K - 读不到凭据。"""
+        seen = self._capture()
+        self.assertNotIn("-n", seen["cmd"], "ssh 不能加 -n（会关掉 stdin）")
+
+
 if __name__ == "__main__":
     unittest.main()

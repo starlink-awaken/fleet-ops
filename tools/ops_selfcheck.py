@@ -125,6 +125,60 @@ def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, 
     return last_rc, last_out
 
 
+def ssh_stdin(host: str, cmd: str, stdin_data: str,
+              timeout: int = 30, retries: int = 2) -> tuple[int, str]:
+    """跑一条远端命令并**从 stdin 喂数据**（凭据走这条路，不进 argv、不落盘）。
+
+    为什么需要它（2026-12-22）：网关是 basic auth，而受保护路径（/services、/v1/*）
+    要凭据才能读。若用 `curl -u user:pass`，凭据会出现在**网关那台机**的进程 argv 里
+    （ps 可见）⇒ 那是把凭据复制到另一台机的暴露面。
+    ⇒ 改用 `curl -K -`（curl 配置从 stdin 读）⇒ 凭据只经过管道：
+      不进任何 argv、不写任何文件、不留在 shell 历史里。
+
+    ⚠ ssh **不能**加 -n（-n 会把 stdin 关掉 ⇒ 远端读不到数据）。
+    """
+    last_rc, last_out = 1, ""
+    for attempt in range(retries + 1):
+        try:
+            p = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+                input=stdin_data, capture_output=True, text=True,
+                timeout=timeout, errors="replace")
+            if p.returncode == 0:
+                return 0, (p.stdout or "")
+            last_rc, last_out = p.returncode, (p.stdout or "")
+        except Exception:
+            last_rc, last_out = 1, ""
+        if attempt < retries:
+            time.sleep(3)
+    return last_rc, last_out
+
+
+def check_protected_path(gw_host: str, gw_url: str, cred: str) -> tuple[str, str]:
+    """核验网关**受保护**路径（/services）—— 单独立函数以便单测。
+
+    返回 (状态, 说明)，状态 ∈ {"ok", "no-credential", "bad"}。
+    ⚠ 凭据走 stdin（`curl -K -`）⇒ 不进 argv、不落盘、不留 shell 历史。
+    """
+    if not cred:
+        return "no-credential", ("无凭据：GATEWAY_AUTH 与 "
+                                 "~/.config/fleet-ops/gateway.auth 均缺")
+    rc_p, out_p = ssh_stdin(
+        gw_host,
+        f'curl -sk --max-time 15 -K - -w "\\n__CODE__%{{http_code}}" {gw_url}/services 2>/dev/null',
+        stdin_data='user = "%s"\n' % cred)
+    body_p, _sep, code_p = (out_p or "").rpartition("\n__CODE__")
+    svc_code = code_p.strip()
+    try:
+        svc_doc = json.loads(body_p)
+    except Exception:
+        svc_doc = None
+    if (svc_code == "200" and isinstance(svc_doc, dict)
+            and isinstance(svc_doc.get("services"), list)):
+        return "ok", "已用凭据，服务清单 %d 项" % len(svc_doc["services"])
+    return "bad", "http=%s body 可解析=%s" % (svc_code or "ERR", svc_doc is not None)
+
+
 def backend_probe_cmd(eps, rounds: int = 3, gap: int = 10) -> str:
     """构造「从网关逐口探后端」的远端命令（**多轮**）。
 
@@ -333,6 +387,23 @@ def main() -> int:
     gw_health = m.group(1) if m else "ERR"
     if gw_health != "200":
         problems.append(f"网关 /healthz -> {gw_health}（经 {GWH} 执行）")
+
+    # 4.6) 网关**受保护**路径（/services）—— 有凭据才核验
+    #   为什么单列：/readiness 与 /healthz 是**免认证**通道，只能证明「网关活着」；
+    #   真正承载业务的是受 basic auth 保护的 /services、/v1/*、/。
+    #   2026-12-22 备用位扩到 3/5 后，「主挂时受保护路径会不会落到备用」是**待验证**项，
+    #   而验证它需要网关口令 ⇒ **凭据不可用时必须明说未核验**，
+    #   既不能静默跳过、也不能假装通过（台账 §5.9 二十一 §九 登记的那条 UNKNOWN）。
+    cred = _gw_cred()
+    st_path, detail_path = check_protected_path(GWH, gw, cred)
+    if st_path == "ok":
+        infos.append(f"网关受保护路径 /services 可达（{detail_path}）")
+    elif st_path == "no-credential":
+        infos.append("网关受保护路径（/services）**未核验**（无凭据：GATEWAY_AUTH 与 "
+                     "~/.config/fleet-ops/gateway.auth 均缺）⇒ 该路径『主挂落备用』仍属 UNKNOWN")
+    else:
+        problems.append(f"网关受保护路径 /services -> {detail_path}"
+                        f"（有凭据但读不到 ⇒ 网关受保护面有问题）")
     # 告警读取：**直连中枢后端**（不经网关）。
     # 理由：网关已加 basic auth（另一路 agent 2026-12-13 改造），
     # 而自检是**内部健康检查**，不该为了读自己的告警去持有一个网关口令。

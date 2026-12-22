@@ -8,6 +8,10 @@ set -euo pipefail
 # 支持：--apply-plist-only <plist_path> 仅修改 plist（供单测离线验证，不执行 sudo/launchctl）。
 # ⚠ 2026-12-06 订正：校验目标由旧 IP 100.74.244.58 改为 100.85.78.34（01 的当前 tailnet IP）。
 #   实测依据：01 的 oMLX 精确绑在 100.85.78.34:8000（netstat LISTEN），该口 curl 返回 401（要 key ⇒ 服务在应答）。
+# ⚠ 2026-12-23 订正（append-only）：plist --host 已由 100.85.78.34 改为 0.0.0.0，
+#   tailscale serve 代理改走 http://127.0.0.1:8000（消除 hairpin 超时），
+#   故 100.85.78.34:8000 仍可达（401），本脚本 HEALTH_URL 继续有效；
+#   新修复见 tools/fix-unit-mac-01-omlx-loopback.sh 与 staging/omlx-loopback-fix-20261223.md。
 
 PLIST="/Library/LaunchDaemons/com.local.work-agent.studio-omlx.plist"
 LABEL="com.local.work-agent.studio-omlx"

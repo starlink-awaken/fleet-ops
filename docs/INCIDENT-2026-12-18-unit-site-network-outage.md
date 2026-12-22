@@ -1969,6 +1969,62 @@ verdict: ISSUES（1 项）
 - 站��现场状态未因本节变化：主/备/网关仍绿（readiness 8/8、primary 5 / backup 3、failover_ready=true），
   备用数据面仍与中枢同源（每 5 分钟拉取）。
 
+#### 八、收口：CI 全绿（run `51075430852`，提交 `2df8cf3`）
+
+| CI 步骤 | 结论 |
+|---|---|
+| 清单同步检查 | ✓ success |
+| 依赖可导入冒烟 | ✓ success |
+| 单元测试（unittest discover） | ✓ success |
+| 单元测试（pytest 入口 · 纯函数风格模块） | ✓ success |
+| shellcheck | ✓ success |
+| hawkui 前端健康 | ✓ success |
+
+⇒ **`conclusion: success`** —— main 的 CI 由红转绿。
+
+收敛路径（本节共 4 轮推送，每轮都有 run 号可对）：
+
+1. `a0556e9`（**本会话代并发轨道提交** derp 907/908 共 9 件）⇒ **derp 3 条归零**
+   （run `51068748222`：failures=4, errors=1）；
+2. `2bf63cd`（本会话：pve-dumps 脚本补可执行位）⇒ 再归零 1 条
+   （run `51070524503`：failures=3, errors=1）；
+3. `bce8b25`（**并发轨道自己**修：doc-backup 期望对齐 ops-01 + kos 8766 纳入探测的两份端口清单）
+   ⇒ 3 条 FAIL 全清（run `51074486505`：errors=1，只剩「无 tailscale」那条 ERROR）；
+4. `febe7ca` + `2df8cf3`（**本会话**：scan_serve 用例 hermetic 化 + apply_tailscale_services 接缝兜底）
+   ⇒ **run `51075430852` 全步骤 success**。
+
+#### 九、两条「本地绿、CI 红」的同源根因（值得复盘）
+
+§五 第 4 条（scan_serve 用例）与第 5 条（无 tailscale 崩）**根因是同一个**：
+tailscale_runtime 重构（`31c6c81`）把「CLI/socket 解析」抽走之后 ——
+
+- ① 测试里 monkeypatch 的旧缝拦不到新的解析函数 ⇒ 用例**依赖本机装没装 tailscale**；
+- ② 工具里每一个 `_ts_cmd(...)` 调用在「本机没 tailscale」时都会抛 `FileNotFoundError`
+  （`require_binary=True` 的语义），而**调用点的兜底写的是 `if cmd is not None:`**
+  ⇒ 异常从接缝上直接冒出去。
+
+修法：① 把两个解析函数一起 fake 掉（用例与本机环境无关）；
+② 在 import 接缝处包一层 `_ts_cmd()`，把 `FileNotFoundError` 翻译成 `None` ⇒ **调用点一行不用改**。
+
+⚠ 教训：**「本地绿、CI 红」的一类根因是环境差异**（本机有 tailscale、ubuntu runner 没有）。
+本节两条用例都改成 hermetic 之后才真正锁住；
+新增契约 `tests/test_apply_tailscale_services_local_ips.py`（3 条，**不依赖本机装没装 tailscale**）。
+
+#### 十、本节未做 / 如实登记
+
+- **远端观察脚本的 PORTS 仍是第三方副本的旧值（跨仓欠账，本节未动）**：
+  实测 hk-vm（100.102.71.17）的 `/usr/local/libexec/work-agent-fleet-v6/fleet_v6_fixed_probe.py`
+  端口清单 = **12 个**（22/80/443/1234/3425/3430/5000/7000/8000/8090/11434/34378），
+  而仓内两份（`config/exposure.toml` / `tools/v6_fixed_transport.py`）已是 **21 个**（本轮加了 8766）
+  ⇒ 固定模式对那 9 个口只会给 unknown（**fail-closed，不会假绿**，但等于暂时失明）。
+  ⚠ 该脚本**不在本仓** ⇒ 同步它属**对外部机器的变更**（台账 §5.9 十八已记过同一笔欠账）
+  ⇒ **未授权不动，登记在案**；另两台 VPS 本轮未取到（未核验）。
+- **ACL 侧并发轨道正在改**：`64a5910`（应用五个观测服务放行 unit-ops-01）、
+  `2c7be9b`（ACL grants 复核回执 + DERP 908 退役 + 多观测点候选）
+  ⇒ 与 §5.9 二十四 §六 登记的「可选 ACL 增强」重叠 ⇒ 本节不碰 ACL，等其落定后复核。
+- 站点现场状态未因本节变化：主/备/网关仍绿（readiness 8/8、primary 5 / backup 3、failover_ready=true），
+  备用数据面仍每 5 分钟与中枢同源。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

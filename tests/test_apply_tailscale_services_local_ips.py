@@ -24,6 +24,16 @@ class LocalIpsDegradesWithoutTailscale(unittest.TestCase):
             ips = ats.local_ips()
         self.assertEqual(ips, {"127.0.0.1", "::1"})
 
+    def test_ts_cmd_seam_turns_missing_binary_into_none(self):
+        """接缝层：runtime 抛 FileNotFoundError ⇒ 翻译成 None。
+
+        两个调用点写的都是 if cmd is not None: ⇒ 异常在接缝上翻译一次就够，
+        调用点不必各自 try/except（漏一处就是 CI 上那种 ERROR）。
+        """
+        boom = FileNotFoundError("tailscale CLI 不存在或不在 PATH")
+        with mock.patch.object(ats, "_ts_cmd_impl", side_effect=boom):
+            self.assertIsNone(ats._ts_cmd("status", "--json"))
+
     def test_local_ips_still_reads_real_output_when_available(self):
         def fake_cmd(*args):
             return ["/usr/bin/tailscale", "ip", "-4"]

@@ -35,14 +35,30 @@ INVENTORY = REPO / "inventory/hosts.toml"
 
 # 2026-12-22 §0.91 同源: 本机 tailscale 调用统一走 runtime(bin+socket)。
 try:  # 同目录导入(tools/ 作为脚本目录时)
-    from tailscale_runtime import tailscale_command as _ts_cmd  # type: ignore[import-not-found]
+    from tailscale_runtime import tailscale_command as _ts_cmd_impl  # type: ignore[import-not-found]
 except ModuleNotFoundError:
     try:
-        from tools.tailscale_runtime import tailscale_command as _ts_cmd  # type: ignore[import-not-found]
+        from tools.tailscale_runtime import tailscale_command as _ts_cmd_impl  # type: ignore[import-not-found]
     except ModuleNotFoundError:
-        def _ts_cmd(*args: str) -> list[str] | None:  # type: ignore[misc]
-            """runtime 不可用时退回 PATH 上的 tailscale（无 socket 注入）。"""
-            return ["tailscale", *args]
+        _ts_cmd_impl = None  # type: ignore[assignment]
+
+
+def _ts_cmd(*args: str) -> list[str] | None:
+    """构造一次 tailscale 调用；**取不到就返回 None，不抛异常**。
+
+    ⚠ 2026-12-22 §5.9 二十五：runtime 的 tailscale_command() 在
+    「本机没有 tailscale CLI」时抛 FileNotFoundError（require_binary=True 的语义），
+    而「本机没装 tailscale」是合法状态（CI runner / 非 tailscale 节点）
+    ⇒ 工具不该因此整条崩掉。两个调用点写的都是 if cmd is not None:
+    ⇒ 在这个接缝上把异常翻译成 None，调用点一行都不用改。
+    """
+    if _ts_cmd_impl is None:
+        # runtime 不可用时退回 PATH 上的 tailscale（无 socket 注入）。
+        return ["tailscale", *args]
+    try:
+        return _ts_cmd_impl(*args)
+    except FileNotFoundError:
+        return None
 
 
 def load_hosts() -> dict[str, dict]:

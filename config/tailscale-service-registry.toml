@@ -578,11 +578,12 @@ vip_port = 80
 host = "unit-mac-04"
 address = "100.106.3.109"
 local_port = 4000
-expose = "native"
+expose = "serve"
+serve_target = "http://127.0.0.1:4000"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200；VIP svc:omlx-gateway=100.89.210.72, 2026-12-11 VIP 化"
+note = "oMLX 网关(mac04)。2026-12-22 只读核验：VIP http://omlx-gateway.starling-lungfish.ts.net/ 根路径 200（/health 返回 401）；mac-04 本地 127.0.0.1:4000 litellm 进程在跑。mac-04 tailscale CLI 路径缺失（进程存在），serve 归属按 VIP 实测登记为 serve（待现场确认 tailscale app/daemon 形态）。"
 
 # ── dev 实例（不承诺可用性，Q6/A7 声明）─────────────────────────────
 [[service]]

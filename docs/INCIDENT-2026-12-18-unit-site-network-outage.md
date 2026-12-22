@@ -2275,7 +2275,7 @@ INFO 侧：`/services` 受保护路径可达（51 项）、VIP 健康 **20/21** 
   ⇒ 与仓内既有口径冲突（`tools/anycast_http_probe.py` / `tools/vip_health.py` 都写明「302 算 alive」）。
 - 修法（`tools/ops_console.py`）：装 `_NoRedirectHandler`（探测期 `redirect_request` 返回 None ⇒ 3xx 以 HTTPError 形式落回判定），
   并把 **3xx 计入 alive**（`300 <= code < 400`）＋ note「3xx 重定向（服务在应答；探针不跟随跳转）」。
-- 契约测试新增 2 条（`tests/test_ops_console_probe_targets.py`）：3xx 判活不判受限；探针 opener 必须装不跟随 handler ⇒ 合计 **10 条**。
+- 契约测试新增 2 条（`tests/test_ops_console_probe_targets.py`）：3xx 判活不判受限；探针 opener 必须装不跟随 handler ⇒ 该文件合计 **11 条**（实测全绿）。
 - 部署：中枢 `tools/ops_console.py` 备份 `ops_console.py.bak-20261222T2327Z` 后同步（sha256 双向核对 `73f4faffaad1fbcabaa4` 一致）→ 重启 → active；
   上游面板未受影响（hawkui 200 / observatory 200）。
 
@@ -2333,6 +2333,20 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
   `config/tailscale-acl-applied-20261223.json`）。
 - 提交前：共享主树按**显式路径** `git add` + 暂存区白名单守卫（必须正好是这 4 个文件）。
 - CI：见下方追加的 run 号与结论（以本地实测为准）。
+
+#### 十二、CI 与一致性复核（收口，2026-12-22 23:36–23:5x CST）
+
+- **CI**：run `51199332918`（head `d577f78`）= **success**（job: test → success）。
+- **部署一致性**：中枢 `/home/ops/Project/fleet-ops/tools/ops_console.py` 的 sha256 = `73f4faffaad1fbcabaa4`
+  = 提交态同一文件 sha256 ⇒ **线上跑的就是仓内版本**；`fleet-ops-console.service` = active。
+- **ACL 快照一致性**：仓内 `config/tailscale-acl-applied-20261223.json` 与 live ACL **整体逐字节相等**
+  （grants 86 = 86、tests 12 = 12、其余顶层字段一致）⇒ 快照即当前生效态；本轮 7 条新 grant **全部在 live 中**。
+- **密钥纪律终检**：工作树与提交历史中「真实形态」token（`tskey-api-` + ≥20 字符）命中 **0**；
+  `~/.config/fleet-ops/tskey` = **0600 / 61B**；台账内只以 `tskey-<REDACTED-<sha256前12位>>` 形式指代。
+- **提交范围**：共享主树按**显式路径** `git add` 4 个文件 + 暂存区白名单守卫（必须正好是这 4 个）⇒ 通过；
+  并发轨道在工作树里那条未提交的注册表 note 改动**未代提交**，仍留在工作树。
+- **lint 基线**：`ruff check tools/ops_console.py` 改动前 22 项 / 改动后 **21 项** ⇒ **无新增 lint 债务**
+  （仓内 CI 不跑 ruff；其余为既有 `BLE001` 类，与仓内其它文件同基线）。
 
 ## 6. 遗留登记
 

@@ -525,7 +525,11 @@ note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {
 
 [[service]]
 
-name = "aetherforge-openai-proxy-9290"
+# 2026-12-22 订正：注册表要求 name 唯一，而 2026-12-21 的 aetherforge 订正把
+# home-mac-01 的 4000 条目改名为 9290 ⇒ 与本条（home-mac-01:9290）撞名
+# ⇒ 本条按**宿主**改名消歧（纯改名，不改任何探测结论，也不声称本实例死活）。
+# 同端口 9290 的主实例已随 2026-12-21 订正移到 mobile-mac-01（见上一条）。
+name = "aetherforge-openai-proxy-9290-home-mac01"
 owner = "UNKNOWN"
 host = "home-mac-01"
 address = "100.64.110.118"
@@ -534,7 +538,7 @@ expose = "native"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "AetherForge OpenAI 兼容代理第二实例；审计实测 200 {status:ok}；未单独 VIP 化(主实例 4000 已有 svc:aetherforge)"
+note = "AetherForge OpenAI 兼容代理第二实例（home-mac-01 侧）；审计实测 200 {status:ok}；未单独 VIP 化(主实例 4000 已有 svc:aetherforge)。2026-12-22 按宿主改名消歧（name 唯一性）"
 
 [[service]]
 

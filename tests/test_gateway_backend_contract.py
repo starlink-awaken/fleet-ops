@@ -71,7 +71,9 @@ READINESS_TO_UPSTREAM = {
     "ops-console": "ops_console_be",
     "ops-console-standby": "ops_console_be",
     "services-api": "services_api_be",
+    "services-api-standby": "services_api_be",
     "fleet-hub": "fleet_hub_be",
+    "fleet-hub-standby": "fleet_hub_be",
 }
 
 
@@ -220,11 +222,19 @@ class GatewayBackendContract(unittest.TestCase):
         )
         self.assertEqual(parsed["Label"], "com.fleetops.ops-console-standby")
         args = parsed["ProgramArguments"]
-        for _name, ip, port in backups:
+        # ⚠ 这个模板只覆盖 ops-console；其余备用实例由 scripts/standby_supervisor.sh
+        #   的服务表管（见 tests/test_standby_contract.py 的双向契约）。
+        ops_backups = [b for b in backups if b[0] == "ops_console_be"]
+        self.assertEqual(len(ops_backups), 1,
+                         "ops_console_be 的 backup 行应恰好一条")
+        for _name, ip, port in ops_backups:
             self.assertEqual(args[args.index("--host") + 1], ip,
                              "backup 行的 IP 与备用实例绑定的地址不一致")
             self.assertEqual(args[args.index("--port") + 1], str(port),
                              "backup 行的端口与备用实例监听的端口不一致")
+        # 所有 backup 行都必须落在备用机上（不能指到别的机器）
+        for _name, ip, _port in backups:
+            self.assertEqual(ip, gf.STB, "backup 行不在备用机上")
 
     def test_repo_config_host_headers_use_backend_node_fqdn(self):
         """所有 Host 头必须是**主**后端节点的 MagicDNS 名（serve 按 Host 路由）。

@@ -7,15 +7,25 @@
 设计：零依赖（stdlib），单文件，只读。
 
     python3 tools/fleet_hub.py --port 18637
+
+⚠ services-api 的基址可用环境变量 **FLEET_HUB_API_BASE** 覆盖 ——
+  备用机（unit-mac-04）上 services-api 备用实例绑的是**自己的 tailnet IP**
+  （网关主备后端必须绑 tailnet IP，见 hosts/unit-mac-04/standby/README.md）
+  ⇒ 该机回环上没有 services-api ⇒ 备用实例用这个变量指过去。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-API_BASE = "http://127.0.0.1:18636"
+# services-api 的基址。默认本机回环（**主实例形态**：services-api 与 fleet-hub 同机）。
+# ⚠ 备用实例形态（unit-mac-04）：services-api 备用实例绑**自己的 tailnet IP**
+#   ⇒ 该机回环上没有 services-api ⇒ 用 FLEET_HUB_API_BASE 指过去。
+#   （备用实例形态与理由见 hosts/unit-mac-04/standby/README.md）
+API_BASE = os.environ.get("FLEET_HUB_API_BASE", "http://127.0.0.1:18636")
 
 # 门户里固定展示的核心入口（网关自身的路由）
 CORE = [

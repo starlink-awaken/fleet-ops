@@ -10,11 +10,14 @@
 ## 后端拓扑（2026-12-22 按实测重写；真源 = BACKENDS 表）
 中枢 = **unit-ops-01 / 100.111.221.105**（de-mac 迁移后六条中枢服务的唯一在役宿主）。
 ⚠ 旧主 unit-mac-03 (100.93.88.38) 的六旧实例 2026-12-18 已退役 ⇒ 继续指它 = 必然 502。
-✅ 备用 = **unit-mac-04 (100.106.3.109) 的 ops-console(18634)**（2026-12-22 恢复）：
-  该机 18633/18636/18637/3000/3001 至今**仍无监听**（观察台不在重建批次内）
-  ⇒ 这四个端口**不挂 backup**（挂死备只是维持「有备用」的错觉）；
-  只有 18634 是**实测活着**的备用实例（gateway 视角 TCP 3/3 通、/healthz 200）
-  ⇒ BACKENDS 里只有 ops_console_be 有 backup 行。
+✅ 备用 = **unit-mac-04 (100.106.3.109) 上的三个备用实例**（2026-12-22 恢复并实测）：
+  ops-console(18634) / services-api(18636) / fleet-hub(18637)
+  —— 形态：绑**自己的 tailnet IP**（不是回环+serve）+ cron 监督（该机无免密 sudo、
+  无 gui 域、用户域 LaunchAgent 在无 console 登录时不加载 ⇒ cron 是唯一无头可用的机制）。
+  三个都是**只读面** ⇒ 挂 backup 不会产生写分歧。
+  ⇒ BACKENDS 里这三条 upstream 各有一条 backup 行。
+  ⚠ 另两个端口（3000 hawkui / 18633 观察台）**故意不挂 backup** ——
+    逐条理由与实测见下方注释与 hosts/unit-mac-04/standby/README.md。
   ⚠ 备用实例绑的是**自己的 tailnet IP**（不是回环+serve）：
      网关的 Host 头是**主**后端节点名，而 tailscale serve 按 Host 路由
      ⇒ 走 serve 的话备用机会被判成「别的 Host」而 404。
@@ -60,8 +63,11 @@ HUB = "100.111.221.105"
 # ⇒ 代理到新中枢时 Host 头必须是 unit-ops-01（既不是旧名，也不是 VIP 名）。
 HUB_HOST = "unit-ops-01"
 OLD_HUB_HOST = "unit-mac-03"      # 迁移前的中枢节点名（Host 头订正用）
-# 备用机后端（备）—— 2026-12-22 起**只有 18634 是活的**（ops-console 备用实例）。
-#   该机其余端口（18633/18636/18637/3000/3001）实测仍无监听 ⇒ 不挂 backup。
+# 备用机后端（备）—— 2026-12-22 起该机有三个**实测活着**的只读备用实例：
+#   18634 ops-console / 18636 services-api / 18637 fleet-hub。
+#   该机其余两个端口（3000 hawkui / 18633 观察台）**故意不挂 backup**：
+#     · 3000 hawkui：启动即每 45s SSH 扫全舰队采集 ⇒ 抖动 tailnet 上代价过大；
+#     · 18633 观察台：代码与数据源都不在 fleet-ops 仓 ⇒ 跨机数据面必然不一致。
 #   备用实例的部署与回滚：hosts/unit-mac-04/standby/README.md
 STB = "100.106.3.109"
 STB_HOST = "unit-mac-04"
@@ -95,10 +101,19 @@ STB_HOST = "unit-mac-04"
 #   ⚠ 备用实例一旦停摆，BACKENDS 这行就变成死备 ⇒ ops_selfcheck 的 4.9
 #     多轮探测会把它读出来（"时通时不通/全不通"），别把它当装饰。
 BACKENDS = {
-    # ✅ 2026-12-22：备用 = unit-mac-04 的 ops-console 备用实例（实测在监听）
+    # ✅ 2026-12-22：备用 = unit-mac-04 上的备用实例（**实测在监听**；
+    #    形态 = 绑自己的 tailnet IP + cron 监督，见 hosts/unit-mac-04/standby/README.md）
+    #    ⚠ 三个备用实例都是**只读面**（services-api 默认无 --allow-write；
+    #      fleet-hub 只有 do_GET；ops-console 是只读聚合面）⇒ 挂 backup 不产生写分歧。
     "ops_console_be":  [("primary", HUB, 18634), ("backup", STB, 18634)],
-    "services_api_be": [("primary", HUB, 18636)],
-    "fleet_hub_be":    [("primary", HUB, 18637)],
+    "services_api_be": [("primary", HUB, 18636), ("backup", STB, 18636)],
+    "fleet_hub_be":    [("primary", HUB, 18637), ("backup", STB, 18637)],
+    # ⚠ 这两条**故意保持 primary-only**（2026-12-22 逐条实测后的决定）：
+    #   hawkui：启动即每 45s SSH 扫全舰队采集（observation_warm_loop）
+    #           ⇒ 在分钟级抖动的 tailnet 上代价与副作用过大；
+    #   observatory：代码（world_observatory 包）与数据源（genesis-ops 工作区）
+    #           都不在 fleet-ops 仓，mac-04 上没有工作区副本
+    #           ⇒ 跨机数据面必然不一致（空/陈旧）⇒ 假绿比没备用更危险。
     "hawkui_be":       [("primary", HUB, 3000)],
     "observatory_be":  [("primary", HUB, 18633)],
 }

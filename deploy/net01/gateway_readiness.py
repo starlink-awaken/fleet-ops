@@ -55,7 +55,9 @@ TARGETS = [
     ("ops-console", "primary", "http://100.111.221.105:18634/healthz", "unit-ops-01.starling-lungfish.ts.net"),
     ("ops-console-standby", "backup", "http://100.106.3.109:18634/healthz", "unit-mac-04.starling-lungfish.ts.net"),
     ("services-api", "primary", "http://100.111.221.105:18636/v1/healthz", "unit-ops-01.starling-lungfish.ts.net"),
+    ("services-api-standby", "backup", "http://100.106.3.109:18636/v1/healthz", "unit-mac-04.starling-lungfish.ts.net"),
     ("fleet-hub", "primary", "http://100.111.221.105:18637/healthz", "unit-ops-01.starling-lungfish.ts.net"),
+    ("fleet-hub-standby", "backup", "http://100.106.3.109:18637/healthz", "unit-mac-04.starling-lungfish.ts.net"),
 ]
 TIMEOUT_S = 5
 

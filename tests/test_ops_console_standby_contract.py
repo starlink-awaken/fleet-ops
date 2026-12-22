@@ -36,7 +36,7 @@ from tools import gateway_failover as gf  # noqa: E402
 TMPL = (REPO / "hosts" / "unit-mac-04" / "standby"
         / "com.fleetops.ops-console-standby.plist.tmpl")
 INSTALLER = REPO / "scripts" / "install_unit_mac04_ops_console_standby.sh"
-SUPERVISOR = REPO / "scripts" / "ops_console_standby_supervisor.sh"
+SUPERVISOR = REPO / "scripts" / "standby_supervisor.sh"
 INVENTORY = REPO / "inventory" / "hosts.toml"
 
 LABEL = "com.fleetops.ops-console-standby"
@@ -106,9 +106,10 @@ class OpsConsoleStandbyContract(unittest.TestCase):
             for role, ip, port in servers if role == "backup"
         ]
         self.assertTrue(backups, "BACKENDS 里没有 backup 行")
-        self.assertEqual(len(backups), 1, "目前只有 ops-console 有实测可用的备用")
-        name, ip, port = backups[0]
-        self.assertEqual(name, "ops_console_be")
+        ops_backups = [b for b in backups if b[0] == "ops_console_be"]
+        self.assertEqual(len(ops_backups), 1,
+                         "ops_console_be 的 backup 行应恰好一条")
+        name, ip, port = ops_backups[0]
         self.assertEqual(ip, gf.STB)
         self.assertEqual(ip, self.mac04["tailnet_ip"])
         self.assertEqual(port, PORT)
@@ -118,9 +119,8 @@ class OpsConsoleStandbyContract(unittest.TestCase):
     # ── 4) 监督机制与部署脚本不得与契约漂移 ──────────────────────────
     def test_supervisor_uses_same_app_port_and_ip(self):
         text = SUPERVISOR.read_text(encoding="utf-8")
-        self.assertIn("tools/ops_console.py", text)
-        self.assertIn('PORT="%d"' % PORT, text)
-        self.assertIn('BIND_IP="%s"' % self.mac04["tailnet_ip"], text)
+        self.assertIn("ops-console|tools/ops_console.py|%d" % PORT, text)
+        self.assertIn(self.mac04["tailnet_ip"], text)
         self.assertIn("nohup", text, "监督脚本必须能把实例拉起来")
 
     def test_installer_targets_same_label_and_template(self):

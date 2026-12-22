@@ -117,8 +117,16 @@ class DiscoverServicesTests(unittest.TestCase):
             path=types.SimpleNamespace(exists=lambda p: True),
             environ={},  # TAILSCALE_SOCKET 未设 ⇒ 候选顺序确定
         )
+        # ⚠ 2026-12-22 §5.9 二十五：解析缝也必须 fake。
+        #   tailscale_runtime 重构后 scan_serve 先问 _resolve_ts_bin()；
+        #   本机装了 tailscale 时它返回真路径 ⇒ 老 fake 够用；
+        #   **CI runner 上没有 tailscale ⇒ 它返回 None ⇒ scan_serve 直接返回 {}**
+        #   ⇒ 候选循环根本没跑 ⇒ 老用例在 CI 上必红（本地却绿）。
+        #   ⇒ 这里把两个解析函数一起 fake 掉，用例就与本机装没装 tailscale 无关了。
         with mock.patch.object(discover.subprocess, "run", side_effect=_fake_run), \
-             mock.patch.object(discover, "os", fake_os):
+             mock.patch.object(discover, "os", fake_os), \
+             mock.patch.object(discover, "_resolve_ts_bin", return_value="/usr/bin/tailscale"), \
+             mock.patch.object(discover, "_resolve_ts_socket", return_value=None):
             found = discover.scan_serve()
         self.assertEqual(found, {3000: "http://127.0.0.1:3000"})
         self.assertGreaterEqual(len(calls), 3, "必须逐个候选试到真的拿到配置为止")

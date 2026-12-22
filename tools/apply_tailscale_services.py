@@ -58,14 +58,21 @@ def local_ips() -> set[str]:
       `/opt/homebrew/bin/tailscale` 写死（换机/换 socket 会静默失效）。
     """
     ips = {"127.0.0.1", "::1"}
-    cmd = _ts_cmd("ip", "-4")
-    if cmd is not None:
-        try:
+    # ⚠ 2026-12-22 §5.9 二十五：解析调用也必须在 try 里。
+    #   tailscale_runtime.tailscale_command() 在**本机没有 tailscale CLI** 时
+    #   会抛 FileNotFoundError（require_binary=True 的语义）——
+    #   「本机没装 tailscale」是合法状态（CI runner / 非 tailscale 节点），
+    #   以前 try 只包住 subprocess.run ⇒ 解析阶段的异常直接冒出去，
+    #   apply_tailscale_services 在这类机器上整条崩（CI 的 ERROR 就是这么来的）。
+    #   ⇒ 解析与执行一起兜住：取不到 tailnet 地址就只当没有，回环仍然成立。
+    try:
+        cmd = _ts_cmd("ip", "-4")
+        if cmd:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
             if p.returncode == 0:
                 ips.update(p.stdout.split())
-        except Exception:
-            pass
+    except Exception:
+        pass
     return {i for i in ips if i}
 
 

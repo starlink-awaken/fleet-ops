@@ -8841,3 +8841,352 @@ step derp_allowlist /opt/homebrew/bin/python3.13 -B tools/derp_proxy_allowlist_c
 
 - 跨 DERP 中继的长时间传输，**每个块成功都要落一行日志**，并且要在开头先查目标端是否已有产物
 - 收工前必须先查目标端实际状态，不要只信脚本退出码
+
+---
+
+## §0.89 审计名单从 inventory 派生 + 五个节点的 NO_PROXY 漂移修复（2026-12-22）
+
+### 一、名单口径不一致（根因）
+
+旧 `T0_NODES` 是**手写**的 7 个 `unit-*` 别名：
+
+    unit-hv-02 unit-nas-01 unit-hv-03 unit-net-01 unit-mac-01 unit-mac-03 unit-mac-04
+
+三个问题：
+
+1. **覆盖错**：`control-01` / `infra-ops-01` 在 inventory 里是 `tier=T0`，却完全不在名单；
+   而 `unit-nas-01` 等 `T1` 反而在。
+2. **名字错**：`unit-hv-02` / `unit-hv-03` / `unit-net-01` 在 inventory 里**不是 id**，
+   只是 SSH 别名 —— 名单和台账无法对账。
+3. **漏登记无感**：新增 T0 机器只要忘了改这一行，审计永远"看起来正常"。
+
+⇒ 改为**从 `inventory/hosts.toml` 派生**：`status=active` 且 `tier in (T0,T1)` 且
+有 `ssh_alias` 的机器，按 `T0 优先 + id 字典序` 排序，用别名做 SSH 入口。
+派生失败时兜底 `unit-mac-03`（**明确单节点，不允许空名单** —— 空名单等于零覆盖零告警）。
+
+派生后名单（12 台）：
+
+    mini-ts um870 infra-ops-01 285h-01 285h-02 285h-03
+    mbp-ts studio-ts unit-mac-03 unit-mac-04 unit-nas-01 unit-studio
+
+**踩坑**：中枢上 `python3` 是系统 3.9（无 `tomllib`），派生脚本 `import tomllib` 直接
+`ModuleNotFoundError` ⇒ 退化成单节点。已改为按候选链挑 3.11+ 解释器
+（`python3.13 → 3.12 → 3.11 → ... → python3`），并在 `tests` 里钉死。
+
+### 二、五个节点的 NO_PROXY 漂移（同一根因，不同表现）
+
+| 节点 | inventory id | 修复前 | 修复后 |
+|---|---|---|---|
+| 285h-01 | unit-hv-01 | `Online=False` | `Online=True / Health=[]` |
+| 285h-02 | unit-hv-02? | `Online=False` **+ DERP 混进 NO_PROXY** | `Online=True`，DERP 已移除 |
+| 285h-03 | 285h-03 | `Online=False` | `Online=True / Health=[]` |
+| infra-ops-01 | infra-ops-01 | 缺控制面域名 | `Online=True / Health=[]` |
+| exec-host-01 | exec-host-01 | `Health= hasn't received a network map in 2m10s` | `Online=True / Health=[]` |
+
+共同根因：drop-in 的 `NO_PROXY` 只有
+`localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net`，
+**缺 `controlplane.tailscale.com,login.tailscale.com`** ⇒ tailscaled 把控制面请求也丢给
+`http://192.168.77.10:17890` ⇒ 长轮询超时 ⇒ 收不到 network map ⇒ 掉线。
+
+**285h-02 额外违规**：`NO_PROXY` 里混进了 `derp.fshwjw.top` 与 `120.48.23.127`
+—— 正是 §0.60/§0.61 明令禁止的情形（WAN 断时绕过救援代理直连 DERP）。已移除。
+
+### 三、判据订正：Health=[] 不等于在线
+
+审计曾出现 `Health=(无告警)` 与 `Online=False` 并存。两者不矛盾：
+
+- `Health` 只反映 tailscaled **自身**的告警项；
+- "连续 N 分钟收不到 network map" 要等 `Self.Online` 翻转才体现。
+
+⇒ **两个都要看**。只看 `Health=[]` 会漏掉故障；只看 `Online` 会被瞬时抖动误报。
+
+### 四、操作纪律（本次实际发生）
+
+第一版修复脚本写成 `Environment="NO_PROXY=NO_PROXY=..."` —— 按第一个 `=` 切分，
+而不是按 `NO_PROXY=` 切。发现后**立即从备份还原**再修正重发，未造成遗留错误状态。
+五台机器的备份均在 `/etc/systemd/system/tailscaled.service.d/*.bak-*-{add-controlplane,policy}`。
+
+### 五、附带修复：双真源
+
+`service_ctl.py` / `service_inventory.py` 的 `_local_tailnet_ip()` 原硬编码
+`/opt/homebrew/bin/tailscale` + brew socket，在非 Homebrew 布局的机器上直接 `return None`
+⇒ "本机"判定失效。已统一改用 `tools/tailscale_runtime.py`。
+
+验证：hub 上 `service_inventory.py --node unit-mac-03` 正常输出 10 项未登记服务。
+
+### 六、遗留
+
+- `control-01`(mini-ts)：`tailscale ping` 通（IPv6 direct），但**所有 TCP 端口不通**
+  （22/80/443/5900 全 closed），本机自测 `100.64.110.118:22` 成功 ⇒ 入站被系统层丢。
+  需 root 查 `pfctl -s rules` 或关 stealth mode 验证（**未执行，需属主授权**）。
+- `unit-mac-04`：Tailscale SSH banner 超时 + LAN fallback 公钥拒绝 ⇒ 审计 UNKNOWN。
+- `unit-nas-01`：Tailscale 在容器内，SSH 账号无 Docker socket 权限 ⇒ 仅接口层 OK。
+
+---
+
+## §0.90 掉线根因定案：TCP 重传风暴，不是配置（2026-12-22）
+
+`§0.89` 修完五台 `NO_PROXY` 后，285h-01 在 14:14 又掉线。本轮把根因查到 **TCP 层**，并
+**推翻**「加控制面域名就能修好掉线」这一说法。
+
+### 一、配置确实修对了（有数字）
+
+| 指标 | 12-21（修复前） | 12-22（修复后） |
+|---|---|---|
+| `unexpected hostname`（dnscache 错） | 11,624 条 | **0 条** |
+| `not-in-map-poll` 掉线 | 3 / 4 / 8 次（33/34/35） | 5 / 6 / 4 次 |
+
+⇒ **配置错误已消除**，掉线次数**持平**。掉线与 `NO_PROXY` 无关。
+
+### 二、真正的根因：TCP 重传风暴（决定性证据）
+
+`infra-ops-01` 卡死时的 `ss -tin`：
+
+```
+retrans:1/15  backoff:14  cwnd:1  ssthresh:7  rto:120000
+bytes_retrans:2589  bytes_acked:7354      ← 重传率 35%
+lastrcv:1056091  busy:937127ms            ← 17.6 分钟没收到数据
+notsent:34572                              ← 34KB 排队发不出去
+```
+
+- `backoff:14` 已到指数退避极限、`rto:120000`（120 秒）、`cwnd:1`（拥塞窗口塌到 1）。
+- 控制面长轮询正好 2 分钟超时 ⇒ `map response long-poll timed out!` ⇒ `not-in-map-poll`。
+
+**对照**：285h-01/02/03 同一时刻 `cwnd:10`、零重传 ⇒ 这是**单机瞬时链路态**，
+不是全网出口故障，也不是控制面服务故障。
+
+### 三、判据（以后照这个看，别再看 Health）
+
+1. `Health=[]` **不等于**在线 —— 它只反映 tailscaled 自身告警。
+2. `not-in-map-poll` 计数**不反映严重程度** —— 长轮询正常就会刷。
+3. 真判据：`ss -tin | grep 192.200` 的 **`backoff` / `cwnd` / `retrans`**。
+   `backoff≥10` 或 `cwnd=1` 就是卡死；`cwnd:10` 就是健康。
+
+### 四、为什么之前那些修复"看起来有效"
+
+重启 tailscaled 只是**恰好等到链路恢复**，不是修复。14:21:40 的日志写得很清楚：
+
+```
+lite map update error after 26.424s: ... read: connection timed out
+control: controlhttp: forcing port 443 dial due to recent noise dial
+control: netmap: got new dial plan from control      ← 这里才恢复
+```
+
+⇒ 恢复点是**控制面下发新 dial plan**，与重启无因果关系。
+
+### 五、处置
+
+**不改配置**（配置已正确）。这类卡死会自愈（实测 2–8 分钟），且：
+
+- `tailscaled-health-watchdog.timer` 已在 3 次连续 stale 后重启（cooldown 900s）；
+- 若频繁复发，正确方向是查**单位出口到 192.200.0.0/16 的链路质量**
+  （丢包/路由/中间设备），不是继续改 `NO_PROXY`。
+
+### 六、遗留
+
+- 掉线自愈间隔 2–8 分钟，期间 `Self.Online=False` ⇒ 审计会瞬时 FAILED。
+  建议审计对「仅 `Online=False` 但 `Health` 无控制面告警」加一次 30s 复核，
+  避免每 5 分钟一次假告警（**未实施**）。
+
+---
+
+## §0.91 全面优化修复批次：审计口径收口 + collect 判活（2026-12-22）
+
+承 `§0.90`（根因＝TCP 重传风暴，非配置）。本轮把"配置修对了但观测面还在误报"的
+一批代码缺陷逐项修掉并部署到中枢。全部改动本地回归 + 中枢实跑双验。
+
+### 一、审计名单派生补全 T0（defect 1）
+
+`tools/audit-tailscaled-health.sh` 的 `--fleet` 名单此前只取 `ssh_alias`，漏掉
+无 `ssh_alias` 的 T0（`genesis-obs-01`/`infra-net-01` 从未被审计）。改为按
+`ssh_alias → access_name → id → aliases` 依次 `ssh -G` 解析，全失败且 `tier=T0`
+则回退 `tailnet_ip`。实测派生 16 台，5 台 T0 全覆盖：
+`control-01→mini-ts`、`exec-host-01→um870`、`genesis-obs-01→unit-ops-02`、
+`infra-net-01→unit-net-01`、`infra-ops-01→infra-ops-01`。
+
+### 二、SSH 超时不再冒充宕机（defect 5 前置，承 §0.90）
+
+`run_remote_audit` 引入 `TRANSPORT_ERROR_RE`，主/fallback 命中传输类错误一律
+`return 2`(UNKNOWN)，`--fleet` 汇总里 UNKNOWN 不计失败退出码。此前把 net-01 的
+`Operation timed out` 判 FAILED ⇒ 实测 100 次审计 83 次 rc=1，全是这一条噪声，
+而该节点 6 次 SSH 全通、ping 0% 丢包。
+
+### 三、UNKNOWN 过半 = 观测面失效（defect 5）
+
+全 UNKNOWN 也 exit 0 会让"审计器瞎了"显示成全绿。新增：`unknown > total/2`
+⇒ 打 `tailscale_t0_audit: 观测面失效` 且 rc=1。逻辑实测：10/16 触发、7/16 不触发。
+
+### 四、降级 ≠ 宕机（本轮 hub 实跑暴露）
+
+`285h-03`/`studio-ts`/`unit-studio` 的 Health 是「could not connect to the
+'Alibaba-Beijing' relay server」但 `Online=True`——节点在 tailnet 里活着，只是某个
+DERP 区域不通。此前 `health_count != 0` 一律判 FAILED，把降级和宕机混为一谈。
+判据收敛：只有 `BackendState != Running` 或 `Online != True` 才 rc=1；
+`Online=True 且 Health 非空` 打「⚠ 降级告警」不进判死。已补回归测试。
+
+### 五、collect 对 control-01 的假 down（defect 2）
+
+`control-01` 入站 TCP 被 macOS 应用防火墙 stealth 丢弃（22/80/443 全 closed），
+但 `tailscale ping` 3/3 通、`BackendState=Running`——此前连续 890 次判 down。
+新增 `tailnet_alive()`：SSH 全败后补一次 tailnet 判活，通则归 `noaccess`
+（不可达类，下游已处理）而非 `down`（宕机）。实测该台 state 由 down→noaccess，
+reason=`SSH 不通但 tailscale ping 通(机器可达, 采集通道被挡)`。
+
+### 六、warm_tailscale_path 真 bug：裸命令名（defect 9 订正）
+
+原 `subprocess.run(["tailscale","ping",...])` 用裸名，cron 的 PATH 里没有
+tailscale ⇒ `FileNotFoundError` 被 except 静默吞掉，**预热从未生效**。
+改为经 `tailscale_runtime.resolve_tailscale_bin()` 取绝对路径。
+⚠ 订正：此前一处分析称 `--c 1` 是无效 flag——实测 tailscale 1.106.7 `--c 1` rc=0
+**有效**，予以保留；真正的 bug 是命令名不是 flag。
+
+### 七、cycle.sh 空 HUB fail-closed（defect 8）
+
+`HUB` 为空时原逻辑跳过 heartbeat 却继续跑全量 collect ⇒ 任何未配 hub 的机器
+手工跑一次会对 42 台发跨网 SSH 风暴并写假 down。新增：`HUB` 空 ⇒ 打印 abort
+并 exit 3。实机验证 exit=3。
+
+### 八、shellcheck SC2337（defect 11）
+
+pipefail 下 `echo|grep -q`、`printf|grep -q` 退出码有 SIGPIPE 竞态（grep 提前退
+出 ⇒ echo 吃 141），会偶发翻转判据。audit 脚本 5 处统一改 here-string `<<<`。
+`shellcheck -S warning` SC2337 计数归 0。
+
+### 九、生产变更
+
+- `watchdog-ops-hub` 装回中枢 crontab（此前在实机丢失，drift_check 报 crit）。
+  用官方 `tools/hub_crontab.py --install`，备份 `~/Library/Logs/fleet-ops/crontab.bak-*`。
+  实机 `crontab -l | grep -c` = 1。
+- VM 99110 经核查是**演练克隆**（快照 `j05gen2-preexec`、磁盘仅 4G、onboot=0、
+  双 ipconfig0）⇒ 不加生产备份，降级为「需属主确认」（关闭/删除/纳入）。
+
+### 十、验证与部署
+
+- 聚焦回归：`test_collect_probe test_audit_tailscaled_health test_cycle_lan_launch
+  test_tailscale_runtime` = 51 tests OK。
+- 全量：`Ran 1994 tests`，3 error 均为已知非本次改动——2 个 pytest loader
+  （`make test-pytest` 29 passed 覆盖）+ 1 个 `ts_proxy_watchdog` 时序 flake
+  （单独跑 1.4s OK，该文件本次未改）。
+- 中枢哈希对齐：`collect.py` `2345236b…`、`audit-tailscaled-health.sh` `60bd0a75…`、
+  `cycle.sh` `4451f319…`、`tailscale_runtime.py` `0af4830d…` 本地=hub。
+- hub 实跑 `--fleet` 最终 `exit=0`；`um870`/`infra-ops-01` 重启 tailscaled 后曾恢复
+  `Online=True`，随后又因 §0.90 链路态再掉 ⇒ 属网络层遗留，非代码。
+
+### 十一、遗留
+
+- `infra-ops-01`/`unit-net-01` 反复掉线：根因是单位出口到 `192.200.0.0/16` 的 TCP
+  重传风暴（§0.90），需网络层处置或给掉线加 30s 二次复核（审计对
+  「仅 Online=False 且无控制面告警」的瞬态可延后判定）。
+- LAN 侧 `ops@192.168.77.31`/`237` 从 hub 与 PVE 均 publickey 拒绝 ⇒ hub→节点 LAN
+  跳板密钥缺失，掉线时无法走 LAN 兜底重启（Tailscale SSH 又依赖 tailnet 本身）。
+- `serve_guard.py:57`/`discover_services.py:94`/`anycast_http_probe.py:52` 仍硬编码
+  `/opt/homebrew/bin/tailscale`——仅 hub(macOS) 跑、路径必在，风险低，记 P2。
+
+### §0.91 补：掉线瞬态复测（§0.90 六 的「未实施」已落地，2026-12-22）
+
+`§0.90 六` 遗留项「建议审计对仅 `Online=False` 但无控制面告警的瞬态加延时复核」——本轮
+实施。`--fleet` 汇总里：某节点首轮 rc=1 且输出命中瞬态签名（`BackendState=Running` 且
+`Online=False`）⇒ `sleep ${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}` 后对该节点复测一次：
+- 复测 rc=0 ⇒ 记 `TRANSIENT（复测已自愈, 不计失败）` 并 continue；
+- 复测 rc=2 ⇒ 计入 unknown（观测受限）；
+- 复测仍 rc=1 ⇒ 真故障 `FAILED`，rc=1。
+
+真宕机（`BackendState != Running`）与首轮传输类（rc=2）都不进复核，不拖慢环。
+依据：中枢每 300s 跑审计，恰落在 §0.90 的 2–8 分钟自愈窗口里会把"正在自愈"报成宕机。
+
+实测（hub, RECHECK_SLEEP=20）：`um870` 首轮 Online=False 命中签名→复测仍 False→正确判
+FAILED（是真 §0.90 掉线，非瞬态）→按既有处置 `systemctl restart tailscaled` 恢复
+`Running True []`。恢复后重跑全量 `--fleet` **exit=0**：无假宕机，其余为
+`降级告警`（Online=True 但某 DERP 中继不稳，非致命）或 `UNKNOWN`（SSH 传输受限）。
+⚠ 观察：多台 285h-01/studio-ts/unit-mac-03/unit-mac-04/unit-studio 的 Health 同为
+「could not connect to Alibaba-Beijing relay」⇒ 该中继点本身在抖，属网络层，非节点故障。
+补回归测试 `AuditTransientRecheckTests`(3 用例)，审计模块 28 tests OK。
+
+### §0.91 补二：collect 拓扑连线拿不到 Peer（裸命令 + 缺 --socket 双错，2026-12-22）
+
+`tools/collect.py` 采 `tailnet_peers` 那段原是 `subprocess.run(["tailscale","status","--json"])`
+裸命令名 + 不带 socket，两个坑叠加：
+1. 裸 `"tailscale"` 依赖 cron 的 PATH（通常 `/usr/bin:/bin`），Mac 上 tailscale 在
+   `/opt/homebrew/bin` ⇒ `FileNotFoundError` 被外层 `except Exception: pass` **静默吞**；
+2. 即便找到 CLI，中枢 tailscaled 跑在 `/var/run/tailscale.brew.sock`，裸 `tailscale status`
+   走默认 socket ⇒ 挂到超时。
+
+两者都让 `tailnet_peers` 恒空 ⇒ **实测中枢 `state.json` 里 `Peer=0`**，HawkUI-Fleet 拓扑连线
+拿不到任何边（收集器别的字段正常，所以不易察觉）。改为 `tailscale_command("status","--json")`
+（统一解析 bin+socket，timeout 5→8）。实跑 collect rc=0，`state.json Peer= 39 | hosts= 36`。
+回归 `tests.test_collect_*` + 审计/runtime/cycle 共 81 tests OK。
+
+### §0.91 补三：shellcheck SC2337/SC2034 清零 + 硬编码 tailscale 路径收口（2026-12-22）
+
+`SC2337`（pipefail 下 `cmd | grep -q` 的 grep 提前退出会让上游收到 SIGPIPE 141 ⇒ 整条管道
+判失败）与 `SC2034`（write-only 死变量）是两类**静默假失败/死代码**。本轮全仓清零：
+
+- `scripts/diagnose_cpe.sh:26` ssh|grep -q 假失败 → `grep -q … <<<"$(ssh …)"`
+- `scripts/switch_bot_gateway.sh:43,46` echo|grep -q → here-string
+- `tools/distribute-standby-key.sh:91` ssh|tail|grep -q 假失败(加成功却报 FAIL) → 先收全量到 `_key_count` 再 grep
+- `tools/enable-macos-tailscale-proxy.sh:223` echo|grep -q ×2 → here-string
+- `tools/install-logrotate-agent.sh:109` crontab|grep -q → 收全量 `_crontab_dump`
+- `tools/lan-route-en10.sh:31,44` ifconfig|grep -q / echo|grep -q → here-string
+- `tools/restore-standby-serve.sh:82` printf|grep -qi → here-string
+- `tools/ts_proxy_watchdog.sh:367,395` `wg_tx` 未用 / `WG_SESSION_STALLED` write-only → read 用 `_wg_tx`；移除死标志
+- `scripts/sync_infer01.sh:114` `attempt` 未用 → `_attempt`
+- `tools/model_fleet/u02-nas-cold-sync.sh:21` `MBP_KEY` 从未引用 → 移除
+- `tools/refresh-unit-mac-03-netmap.sh:21` `n` 未用 → 移除(并少一次 SSH 往返)
+
+`anycast_http_probe.py` 的 `TAILSCALE_BIN="/opt/homebrew/bin/tailscale"` 改走
+`tailscale_runtime.resolve_tailscale_bin()`(带回退), 与其它脚本同源。
+验证: 全仓 `shellcheck -S warning` 的 SC2337/SC2034 归零; `bash -n` 全部通过;
+相关 113 tests OK; watchdog 46 tests OK。
+
+### §0.91 补四：TODO — VM 99110 后续清理（2026-12-22，待办）
+
+**待办**：VM 99110（演练克隆 `vm-code-01`，快照 `j05gen2-preexec`）停机 + 择机删除。
+
+现状（2026-12-22 20:13 实测，PVE `exec-host-01`/`unit-hv-02`）：
+- `qm status 99110` = **running**；`onboot: 0`（重启不自启）；6 核 / 12288 MB / thin 盘 64G（Data 4.01% ≈ 2.5G）
+- 实际占用低：`2.3% cpu / 3.8% mem`（约 470M）
+- 快照：`j05gen2-preexec`（2026-12-16 09:55，B03 item97 pre-exec rollback point）
+- **无任何依赖**：`jobs.cfg`、其他 `qemu-server/*.conf` 均不引用 99110 / 10.77.0.11
+
+决策（用户 2026-12-22 20:18 拍板）：**停机保留** —— 先 `qm shutdown 99110` 释放内存槽位，
+磁盘 + 快照原样留着当演练回滚证据；可随时 `qm start 99110` 起回。后续确认 item97 不再需要回滚时
+再 `qm destroy 99110`（不可逆，删 64G 盘配置 + 快照）。
+
+执行命令（需 PVE root，待办执行）：
+```
+ssh unit-hv-02 'qm shutdown 99110 && qm status 99110'
+# 确认停机后：
+ssh unit-hv-02 'qm config 99110 | grep onboot'   # 应为 onboot: 0
+```
+
+### §0.91 补五：NAS pve-dumps 保留策略（2026-12-22）
+
+**问题**：NAS `/home/xiamingxing/pve-dumps/dump` 只增不减。lxc 110 累计 25 次备份、19G；
+PVE 本地有 `keep-last=3/10` 策略，但 NAS 副本从无保留策略（`keep-last` 只作用于 PVE 本地）。
+
+**修复**：新增 `tools/pve-dumps-retention.sh`，双阈值取更宽松（不误删）：
+- 每个 vmid 按「备份类型 + 时间戳」分组，保留最近 `KEEP` 份（默认 10）；
+- 同时保护 `KEEP_DAYS` 天内（默认 14 天）产生的备份，无论份数；
+- 默认 dry-run，`--apply` 才真删；只碰 `vzdump-*` 命名；按 vmid 分组计数。
+
+**踩坑（已写进脚本注释）**：判定「近期」必须用**文件名里的备份时间**，不能用 mtime。
+pusher 是 `cat | ssh cat > file` 流式落盘，NAS 端 mtime 全变成「推送时刻」
+（实测 23 份 lxc 的 mtime 都是 12-19）⇒ 用 mtime 判会把一个月前的旧备份全当
+「今天刚做的」而永不清理。
+
+**落地**：
+- NAS 用户无 crontab 权限（`crontabs/xiamingxing/: Permission denied`，属 root），
+  故改由 PVE 端 `nas-dump-pusher.sh` 尾部追加远程清理钩子（推送后调用，失败非致命）：
+  `ssh $NAS "KEEP=10 KEEP_DAYS=14 bash /home/xiamingxing/bin/pve-dumps-retention.sh --apply"`
+- 脚本固定安装在 NAS `/home/xiamingxing/bin/pve-dumps-retention.sh`（755）。
+- PVE pusher 备份 `nas-dump-pusher.sh.bak-20261222-124230-retention`，`sh -n` 通过。
+
+**实测**：
+- 修剪前 NAS 19G / lxc-110 25 次（100 文件）；执行后 17G / 14 次（56 文件）。
+- qemu 101/102 各 6 份 < KEEP ⇒ 不动。
+- 端到端验证：pusher 重推 12-07 旧文件后，retention 钩子随即删除 ⇒ NAS 终态正确。
+- 新增 `tests/test_pve_dumps_retention.py`（7 用例：dry-run/apply/近期保护/非 vzdump 不碰/分组计数/缺目录非零）。
+
+**已知冗余**：PVE 本地 `keep-last=3` 的旧文件（如 12-07）每次推送会把已删的旧文件
+重新推回再删掉，形成「推-删-推」循环。NAS 终态正确，仅每次推送有冗余 I/O；
+待 PVE 本地 `keep-last` 最终清理后自然消失。

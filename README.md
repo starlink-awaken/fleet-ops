@@ -107,6 +107,11 @@ tests/                      单元测试与 HawkUI 命名测试,含"仓库里没
 
 ```sh
 echo studio-01 > ~/.config/fleet-ops/host        # 本机在清单里的 id
+echo unit-mac-03 > ~/.config/fleet-ops/hub       # 中枢(跑采集/审计的那台); 中枢自己 host=hub
 make test && make check
 make install-swiftbar                             # 菜单栏
 ```
+
+⚠ 2026-12-22 §0.91: `host` 与 `hub` 是**每台机器本地私有**的角色配置, 不入仓(各机不同)。
+缺 `hub` 时 `tools/cycle.sh` 会 fail-closed 直接退出(exit 3), 不会误跑全量采集把别台机器
+写成假 down。中枢 machines: `echo unit-mac-03 > ~/.config/fleet-ops/host` 且 hub 同值。

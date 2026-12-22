@@ -120,5 +120,34 @@ class ControlplaneJudgementTests(unittest.TestCase):
         self.assertIn("IPv6", body, "真因是 IPv6 路径不可达，必须写明")
 
 
+class FleetFallbackTests(unittest.TestCase):
+    """T0 横向审计必须把可验证的旁路纳入探测路径。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = AUDIT.read_text()
+
+    def test_mac04_uses_lan_fallback_through_hv01(self):
+        self.assertIn('unit-mac-04)', self.body)
+        self.assertIn('xiamingxing@192.168.77.204', self.body)
+        self.assertIn('direct LAN', self.body)
+        self.assertIn('collector-guard', self.body)
+        self.assertIn("'sh -s --'", self.body)
+        self.assertIn("exec /bin/bash -s -- --local", self.body)
+
+    def test_exec_host_keeps_lan_fallback(self):
+        self.assertIn('unit-hv-02)', self.body)
+        self.assertIn('root@192.168.77.10', self.body)
+
+    def test_mac04_transport_failure_is_unknown(self):
+        self.assertIn('UNKNOWN (Tailscale SSH 与 LAN fallback 均不可用，未判定服务健康)', self.body)
+        self.assertIn("grep -Eqi 'permission denied|authentication|timed out|banner exchange|unknown port|no route'", self.body)
+
+    def test_nas_unknown_is_explicitly_scoped(self):
+        self.assertIn('UNKNOWN (Tailscale 在容器内，当前 SSH 账号无 Docker socket 权限)', self.body)
+        self.assertIn('[ "$node_rc" -eq 2 ]', self.body)
+        self.assertIn('[ "$node" = "unit-nas-01" ]', self.body)
+
+
 if __name__ == "__main__":
     unittest.main()

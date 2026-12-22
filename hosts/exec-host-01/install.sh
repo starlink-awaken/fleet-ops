@@ -34,6 +34,9 @@ DROPINS=(
   "ts-proxy-tunnel-wg-hk.service.d/10-backoff.conf"
 )
 
+PROXY_SRC="$REPO_ROOT/tools/ts_controlplane_proxy.py"
+PROXY_DEST="/usr/local/bin/ts_controlplane_proxy.py"
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE="check"; shift ;;
@@ -56,7 +59,7 @@ say() { printf '%s\n' "$*"; }
 hr()  { printf '%s\n' "------------------------------------------------------------"; }
 
 install_one() {
-  local src="$1" dest="$2" backup=""
+  local src="$1" dest="$2" mode="${3:-0644}" backup=""
   if [ ! -f "$src" ]; then
     say "  缺少源文件: $src" >&2
     return 1
@@ -75,7 +78,7 @@ install_one() {
     say "  备份旧文件: $backup"
   fi
   mkdir -p "$(dirname "$dest")"
-  install -m 0644 "$src" "$dest"
+  install -m "$mode" "$src" "$dest"
   say "  已落盘: $dest"
 }
 
@@ -94,6 +97,9 @@ for dropin in "${DROPINS[@]}"; do
   say "drop-in $dropin"
   install_one "$SRC/dropins/$dropin" "$DEST/$dropin"
 done
+
+say "proxy script"
+install_one "$PROXY_SRC" "$PROXY_DEST" 0755
 
 if [ "$MODE" = "check" ]; then
   hr
@@ -116,6 +122,7 @@ done
 for dropin in "${DROPINS[@]}"; do
   sha256sum "$SRC/dropins/$dropin" "$DEST/$dropin"
 done
+sha256sum "$PROXY_SRC" "$PROXY_DEST"
 
 hr
 say "systemctl is-active:"

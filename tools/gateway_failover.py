@@ -7,13 +7,18 @@
 ⇒ **VIP 多宿主 ≠ 故障切换**。
 所以主备切换只能自己在网关层做 —— 网关是本轨完全控制的一层。
 
-## 后端拓扑（2026-12-21 按实测重写；真源 = BACKENDS 表）
+## 后端拓扑（2026-12-22 按实测重写；真源 = BACKENDS 表）
 中枢 = **unit-ops-01 / 100.111.221.105**（de-mac 迁移后六条中枢服务的唯一在役宿主）。
 ⚠ 旧主 unit-mac-03 (100.93.88.38) 的六旧实例 2026-12-18 已退役 ⇒ 继续指它 = 必然 502。
-⚠ 旧备 unit-mac-04 (100.106.3.109) 的 18633/18634/18636/18637/3000/3001
-  于 2026-12-21 21:50 从网关视角逐口实测**全部无监听** ⇒ 目前**没有活着的备用实例**
-  ⇒ BACKENDS 里**没有 backup 行**；挂死 backup 只会维持「有备用」的错觉。
-  并发轨道重建 mac-04 的 launchd 批次后，在 BACKENDS 加一行即可自动恢复。
+✅ 备用 = **unit-mac-04 (100.106.3.109) 的 ops-console(18634)**（2026-12-22 恢复）：
+  该机 18633/18636/18637/3000/3001 至今**仍无监听**（观察台不在重建批次内）
+  ⇒ 这四个端口**不挂 backup**（挂死备只是维持「有备用」的错觉）；
+  只有 18634 是**实测活着**的备用实例（gateway 视角 TCP 3/3 通、/healthz 200）
+  ⇒ BACKENDS 里只有 ops_console_be 有 backup 行。
+  ⚠ 备用实例绑的是**自己的 tailnet IP**（不是回环+serve）：
+     网关的 Host 头是**主**后端节点名，而 tailscale serve 按 Host 路由
+     ⇒ 走 serve 的话备用机会被判成「别的 Host」而 404。
+     详见 hosts/unit-mac-04/standby/README.md。
 
 ## 机制要点（都是实测踩出来的）
 - 后端清单的**唯一真源**是 BACKENDS：upstream 块、ops_selfcheck 的网关侧探测、
@@ -55,9 +60,9 @@ HUB = "100.111.221.105"
 # ⇒ 代理到新中枢时 Host 头必须是 unit-ops-01（既不是旧名，也不是 VIP 名）。
 HUB_HOST = "unit-ops-01"
 OLD_HUB_HOST = "unit-mac-03"      # 迁移前的中枢节点名（Host 头订正用）
-# 备用机后端（备）—— ⚠ 2026-12-21 21:50 实测该机**六个端口全无监听**
-# ⇒ 目前没有活着的备用实例（BACKENDS 里因此没有 backup 行）；
-#   并发轨道重建 mac-04 的 launchd 批次后，把 backup 行加回 BACKENDS 即可。
+# 备用机后端（备）—— 2026-12-22 起**只有 18634 是活的**（ops-console 备用实例）。
+#   该机其余端口（18633/18636/18637/3000/3001）实测仍无监听 ⇒ 不挂 backup。
+#   备用实例的部署与回滚：hosts/unit-mac-04/standby/README.md
 STB = "100.106.3.109"
 STB_HOST = "unit-mac-04"
 
@@ -82,8 +87,16 @@ STB_HOST = "unit-mac-04"
 #     fleet-hub（**不含观察台**）；等那批实例**实测在监听**之后，
 #     在这里加一行 ("backup", STB, 18634) 即可 ——
 #     渲染、收敛、契约测试三处会自动跟上（BACKENDS 是唯一真源）。
+# ✅ 2026-12-22 更新：ops-console(18634) 已在 unit-mac-04 上**实测恢复**
+#   （实例形态：绑 100.106.3.109 的 tailnet IP + cron 监督，
+#    见 hosts/unit-mac-04/standby/README.md）
+#   ⇒ ops_console_be 挂上 backup 行；其余四条上游**仍 primary-only**
+#     （该机 18636/18637/3000/18633 至今无监听 ⇒ 挂死备无意义）。
+#   ⚠ 备用实例一旦停摆，BACKENDS 这行就变成死备 ⇒ ops_selfcheck 的 4.9
+#     多轮探测会把它读出来（"时通时不通/全不通"），别把它当装饰。
 BACKENDS = {
-    "ops_console_be":  [("primary", HUB, 18634)],
+    # ✅ 2026-12-22：备用 = unit-mac-04 的 ops-console 备用实例（实测在监听）
+    "ops_console_be":  [("primary", HUB, 18634), ("backup", STB, 18634)],
     "services_api_be": [("primary", HUB, 18636)],
     "fleet_hub_be":    [("primary", HUB, 18637)],
     "hawkui_be":       [("primary", HUB, 3000)],

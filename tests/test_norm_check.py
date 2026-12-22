@@ -30,6 +30,7 @@ def _svc(**over) -> str:
     base = {
         "name": "svc-a", "host": "h1", "address": "100.1.2.3", "local_port": 8080,
         "expose": "serve", "protocol": "http", "health_path": "/healthz", "tier": "T1",
+        "owner": "UNKNOWN",
     }
     base.update(over)
     lines = []
@@ -61,6 +62,11 @@ class NormCheckTest(unittest.TestCase):
         body = _svc().replace('health_path = "/healthz"\n', "")
         errors, _ = self._check(body)
         self.assertTrue(any("health_path" in e and "缺必需字段" in e for e in errors))
+
+    def test_missing_owner_is_caught(self):
+        body = _svc().replace('owner = "UNKNOWN"\n', "")
+        errors, _ = self._check(body)
+        self.assertTrue(any("owner" in e and "缺必需字段" in e for e in errors))
 
     def test_illegal_expose_caught(self):
         errors, _ = self._check(_svc(expose="both"))

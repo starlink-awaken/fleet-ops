@@ -141,3 +141,31 @@ drop-in 就等于回到 base unit 的行为。
 | 4 | 代理直连降级会绕过 SOCKS 的海外 DNS 解析 | 走直连时域名由本地 resolver 解析, 拿到的是国内 A 记录; 走 SOCKS 时由境外 VPS 解析 ⇒ ⇒ 直连降级是「可用性优先」的取舍, 换来的是控制面可达, 放弃的是「DNS 也从境外解析」这个属性; 若本地 DNS 被污染, 直连退路会一起被污染(本次实测 `getent` 与 `dig @8.8.8.8` 给出的 A 记录一致, 未见污染) |
 | 5 | watchdog timer 的 unit 原文未随本目录落账 | 本目录只落了 4 个 base unit + 4 个 drop-in; watchdog 定时器(unit 名与 `OnCalendar`/`OnUnitActiveSec`)本次不在交付范围 ⇒ 仓内尚无它的副本 |
 | 6 | watchdog 的「active 时长」判据用墙钟 | `tools/ts_proxy_watchdog.sh` 用 `ActiveEnterTimestamp`(本机 localtime)与 `date +%s` 求差; NTP 跳变会让 active 时长算错(向后跳 ⇒ 保守地不重启, 向前跳 ⇒ 可能提前满足 120 秒门槛) |
+| 7 | watchdog v4 的「启动窗口保护」对**被 systemd 反复重启**的 unit 是盲区 | `ts-proxy-tunnel-wg-hk` 被 `RestartSec=30` drop-in 每 30s 重启一次 ⇒ 每次都「active < 120s」⇒ watchdog 永远跳过它 ⇒ 2026-12-19 06:37–06:55 实测 `consecutive_failures` 25→32 而 watchdog 一次没动手。判据需补 flapping 检测(按 restart 计数/累计存活时间), 否则这类隧道对 watchdog 不可见 |
+
+## 2026-12-19 06:37 watchdog v4 部署记录（出口恢复后）
+
+| 项 | 值 |
+|---|---|
+| 目标 | `/usr/local/bin/ts_proxy_watchdog.sh`（旧版 23503 字节 / 12-10） |
+| 新版 | 仓内 v4 真源，29180 字节，sha256 `a75c493d54979c1afb6be1b41c04bbd2415ded476e3eb82e8b16c50d8a3813dd`（两端逐字节比对一致） |
+| 调度 | `ts-proxy-watchdog.timer`（enabled，每 2~3 分钟拉起 `ts-proxy-watchdog.service`）⇒ 每轮 `ExecMainStatus=0` |
+| 实跑读数 | ① 出口闸放行：`INFO 站点出口可达 (http://223.5.5.5/ HTTP 404)`；② 判据分层：`socks5:17893 端口未监听 ⇒ unit active 但服务没起`（curl_rc=7）vs `socks5:17892 端口在听但探针失败 ⇒ 疑似半开 SSH 会话`（curl_rc=97/28）；③ 不叠加重启：`交回 systemd 自己的 Restart=always + RestartSec=30 恢复, watchdog 不叠加重启`；④ 自愈记录：06:52:38 `RECOVERED ts-proxy-tunnel-hk.service (socks5:17892 HTTP 302)`、06:55:07 `RECOVERED ts-controlplane-proxy.service (e2e HTTP 302)` |
+| 遗留 | `ts-proxy-tunnel-wg-hk`（17893）仍不通 ⇒ **不是 watchdog 的问题**：它 SSH 的是 WireGuard 底层地址 `10.200.77.1`，而该 WG 会话**从未握手成功**（站点侧 `latest-handshakes=0`、358KB 发 / 0 收；hk-vm 侧看到的对端 endpoint 仍是旧 WAN `223.71.21.102:42483`、最后握手在 2 天 6 小时前）⇒ 站点出站 UDP 51820 这条路不通。到同一台 VPS 的**直连 SSH 隧道(17892)正常** ⇒ 冗余完好，控制面代理已 e2e 302 |
+
+
+## 2026-12-21 17:0x–17:5x 底座迁移：17893 的 WireGuard 底座 → Tailscale/DERP（已上线）
+
+> ⚠ **本段是追加式**，与上文「2026-12-19 06:37 watchdog v4 部署记录」的**遗留**行冲突之处**以本段为准**：17893 现在**通了**，因为它的底座已换。
+> 📎 完整取证链见 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` §5.9 十四；台账见 `docs/PLAN-2026-12-05-unit-site-reliability.md` §0.88。
+
+| 项 | 值 |
+|---|---|
+| 底座（改前） | WireGuard：`ssh -NT -D 127.0.0.1:17893 root@10.200.77.1`（hk-vm 的 `wg-tsproxy` 地址）⇒ ⚠ **该链路只发不收**（`0 B received`），SOCKS 监听器**从未 bind 成功**，unit 却报 `active`（假绿） |
+| 底座（改后） | Tailscale：`ssh -NT -D 127.0.0.1:17893 root@100.102.71.17`（cloud-vps-02 的 tailnet IP），依赖 `tailscaled.service`（原先是 `wg-quick@wg-tsproxy.service`） |
+| 为什么换 | ① WG 用**随机临时源端口**且站点 CPE 无对应映射 ⇒ 回包被丢；② Tailscale 用 **PCP 申请端口映射**（`netcheck` 报 `PortMapping: UPnP, NAT-PMP, PCP`）⇒ 入站可达。⚠ 与 §0.87 的「endpoint 被钉死」说法不同 —— 实测 WireGuard 的 roaming 正常，endpoint 会自动更新 |
+| ACL 前置 | tailnet ACL 需放通 `{"src":["tag:hv"],"dst":["100.102.71.17"],"ip":["tcp:22"]}` —— Tailscale 的**节点可见性严格跟随 ACL**（没有放行关系就互相看不见），所以这一条同时解决「看不见」与「连不上」 |
+| 实测读数 | `17893` **恢复 LISTEN**；经 17893 访问 `controlplane.tailscale.com` = **http=302**；经代理 17890 = **http=302**；watchdog **rc=0 零告警**；`tailscale ping 100.102.71.17` = `pong via 143.203.52.36:41641 ~166 ms`；TCP 22 `open` |
+| 未变 | 端口 `17893`、密钥 `/etc/tailscale-proxy/id_ed25519`、`ServerAliveInterval=30/CountMax=6`、base unit 的 `RestartSec=1`（退避 30 秒仍由 drop-in 承担）、代理上游顺序 `17893 → 17891 → 17892` —— 全部**保持原样** |
+| ⚠ 命名债 | unit 名仍是 `ts-proxy-tunnel-wg-hk`（底座已不是 WG）—— 为不打断 watchdog 的 `17893:ts-proxy-tunnel-wg-hk.service` 配对与 `generated/ports.json` 登记 ⇒ **改名需与并发轨道一起做** |
+| 回滚 | 线上旧件备份：`/etc/systemd/system/ts-proxy-tunnel-wg-hk.service.bak-20261221-175438` |

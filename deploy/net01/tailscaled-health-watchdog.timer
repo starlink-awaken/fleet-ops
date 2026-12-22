@@ -1,0 +1,12 @@
+[Unit]
+Description=Check unit-net-01 tailscaled health every minute
+
+[Timer]
+OnBootSec=120s
+OnUnitActiveSec=60s
+AccuracySec=10s
+Persistent=true
+Unit=tailscaled-health-watchdog.service
+
+[Install]
+WantedBy=timers.target

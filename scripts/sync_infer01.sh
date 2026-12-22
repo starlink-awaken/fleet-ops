@@ -67,6 +67,8 @@ install_file "$ROOT/hosts/infer-01/conf/doc-backup.toml" "$HOME/.config/fleet-op
 #    固定服务端解释器为 Homebrew python3.13（__PYTHON__）：python3.15 在高并发 daemon 线程 +
 #    socket 场景存在线程启动死锁；可用 DOC_BACKUP_PYTHON 覆盖（仅影响 server plist 渲染）。
 PYTHON_BIN="${DOC_BACKUP_PYTHON:-/opt/homebrew/bin/python3.13}"
+# 暂停标记：存在时 run 作业保持 bootout（不自动 bootstrap，--check 也不报未加载漂移）。
+RUN_PAUSE_MARKER="$HOME/.local/state/doc-backup/run.paused"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 for tmpl in "$ROOT"/hosts/infer-01/launchd/*.plist.tmpl; do
   base="$(basename "$tmpl" .tmpl)"
@@ -95,13 +97,17 @@ for tmpl in "$ROOT"/hosts/infer-01/launchd/*.plist.tmpl; do
   if launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
     loaded=1
   fi
+  paused=0
+  if [ "$label" = "com.fleetops.doc-backup-run" ] && [ -f "$RUN_PAUSE_MARKER" ]; then
+    paused=1
+  fi
 
   if [ "$CHECK" = "1" ]; then
-    if [ "$loaded" = "0" ]; then
+    if [ "$loaded" = "0" ] && [ "$paused" = "0" ]; then
       say "[drift] launchd 作业未加载: $label"
       DRIFT=1
     fi
-  elif [ "$changed" = "1" ] || [ "$loaded" = "0" ]; then
+  elif [ "$changed" = "1" ] || { [ "$loaded" = "0" ] && [ "$paused" = "0" ]; }; then
     launchctl bootout "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
     # bootout 后 launchd 可能尚未摘除旧作业，立即 bootstrap 偶发 EIO；短暂重试。
     loaded_ok=0

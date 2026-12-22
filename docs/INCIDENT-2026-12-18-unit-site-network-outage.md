@@ -898,6 +898,140 @@ mobile-mac-01 的 lm-studio、home-mac-01 的 magpie/aetherforge）⇒ 不受此
 - **ops-console 的 6 条 /v1/* 路径**、fleet-hub 根路径等 location 已随配置一起指新中枢；
   本轮只验证了可达性（200），未逐条验业务语义。
 
+### 十九、unit-mac-04 恢复 18634：接入备用 upstream + 主备切换/回切实测（2026-12-22 08:0x–08:2x CST）
+
+#### 一、任务与授权
+
+创造者指令（2026-12-22）：「请在 unit-mac-04 恢复 18634 服务，接入备用 upstream 后实测主备切换与回切，并重跑 ops_selfcheck」。
+
+承接 §5.9 十八 的遗留登记（「备用位空缺 ⇒ 网关没有自动故障转移能力」）。本节记录**从零到有**的全过程，
+含**两处被迫改变方案的地方**（监督机制、备用实例绑定形态），以及**一处并发轨道引入的破坏**（§七）。
+
+#### 二、先量约束：该机能用什么监督机制（C 级实测，不是偏好问题）
+
+恢复服务之前，先把 mac-04 的**机制约束**测清楚，否则装出来的东西撑不过重启：
+
+| 机制 | 实测结果 | 结论 |
+|---|---|---|
+| 用户域 LaunchAgent | `launchctl bootstrap user/501` → **EIO 5**；`launchctl load` → rc 134；`gui/501` 域 **不存在**（Domain does not support specified action） | ❌ 不可用 |
+| 系统域 LaunchDaemon | `sudo -n -l` → 仅 `powermetrics` 是 NOPASSWD，`(ALL) ALL` 要密码 | ❌ 无 root，装不了 |
+| cron | `com.vix.cron` state=running；该机用户 crontab 已有先例（daily_patrol.py） | ✅ 可用 |
+
+⇒ **决定性事实**（并发轨道 README 已载）：该机 **0 个 console 用户登录**时，用户域 LaunchAgent **不加载**
+（2026-12-18 重启复核：17 个用户域 LaunchAgent 全部没起来）⇒ 用户域方案在本机**结构性不成立**，
+不是「再试一次就能好」。⇒ 无 root 前提下，**cron 是该机唯一“无登录会话也生效”的监督机制**。
+
+#### 三、备用实例的形态：绑 tailnet IP（不是回环 + serve）
+
+`tools/ops_console.py` 的 host 参数帮助原话：「备用机(unit-mac-04)只有绑 tailnet IP 才能做网关主备后端」，
+main() 里的注释也写了同一件事。**原因**（C 级实测）：网关 location 的 proxy_set_header Host 是**主**后端节点名
+（unit-ops-01.starling-lungfish.ts.net），而 tailscale serve **按 Host 路由** ⇒ 走回环+serve 的话，网关 failover 时
+发过去的 Host 头会被备用机判成「别的 Host」而 **404**。⇒ 备用实例必须**直绑 100.106.3.109:18634**。
+
+实测（网关视角，2026-12-22 08:0x CST）：
+
+- TCP：`100.106.3.109:18634` **3/3 OPEN**；
+- HTTP：`/healthz` 对 **任意 Host 头**均 200（Host=unit-mac-04… / Host=unit-ops-01… / 无 Host）
+  ⇒ 证实“不经 serve ⇒ 不受 Host 路由约束”这条设计成立。
+
+实例落地形态：
+
+- label `com.fleetops.ops-console-standby`（**独立 label**）；
+- 进程：`/usr/bin/python3 ~/Project/fleet-ops/tools/ops_console.py --port 18634 --host 100.106.3.109`；
+- 监督：`scripts/ops_console_standby_supervisor.sh`（幂等）+ crontab `*/2 * * * *`；
+- 旧 label `com.fleetops.ops-console` **保持退役**（plist 仍改名归档、未注册、未加载）
+  ⇒ 与并发轨道 `expect_absent` 守卫**不打架**（独立 label）。
+
+#### 四、网关侧接入：BACKENDS 加 backup 行 + 四哈希一致
+
+- `tools/gateway_failover.py` 的 **BACKENDS**（唯一真源）：`ops_console_be` 加一行 `("backup", STB, 18634)`；
+  其余四条上游**仍 primary-only**（该机 18636/18637/3000/18633 **至今仍无监听** ⇒ 挂死备只是维持「有备用」的错觉）。
+- `config/fleet-gateway.conf`（仓内 SSOT）同步后 `render(repo) == repo`（收敛形态，契约测试断言）。
+- 上线（`tools/deploy-gateway.sh`）后**四哈希一致**：`70145c5837eed564df24f70f4befc895704da9fc806c4fb4cb27741325abc548`
+  = staged / installed / applied / last-good，nginx active。
+
+#### 五、主备切换实测（含**负控**，排除「链路抖动」误判）
+
+「主挂」用**可逆动作**模拟：unit-ops-01 上 `sudo systemctl stop fleet-ops-console.service`
+（该单元 `Restart=always`，故必须 `stop` 而不能 kill，否则 5 秒后自启）。
+
+| 时刻(UTC) | 动作 | 网关 `/console-health` | 备用实例自己的台账 |
+|---|---|---|---|
+| 00:06:41Z | 主停（systemctl stop，inactive） | — | — |
+| 00:06:51–00:07:16Z | 探测 6 轮 | **200 × 6** | 见下（重测轮） |
+| 00:08:06Z | **负控**：备用实例也停 | 00:08:12–00:08:44Z **504 × 5**、00:08:49Z **502 × 1** | — |
+| 00:09:07Z | 备用实例恢复 | — | — |
+| 00:10:02Z | 基线（主仍停） | — | `/` = **0**（台账里没有 `/` 桶） |
+| 00:10:07–00:10:32Z | 探测 6 轮 | **200 × 6** | — |
+| 00:10:45Z | 读台账 | — | `/` = **6**（+6，与探测轮数**逐一对应**） |
+
+**关键点**：判定不是靠「网关返回 200」一句话，而是靠**备用实例自己的访问台账**
+（`tools/ops_console.py` 的 `_access_bump` 按入口计数，`/` 是计数桶之一，`/healthz` 不计数）
+⇒ 网关那 6 次请求**确实落到了备用机**上，计数 +6 逐一对应。
+
+**负控的作用**：双挂时网关返回 504/502 ⇒ 证明 T1 窗口里的 200 **只可能来自备用实例**，
+排除了「其实是主还在服务」或「网关缓存」这两种解释。
+
+⚠ 负控期间前 5 轮是 **504（连接超时）**、第 6 轮才是 502（连接被拒）⇒ 这不是服务行为，
+而是**站点 tailnet 路径当时在丢包**（连接超时 ≠ 连接拒绝）⇒ 再次印证：
+**判定必须看多轮，不能看单次**（与 §5.9 十八 记的是同一条尾巴）。
+
+#### 六、回切实测（主恢复 → 流量自动回主）
+
+| 时刻(UTC) | 动作 | 网关 `/console-health` | 主实例台账 | 备用实例台账 |
+|---|---|---|---|---|
+| 00:10:57Z | `systemctl start`（**2 秒后即监听**） | — | `/` = 0 | `/` = 6（未变） |
+| 00:11:03–00:11:28Z | 探测 6 轮 | **200 × 6** | — | — |
+| 00:11:48Z / 00:11:56Z | 读双方台账 | — | `/` = **6**（+6） | `/` = **6**（**未变**） |
+
+⇒ **回切是自动的**（无配置改动）：主恢复后**第一轮探测即 200**，流量回到主实例；
+主台账 +6、备用台账**纹丝不动** ⇒ 备用机在这 6 次请求里**一次都没被命中**。
+⇒ nginx 侧无需任何干预：`max_fails=2 fail_timeout=30s` + `proxy_next_upstream error timeout http_502 http_503 http_504`
+（**只配 backup 不配 proxy_next_upstream 会持续 502**，这是 §5.9 十八 已记的实测教训，本轮再次证实其必要性）。
+
+⚠ 附一条**观测**：主挂期间 nginx **error.log 里没有 18634 的条目** —— 因为主返回的 502 属
+「可重试状态」，nginx 重试到备用成功 ⇒ **不记 error**。⇒ **不能靠 error.log 判切换**
+（本轮就是靠两端台账 + 负控判的）。
+
+#### 七、顺带订正并发轨道引入的一处**破坏**（不属本轨，但挡住了全仓）
+
+并发轨道本地提交 `521ac58`（2026-12-22 07:52 CST，**未推送**）改 `config/tailscale-service-registry.toml` 时，
+把 `aetherforge-openai-proxy-9290` 条目的 `protocol = "http"` **写了两遍**（旧的没删、新的又加）
+⇒ **该 TOML 整体失效**（`tomllib.TOMLDecodeError: Cannot overwrite a value (at line 522)`）
+⇒ 所有解析注册表的工具/测试**全部报错**（含上一轮刚加的网关后端契约测试）。
+
+⇒ 本轮**删掉重复的那一行**（只删一行，值完全相同，无语义变化），注册表恢复可解析，
+并发轨道自己的 `tests/test_unit_mac04_launchd_daemons.py` 亦全过（32 passed / 1 skipped）。
+
+
+- **备用实例用 cron 监督是妥协，不是最优**：该机无免密 sudo ⇒ 装不了系统域 LaunchDaemon。
+  升级路径已备好（`hosts/unit-mac-04/standby/com.fleetops.ops-console-standby.plist.tmpl` +
+  `scripts/install_unit_mac04_ops_console_standby.sh`），**待属主在终端执行一次 sudo**；
+  升级后**必须从 crontab 摘掉 cron 条目**（两个监督者会抢同一端口）。
+- **该机其余五个端口仍无监听**（18633/18636/18637/3000/3001）⇒ 网关只给 ops-console 挂了 backup；
+  观察台（18633）的备用位**仍然空缺**（并发轨道重建批次不含观察台）。
+- **站点 tailnet 抖动未解决**（并发轨道在办）：本轮负控期间实测到备用机路径**丢包**（504）；
+  ⚠ 不建议用「定时重启 tailscaled」压它（理由见 §5.9 十八）。
+- **备用实例绑定的是 tailnet IP（0.0.0.0 之外的对外面）**：可达面受 tailnet ACL 约束
+  （`tag:net → tag:hub tcp:18634` 已放行，本轮实测网关视角通）；该面无应用层鉴权，
+  ⇒ 与主实例（回环 + serve + 站点层 basic auth）**暴露面不同**，这一点如实登记。
+#### 八、ops_selfcheck 复验（2026-12-22 08:13:57 CST）
+
+`python3 tools/ops_selfcheck.py --host ops@unit-ops-01 --gw-host ops@100.127.82.84 --json` ⇒ verdict=**ISSUES**（RC=1），
+但**判据本体已转绿**：
+
+- 「网关 upstream 后端全部可达（**6 个**，从网关视角多轮探测）」
+  —— 上一轮是 **5 个**；多出来的 1 个正是本轮新增的**备用端点**（100.106.3.109:18634）
+  ⇒ 4.9 的多轮探测**实测把备用实例也探到了**（不是只探主）。
+- 「VIP 健康: 20/21 有响应」「审计日志: 最后一条 3 分钟前」。
+
+剩下两条 ISSUES **与本轮无关**（上一轮 §5.9 十八 §九 已登记，非本次引入）：
+
+1. `VIP 无响应 1 个: svc:omlx-studio-01`
+2. `观测受限 36/60`（观测点 tag:hub 的 ACL 可见面不足 ⇒ 看台的 DOWN 判定不可信）
+
+#### 九、本轮未做 / 如实登记
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

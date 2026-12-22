@@ -1,8 +1,11 @@
 """备份任务（jobs）只读视图：把 state.json + 配置归一化为 API/页面可消费结构。"""
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
-from datetime import timedelta
+import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .common import JobNotFound, iso, now_iso, parse_iso, parse_paging
@@ -14,7 +17,67 @@ STATUS_MAP = {
     "failed": "failed",
     "fail": "failed",
     "running": "running",
+    "interrupted": "interrupted",
 }
+
+STALE_RUNNING_GRACE_SECONDS = 120
+INTERRUPTED_ERROR = "interrupted: run agent paused / process gone"
+
+
+def _lock_held(state_dir: Path) -> bool:
+    """只读探测备份全局锁是否被活进程持有。"""
+    lock = Path(state_dir) / "run.lock"
+    if not lock.exists():
+        return False
+    try:
+        fd = os.open(lock, os.O_RDWR)
+    except OSError:
+        try:
+            fd = os.open(lock, os.O_RDONLY)
+        except OSError:
+            return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            return exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def normalize_stale_running(state: dict, state_dir: Path, now: datetime | None = None,
+                            grace_seconds: float | None = None) -> tuple[dict, list[str]]:
+    """把已无锁持有、超过宽限的 running 状态归一化为 interrupted（仅改内存视图，不落盘）。"""
+    if _lock_held(state_dir):
+        return state, []
+    grace = STALE_RUNNING_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    when = now or datetime.now(timezone.utc)
+    changed: list[str] = []
+    jobs = state.get("jobs")
+    if not isinstance(jobs, dict):
+        return state, changed
+    for name, st in jobs.items():
+        if not isinstance(st, dict) or st.get("status") != "running":
+            continue
+        started_raw = st.get("started_at") or st.get("last_run")
+        started_dt = parse_iso(started_raw)
+        if started_dt is None:
+            continue
+        age = (when - started_dt).total_seconds()
+        if age < grace:
+            continue
+        finished = when.isoformat()
+        st["status"] = "interrupted"
+        st["finished_at"] = finished
+        st["last_run"] = finished
+        st["error"] = INTERRUPTED_ERROR
+        duration = st.get("duration_s")
+        if not isinstance(duration, (int, float)) or duration < 0:
+            st["duration_s"] = round(age, 2)
+        changed.append(str(name))
+    return state, changed
 
 
 def load_state(state_dir: Path) -> dict:
@@ -23,7 +86,11 @@ def load_state(state_dir: Path) -> dict:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    data.setdefault("jobs", {})
+    data, _ = normalize_stale_running(data, Path(state_dir))
+    return data
 
 
 def _snapshot_root_pattern(job: dict) -> str:

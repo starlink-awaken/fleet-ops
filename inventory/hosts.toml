@@ -559,6 +559,22 @@ ssh_alias = "tencent-sh"
 notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/sbin/sshd(/usr/local/sbin/sshd 是另一套旧二进制)。2026-12-02 已加固: 新增 /etc/ssh/sshd_config.d/00-work-agent-keyonly.conf(PermitRootLogin prohibit-password + PasswordAuthentication no + KbdInteractiveAuthentication no, 前像在 /var/backups/work-agent-sshd-20261202/), /usr/sbin/sshd -T 与 MBP/M6 双端新公钥会话及 root/lighthouse 反向拒连全部实测通过。 2026-12-03 复核加固: 密码认证仍 no; fail2ban sshd jail 常驻(本轮补 ignoreip, 此前为空); sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200; 30 天密码登录成功 0 次 2026-12-09 15:2x 901 DERP 切换已执行: 本机 derp.fshwjw.top(43.142.115.242) 现在**同时**承载 Tailscale region 900 与 901 —— 控制台 derpMap 的 901 节点已改成 HostName=derp.fshwjw.top / 无 IPv4 / CertName 用 CN 形式 derp.fshwjw.top(与 900 同形; 不用 sha256-raw 钉住, 因为仓内 node_matches 契约里钉住那一支要求节点 IPv4 等于 hostname, 与按域名解析的节点形态不兼容)。⚠ 此前 901 指向 bd-bj 的 120.48.23.127(实测出口 0.0998 MB/s), 本机 0.452 MB/s ⇒ 4.5×。证书 notAfter 2027-02-21(acme.sh 续期路径不变)。"
 
 [[host]]
+id = "tencent-light-01"
+ssh_user = "root"
+access_name = "cloud-vps-09"
+display_name = "云端 VPS 09（DERP 906）"
+aliases = []
+role = "vps"
+node_types = ["network", "ops"]
+tier = "T2"
+zone = "cloud"
+os = "linux"
+status = "active"
+reach = "alias"
+ssh_alias = "tencent-light-01"
+notes = "82.156.154.76；2026-12-21 重装 Rocky Linux 9.4 后重新纳管。承担 DERP Region 906（TCP 8443 / UDP 3478），已部署 DERP 自身看门狗，并保留为恢复候选。bd-bj 已将独立公网探针接入既有 `*/5` 看门狗，可校验证书指纹、HTTPS /derp/probe 和 STUN；不新增第二套 cron。原 SSH 公钥登录保留；2026-12-21 已收口为公钥认证（PasswordAuthentication/KbdInteractiveAuthentication=no，AuthenticationMethods=publickey），当前未接入 Tailnet。"
+
+[[host]]
 id = "bj-aly"
 ssh_user = "root"
 access_name = "cloud-vps-04"

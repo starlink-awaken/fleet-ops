@@ -544,6 +544,23 @@
       "zone": "cloud"
     },
     {
+      "access_name": "cloud-vps-09",
+      "aliases": [],
+      "display_name": "云端 VPS 09（DERP 906）",
+      "id": "tencent-light-01",
+      "node_types": [
+        "network",
+        "ops"
+      ],
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "tencent-light-01",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
       "access_name": "cloud-vps-04",
       "aliases": [],
       "display_name": "云端 VPS 04",

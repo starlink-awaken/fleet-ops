@@ -79,6 +79,18 @@ if [ -f "$HOME/Project/fleet-ops/tools/serve_guard.py" ]; then
     echo "$(stamp) serve_guard rc=$? (中枢 Serve 配置重建失败, 需人工介入)"
 fi
 
+# T0 Tailscale 控制面体检(2026-12-21): 复用中枢每 300s 主环，横向只读
+# unit-hv-02/unit-nas-01/unit-hv-03/unit-net-01/unit-mac-01/03/04。
+# 远端 SSH 不可达时记 UNKNOWN 并让 step 留下失败事件；不改远端配置。
+if [ "$ME" = "unit-mac-03" ] && [ "$HUB" = "unit-mac-03" ]; then
+  echo "$(stamp) == tailscale_t0_audit"
+  step tailscale_t0_audit /bin/bash tools/audit-tailscaled-health.sh --fleet
+  _ts_audit_rc=$?
+  if [ "$_ts_audit_rc" -ne 0 ]; then
+    echo "$(stamp) tailscale_t0_audit rc=${_ts_audit_rc} (节点状态可能 UNKNOWN，需查看 cycle.log)"
+  fi
+fi
+
 echo "$(stamp) == heartbeat"
 step heartbeat /opt/homebrew/bin/python3.13 -B tools/heartbeat.py check --notify || echo "$(stamp) heartbeat rc=$?"
 
@@ -91,6 +103,16 @@ step derp_tls /opt/homebrew/bin/python3.13 -B tools/derp_tls_check.py --notify |
 #   ⇒ 两种情况在告警里是**两个键**(derp-map-ssot / derp-map-tool)⇒ 不会把人引到错的方向。
 echo "$(stamp) == derp_map"
 step derp_map /opt/homebrew/bin/python3.13 -B tools/derp_map_check.py --notify || echo "$(stamp) derp_map rc=$?"
+
+# 在册 DERP region ↔ 代理白名单的一致性核对(2026-12-21 进环, 台账 §0.88)。
+# 背景: 新增 Region 906(tencent-light / 82.156.154.76)只改了 derp_map.toml,
+#   没同步 ts_controlplane_proxy.py 的白名单 ⇒ 自家代理把自家 DERP 判 403
+#   ⇒ 全舰队 Health 挂 "could not connect to Tencent-Light", 日志 233 次重试,
+#   而 derper 本身 probe 200/0.2s 完全正常 ⇒ 这类问题必须机器抓, 不能靠人记。
+# 退出码: 1 = 有不一致(去补白名单或清死条目); 2 = 配置/白名单读不出来
+echo "$(stamp) == derp_allowlist"
+step derp_allowlist /opt/homebrew/bin/python3.13 -B tools/derp_proxy_allowlist_check.py || \
+  echo "$(stamp) derp_allowlist rc=$? (在册 DERP region 与代理白名单不一致, 见上面输出)"
 
 # 最小热备(2026-11-09, NETWORK-ARCHITECTURE §7 红②整改): 每 5min 把 state.json 快照推 bd-bj.
 # mini 死时 bd-bj 手上有"事故现场"(最后已知全舰队状态), 看门狗告警+快照双兜底。

@@ -32,10 +32,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+try:
+    from tailscale_runtime import tailscale_command
+except ModuleNotFoundError:  # 作为 tools/ops_console.py 直接执行时
+    from tools.tailscale_runtime import tailscale_command
+
 REPO = Path(__file__).resolve().parent.parent
 STATE = Path.home() / ".local/state/fleet-ops"
-TS_BIN = "/opt/homebrew/bin/tailscale"
-TS_SOCKET = "/var/run/tailscale.brew.sock"
 
 # ── 访问计数（L4「真实用户使用」的量化证据）──────────────────────────────
 # 设计约束：
@@ -203,30 +206,36 @@ def _probe(url: str, timeout: float = 4.0) -> dict:
 
 
 def _tailscale() -> dict:
-    """读 tailscale 状态（不依赖 PATH，显式 socket）。"""
-    for cmd in (
-        [TS_BIN, f"--socket={TS_SOCKET}", "status", "--json"],
-        ["tailscale", "status", "--json"],
-    ):
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            if p.returncode != 0:
-                continue
-            d = json.loads(p.stdout or "{}")
-            peers = d.get("Peer") or {}
-            online = sum(1 for x in peers.values() if x.get("Online"))
-            self_info = d.get("Self") or {}
-            return {
-                "ok": True,
-                "self": self_info.get("HostName"),
-                "self_online": bool(self_info.get("Online")),
-                "peers": len(peers),
-                "peers_online": online,
-                "tags": self_info.get("Tags") or [],
-            }
-        except Exception:
-            continue
-    return {"ok": False, "error": "tailscale CLI/daemon 不可达"}
+    """读 tailscale 状态，使用统一的真实 CLI/socket 解析。"""
+    try:
+        cmd = tailscale_command("status", "--json")
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception as exc:
+        return {"ok": False, "error": f"tailscale CLI/daemon 不可达: {type(exc).__name__}"}
+    if p.returncode != 0:
+        detail = (p.stderr or "").strip()
+        return {
+            "ok": False,
+            "error": f"tailscale CLI/daemon 不可达{(': ' + detail) if detail else ''}",
+        }
+    try:
+        d = json.loads(p.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "error": f"tailscale status JSON 无效: {exc.msg}"}
+    peers = d.get("Peer") or {}
+    online = sum(1 for x in peers.values() if x.get("Online"))
+    self_info = d.get("Self") or {}
+    return {
+        "ok": True,
+        "self": self_info.get("HostName"),
+        "self_online": bool(self_info.get("Online")),
+        "peers": len(peers),
+        "peers_online": online,
+        "tags": self_info.get("Tags") or [],
+    }
 
 
 def _cron() -> dict:
@@ -833,7 +842,7 @@ def make_handler(offline: bool = False):
                 return
             self._send(404, b"Not Found\n", "text/plain; charset=utf-8")
 
-        def log_message(self, *_a) -> None:  # 静默
+        def log_message(self, format: str, *args: object) -> None:  # 静默
             pass
 
     return Handler

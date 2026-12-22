@@ -8331,6 +8331,8 @@ socket = /var/run/tailscale.brew.sock
 | **known-hosts-gap** | 解析到**本机适用**的地址却没登记 | warn（并注明「补键须走双向抓键比对，不许 TOFU」） |
 
 ⇒⇒ **适用性分三层**（每层都可能有理由，不许一刀切）：tailnet ⇒⇒ 适用；同网段 ⇒⇒ 适用 **但端口得开着**（关着 ⇒⇒ 不可达 ⇒⇒ 不适用）；不同网段 ⇒⇒ **不适用** ⇒⇒ 不是缺口 ⇒⇒ 「不适用 ≠ 失败」。
+> ⚠⚠⚥ **2026-12-21 13:0x 订正（追加式，不改上文原文）**：上面「tailnet ⇒⇒ 适用」这一层**已过时** ⇒ 现在 **tailnet 也要探 22 端口**：开着 ⇒⇒ 适用（没登记＝真缺口）；**明确拒绝**(`ConnectionRefusedError`) ⇒⇒ 该机**没有 ssh 入口** ⇒⇒ ssh 报 `Connection refused` 而非 `Host key verification failed` ⇒⇒ **不是缺口** ⇒⇒ 不适用；**探测不可判**（超时/网络不可达）⇒⇒ **保守按适用** ⇒⇒ 宁可报缺口也不漏报（读不到 ≠ 没有）。
+> ⇒ 现场形状：`mbp-5-rex` / `access_name=mobile-mac-02` ⇒ `100.67.160.30` ⇒ 实测 **REFUSED(0.00s)**，且 `inventory/hosts.toml` 备注明写「无 ssh 入口」⇒⇒ 旧口径把它报成 known_hosts 缺口是**假缺口**（修法与验证见 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` §5.9 十二；`tools/ssh_config_check.py` + `tests/test_ssh_config_check.py` 18 passed）。
 
 ⇒⇒ **只报不补**：不改 ssh config、不改 known_hosts、不加键 ⇒⇒ 绝不制造静默信任。
 
@@ -8540,3 +8542,302 @@ socket = /var/run/tailscale.brew.sock
 ⇒⇒ **根因在判据**：`tools/collect.py::_swap_verdict` 的「历史换出残留」降级要**三条同时**成立（① swap ≥ warn ② `mem_used_pct < 80` 无压力 ③ `swap_free_mb ≥ 1024` 不是空间真挤）⇒⇒ studio-01 满足 ①②，但 **余量 905MB < 1024 ⇒ ③ 不成立 ⇒⇒ 留在 crit**。
 ⇒⇒ ⚠ **不擅自改这条策略**，理由有据：第③条是 2026-12-05 unit-mac-04 内核 panic 后**加**的（当时 swap 95.4%、RAM 只用 38%、余量仅 47MB ⇒ 只看②会把**已知真阳性**错判成残留）⇒⇒ **放宽它就等于撤销一条有硬证据的教训**。
 ⇒⇒ ⇒ **可讨论的候选**（留给裁决）：macOS 的已换出页是**可按需换回**的 ⇒⇒ 「余量」这个代理量在 macOS 上其实不成立（RAM 空闲时那 8GB 随时能换回来）⇒⇒ 若以「可回收性」为判据，studio-01 这条就应当降级为 info ⇒⇒ 但这与 unit-mac-04 panic 的判例冲突 ⇒⇒ **需要更多证据（例如 panic 那次的 swap 不可回收性）才能定**，不是助手能单方面定的 ⇒⇒ 记为遗留。
+## 0.80 2026-12-18 18:0x ✅⚠⚠⚥ **隧道健康判据 v4**：从「进程在」改成「端口在听 + e2e 探针」，并加「站点出口可达性」闸
+
+⇒⇒ 起因 = §0.79 的单位站断网事件暴露的**假绿**：三条隧道 unit `systemctl is-active` 全是 **active**，但 `ss -ltn` 里 **17891/17892/17893 一个都没在听**（ssh 卡在「连接超时 → exit 255 → Restart=always」循环里）。
+⇒⇒ 更糟的一层：旧判据里「SOCKS 探测失败 + unit active 满 120s + 连续失败 3 次」会触发 watchdog **主动 restart** ⇒ 而站点**根本没有出口**时 SSH 连 VPS 都到不了 ⇒ 每 300s 一次的重启**永远不可能成功** ⇒ **重启风暴**（2026-12-08 触发腾讯云云镜封出口 IP 的同款形状）。
+
+**v4 的两条新判据**（都在 `tools/ts_proxy_watchdog.sh`）：
+
+① **站点出口可达性闸**（`site_egress_reachable`）：用 **IP 字面量** `http://223.5.5.5/` 探。⚠ **不能用域名** —— §0.79 实测单位站 DNS 已坏（对任意域名返回损坏应答），用域名探针会把「DNS 坏」误判成「没出口」。出口不可达 ⇒ **隧道与代理一律不重启**，只报事实。
+② **端口在听**（复用**同一次** curl SOCKS 探针的退出码，零额外连接尝试）：`7 = CURLE_COULDNT_CONNECT` ⇒ 该端口根本没有监听 ⇒ 报「端口未监听 ⇒ unit active 但服务没起」（把假绿显式化）；`97 / 28 / 0` ⇒ 连上了 ⇒ 报「端口在听但探针失败 ⇒ 疑似半开 SSH 会话」。
+
+⚠ **一条被实测否决的中间设计（留档）**：最初用 bash 内建 `/dev/tcp` 单独探端口 —— **实测会让 watchdog 整轮挂起 120s**（端口被丢包或 accept 队列积压时 connect 阻塞到系统超时；watchdog 每分钟跑一次，不可接受）⇒ 改为复用 curl 探针的退出码。
+
+**配套**：`tests/test_ts_proxy_watchdog.py` 新增 `WatchdogSiteEgressGateTests`（出口闸、端口状态判别、IP 字面量探针、不得再有第二次连接尝试）⇒ 该文件 **46 passed / 5 subtests passed**（连跑 4 轮稳定）；`bash -n` OK；shellcheck 仍是 3 条**既有** SC2034（未新增）。
+
+✅ **已部署并实跑验证（2026-12-19 06:37）**：单位站出口恢复后（§0.81 三层证据）⇒ `exec-host-01:/usr/local/bin/ts_proxy_watchdog.sh` 换成仓内 v4 真源（sha256 `a75c493d54979c1afb6be1b41c04bbd2415ded476e3eb82e8b16c50d8a3813dd`、29180 字节；原为 12-10 的旧版 23503 字节）⇒ systemd timer 每 2~3 分钟拉起一轮、**每轮 exit 0**。
+**生产实跑的三条读数**：① **出口闸放行** —— `INFO 站点出口可达 (http://223.5.5.5/ HTTP 404)`（IP 字面量探针绕开坏掉的 DNS）；② **判据分层生效** —— `ts-proxy-tunnel-wg-hk.service (socks5:17893) 端口未监听 ⇒ unit active 但服务没起`（curl_rc=7）与 `ts-proxy-tunnel-hk.service (socks5:17892) 端口在听但探针失败 ⇒ 疑似半开 SSH 会话`（curl_rc=97/28）被分别报出，不再混成一句「假绿」；③ **不制造重启风暴** —— 对 systemd 自己的 `Restart=always` 明确「交回 systemd 自己的 Restart=always + RestartSec=30 恢复, watchdog 不叠加重启」，对启动窗口未满 120s 的 unit 也跳过 ⇒ 并在 06:52:38 / 06:55:07 打出 `RECOVERED ts-proxy-tunnel-hk.service (socks5:17892 HTTP 302)` 与 `RECOVERED ts-controlplane-proxy.service (e2e HTTP 302)`。
+⚠ **本轮同时暴露一个 v4 的结构性盲区（待修）**：`ts-proxy-tunnel-wg-hk` 的 `consecutive_failures` 从 25 一路涨到 32 而 watchdog **一次都没重启它** —— 因为该 unit 被 systemd 每 30s 重启（`RestartSec=30` drop-in），**永远「active < 120s」** ⇒ 每次都落在「启动窗口保护」里 ⇒ 重启永远轮不到它。判据需要再补一条「flapping 检测」（例如按 unit 的 restart 计数/累计存活时间判定），否则这类「被 systemd 反复重启却始终起不来」的隧道对 watchdog 而言是盲区。
+
+## 0.81 2026-12-19 05:4x ✅⚠ **control-01 WoL 唤醒 + 回滚的「GUI 会话域」硬闸**：把「只还原了文件、没拉起来」从静默成功改成显式拒绝
+
+⇒⇒ 起因：control-01 于 12-18 21:29 后进入睡眠（tailnet `home-mac-01` = `offline, last seen 8h ago`；LAN 侧 ICMP 通但 22/445/548/5900/62078/17890 全闭 = macOS 暗唤醒特征）。**MAC 由 home-pc-01 的邻居表取得**：`192.168.31.184 → c8-80-6d-5a-dc-52`（Apple OUI，对应 Mac mini M6；⚠ macOS 27 上非 root 的 `arp -a` 无输出，所以走 Windows 邻居表）⇒ `tools/wol.py` 5 个魔术包即唤醒（22 端口随之 OPEN）；唤醒后 `kern.boottime` = **12-18 21:29:23**、`uptime 8:16` ⇒ **只是从睡眠唤醒、没有重启**（无 FileVault 预启动解锁风险）。
+
+⚠ **本节的可复用教训 = 「回滚的 GUI 会话域硬闸」**：该机 uid 是 **502**，但**睡醒后 `launchctl print gui/502` 报 125**（`who` 空、`/dev/console` owner=root ⇒ Aqua 会话随睡眠消失）⇒ 回滚时 `launchctl bootstrap gui/502` 必然失败 ⇒ **26 个系统域服务被卸下、27 个用户域作业拉不起来 ⇒ 中枢服务集体下线**，而**旧版安装器不报错**（gui 失败只记在 `gui_reload` 里、`ok` 仍为 true）⇒ **假绿**。同理：任何「需要 Aqua 会话的服务」（登录钥匙串、托盘、应用托管）在无会话机器上都会被迁移打挂 —— 与 §0.79 的隧道假绿同族：**判据必须显式验证那个资源在不在，而不是假设它在**。
+
+⇒⇒ **已修**（`scripts/install_launchd_daemons.py`）：① 回滚前探 `gui/<uid>`，不可达 ⇒ **拒绝执行**（退出码 2）并给出可执行前置：先在该机完成一次 GUI 登录，或显式 `--allow-missing-gui-domain` 覆盖（作业将在下次 GUI 登录时自举）；② 回滚结果新增 `gui_domain_available` / `gui_pending` / `complete`，CLI 打印 `RESULT: OK | PARTIAL | FAILED` ⇒ **「文件还原了但作业没起来」不再被说成完成**；③ 只读预演 `--rollback --dry-run` 现在也探一次 gui 域，在大纲里给出 `gui_domain_available` 与 `[WARN]`。
+⇒⇒ 配套：新增 6 条契约测试（`tests/test_control01_launchd_daemons.py::RollbackGuiDomainGateTest`）⇒ 五个 launchd 测试文件合计 **99 passed / 5 skipped / 10 subtests**；`ruff check` 全清。
+
+ℹ 顺带实测：control-01 的两个 scheduled 失败（`com.local.mbp-route-beat` / `com.work-agent.um870-relay-health`）**均非迁移引入** —— 前者 `mbp-route.log` 末行 `2026-12-19 05:44:36 UNREACHABLE no-beat (no-node)`（MBP 已回家庭网段 192.168.31.202，中枢心跳仍指单位站节点；21:29 前一直是 `BEAT_OK`），后者采样器 `um870-relay-sample.py` 探 `unit-mac-03` 得 `relay_connect_failed`（单位站不可达）⇒ 回滚重装后的验收预期是 **22/24 healthy**，不是 24/24。
+
+ℹ 顺带：control-01 的 `~/Library/Logs/omlxc/daemon-error.log`（476MB / 7,364,030 行）已于 2026-12-19 05:59 归档压缩为 4.26MB 的 `.gz`（完整性校验通过）并原地清零；但**崩溃循环未停**（回滚尚未执行）⇒ 实测按 ~44KB/分钟重新增长 ⇒ **归档只是快照，根治仍靠回滚把它退回用户域**。
+
+ℹ 同日 06:21–06:32：control-01 的回滚 + 重装**已实际执行两轮**。第一轮（06:21）回滚 `RESULT: OK`（27/27 用户域作业自举成功）→ apply `installed=23`，`com.lifeos.pulse` 报 EIO 5；**第二轮（06:32，用打好重试补丁的安装器）**：回滚 `RESULT: OK` → apply **`installed=24` / `errors=[]` / 退出码 0**，`com.lifeos.pulse` **再次触发 EIO 5 并被重试自动吸收**（`bootstrap_retried = [{'label': 'com.lifeos.pulse', 'attempts': [5, 0]}]`）⇒ 终态 **24/24 healthy, retired 1/1, absent 0/0, leave 11/11 ⇒ RESULT: OK**（本批首次全绿）；两个钥匙串服务回用户域后实测恢复（aetherforge `/health` = 200、omlxc 报错退化为既有的 transport 不可达）⇒ omlxc 日志增速从 ~44KB/分钟降到 ~250 字节/分钟。
+
+⚠ **EIO 5 的定位订正（别沿用旧结论）**：机制是 launchd 两个时间窗叠加 —— ① `system/<label>` 被 bootout 后 **5 秒后才清理**；② 同名作业在 `gui/502` 里因端口被占 **43ms 就 exit(1)**、被 **throttle 30 秒**；③ 两窗叠加时给同名 label 做 system 域 bootstrap ⇒ EIO 5。**「BTM 同名双登记」是伴随现象、不是充分条件**（两次受控复现都没触发）⇒ 真实定位停在「罕见瞬态（竞态）」，**不假装完全归因**。修法 = 有限重试（EIO(5) 重试 3 次 × 10s，覆盖 0→10→20→30s；125 不重试），事实写入 `bootstrap_retried`；**不改 BTM、不用 `sfltool resetbtm`**。
+
+✅ **单位站出口已于 2026-12-19 06:32 恢复**（三层证据一致）：unit-mac-03 侧 `curl http://223.5.5.5/` = **404**（IP 字面量可达 ⇒ 转发恢复）而 `curl http://www.baidu.com/` = **000**（0.07s 即失败 ⇒ **DNS 仍坏**，与 §0.79 的结论一致：坏的是 DNS 不是出口）；tailnet 侧 unit-mac-01/03/04 与 exec-host-01 SSH 全部恢复；control-01 的 `com.work-agent.um870-relay-health` 采样转 **exit 0**（经 unit-mac-03 采到 exec-host-01 的 vm 101/102）⇒ **出口恢复、DNS 未修**。⚠ unit-mac-02 仍 SSH 不通 ⇒ 它的首次 apply 仍需等它自己上线。
+⚠ **另一条可复用教训（执行方式）**：agent 无法交互式输入 sudo ⇒ 走 **macOS 系统授权框**（`sudo -n /bin/launchctl asuser 502 /usr/bin/osascript -e 'do shell script "…" with administrator privileges'`）让用户在图形会话里输入管理员密码；而 `sudo -n /bin/launchctl bootstrap system /tmp/x.plist` **不可行**（system 域要求 plist 属 root，`/Library/LaunchDaemons` 为 `root:wheel 755`）⇒ 免密 launchctl 只能在**已由 root 落到 /Library/LaunchDaemons 的 plist** 上用来做重试这类补救动作。
+
+## 0.79 2026-12-18 16:3x–16:5x ⚠⚠⚥ **单位站整站断网**：出口转发失效 + tailscaled 代理环境变量被 plist 重写冲掉 ⇒ unit-mac-01/04 掉出 tailnet
+
+⇒⇒ 完整取证与处置见 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md`。本节只留指针与三条跨节结论。
+
+① **单位站整站无公网出口**（C）：实验网网关 = **VOLANS OpenWrt 21.02-SNAPSHOT**（192.168.77.1），PPPoE 会话在（UPnP `WANIPConnection:GetStatusInfo` → `NewConnectionStatus=Connected` / `NewLastConnectionError=ERROR_NONE` / `NewUptime=141520s`≈39h）但**不转发公网**；单位有线网网关 192.168.17.254 = **杭州新华三 H3C**（telnet banner 可证身份），同样不转发 ⇒⇒ 两台跨厂商网关同时不转发 ⇒ 共同上游（光猫 / 单位核心 / 运营商线路）问题 ⇒ 需现场处置，不是仓库内能修的。
+
+② **unit-mac-01 / unit-mac-04 掉出 tailnet 与本批 launchd 迁移无关**（C）：本批安装器只改各 Mac 的 launchd 启动域，`retire_duplicates` 仅改名退役**用户域** plist 并 bootout 用户域作业，**从不写替代服务的 plist** ⇒ 不可能抹掉 tailscaled 的代理环境变量。掉线真因是这两台的 `/Library/LaunchDaemons/com.tailscale.tailscaled.plist` **没有 `EnvironmentVariables`**（unit-mac-04 的那份在 2026-12-14 15:20 被重写时冲掉了代理变量，同目录留 `.bak-controlplane-20261211-095306`；unit-mac-01 从来没有过）⇒⇒ 只能直连控制面 ⇒ 单位出口一断即离线。修法：`sudo bash tools/enable-macos-tailscale-proxy.sh`（预检→备份→注入→重载→轮询 Online/Health）⚠ 该预检当前不通过（http=000/8s）⇒ 出口恢复前只会安全中止、不写盘 ⇒ 先恢复出口再修 tailnet。
+
+④ **不能把 MBP 当成全站救援出口**（C）：MBP 自带的 `ts_controlplane_proxy.py`（pid 2413，绑 192.168.77.2:17890）对**它自己**可用（本机 curl → http=302 / 0.49s），但从四台单位机与 exec-host-01 走同一代理时，`CONNECT` 返回 `200 Connection Established` 之后隧道即停住，curl 全部 http=000 / 8s 超时 ⇒⇒ 「站点 tailnet 靠 MBP 热点撑着」不成立（残余成因 U，未定位）⇒⇒ unit-mac-02/03 当前的 `pong via DERP` 是断网前建立的会话在维持，属脆弱态。
+
+③ **隧道健康判据是假绿**（C）：exec-host-01 的三条 SOCKS 隧道 `systemctl is-active` = active，但 `ss -ltn` 根本没有 17891/17892/17893 ⇒ 代理逐跳报 `ConnectionRefusedError` ⇒ 站点无出口时 watchdog 会持续重连风暴（2026-12-08 已因此触发腾讯云云镜封出口 IP）。⇒ 判据应改为「端口在听 + e2e 探针通过」；本轮只登记，不实施。
+
+## 0.87 ⇒ ⇒ 2026-12-21 13:5x ⚠⚠⚥ **WG 回程单通归案**：站点公网入口对入站连接「静默丢弃」⇒ `wg-tsproxy` **结构上不可能建链** ⇒ 代理的 "RST-immune primary" 上游（17893）永久不可用 ⇒ 全站控制面只剩 17892 一条腿
+
+⇒⇒ 完整取证与订正见 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` §5.9 十三；本节只留跨节结论与决策项。
+
+① **根因（C 级事实）**：从云端 hk-vm（真实外部视角，`ip route get 1.1.1.1 ⇒ src 143.203.52.36`）探测站点三个公网出口 IP（`61.148.245.169` / `223.71.21.102` / `1.202.145.2`）的 22/80/443/17890 ⇒ **36 次探测 = 35 次 `Connection timed out`、0 次 open、0 次 refused**；**对照组同一条 nc** 对云端本机 22 报 `open`(12ms)、对本机关闭端口报 `Connection refused` ⇒ **探针正常，站点公网入口对入站是「静默丢弃」（连 RST 都没有）**。
+⇒⇒ **P 级推定**：最典型成因是**站点出口位于运营商 CGNAT 之后**（5G CPE + 多 WAN 网关）⇒ ⚠ **未取得 CPE / 运营商侧配置证据，不写成已坐实的 CGNAT**。
+
+② **已排除的四个嫌疑（都有实测反证）**：① WireGuard 配置错误（握手发起包能穿过 hk-vm 的公网 51820 到达云端）；② hk-vm 侧 endpoint 钉死（已被 WireGuard **自动漫游**成实测源地址 `61.148.245.169:31006`）；③ 站点本机防火墙（`nft`/`iptables` **无 51996/51820 相关规则**，且 `/proc/net/snmp` 的 `NoPorts` 20 秒内 +0 ⇒ 没有 port-unreachable 噪声）；④ **多 WAN 轮换**（hk-vm 侧 80 秒内源地址**恒定**，`uniq -c` = 14 × `61.148.245.169.31006 >`）⇒⇒ **上一版把根因归给「多 WAN 轮换导致回程指向旧地址」的推测不成立，已排除**。
+
+③ **影响面（C）**：`wg-tsproxy` 在站点侧的唯一消费者是 `ts-proxy-tunnel-wg-hk.service`（`ssh -NT -D 127.0.0.1:17893 root@10.200.77.1`）⇒ 它连不上 ⇒ **17893 的 SOCKS 端口永远 bind 不出来**；实测 `ss -ltnp` 只有 **17890（代理本体）/ 17892（直连 hk-vm）** 在听，代理日志里四台单位机的控制面请求**全部** `via=socks5://127.0.0.1:17892` ⇒⇒ **当前承载全站控制面的只有 17892 这一条直连 SSH**（§0.19「三条隧道全断 ⇒ 控制面全灭」的放大链路今天只剩一条腿）。
+⚠ **watchdog 的结构性盲区仍在**：v4 的「出口不可达不重启 / 启动窗口内不重启」让它现在**不制造重启风暴**（13:2x 日志：`WARN skip restart … 交回 systemd`），但**「结构上不可能成功」的单元仍被每轮探测**（`consecutive_failures` 持续累加）⇒ 与 §0.80 末尾记的 flapping 盲区**同一条**。
+
+④ **替代路径评估（本轮实测）**：
+- ✅ **推荐 = 把 17893 的底座从 WireGuard 换成 Tailscale/DERP**：exec-host-01 的 tailscaled **健康**（`BackendState=Running`、`PeerCount=16`、`Self Online=True`、`NRestarts=0`），只是 **`cloud-vps-02`（hk-vm，`100.102.71.17`）不在站点的 netmap 里**（`tailscale ping` ⇒ `no matching peer`）⇒ **是 tailnet ACL 可见性问题，不是隧道问题** ⇒ 只要 ACL 放开 `site ↔ cloud-vps-02`，**DERP 底座只需站点出站 ⇒ 完全绕开入站不可达**，并保住「UDP / 无 RST」的原设计本意。
+- 备选 = 现场收敛站点出口并向运营商申请入站能力（与「网关单一出口」+「5G CPE 欠费 2026-12-23 到期」一起决策）。
+- 临时兜底 = 两跳经 home-mac-01（exec-host-01 → `100.64.110.118:22` **通**，但 `/etc/tailscale-proxy/id_ed25519` 在 home-mac-01 上**未授权** ⇒ 需加公钥；会把家侧宽带引入站点关键路径 ⇒ 不建议常备）。
+
+⑤ **仓内已加（只读）**：`tools/check-wg-return-path.sh`（两侧同步抓包 + 三态入站探测 + **探针自检**）与 `tests/test_check_wg_return_path.py`（**17 条契约测试全过**）⇒ 真机复跑 `VERDICT=SINGLE_DIRECTION` / **exit 2**。
+⚠ **三处判据纪律（必须写死，都是本轮真机踩出来的）**：① **入站探测先过自检**（同一条 nc 探云端本机 22 须报 `open`），自检不过 ⇒ 结论**不可判**；② **三态不可混同**：`open` / `Connection refused`（**包到了边界但端口没开 ⇒ 入站路径是通的**）/ `Connection timed out`（**静默丢弃，包连边界都没进**）；③ **探针目标不能错位** —— 本轮曾因 `hostname -I` 取到的是**云端自身**公网 IP 而把三行全探成云端自己（`22 open / 80 refused / 443 refused`），据此**差点写出「站点入站可达」的错误结论** ⇒ 已用契约测试钉住「探针探站点 IP、云端自身 IP 只做自检」。
+
+
+## 0.88 ⇒ ⇒ 2026-12-21 17:0x–17:5x ✅⚠⚠⚥ **17893 底座迁移：WireGuard → Tailscale/DERP**（属主授权执行；含对 §0.87 机理归因的**订正**）
+
+> ⚠ 本节是**追加式**落账, 与既有正文冲突之处**以本节为准**。
+> 📎 完整取证链（15:1x–18:0x 的逐条命令与读数）见 `docs/INCIDENT-2026-12-18-unit-site-network-outage.md` **§5.9 十四**。
+
+### 一、迁移前的真实状态（C 级实测）
+
+| 事实 | 读数 |
+|---|---|
+| ⚠⚠⚥ **17893 的 SOCKS 监听器从未 bind 成功** | exec-host-01 `ss -ltn` 只有 `17890 / 17891 / 17892` 在听 ⇒ **17893 无监听** |
+| ⇒ `systemctl is-active ts-proxy-tunnel-wg-hk` = `active` 是**假绿** | 进程在, 服务没起 |
+| ⚠ WG 底座只发不收 | exec-host-01 `wg show` 对端 `143.203.52.36:51820` = `0 B received, 732.34 KiB sent` |
+| hk-vm 侧这条链路**曾经正常** | 该 peer `latest handshake: 4 days 15 hours ago` / `621.80 MiB received` |
+
+### 二、⚠⚠⚥ 订正 §0.87 的两处机理归因（我当时**过度断言**了）
+
+**订正 1：「hk-vm 侧 endpoint 被钉死 / 陈旧」——错。**
+
+| 事实 | 读数 |
+|---|---|
+| hk-vm 抓包（17:50） | `In 61.148.245.169.31006 > 143.203.52.36.51820` 且 hk-vm **确实向同一地址回包**（92B） |
+| 重启 exec-host-01 的 wg-quick 后源端口 `31006 → 43950` | hk-vm 的 peer endpoint **自动跟着更新** ⇒ **WireGuard 的 roaming 正常工作** |
+| 但站点仍是 `0 B received` | ⇒ 丢弃点不在 hk-vm 侧 |
+
+**订正 2：丢弃点在「站点入站 NAT 缺端口映射」, 不是笼统的「入站静默丢弃」。**
+
+| 事实 | 读数 |
+|---|---|
+| `tailscale netcheck` | **`PortMapping: UPnP, NAT-PMP, PCP`** ⇒ Tailscale 用 **PCP 申请了端口映射** ⇒ 它的流量进得来 |
+| 对照 WireGuard | 用**随机临时源端口**（CPE 对外映射成 31006 / 43950）, 无映射 ⇒ 回包到达 CPE 后被丢 |
+
+⇒ **结构性结论**：这条 WireGuard 底座要活, **必须依赖站点网关/5G CPE 对某个 UDP 端口做稳定映射**; Tailscale **自带映射协商** ⇒ 不依赖「临时端口的运气」⇒ **这才是迁 Tailscale 的真正理由**（比「绕开入站不可达」更硬）。
+⚠ CPE/网关侧到底配了什么**仍未坐实（P）** ⇒ 仍属现场任务（查 `http://192.168.77.1` 与 5G CPE 管理面）。
+
+### 三、ACL 放通（唯一闸门 —— 节点可见性严格跟随 ACL）
+
+| 事实 | 读数 |
+|---|---|
+| **可见性严格跟随 ACL** | exec-host-01 netmap `PacketFilterRules` 里出现的源 IP 与它能看到的 peer **一一对应**; 看不到的 unit-mac-01/02、cloud-vps-*、genesis-obs-01、fleet-svc-* **一个都不在 ACL 里** |
+| ⇒ 改 ACL **同时**解决「看不见」与「连不上」 | peer 数 16 → **17**, 立即 `pong from cloud-vps-02` |
+| ACL 改前 live 是 **77 grants** | ⚠ 比本地快照（`config/tailscale-acl-applied-20261209.json` 28 条、20261217 工程 73 条）都新 ⇒ **必须取 live, 不得用本地快照覆盖** |
+| ✅ 改后 **78 grants**, **仅新增这一条** | `{"src":["tag:hv"],"dst":["100.102.71.17"],"ip":["tcp:22"]}`（最小暴露面: 只放行 22） |
+| ✅ **零丢失** | 旧 77 条逐条比对 `LOST: []`; `grants` 之外的段落逐字节一致 |
+| 并发保护 | `If-Match: <ETag>`; 改前 `45dcaedf…` → 改后 `39f2345a…` |
+| 快照入库 | `config/tailscale-acl-applied-20261221.json` |
+
+⚠ **API 写法备忘**：ACL 写入端点是 **POST**（`PUT` = `405 method_not_allowed`）, body 是**完整 ACL 文档**（不是 `{"acl": …}` 包装）。
+⚠ **Admin API token 已轮换**（原 2026-12-18 那把 → `401 API token invalid`）; 本轮用属主新建的那把, **本仓任何文档都不记录 token 值**。
+
+### 四、仓内改动（只动干净路径）
+
+| 路径 | 改动 |
+|---|---|
+| `hosts/exec-host-01/systemd/ts-proxy-tunnel-wg-hk.service` | 底座目标 `root@10.200.77.1` → `root@100.102.71.17`; 依赖 `wg-quick@wg-tsproxy.service` → `tailscaled.service`; Description 改述; 新增带取证链的注释段 |
+| `tests/test_exec_host_tailscale_underlay.py` | **新增 8 条契约测试**（底座目标/不得退回 WG/依赖/传输不变量/Description/依据留档/退避归属/上游顺序） |
+| ⚠ **刻意没动** | `hosts/exec-host-01/README.md`、`hosts/exec-host-01/install.sh`、**本台账** —— 都压着**并发轨道的在途改动** ⇒ 提交会把别人的在途工作带进来, 且并发轨道下次 `git add` 会把本次段落**静默回退** ⇒ 本轮落档改走干净的 INCIDENT 文档 |
+
+### 五、部署与验证（C 级实测）
+
+| 项 | 读数 |
+|---|---|
+| ✅ **17893 真的在监听** | `LISTEN 127.0.0.1:17893`（迁移前**从未**出现过） |
+| ✅ 经 17893 的 SOCKS5 e2e | `controlplane.tailscale.com` **http=302** t=1.36s |
+| ✅ 经代理 17890 的 e2e | **http=302** t=0.53s |
+| ✅ watchdog | **rc=0, 零 WARN / 零 HEAL** |
+| ✅ 站点 ↔ cloud-vps-02 | `tailscale ping 100.102.71.17` = `pong via 143.203.52.36:41641 in 156~171 ms`（**直连 UDP**）; TCP 22 `open` |
+| ✅ 下游单位机 | unit-mac-01 / 02 / 03 = `Running` + `Online=True` + `Health=[]`（⚠ unit-mac-04 当时 SSH 通道不稳, **该项未验证**） |
+| 回滚 | exec-host-01 `/etc/systemd/system/ts-proxy-tunnel-wg-hk.service.bak-20261221-175438` |
+
+### 六、⚠ 遗留
+
+- **⚠ WG 兜底：属主已授权「一并修」, 但实测证明原修法（去钉死 endpoint）不成立** ⇒ 该修法**未执行**, WG 链路**当前仍不通** ⇒ 这条兜底**要换修法**（给站点 CPE 配稳定 UDP 端口映射 / 把 WG 源端口固定在已映射端口上）⇒ 属**现场任务**。
+- **⚠ 命名债**：unit 名仍是 `ts-proxy-tunnel-wg-hk`（底座已不是 WG）—— 为不打断 watchdog 的 `17893:ts-proxy-tunnel-wg-hk.service` 配对与 `generated/ports.json` 登记 ⇒ 改名需与并发轨道一起做。
+- **⚠ 既有现象（非本次引入）**：经 SSH 转发通道访问 `derp*.tailscale.com` 被掐断, 而 hk-vm 直连 derp20c = 200 ⇒ 掐断在 **hk-vm 侧 sshd 的转发目的地限制** ⇒ 与 §0.55 §四 同源, 成因至今未坐实; ⚠ **在线路径不受影响**（代理当前把 derp\* 走 `via=direct`, 实测 `http=200`）。
+
+
+## §0.87 ⇒ ⇒ 2026-12-21：单位 LAN NAT 截断长连接——fleet 全量 Linux 控制面代理路由（root cause fix）
+
+### 问题
+
+2026-12-21 下午，unit-net-01 / unit-hv-03 等单位 Linux 节点反复出现 `Online=False` + `Health=["Tailscale hasn't received a network map from the coordination server in 2mXs."]`。手工重启 tailscaled 只恢复 2-3 分钟后复发。`tailscale debug metrics` 对比健康节点（hv-03 vs 修复前 net-01）确认 net-01 的 `controlclient_map_response_keepalive=0`（健康节点持续累积）。
+
+### 根因
+
+单位网关/OpenWRT (192.168.77.1) 对长时间直连 HTTPS 连接的 NAT 映射约 2 分钟后截断（`netcheck` 的 `MappingVariesByDestIP=true` 佐证——同一目标不同端口走不同 NAT 映射）。控制面长轮询连接被切断后 tailscaled 不能重新拨号，直到重启。
+
+### 修复（含完整证据链）
+
+1. **unit-net-01 试验**（用户批准 `批准试验（推荐）`）：把 `controlplane.tailscale.com` / `login.tailscale.com` 移出 NO_PROXY → 控制面经 exec-host-01 direct-first 代理路由 → 21+ 连续健康采样（vs 直连 2-3 分钟 stale）。
+2. **fleet 推广**：同样修复应用到 unit-hv-03 / unit-bot-04 / unit-ops-01（移控制面域名出 NO_PROXY）+ unit-hv-01 / unit-hv-02（移 DERP 端点出 NO_PROXY）。
+3. **仓库策略统一**：4 个 Linux 安装脚本（enable-unit-tailscale-proxy.sh / onboard-unit-linux.sh / deploy-unit-nas-tailscale.sh / apply-genesis-obs-tailscale-proxy.sh）全部移除控制面域名出 NO_PROXY；Mac 安装器保持直连（当前稳定）。测试断言同步更新。
+
+### 新增工具
+
+- **unit-net-01 tailscaled watchdog**：`deploy/net01/tailscaled-health-watchdog.{sh,service,timer}` + `install-tailscaled-health-watchdog.sh`。连续 3 次 stale（60s 间隔）→ 受冷却 900s 保护的 tailscaled 重启。已部署并验证触发过一次受控重启（10:56→10:57→10:58 restart），无重启风暴。
+- **NAS interface-level audit**：NAS 的 Tailscale 在 Docker 容器内且 SSH 账号无 Docker socket 权限；改用 hub 直连 NAS LAN SSH → `ip addr show tailscale0` → 检查 `UP,LOWER_UP` + 期望 IP 100.78.228.91。审计结果从 UNKNOWN 升级为 OK（interface-level）。
+- **mac-04 LAN direct fallback**：hub(unit-mac-03) 与 mac-04 同网段直连（去掉不可靠的 unit-hv-01 跳板），collector-guard POSIX sh trampoline 兼容。
+
+### 遗留
+
+- `derp-light.fshwjw.top` DNS 不可解析（2026-12-21 发现）→ 全部节点 Health 有 DERP 中继告警；主 DERP `derp.fshwjw.top` 正常（200/0.22s）。
+- Mac 节点（unit-mac-01/03/04）保持控制面直连——当前稳定，若未来出现同类 stale 再切代理。
+- NAS 深层健康（BackendState/Health 详情）仍不可读——需 Docker socket 权限或容器内探测。
+
+## §0.88 ⇒ ⇒ 2026-12-21：tencent-light (DERP Region 906) 被自家代理 403 —— 白名单漏登记
+
+### 现象
+
+本轮 §0.87 修完控制面路由后，T0 审计仍 rc=1。六台节点 `Health` 挂着同一句：
+
+```
+Tailscale could not connect to the 'Tencent-Light' relay server.
+Your Internet connection might be down, or the server might be temporarily unavailable.
+```
+
+且 `unit-hv-03` 日志 20 分钟内 `derp-906 (tencent-light)` 重试 **233 次**。
+
+### 误判与订正
+
+我最初判成「`derp-light.fshwjw.top` DNS 不可解析」——**错误**。核对后：
+
+- `config/derp_map.toml:89` region 906 的 `hostname` / `ipv4` 都是 **`82.156.154.76`**（裸 IP + sha256-raw 证书），**不是域名**
+- `derp-light.fshwjw.top` 这个域名在整个仓库、DERP map、NAS 缓存里都不存在
+- 真正的报错是 `journalctl` 里的这一行：
+
+```
+derphttp.Client.Recv connect to region 906 (tencent-light):
+invalid response status from HTTP proxy http://192.168.77.10:17890 on CONNECT to 82.156.154.76:8443: 403 Forbidden
+```
+
+⇒ ⇒ 服务本身完全正常（hub 侧实测 `/derp/probe` **200 / 0.199s**，`/generate_204` **204**，TCP 8443 + UDP 3478 均 open）。
+
+### 根因
+
+`tools/ts_controlplane_proxy.py` 的 `DEFAULT_ALLOW_FLEET_DERP_HOSTS` 白名单**漏登记 `82.156.154.76`**。
+
+这台 2026-12-21 重装 Rocky Linux 9.4 后重新纳管为 DERP Region 906，但代理白名单是 2026-12-10 写的、当时还没有这台 ⇒ ⇒ 我们**自己的 DERP 服务器被自己的代理拒绝** ⇒ ⇒ 所有节点的 Health 永久挂一条降级告警。
+
+### 修复
+
+`tools/ts_controlplane_proxy.py:102` 增加 `82.156.154.76`（附注释说明为什么必须登记），并同步 `tests/test_ts_controlplane_proxy.py:94` 的直连白名单用例。
+
+部署：exec-host-01 `/usr/local/bin/ts_controlplane_proxy.py`
+
+```
+旧 sha256 = 345b2b351280a25cb1fc81b3fd15f4ea58d1954b06c9623be1c1f70113421511
+新 sha256 = 6ea6e347564dd8c14787cd538bef8f2bcb14cb20494e97cf7710c2a0e112f9fe
+备份 = /usr/local/bin/ts_controlplane_proxy.py.bak-<ts>-derp906-allowlist
+```
+
+监听就绪轮询 2 次即 ok，`NRestarts=0`。
+
+### 验证
+
+- `unit-hv-03`：`BackendState=Running` / `Online=True` / **`Health=[]`** / `Relay=tencent-light`
+- 代理日志：`82.156.154.76:8443` 累计 **42 次 `via=direct`**，无 403
+- T0 全量审计：**exit 0**，七台全部 `Online=True` + `Health=(无告警)`（NAS 为 interface-level OK）
+
+### 遗留
+
+- curl 经代理 CONNECT 到该端点会挂住（`-x` 显式代理时），但 tailscaled 的实际数据面连接正常 ⇒ 判据仍应以节点 `Health` 与代理日志 `via=` 为准，不以 curl 代理探针为准。
+- 同类风险：以后新增 DERP region **必须同步登记** `DEFAULT_ALLOW_FLEET_DERP_HOSTS`，否则会出现「服务正常但自家代理 403」这种难查形态。
+
+### §0.88 补：把「加 region 忘改白名单」变成机器检查
+
+#### 新增工具
+
+`tools/derp_proxy_allowlist_check.py`
+
+- 从 `config/derp_map.toml` 派生在册 region 的**拨号主机**（复用 `derp_tls_check.load_endpoints`，不手抄第二份）
+- 从 `tools/ts_controlplane_proxy.py` 读**真正生效**的 `DEFAULT_ALLOW_FLEET_DERP_HOSTS`
+- 两个方向的包含关系都查：
+  - 在册 region 不在白名单 ⇒ 报错（就是 §0.88 的 bug 形态）
+  - 白名单里有不在册的自建端点 ⇒ 也报错（防「留着已撤收的死目标」）
+- 域名会解析成 IP 再认（region 900/901 用 `derp.fshwjw.top` 拨号，白名单里另有兜底的裸 IP）
+- 已知倒备/候选条目走 `KNOWN_RETIRED`，每条必须写明保留理由
+
+#### 进环
+
+`tools/cycle.sh` 新增 step：
+
+```sh
+echo "$(stamp) == derp_allowlist"
+step derp_allowlist /opt/homebrew/bin/python3.13 -B tools/derp_proxy_allowlist_check.py || \
+  echo "$(stamp) derp_allowlist rc=$? (在册 DERP region 与代理白名单不一致, 见上面输出)"
+```
+
+⇒ ⇒ 以后新增 region 忘改白名单，5 分钟内就会在中枢 cycle.log 里红，而不是等全舰队 Health 挂一整天的「Tencent-Light 不可达」。
+
+#### 验证
+
+- 本地：`Ran 53 tests OK`（含 `tests/test_derp_proxy_allowlist.py` 7 个用例）
+- 中枢实测：
+  - 用**旧版**代理脚本时，检查器正确报出 3 个缺失（143.203.52.36 / 176.122.177.208 / 82.156.154.76）⇒ 证明它能抓到 §0.88 那个 bug
+  - 同步新版后 `✅ 一致: 4 个在册 region 全在代理白名单内`，`rc=0`
+  - `derp_map_check` 同样 `rc=0`
+- 反向用例（`tests/test_derp_proxy_allowlist.py`）：把 `82.156.154.76` 从白名单摘掉 ⇒ 必须报缺失；白名单塞一个 `203.0.113.77` ⇒ 必须报多余。
+
+#### 顺手修的数据漂移
+
+中枢的 `config/derp_map.toml` 还是**旧版**（只有 900/901 两个 region），缺 903/904/906
+⇒ 已同步，现在中枢能派生出全部 5 个 region（900/901/903/904/906）。
+⇒ 同时发现中枢那份 `ts_controlplane_proxy.py` 也是旧版，已一并同步。
+
+### §0.88 补二：冷档案 8.2G 密钥长征结案(2026-12-22 06:25 实际完成)
+
+#### 结果
+
+- NAS 目标 `/home/xiamingxing/archive-inbox/secrets-backup-20261021.tgz`
+- 实际字节 **3,544,767,537**
+- sha256 **97e25cc7294f972fb6cdfc1231074ad9afd0e7053c598c0b907f3817bb21d6d5** —— 与源包 `secrets.tgz` 完全一致
+- 落盘时间 2026-12-22 06:26
+
+#### 过程里的两个坑
+
+1. **`watchman-push.sh` 每轮开头 `rm -rf /tmp/secrets-push`**
+   ⇒ 中途任何一次断连都会把已传的块全部清空，重来。85 块 × 40MB 在 DERP 中继上重传代价极大。
+
+2. **收尾脚本误判「失败」**
+   06:25:54 那轮其实已经 `cat chunk.* > secrets.tgz` 拼装并推 NAS 成功；但日志里没有任何成功行
+   ⇒ 我起了个收尾脚本重传，白传了 17 块
+   ⇒ 真正原因是**脚本只在失败时写日志，成功路径静默**，导致观测者无法判断进度
+   ⇒ 已停掉收尾脚本，PVE `/tmp/secrets-push` 已清理
+
+#### 教训
+
+- 跨 DERP 中继的长时间传输，**每个块成功都要落一行日志**，并且要在开头先查目标端是否已有产物
+- 收工前必须先查目标端实际状态，不要只信脚本退出码

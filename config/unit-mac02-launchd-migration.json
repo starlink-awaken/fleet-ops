@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "host": "unit-mac-02",
+  "user": "xiamingxing",
+  "home": "/Users/xiamingxing",
+  "group": "staff",
+  "template_dir": "hosts/unit-mac-02/launchd-daemon",
+  "state_subdir": ".local/state/fleet-ops/launchd-migration",
+  "daemons": [
+    {
+      "label": "ai.modelfleet.d",
+      "template": "ai.modelfleet.d.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 18690,
+      "http": {
+        "url": "http://127.0.0.1:18690/health",
+        "accept": [
+          200
+        ]
+      },
+      "kill_port_holders": true,
+      "role": "Model Fleet 控制面 HTTP API"
+    },
+    {
+      "label": "com.worldgenesis.memory-hub",
+      "template": "com.worldgenesis.memory-hub.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 8090,
+      "http": {
+        "url": "http://127.0.0.1:8090/api/types",
+        "accept": [
+          200
+        ]
+      },
+      "kill_port_holders": true,
+      "role": "WorldGenesis Memory Hub 私有实例"
+    },
+    {
+      "label": "com.worldgenesis.memory-hub-public",
+      "template": "com.worldgenesis.memory-hub-public.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 8091,
+      "http": {
+        "url": "http://127.0.0.1:8091/api/types",
+        "accept": [
+          200
+        ]
+      },
+      "kill_port_holders": true,
+      "role": "WorldGenesis Memory Hub 公开实例"
+    },
+    {
+      "label": "com.worldgenesis.node-exporter",
+      "template": "com.worldgenesis.node-exporter.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 9100,
+      "http": {
+        "url": "http://127.0.0.1:9100/metrics",
+        "accept": [
+          200
+        ]
+      },
+      "kill_port_holders": true,
+      "role": "node_exporter 指标端点"
+    }
+  ],
+  "retire_duplicates": [],
+  "retire_obsolete": [],
+  "skip_disabled": [],
+  "leave_user_domain": [
+    {
+      "label": "ai.multica.daemon",
+      "reason": "Multica.app 自管（程序在 /Applications/Multica.app 内，plist 由应用安装/升级改写）；迁移会产生漂移，保持用户域。"
+    },
+    {
+      "label": "com.t3tools.t3code.service",
+      "reason": "t3 工具自管（程序在 ~/.t3/runtime/versions/0.1.7/t3，plist 由 T3_BOOT_SERVICE_UNIT 指向、升级即改写）；迁移会产生漂移，保持用户域。"
+    },
+    {
+      "label": "com.user.mihomo",
+      "reason": "本机代理兼 Tailscale 出口跳板（mixed-port 7890 / external-controller 9090，tun.enable=false）；迁到系统域会让代理在开机即生效（无人登录也接管出网），属策略变更而非技术必需，先保持用户域，待属主裁定。"
+    }
+  ]
+}

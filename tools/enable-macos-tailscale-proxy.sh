@@ -15,10 +15,20 @@ DEFAULT_PROXY_URL="http://192.168.77.10:17890"
 #   ⇒⇒ 那些端点一旦写进 NO_PROXY, tailscaled 就会**绕过**代理去直连它们
 #   ⇒⇒ 直连必败 ⇒⇒ 站点又退回公共 DERP(实测落到 sfo)⇒⇒ 与对端不同中继 ⇒⇒ 数据面不通
 #   ⇒⇒ 也就是说: 这一行会把 §0.60 刚修好的东西**打回原形**。
-#   ⇒⇒ 所以 NO_PROXY 只覆盖**本地/局域网/tailnet 地址**与 MagicDNS 域, DERP 一律走代理。
+#   ⇒⇒ 所以 NO_PROXY 覆盖**本地/局域网/tailnet 地址**、MagicDNS 域与控制面域名; DERP 一律走代理。
 #   ⚠ CIDR 写法在这里是安全的: tailscaled 是 Go 写的, net/http 的代理规则**支持** CIDR。
-NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
-BACKUP_DIR="/var/backups/fleet-ops"
+# Tailscale control traffic must bypass the rescue proxy: tailscaled's proxy
+# DialPlan can mis-handle this HTTP proxy while direct 443 is reachable.
+# DERP endpoints remain proxied by design; do not add them here.
+NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,controlplane.tailscale.com,login.tailscale.com"
+# 可用环境变量覆盖(便于测试与非常规安装路径):
+#   FLEETOPS_BACKUP_DIR      备份目录(默认 /var/backups/fleet-ops)
+#   FLEETOPS_TAILSCALE_BIN   tailscale 客户端路径(默认 /opt/homebrew/bin/tailscale)
+#   FLEETOPS_BOOTSTRAP_SETTLE_SECONDS   bootout 后等 launchd 清理窗口的秒数(默认 6)
+#   FLEETOPS_BOOTSTRAP_RETRY_DELAY_SECONDS  EIO 5 重试间隔秒数(默认 10)
+BACKUP_DIR="${FLEETOPS_BACKUP_DIR:-/var/backups/fleet-ops}"
+BOOTSTRAP_SETTLE_SECONDS="${FLEETOPS_BOOTSTRAP_SETTLE_SECONDS:-6}"
+BOOTSTRAP_RETRY_DELAY_SECONDS="${FLEETOPS_BOOTSTRAP_RETRY_DELAY_SECONDS:-10}"
 
 PLIST=""
 APPLY_PLIST_ONLY=0
@@ -148,7 +158,7 @@ patch_plist "$PLIST" "$PROXY_URL" "$NO_PROXY_VAL" sudo
 sudo plutil -lint "$PLIST"
 
 SOCKET_ARG="$(extract_socket_arg "$PLIST" || true)"
-TAILSCALE_BIN="/opt/homebrew/bin/tailscale"
+TAILSCALE_BIN="${FLEETOPS_TAILSCALE_BIN:-/opt/homebrew/bin/tailscale}"
 if [[ ! -x "$TAILSCALE_BIN" ]]; then
   TAILSCALE_BIN="$(command -v tailscale)"
 fi
@@ -156,8 +166,41 @@ fi
 echo ">>> 3. 安全重载 LaunchDaemon ($PLIST)"
 trap '' HUP
 sudo launchctl bootout system "$PLIST" 2>/dev/null || true
-sleep 1
-sudo launchctl bootstrap system "$PLIST"
+# launchd 对已 bootout 的作业有 5 秒清理窗口(control-01 实测原:
+# "scheduling cleanup in 5 sec after sending Terminated")。窗口内同名 bootstrap 会返回 EIO 5,
+# 因此这里必须等过窗口再 bootstrap —— 原来的 sleep 1 太短, 是 EIO 5 的直接诱因之一。
+sleep "$BOOTSTRAP_SETTLE_SECONDS"
+# EIO 5 属罕见瞬态(竞态): control-01 已两次受控复现均未触发, 定位停在"罕见瞬态"而非已归因根因。
+# 按同款策略做有界重试(覆盖 launchd 清理窗口与 30 秒 throttle 窗口), 并在重试耗尽时
+# 自动回滚到注入前的备份 plist —— 避免 tailscaled 停在"已 bootout 但没起来"的失联态。
+bootstrap_ok=0
+attempt=1
+while [[ "$attempt" -le 4 ]]; do
+  rc=0
+  sudo launchctl bootstrap system "$PLIST" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    bootstrap_ok=1
+    echo "bootstrap OK (attempt $attempt)"
+    break
+  fi
+  echo "bootstrap attempt $attempt failed rc=$rc"
+  if [[ "$rc" -ne 5 ]]; then
+    break
+  fi
+  attempt=$((attempt + 1))
+  sleep "$BOOTSTRAP_RETRY_DELAY_SECONDS"
+done
+if [[ "$bootstrap_ok" -ne 1 ]]; then
+  echo "ERROR: launchctl bootstrap 重试耗尽, 回滚到注入前备份并恢复 tailscaled" >&2
+  if [[ -n "$BACKUP" && -f "$BACKUP" ]]; then
+    sudo cp -a "$BACKUP" "$PLIST"
+    sudo plutil -lint "$PLIST" || true
+    sleep "$BOOTSTRAP_SETTLE_SECONDS"
+    sudo launchctl bootstrap system "$PLIST" || true
+    echo "已尝试用备份恢复 tailscaled(见上方输出)" >&2
+  fi
+  exit 1
+fi
 
 echo ">>> 4. 轮询校验 Tailscale 在线状态 (最多 30s)"
 for _ in $(seq 1 15); do

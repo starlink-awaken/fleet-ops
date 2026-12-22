@@ -136,9 +136,29 @@ def load_state(state_dir: Path) -> dict:
         if not isinstance(data, dict):
             return {"jobs": {}}
         data.setdefault("jobs", {})
+        data, _ = jobs_mod.normalize_stale_running(data, state_dir)
         return data
     except (OSError, ValueError):
         return {"jobs": {}}
+
+def reconcile_stale_running(state_dir: Path, now: datetime | None = None,
+                            grace_seconds: float | None = None) -> list[str]:
+    """把无锁持有且超过宽限的 running 状态归一化为 interrupted 并写回 state.json。"""
+    p = state_file(state_dir)
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    data.setdefault("jobs", {})
+    data, changed = jobs_mod.normalize_stale_running(
+        data, state_dir, now=now, grace_seconds=grace_seconds)
+    if changed:
+        save_state(state_dir, data)
+    return changed
 
 
 def save_state(state_dir: Path, state: dict) -> None:
@@ -259,6 +279,12 @@ class RunLogger:
 def snapshot_name(when: datetime | None = None) -> str:
     when = when or datetime.now(timezone.utc)
     return when.strftime("%Y%m%dT%H%M%SZ")
+
+SNAPSHOT_NAME_RE = re.compile(r"^\d{8}T\d{6}Z$")
+
+def is_valid_snapshot_name(name: str) -> bool:
+    """只接受标准快照名；*.INCOMPLETE-aborted 等标记目录不算有效快照。"""
+    return isinstance(name, str) and bool(SNAPSHOT_NAME_RE.match(name))
 
 
 def source_subdir(source: str, home: Path = HOME) -> str:
@@ -447,6 +473,9 @@ def rsync_hosts_allow(host: str, src_ip: str | None = None) -> list[str]:
             allowed.append(ip)
     if RSYNC_CLIENT_ALLOW not in allowed:
         allowed.append(RSYNC_CLIENT_ALLOW)
+    for ip in os.environ.get("DOC_BACKUP_RSYNC_EXTRA_ALLOW", "").split():
+        if ip not in allowed:
+            allowed.append(ip)
     return allowed
 
 
@@ -524,8 +553,8 @@ def build_exclude_patterns(
 
 
 def plan_retention(snapshots: list[str], keep: int) -> tuple[list[str], list[str]]:
-    """给定已有快照名（已排序），返回 (保留, 待删除)。"""
-    ordered = sorted(snapshots)
+    """给定已有快照名（已排序），返回 (保留, 待删除)；无效/中断标记目录不参与轮换。"""
+    ordered = sorted(name for name in snapshots if is_valid_snapshot_name(name))
     if keep <= 0:
         return ordered, []
     return ordered[-keep:], ordered[:-keep]
@@ -583,12 +612,13 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger, src_ip: str | N
     lines = [
         f"pid file = {pid_path}",
         f"port = {RSYNC_DAEMON_PORT}",
-        f"address = {addr}",
+        f"address = {os.environ.get('DOC_BACKUP_RSYNC_BIND', addr)}",
         "use chroot = no",
         # 避免 rsync daemon 日志无限增长（曾涨到 324MB）；排查靠客户端 stderr。
         "log file = /dev/null",
         f"lock file = {lock_path}",
-        "max connections = 2",
+        "max connections = 4",
+        "timeout = 1800",
     ]
     allowed_hosts = " ".join(rsync_hosts_allow(host, src_ip=src_ip))
     for name, base in modules:
@@ -601,7 +631,11 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger, src_ip: str | N
         ])
     conf_text = "\n".join(lines) + "\n"
 
+    probe_cmd = os.environ.get("DOC_BACKUP_RSYNC_PROBE_CMD")
     def port_open() -> bool:
+        if probe_cmd:
+            rc, _out, _err = ssh_exec(host, probe_cmd, src_ip=src_ip)
+            return rc == 0
         try:
             if src_ip:
                 with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1,
@@ -671,12 +705,14 @@ def remote_list_snapshots(host: str | None, base: str, src_ip: str | None = None
         snaps = Path(base) / "snapshots"
         if not snaps.is_dir():
             return []
-        return sorted(p.name for p in snaps.iterdir() if p.is_dir())
+        names = sorted(p.name for p in snaps.iterdir() if p.is_dir())
+        return [n for n in names if is_valid_snapshot_name(n)]
     rc, out, _err = ssh_exec(host, f"ls -1 {shlex.quote(base + '/snapshots')} 2>/dev/null || true",
                              src_ip=src_ip)
     if rc != 0:
         return []
-    return sorted(x.strip() for x in out.splitlines() if x.strip() and "/" not in x)
+    return sorted(x.strip() for x in out.splitlines()
+                  if x.strip() and "/" not in x and is_valid_snapshot_name(x.strip()))
 
 
 def remote_mkdir(host: str | None, path: str, src_ip: str | None = None) -> None:
@@ -807,14 +843,14 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
     if host is None:
         dest_arg = f"{base}/snapshots/{ts_name}/{subdir}"
         link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
-        cmd = [rsync_bin(), "-a", "--numeric-ids"]
+        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--numeric-ids"]
     else:
         dest_arg = (f"rsync://{host}:{RSYNC_DAEMON_PORT}/{job_name}/"
                     f"snapshots/{ts_name}/{subdir}")
         # daemon 把文件写成 0600 且以模块根为基准解析 link-dest；用 --no-perms
         # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
         link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
-        cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
+        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids"]
         if src_ip:
             # 直连 rsync daemon 时绑定 LAN 源地址，避免路由误落默认网关
             cmd.append(f"--address={src_ip}")
@@ -856,7 +892,10 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     name = job["name"]
     started_wall = datetime.now(timezone.utc).isoformat()
     started = time.time()
-    ts_name = snapshot_name()
+    forced_snapshot = os.environ.get("DOC_BACKUP_SNAPSHOT")
+    ts_name = forced_snapshot or snapshot_name()
+    if not is_valid_snapshot_name(ts_name):
+        raise ValueError(f"非法快照名: {ts_name}")
     host, base = split_dest(job["dest"])
     src_ip = job.get("_src_ip")
     base_norm = base.rstrip("/")
@@ -865,6 +904,8 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
 
     # 1. 准备快照目录与上一成功快照
     existing = remote_list_snapshots(host, base_norm, src_ip=src_ip)
+    if forced_snapshot:
+        existing = [n for n in existing if n != ts_name]
     prev = existing[-1] if existing else None
     if prev == ts_name:
         # 同一秒内重跑：等一秒避免时间戳碰撞
@@ -886,12 +927,19 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
 
     sqlite_files = [Path(os.path.expanduser(p)) for p in job.get("sqlite", []) or []]
     sqlite_present = [p for p in sqlite_files if p.exists()]
+    if sqlite_present and os.environ.get("DOC_BACKUP_SKIP_SQLITE") == "1":
+        logger.log(f"[{name}] 跳过 sqlite 同步（DOC_BACKUP_SKIP_SQLITE=1）")
+        sqlite_present = []
     if sqlite_present:
         remote_mkdir(host, f"{snap_root}/_sqlite", src_ip=src_ip)
 
     rc_total = 0
     skipped_dataless_total = 0
     skipped_dataless_race_total = 0
+    try:
+        transient_attempts = max(2, int(os.environ.get("DOC_BACKUP_TRANSIENT_ATTEMPTS", "2")))
+    except ValueError:
+        transient_attempts = 2
     tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
     try:
         # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
@@ -909,15 +957,21 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                 update_job_state(state_dir, name, {"skipped_dataless": skipped_dataless_total})
             except Exception:  # noqa: BLE001
                 pass
-            rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name,
-                                          src_ip=src_ip)
-            if race_added:
-                skipped_dataless_race_total += race_added
-                try:
-                    update_job_state(state_dir, name, {
-                        "skipped_dataless_race": skipped_dataless_race_total})
-                except Exception:  # noqa: BLE001
-                    pass
+            for attempt in range(transient_attempts):
+                rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name,
+                                              src_ip=src_ip)
+                if race_added:
+                    skipped_dataless_race_total += race_added
+                    try:
+                        update_job_state(state_dir, name, {
+                            "skipped_dataless_race": skipped_dataless_race_total})
+                    except Exception:  # noqa: BLE001
+                        pass
+                if rc == 0 or rc not in (10, 12, 23, 30, 35) or attempt == transient_attempts - 1:
+                    break
+                logger.log(f"[{name}] rsync 短暂失败 rc={rc}，重试 {src} "
+                           f"(第 {attempt + 2}/{transient_attempts} 次)")
+                time.sleep(min(3 + attempt * 2, 15))
             if rc != 0:
                 rc_total = rc
 
@@ -935,23 +989,35 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
             rel_sqlite = f"snapshots/{ts_name}/_sqlite/{db.name}"
             if host:
                 dest_arg = f"rsync://{host}:{RSYNC_DAEMON_PORT}/{name}/{rel_sqlite}"
-                cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
+                cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids"]
                 if src_ip:
                     cmd.append(f"--address={src_ip}")
                 cmd.extend([str(local_copy), dest_arg])
             else:
                 dest_arg = f"{base_norm}/{rel_sqlite}"
-                cmd = [rsync_bin(), "-a", "--numeric-ids", str(local_copy), dest_arg]
-            p = run_cmd(cmd, logger)
-            if p.returncode != 0:
-                logger.log(f"[{name}] sqlite rsync 失败 {db.name}: {p.stderr.strip()[:500]}")
-                rc_total = p.returncode
+                cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--numeric-ids", str(local_copy), dest_arg]
+            for attempt in range(transient_attempts):
+                p = run_cmd(cmd, logger)
+                if p.returncode == 0:
+                    break
+                if p.returncode not in (10, 12, 23, 30, 35) or attempt == transient_attempts - 1:
+                    logger.log(f"[{name}] sqlite rsync 失败 {db.name}: {p.stderr.strip()[:500]}")
+                    rc_total = p.returncode
+                    break
+                logger.log(f"[{name}] sqlite 短暂失败 rc={p.returncode}，重试 {db.name} "
+                           f"(第 {attempt + 2}/{transient_attempts} 次)")
+                time.sleep(min(3 + attempt * 2, 15))
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 
     duration = round(time.time() - started, 2)
     if rc_total != 0:
-        # 失败：不更新 latest，不删旧快照
+        # 失败：清理不完整的新快照，避免下一次把它当作 link-dest 基线；不更新 latest
+        try:
+            remote_rm_rf(host, snap_root, src_ip=src_ip)
+            logger.log(f"[{name}] 清理失败快照 {ts_name}")
+        except Exception as exc:  # noqa: BLE001
+            logger.log(f"[{name}] 清理失败快照失败 {ts_name}: {exc}")
         finished_at = datetime.now(timezone.utc).isoformat()
         return {
             "started_at": started_wall,
@@ -1013,6 +1079,7 @@ def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
         return 2
 
     state_dir.mkdir(parents=True, exist_ok=True)
+    reconcile_stale_running(state_dir)
     lock = RunLock(state_dir)
     if not lock.acquire():
         print("已有备份正在运行（锁被占用）", file=sys.stderr)
@@ -1566,6 +1633,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json(404, {"error": f"unknown job: {job}"})
             return
 
+        reconcile_stale_running(self.rt.state_dir)
         state = load_state(self.rt.state_dir)
         if lock_held(self.rt.state_dir) or any(
             st.get("status") == "running" for st in state.get("jobs", {}).values()
@@ -1602,6 +1670,9 @@ def make_server(cfg: dict, state_dir: Path, bind: str | None = None,
 
 
 def cmd_serve(cfg: dict, state_dir: Path) -> int:
+    normalized = reconcile_stale_running(state_dir)
+    if normalized:
+        print(f"doc-backup: normalized stale running jobs: {', '.join(normalized)}", flush=True)
     server = make_server(cfg, state_dir)
     host, port = server.server_address[:2]
     print(f"doc-backup server listening on http://{host}:{port}", flush=True)

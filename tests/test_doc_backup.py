@@ -877,7 +877,7 @@ models:
         self.assertNotIn("started_at_derived", lr)
 
     def test_api_jobs_last_run_running_state_unaffected(self):
-        started = "2026-12-18T04:08:18+00:00"
+        started = datetime.now(timezone.utc).isoformat()
         self._set_state({"alpha": {
             "status": "running",
             "started_at": started,
@@ -894,7 +894,7 @@ models:
         self.assertNotIn("started_at_derived", lr)
 
     def test_api_jobs_last_run_legacy_running_state_unaffected(self):
-        started = "2026-12-18T04:08:18+00:00"
+        started = datetime.now(timezone.utc).isoformat()
         self._set_state({"alpha": {"status": "running", "last_run": started}})
         code, body, _ = _http(self.base + "/api/jobs?job=alpha")
         self.assertEqual(code, 200)
@@ -1420,6 +1420,106 @@ models:
         self.assertEqual(on_disk["status"], "interrupted")
         self.assertEqual(on_disk["sha256sums_sha256"], "a" * 64)
 
+    def test_stale_running_state_normalized_for_reads_and_post_unblocks(self):
+        old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        self._set_state({
+            "alpha": {"status": "running", "started_at": old, "last_run": old,
+                      "finished_at": None, "snapshot": None, "duration_s": None, "error": None},
+            "beta": {"status": "ok", "last_run": self._now()},
+        })
+        raw_before = (self.state_dir / "state.json").read_text(encoding="utf-8")
+
+        code, body, _ = _http(self.base + "/api/jobs?job=alpha")
+        self.assertEqual(code, 200)
+        row = json.loads(body)["jobs"][0]["last_run"]
+        self.assertEqual(row["status"], "interrupted")
+        self.assertEqual(row["error"], "interrupted: run agent paused / process gone")
+        self.assertEqual(row["started_at"], old)
+        self.assertIsNotNone(row["finished_at"])
+
+        code, html, _ = _http(self.base + "/jobs")
+        self.assertEqual(code, 200)
+        self.assertIn("已中断", html)
+        code, body, _ = _http(self.base + "/healthz")
+        self.assertEqual(code, 503)
+        self.assertEqual([x["job"] for x in json.loads(body)["failing"]], ["alpha"])
+        # GET 只做内存归一化，不改写 state.json。
+        self.assertEqual((self.state_dir / "state.json").read_text(encoding="utf-8"), raw_before)
+
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        code, body, _ = _http(self.base + "/api/v1/run", method="POST", headers=headers,
+                              body=b'{"job":"alpha"}')
+        self.assertEqual(code, 202)
+        saved = json.loads((self.state_dir / "state.json").read_text(encoding="utf-8"))
+        alpha = saved["jobs"]["alpha"]
+        self.assertEqual(alpha["status"], "interrupted")
+        self.assertEqual(alpha["error"], "interrupted: run agent paused / process gone")
+        self.assertEqual(alpha["started_at"], old)
+
+class StaleRunningTest(unittest.TestCase):
+    def _state(self, sd: Path, jobs: dict) -> None:
+        (sd / "state.json").write_text(json.dumps({"jobs": jobs}, ensure_ascii=False), encoding="utf-8")
+
+    def test_normalize_stale_running_without_lock_and_persist_reconcile(self):
+        with tempfile.TemporaryDirectory() as td:
+            sd = Path(td)
+            old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            self._state(sd, {"ai-history": {
+                "status": "running", "started_at": old, "last_run": old, "finished_at": None,
+                "snapshot": "20261218T040821Z", "duration_s": None, "error": None}})
+            raw_before = (sd / "state.json").read_text(encoding="utf-8")
+            view = doc_backup.load_state(sd)
+            row = view["jobs"]["ai-history"]
+            self.assertEqual(row["status"], "interrupted")
+            self.assertEqual(row["error"], "interrupted: run agent paused / process gone")
+            self.assertEqual(row["started_at"], old)
+            self.assertEqual(row["snapshot"], "20261218T040821Z")
+            self.assertIsNotNone(row["finished_at"])
+            self.assertGreaterEqual(row["duration_s"], 3599)
+            self.assertEqual((sd / "state.json").read_text(encoding="utf-8"), raw_before)
+            changed = doc_backup.reconcile_stale_running(sd)
+            self.assertEqual(changed, ["ai-history"])
+            saved = json.loads((sd / "state.json").read_text(encoding="utf-8"))["jobs"]["ai-history"]
+            self.assertEqual(saved["status"], "interrupted")
+            self.assertEqual(saved["error"], "interrupted: run agent paused / process gone")
+            self.assertEqual(saved["snapshot"], "20261218T040821Z")
+
+    def test_running_not_normalized_when_fresh_locked_or_unparseable(self):
+        with tempfile.TemporaryDirectory() as td:
+            sd = Path(td)
+            fresh = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+            self._state(sd, {"fresh": {"status": "running", "started_at": fresh}})
+            self.assertEqual(doc_backup.load_state(sd)["jobs"]["fresh"]["status"], "running")
+            self._state(sd, {"notime": {"status": "running"}})
+            self.assertEqual(doc_backup.load_state(sd)["jobs"]["notime"]["status"], "running")
+            old = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+            self._state(sd, {"locked": {"status": "running", "started_at": old}})
+            lock = doc_backup.RunLock(sd)
+            self.assertTrue(lock.acquire())
+            try:
+                self.assertEqual(doc_backup.load_state(sd)["jobs"]["locked"]["status"], "running")
+                self.assertEqual(doc_backup.reconcile_stale_running(sd), [])
+            finally:
+                lock.release()
+            self.assertEqual(doc_backup.load_state(sd)["jobs"]["locked"]["status"], "interrupted")
+
+    def test_plan_retention_and_remote_list_ignore_incomplete_marker(self):
+        keep, drop = doc_backup.plan_retention(
+            ["20260101T000000Z", "20260102T000000Z",
+             "20261221T045039Z.INCOMPLETE-aborted"], 1)
+        self.assertEqual(keep, ["20260102T000000Z"])
+        self.assertEqual(drop, ["20260101T000000Z"])
+        self.assertFalse(doc_backup.is_valid_snapshot_name("20261221T045039Z.INCOMPLETE-aborted"))
+        self.assertTrue(doc_backup.is_valid_snapshot_name("20261221T045039Z"))
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            snaps = base / "snapshots"
+            snaps.mkdir()
+            for name in ("20261221T045039Z.INCOMPLETE-aborted", "20261218T040821Z"):
+                (snaps / name).mkdir()
+            self.assertEqual(doc_backup.remote_list_snapshots(None, str(base)),
+                             ["20261218T040821Z"])
+
 class DatalessRaceTest(unittest.TestCase):
     def test_parse_edeadlk_stderr_paths_with_spaces_and_quotes(self):
         stderr = (
@@ -1505,6 +1605,45 @@ class StateTest(unittest.TestCase):
             state = doc_backup.load_state(sd)
             self.assertEqual(state["jobs"]["a"], {"status": "ok", "exit": 0})
 
+
+
+
+class FailedSnapshotCleanupTest(unittest.TestCase):
+    def test_failed_run_job_removes_incomplete_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "src"
+            src.mkdir()
+            (src / "a.txt").write_text("x", encoding="utf-8")
+            base = tmp / "dest"
+            state_dir = tmp / "state"
+            job = {
+                "name": "documents",
+                "sources": [str(src)],
+                "dest": str(base),
+                "keep": 2,
+                "min_age_seconds": 0,
+            }
+            logger = doc_backup.RunLogger(state_dir / "run.log")
+            with mock.patch.object(doc_backup, "rsync_source", return_value=(10, 0)):
+                result = doc_backup.run_job(job, state_dir, logger)
+            self.assertEqual(result["status"], "error")
+            self.assertEqual(result["exit"], 10)
+            snaps = base / "snapshots"
+            self.assertFalse(snaps.exists() and any(p.is_dir() for p in snaps.iterdir()))
+
+    def test_transient_rsync_failure_retries_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            src = tmp / "src"; src.mkdir(); (src / "a.txt").write_text("x", encoding="utf-8")
+            base = tmp / "dest"; state_dir = tmp / "state"
+            job = {"name": "documents", "sources": [str(src)], "dest": str(base), "keep": 2, "min_age_seconds": 0}
+            logger = doc_backup.RunLogger(state_dir / "run.log")
+            with mock.patch.object(doc_backup, "rsync_source", side_effect=[(10, 0), (0, 0)]) as m, \
+                 mock.patch.object(doc_backup.time, "sleep"):
+                result = doc_backup.run_job(job, state_dir, logger)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(m.call_count, 2)
 
 if __name__ == "__main__":
     unittest.main()

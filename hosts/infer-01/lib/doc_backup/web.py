@@ -55,6 +55,7 @@ STATUS_LABELS = {
     "warn": ("警告", "warn"),
     "unknown": ("未知", "muted"),
     "running": ("运行中", "info"),
+    "interrupted": ("已中断", "warn"),
     "failed": ("失败", "danger"),
     "fail": ("失败", "danger"),
     "error": ("失败", "danger"),

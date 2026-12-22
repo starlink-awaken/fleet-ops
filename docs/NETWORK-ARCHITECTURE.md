@@ -3,6 +3,7 @@
 > 2026-11-09 首版 · 覆盖全部 30 台机器的网络面架构文档。
 > 2026-12-04 订正：网络设施层现场核认（§1.1）—— 交换机地址/型号订正、清单外设备核认表、
 > 两台已登记机器的 LAN 现址校正（compute-i9-01 .109→.215、infra-net-01 补 .237）。
+> 2026-12-21 订正：tencent-light-01（82.156.154.76）重装 Rocky Linux 9.4 后重新纳管为 DERP Region 906。当前控制面自建 DERP 为 900、901、903、904、906 五个 Region，906 的 TCP 8443、UDP 3478、HTTPS /derp/probe、外部 STUN 均已验收；SSH 已收口为公钥认证。下方早期段落保留为历史过程证据，当前机器事实以 `inventory/hosts.toml` 与 `config/derp_map.toml` 为准。
 > 2026-12-09 订正：**自建 DERP 收敛成 1 台在役中继** —— 控制台 derpMap 的 region 901 已从
 > bd-bj(120.48.23.127) 切到 derp.fshwjw.top(43.142.115.242, 与 900 同机)⇒ §1 图 / §3.1 /
 > §4 域名表 / §5 关键路径 / §6 故障矩阵 / §7 红①′ 均已按新拓扑重写; 代价 = 跨中继冗余没了
@@ -32,8 +33,8 @@
 └──────────────────────────────────────────────────────────────────────────┘
         │三条并行传输通道(分工见 §2)
 ┌─ 传输层 ────────────────────────────────────────────────────────────────┐
-│ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 自建中继(现役 1 台): │
-│    900 derp(tencent-sh) / 901 derp(tencent-sh, 2026-12-09 迁, 同主机)       │
+│ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 自建中继(现役 5 Region): │
+│    900/901 derp(tencent-sh, 同主机) / 903 bwg3 / 904 hk-vm / 906 tencent-light │
 │    ★实测(11-09): MBP→mini 走 901 bjc 中继非 P2P —— DERP 是活跃路径       │
 │    ★实测(12-05): 901 宿主 bd-bj 出口仅 0.0998 MB/s(0.8Mbps) ⇒ 单位网带宽  │
 │      天花板在**中继机**而非网关; 候选宿主排名见 RUNBOOK-tailscale-direct  │
@@ -49,7 +50,7 @@
 ┌─ 服务层 ────────────────────────────────────────────────────────────────┐
 │ 代理节点池: tencent-sv Reality(主力) / bwg3 CN2 GIA(AI/住宅) /           │
 │   bwg2(v6+relay 备份) / hk-vm Reality / aly(optional) / parked ×5        │
-│ DERP 中继 现役×1(倒备×1) · 外部看门狗 ×2(sv/bd-bj; light 12月退役)        │
+│ DERP 中继 现役×5(900/901/903/904/906) · 外部心跳看门狗 sv/bd-bj · bd-bj 既有看门狗已接入 906 探针 │
 └──────────────────────────────────────────────────────────────────────────┘
         │
 ┌─ 支撑层 ────────────────────────────────────────────────────────────────┐
@@ -98,7 +99,7 @@
 
 | 通道 | 职责 | 出口/依赖 | 不负责 |
 |---|---|---|---|
-| Tailscale | 跨域互联平面(9+1 节点): hub 采集、WebDAV、跨网 ssh、TS 服务 | DERP 自建中继(现役 1 台 + 倒备 1 台, 同域 fshwjw.top, 见 §6 风险①); 办公室封 UDP→全靠 TCP 中继 | 公网翻墙(明确不用 TS 出国) |
+| Tailscale | 跨域互联平面(9+1 节点): hub 采集、WebDAV、跨网 ssh、TS 服务 | DERP 自建中继现役 5 Region、3 个独立故障域，另有 bd-bj 倒备；办公室封 UDP→全靠 TCP 中继 | 公网翻墙(明确不用 TS 出国) |
 | Clash | 对外代理(20 节点/11 组) + 本地 DNS(6053 防污染) | SSOT 在 dotfiles 仓 → mini build → WebDAV 8090 分发; 智能路由 URLTest 自动择优 | 内网/tailnet 流量(NO_PROXY 放行 *.ts.net) |
 | 直连 ssh | VPS 运维通道: bwg2=v6 主路(v4 全墙) + ProxyJump mini(单位 v6 黑洞) + tencent-sv 跳板(家宽被墙时) | bwg2 v6 2607:8700:5501:b294::2; KiwiVM 每月 23 重置(drift_check 哨兵) | — |
 
@@ -113,7 +114,7 @@
 | 接入方式 | 台数 | 机器 |
 |---|---|---|
 | tailnet (100.x) | 9 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
-| 纯公网 VPS | 8 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 现役: 900 与 901 同机, 2026-12-09) · bj-aly(原 DERP 901, 2026-12-03 停) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) · (tencent-light-01 已于 2026-12-03 退役撤收) |
+| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900/901 同机) · tencent-light-01(DERP 906+自监控，bd-bj 既有看门狗外部探针) · bj-aly(原 DERP 901, 2026-12-03 停) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗+906 外部探针) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) |
 | LAN-only | 1 | nas(.180, 不可达≠不存在) |
 | via bot-01 跳板 | 11 | bot-02..08 · exec-host-01 · um870 · vm-code-01 · vm-browser-01 (全部 wol_mac 登记) |
 
@@ -123,8 +124,8 @@
 - **v6 入站**: 路由器默认全拒绝("只出不进", ADR-0004); 唯一暴露事件 infer-01:3425(pf 挡板已备, RUNBOOK #5)
 - **运营商黑洞**: 单位电信 v6→HE 段黑洞(MBP 无法直连 bwg2 v6, 须 ProxyJump mini 经家宽绕)
 
-### 3.3 外部看门狗 ×3(盯 mini hub 心跳, 互为冗余)
-tencent-sv(西) + bd-bj(京) → ntfy POST 推送(ntfy 对部分出口禁 GET, 已改 POST; tencent-light-01 第三推已于 2026-12-03 撤收移除)。
+### 3.3 外部心跳看门狗 ×2，DERP 906 探针复用 bd-bj 既有调度
+tencent-sv(西) + bd-bj(京) → ntfy POST 推送 mini hub 心跳。bd-bj 已将独立探针接入既有 `*/5` 看门狗，每 5 分钟从独立公网故障域校验 tencent-light-01 的 HTTPS、证书指纹和 STUN；不新增第二套 cron。
 
 ## 4. 支撑层 — DNS/域名/证书/监控
 
@@ -137,14 +138,14 @@ tencent-sv(西) + bd-bj(京) → ntfy POST 推送(ntfy 对部分出口禁 GET, �
 **域名与证书**:
 | 项 | 值 | 到期/哨兵 |
 |---|---|---|
-| derp.fshwjw.top | DERP **现役**: 900 与 901 同机(tencent-sh 43.142.115.242 :8443+STUN) | LE 12-22, <14天哨兵 |
-| derp-bj2.fshwjw.top | DERP **倒备**(bd-bj 120.48.23.127) | LE 12-23 |
-| aly.cer | aly 节点 | LE 12-20 |
-| fshwjw.top 注册 | **UNKNOWN(W0 待补)** | 域名级单点, 见 §6 ① |
+| derp.fshwjw.top | DERP **现役**: 900 与 901 同机(tencent-sh 43.142.115.242 :8443+STUN) | 证书 `notAfter=2027-02-21`（2026-12-21 TLS 实测） |
+| derp-bj2.fshwjw.top | DERP **倒备**(bd-bj 120.48.23.127) | 续期责任在 bd-bj，日期以现场探针为准 |
+| aly.cer | aly 历史节点 | 已停用，不参与现役 DERP |
+| fshwjw.top 注册 | 2033-12-28（2026-11-09 whois 实查） | 域名级单点, 见 §6 ① |
 | CF dns_cf key | 同一把 4 副本(sv/sh/aly/light) | 泄露=全域 DNS 失守 |
 
 **监控告警链**(探针→告警映射, 详表见 §6 推演"告警"列):
-collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) + v6_exposure 每时(双 vantages 12 端口) + drift_check 每时(tailnet 对账+月重置哨兵) + heartbeats 7 项 + 外部看门狗 ×3 + daily_report 日报(到期/可用率)。
+collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) + v6_exposure 每时(双 vantages 12 端口) + drift_check 每时(tailnet 对账+月重置哨兵) + heartbeats 7 项 + 外部心跳看门狗 ×2 + bd-bj 既有看门狗中的 DERP 906 独立探针 + daily_report 日报(到期/可用率)。
 
 ## 5. 关键路径(实测时延基线, 2026-11-09 单位网视角)
 
@@ -164,14 +165,14 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 | 1 | ⚠ 订正(12-09): **现役中继 derp.fshwjw.top(900 与 901 同机)** 挂 | **跨网 TS 数据面断**(单位侧代理只放行自建 DERP ⇒ 回落不到公共 DERP, 见台账 §0.27 §八) | bd-bj 倒备(8443 实测 OPEN)—— 改指它是分钟级控制台动作; 纯 LAN(.77 段)不受影响 | derp_sh_fail ✓ / derp_tls(tencent-sh/derp-tls)✓ |
 | 2 | 倒备中继 bd-bj 挂 | 在役中继仍在 ⇒ 不影响流量; 只是**失去 failover 备选** | 恢复 bd-bj 的 derper; 期间勿再动 901 指向 | derp_bj_fail ✓ |
 | 3 | **fshwjw.top 域名失守/CF 封** | **在役+倒备 DERP 同死(同域!)** + acme 续期死 + aly 中转域名死 | 无 —— §7 红① | derp fail 间接暴露 |
-| 4 | **mini 宕机** | hub 采集+WebDAV 分发+bwg2 ProxyJump+心跳源 四合一全死; fleet 整体失明 | 外部看门狗 ×3 会叫; **无热备** | watchdog ✓ |
+| 4 | **mini 宕机** | hub 采集+WebDAV 分发+bwg2 ProxyJump+心跳源 四合一全死; fleet 整体失明 | 外部心跳看门狗 ×2 会叫；906 探针已随 bd-bj 既有看门狗运行；**无热备** | watchdog ✓ |
 | 5 | tencent-sv | 代理主力+bwg2 跳板+看门狗 1/3+v6 探测点 1/2 **一身四职** | URLTest 自动切节点; v6 点剩 hk | reach/delay ✓ |
 | 6 | 智能路由全灭(出口封锁升级) | DNS detour 同灭→国外域解析+访问全死; cn 域不受影响 | 223 兜底 cn; **一致性降级**属预期 | dns_poison_fail ✓ |
 | 7 | 随身 WiFi 挂 | 实验网 11 台全断(bot-02..08/um870/vm-*) | **无**(lab-gw-01 proposed 未部署) | reach ✓(但出口质量无监控) |
 | 8 | 服务顺序再错(en10 抢默认路由) | 10.x 业务段死路(11-09 案复发) | **无探针, 靠人肉发现** | ✗ §7 黄⑧ |
 | 9 | DNS 再污染 | 敏感域假 IP(google→Twitter IP 案) | lint 门禁防配置回退+哨兵 5min | dns_poison_fail ✓ |
 | 10 | KiwiVM 月重置(23/2号) | bwg2/bwg3 HostKey 全变→ssh 拒连 | 重种 known_hosts SOP | drift_check 重置哨兵 ✓ |
-| 11 | ~~light 退役~~ | ✅ 2026-12-03 已执行撤收(derper/cron/凭据/ACL 903) | runbook 回执 ✓ | calendar ✓ |
+| 11 | ~~light 退役~~ | ✅ 2026-12-03 撤收证据保留；✅ 2026-12-21 重装后重新纳管为 DERP 906，三项外部验收通过 | inventory / derp_map / 控制面回读 ✓ | calendar ✓ |
 | 12 | tailnet key 泄露 | 9 节点全暴露(ssh/端口面) | ACL 收紧; SECURITY 面 | — |
 
 ## 7. 单点与整改清单
@@ -179,7 +180,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 ### 红(单点且无兜底)
 | # | 风险 | 触发场景 | 整改动作(建议, 待用户决策) | 量 |
 |---|---|---|---|---|
-| ① | **fshwjw.top 域=DERP 全家单点**(在役+倒备同域, 注册到期 UNKNOWN) | 域名过期/CF 封禁/CF 账号风控 | a) 查清注册到期补 expiry.toml; b) DERP 客户端可直连 IP+自签?(受限于 TS 客户端认域名, 评估 derp-light 用第二域名的成本); c) 至少: expiry 哨兵覆盖域名注册 | 小-中 |
+| ① | **fshwjw.top 域=DERP 全家单点**(在役+倒备同域, 注册到 2033-12-28) | 域名过期/CF 封禁/CF 账号风控 | a) 保持 expiry 哨兵; b) 评估备用域名或 IP 形态; c) 让证书和代理白名单进入同一门禁 | 小-中 |
 | ①' | ⚠ 新增(2026-12-09): **在役 DERP 收敛成 1 台**(900 与 901 同机 derp.fshwjw.top)⇒ ⇒ 跨中继冗余没了 | derp.fshwjw.top 挂 ⇒ 单位侧回落不到公共 DERP(代理白名单 403)⇒ 数据面断 | a) bd-bj 保持 derper 存活(倒备, 8443 实测 OPEN); b) 改指它是分钟级控制台动作; c) 考虑给倒备换个域名(否则同域一起死) | 中 |
 | ② | **mini 四合一单点**(hub/分发/ProxyJump/心跳) | mini 宕机→fleet 全盲+bwg2 断 | a) bd-bj 冷备升热备(部署 collect 只读副职, 心跳双推已具备); b) ProxyJump 备份路(直连 v6 家宽, 单位黑洞时不可用, 评估 sv 跳板当二跳) | 中 |
 | ③ | **随身 WiFi=实验网 11 台单出口**(★2026-11-09 审核实锤: .1 网关活着且 egress 通——bot-01/02 全员实走 .1, "状态未知"销案; 仍无监控) | 断电/欠费/故障→lab 全断且无出口质量数据 | a) bot-01 出口拨测告警(✅11-09 已落 alert_hosts); b) lab-gw-01 已降级为扩容触发(ADR-0006) | 部分落地 |
@@ -190,7 +191,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 | ④ | dist-serve 9843 HOST 硬编码→分发冗余虚设 | 改读 hosts.toml 或删掉伪冗余 | 小 |
 | ⑤ | tencent-sv 一身四职 | 节点池已有冗余; 跳板备份路已通; 接受(记录在案) | 0 |
 | ⑥ | Tenda 交换机端口 2550 接收错误（⚠ 2026-12-04 订正：设备已确认是 `192.168.77.201` / **TEG2208D 8 口**网管交换机，原记“.102 / 7 口”均已过期；端口级错误计数需登入复核 —— 未登录，不臆测端口状态） | 下次巡检换口/换线；一次性勘察→周期 snmp 可选 | 小 |
-| ⑦ | 到期 UNKNOWN ×3(域名注册/sv/sh 实例) | 补 expiry.toml(与红①a 合并) | 小 |
+| ⑦ | 到期声明与现场证书可能漂移 | 由 `config/expiry.toml`、TLS 探针和入口自检共同校验 | 小 |
 | ⑧ | en11 服务顺序无探针 | dns_poison 同款思路: 探针加 10.x 可达性检查(仅单位网 MBP 有意义, 探针需甄别机器) | 小 |
 | ⑨ | v6 探测点仅 2 台(sv/hk) | 接受(探测点够用; lab 无 v6 天然豁免) | 0 |
 | ⑩ | ClashConfig fleet.yaml 跨仓双源(dotfiles vs hosts.toml 引用) | 迁移合并入 hosts.toml(hosts.toml:282 已有此计划) | 中 |

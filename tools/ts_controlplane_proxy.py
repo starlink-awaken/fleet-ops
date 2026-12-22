@@ -42,6 +42,13 @@ DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
 })
 DEFAULT_ALLOW_PORTS: frozenset[int] = frozenset({443, 80})
 
+# 控制面连接优先从 exec-host-01 直出；SOCKS/HTTP 上行仍作为故障兜底。
+# 这只影响控制面精确域名，不改变公共 DERP、自建 DERP 或 Provider 的路由策略。
+DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS: frozenset[str] = frozenset({
+    "controlplane.tailscale.com",
+    "login.tailscale.com",
+})
+
 # ⚠⚠ 公共 DERP 主机名族(2026-12-10 实测 93 个, 取自中枢 `tailscale debug derp-map`):
 #   形态一律是 derp<数字><可选小写字母>.tailscale.com —— derp1f / derp10b / derp28e / derp9f …
 #   ⇒ ⇒ 用**锚定的精确正则**表达这一族 ⇒ ⇒ 新增 DERP 节点不必改代码, 也不必烂在名单里。
@@ -61,12 +68,20 @@ DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
     # 控制台节点形态是 HostName=IPv4=120.48.23.127(指纹钉住那一支), 裸 IP 必须放行。
     "derp-bj2.fshwjw.top",
     "120.48.23.127",
+    # 跨物理故障域第四端点(bwg3), 以 IP + sha256-raw 证书固定。
+    "176.122.177.208",
+    # 香港独立故障域第五端点(hk-vm), 以 IP + sha256-raw 证书固定。
+    "143.203.52.36",
+    # 腾讯轻量独立故障域第六端点(tencent-light-01, region 906), 以 IP + sha256-raw 证书固定。
+    "82.156.154.76",
+    # tencent-sv 候选备用端点，DERP 使用 9443，8443 保留给 Xray。
+    "43.173.115.36",
     # ⚠ 2026-12-09 清掉两条**死条目**(只减不放):
     #   derp-bj.fshwjw.top  —— bj-aly 的 DERP, 2026-12-03 已停(derper 停 + 证书回收)
     #   derp-light.fshwjw.top —— tencent-light-01 的 DERP, 2026-12-03 退役撤收
     #   两条都不再被任何 region 指向 ⇒ 留在白名单里只是"多放行两个死域名"。
 })
-DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443})
+DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443, 9443})
 
 # ⚠⚠⚥ 舰队**自建 DERP** 的端点 —— 单独第三层(2026-12-10 实测, 台账 §0.60)
 #   控制台 region 900(shanghai) 与 901(bjc)**都指向** derp.fshwjw.top(43.142.115.242);
@@ -77,15 +92,25 @@ DEFAULT_DIRECT_PORTS: frozenset[int] = frozenset({443, 8443})
 #     ⇒⇒ 数据面中继不通 ⇒⇒ 症状: 中枢 status 里 home-pc-01 显示 relay "bjc",
 #        而 `tailscale ping 100.64.43.36` 超时(2026-12-10 实测, 台账 §0.60 §二)。
 #     ⇒⇒ 把这几个端点放进**上行**层, 站点就能用回自己那台中国中继。
-#   ⚠ 端口按最小: 443(证书名形态的备用端口) + 8443(自建 derper 的真实数据面端口)。
+#   ⚠ 端口按最小: 443(证书名形态的备用端口) + 8443/9443(自建 derper 数据面端口)。
 #   ⚠ 两条已退役的自建域名(derp-bj / derp-light)**不许**借这次改动进来。
 DEFAULT_ALLOW_FLEET_DERP_HOSTS: frozenset[str] = frozenset({
     "derp.fshwjw.top",      # 在役: region 900 + 901 的节点主机名
     "43.142.115.242",       # 同一台的裸 IP(控制台按 IP 解析时的形态)
     "derp-bj2.fshwjw.top",  # 倒备(bd-bj 的 derp-bj2)
     "120.48.23.127",        # 倒备的裸 IP(控制台形态 HostName=IPv4)
+    "176.122.177.208",      # 第四端点(bwg3, IP + sha256-raw 证书)
+    "143.203.52.36",        # 第五端点(hk-vm, IP + sha256-raw 证书)
+    "43.173.115.36",        # 候选备用(tencent-sv, 9443 + IP sha256-raw 证书)
+    "82.156.154.76",        # tencent-light (region 906, IP + sha256-raw 证书);
+                            # 2026-12-21 重装 Rocky 9.4 后重新纳管为 DERP Region 906。
+                            # ⚠ 缺这一条会让 fleet 所有节点把 derp-906 判为
+                            #   "invalid response status from HTTP proxy ... 403 Forbidden"
+                            #   (实测 233 次重试/20min) ⇒ Health 长期挂着
+                            #   "could not connect to the 'Tencent-Light' relay server"。
+                            #   证书名是 sha256-raw 钉住, 与 IP 形态一致(见 config/derp_map.toml:89)。
 })
-DEFAULT_ALLOW_FLEET_DERP_PORTS: frozenset[int] = frozenset({443, 8443})
+DEFAULT_ALLOW_FLEET_DERP_PORTS: frozenset[int] = frozenset({443, 8443, 9443})
 
 # ⚠⚠⚥ 舰队**云端 Provider 出口** —— 单独第四层(2026-12-10 实测, 台账 §0.61)
 #   背景: 站点 WAN 的唯一出口是 5G CPE 的蜂窝上行(实测 waninfo 无 IP/网关/DNS,
@@ -187,7 +212,7 @@ def is_allowed(
         if pattern.match(normalized):
             return port in set(allow_pattern_ports)
     # ⚠ 舰队自建 DERP 这一层**独立于**上面两层: 它是「我们自己拥有的中继」,
-    #   端口与直连那一支一致 ⇒⇒ 放行面仍然只有 4 个端点 × 2 个端口。
+    #   端口与直连那一支一致 ⇒⇒ 放行面仍然只包含已登记的自建端点 × 3 个端口。
     fleet_set = {h.strip().rstrip(".").lower() for h in fleet_derp_hosts}
     if normalized in fleet_set:
         return port in set(fleet_derp_ports)
@@ -396,13 +421,15 @@ async def open_upstream(
     *,
     http_upstreams: Sequence[tuple[str, int, float]] = (),
     direct_fallback: bool = True,
+    direct_first: bool = False,
     direct_timeout: float = 4.5,
     direct_attempts: int = 2,
     retry_delay: float = 1.2,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-    """按顺序尝试多路上行: **HTTP 上行 → SOCKS5 上行 → 直连降级**。
+    """按顺序尝试多路上行: 默认 **HTTP 上行 → SOCKS5 上行 → 直连降级**；
+    `direct_first=True` 时先试一次直连，再回退到 HTTP/SOCKS，最后再按策略重试直连。
 
-    ⚠ 顺序是刻意的(2026-12-10 单位站断网事故): HTTP 上行排在最前, 因为它是
+    ⚠ 默认顺序是刻意的(2026-12-10 单位站断网事故): HTTP 上行排在最前, 因为它是
       「借道**有出网**的那台机器上的白名单代理」⇒⇒ 站点自己没出网时它是唯一能用的路。
     ⚠ SOCKS5 上行保留在后面: 站点自己有出网时, 走 SOCKS 隧道仍是首选(不改既有行为)。
 
@@ -417,6 +444,34 @@ async def open_upstream(
       ⇒⇒ 只重试**直连降级**这一段: HTTP/SOCKS 上行各自已有自己的重试/容灾顺序。
     """
     errors: list[str] = []
+
+    async def try_direct(attempt_count: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str] | None:
+        for direct_attempt in range(max(1, attempt_count)):
+            if direct_attempt > 0 and retry_delay > 0:
+                await asyncio.sleep(retry_delay)
+            try:
+                ip = await _resolve_host_ipv4(host)
+            except (OSError, asyncio.TimeoutError) as exc:
+                errors.append(f"dns({host}) -> {type(exc).__name__}: {exc}")
+                continue
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(ip, port),
+                    timeout=direct_timeout,
+                )
+                return reader, writer, "direct"
+            except (OSError, asyncio.TimeoutError) as exc:
+                errors.append(f"direct -> {type(exc).__name__}: {exc}")
+                # ⚠ 缓存里的 IP 连不上 ⇒⇒ 可能已失效 ⇒⇒ 丢掉它, 下次重新解析
+                #   (否则一个坏地址会被钉住 5 分钟)
+                _DNS_CACHE.pop(host, None)
+        return None
+
+    if direct_first and direct_fallback:
+        direct_result = await try_direct(1)
+        if direct_result is not None:
+            return direct_result
+
     attempts = 2 if (upstreams and not direct_fallback and retry_delay > 0) else 1
     for attempt in range(attempts):
         if attempt > 0:
@@ -435,25 +490,9 @@ async def open_upstream(
                 errors.append(f"socks5://{u_host}:{u_port} -> {type(exc).__name__}: {exc}")
 
     if direct_fallback:
-        for attempt in range(max(1, direct_attempts)):
-            if attempt > 0 and retry_delay > 0:
-                await asyncio.sleep(retry_delay)
-            try:
-                ip = await _resolve_host_ipv4(host)
-            except (OSError, asyncio.TimeoutError) as exc:
-                errors.append(f"dns({host}) -> {type(exc).__name__}: {exc}")
-                continue
-            try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(ip, port),
-                    timeout=direct_timeout,
-                )
-                return reader, writer, "direct"
-            except (OSError, asyncio.TimeoutError) as exc:
-                errors.append(f"direct -> {type(exc).__name__}: {exc}")
-                # ⚠ 缓存里的 IP 连不上 ⇒⇒ 可能已失效 ⇒⇒ 丢掉它, 下次重新解析
-                #   (否则一个坏地址会被钉住 5 分钟)
-                _DNS_CACHE.pop(host, None)
+        direct_result = await try_direct(direct_attempts)
+        if direct_result is not None:
+            return direct_result
 
     raise OSError("; ".join(errors) or "无可用上行链路")
 
@@ -533,6 +572,7 @@ async def handle_client(
     cloud_api_ports: Iterable[int] = DEFAULT_ALLOW_CLOUD_API_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
+    direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
     direct_timeout: float = 4.5,
     half_close_timeout: float = 5.0,
@@ -580,6 +620,7 @@ async def handle_client(
                                                         fleet_derp_ports=(),
                                                         cloud_api_hosts=(),
                                                         cloud_api_ports=())
+        prefer_direct = allow_socks and host in direct_first_hosts
         if not (allow_socks or allow_direct):
             first_line = raw_hdr.decode("latin-1", errors="replace").splitlines()[0][:120]
             LOG.warning("[DENY] peer=%s req=%r", peer, first_line)
@@ -607,6 +648,7 @@ async def handle_client(
                     upstreams,
                     http_upstreams=http_upstreams,
                     direct_fallback=direct_fallback,
+                    direct_first=prefer_direct,
                     direct_timeout=direct_timeout,
                 )
             except OSError as exc:
@@ -654,6 +696,7 @@ async def run_server(
     cloud_api_ports: Iterable[int] = DEFAULT_ALLOW_CLOUD_API_PORTS,
     direct_hosts: Iterable[str] = DEFAULT_DIRECT_HOSTS,
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
+    direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
     active_tasks: set[asyncio.Task[object]] | None = None,
 ) -> list[asyncio.AbstractServer]:
@@ -678,6 +721,7 @@ async def run_server(
                 cloud_api_ports=cloud_api_ports,
                 direct_hosts=direct_hosts,
                 direct_ports=direct_ports,
+                direct_first_hosts=direct_first_hosts,
                 direct_fallback=direct_fallback,
                 active_tasks=active_tasks,
             ),

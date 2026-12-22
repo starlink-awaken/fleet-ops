@@ -6,7 +6,7 @@
 
 校验项（全部来自 SERVICE-OPS.md §2/§3/§6）：
   1. registry 可解析，schema 已知
-  2. 每条 service 必需字段齐全：name / host / port / expose / tier / health_path
+  2. 每条 service 必需字段齐全：name / host / address / local_port / expose / tier / health_path / owner
   3. expose ∈ {gateway, serve, native, none} —— 只有这四种，无第五种
   4. expected ∈ {running, stopped}（缺省视为 running）
   5. health_path 以 / 开头（否则无法判活）
@@ -42,7 +42,7 @@ ALLOWED_EXPECTED = {"running", "stopped"}
 ALLOWED_TIERS = {"T0", "T1", "T2"}
 ALLOWED_PROTOCOL = {"http", "https", "tcp", "udp"}
 # 字段名以 registry 实况为准（local_port 而非 port，address 为 tailnet IPv4）
-REQUIRED = ("name", "host", "address", "local_port", "expose", "protocol", "health_path", "tier")
+REQUIRED = ("name", "host", "address", "local_port", "expose", "protocol", "health_path", "tier", "owner")
 
 
 def load(path: Path) -> dict:

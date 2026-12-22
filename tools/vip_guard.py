@@ -157,6 +157,47 @@ def actual_vips(tsbin: str, sock: str | None) -> dict[str, list[int]]:
     return found
 
 
+def network_vips(tsbin: str, sock: str | None) -> dict[str, list[int]]:
+    """读取当前网络图中的 Service VIP，避免把远端已发布的 VIP 判成缺失。
+
+    `serve status` 只描述本机节点级配置。控制面网络图的 `Self.CapMap` 才包含
+    当前节点可见的 Service VIP。两者必须分开读取，再合并成观察结果，不能为了
+    修复本机声明而重复发布一个已经存在的远端服务。
+    """
+    rc, out, err = ts(tsbin, sock, "status", "--json")
+    if rc != 0:
+        print(f"[warn] 读网络图失败: {err.strip()[:160]}", file=sys.stderr)
+        return {}
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return {}
+    capmap = ((data.get("Self") or {}).get("CapMap") or {})
+    # Tailscale 当前返回的是扁平的 `services/<name>` 键。兼容早期
+    # 试验格式的嵌套 `services` 映射，避免把已发布的远端 VIP 判成缺失。
+    services = capmap.get("services") if isinstance(capmap.get("services"), dict) else capmap
+    found: dict[str, list[int]] = {}
+    if not isinstance(services, dict):
+        return found
+    for key, entries in services.items():
+        if not isinstance(key, str) or not key.startswith("services/") or not isinstance(entries, list):
+            continue
+        name = key.removeprefix("services/")
+        ports: list[int] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for value in entry.get("Ports") or []:
+                if isinstance(value, str) and ":" in value:
+                    try:
+                        ports.append(int(value.rsplit(":", 1)[1]))
+                    except ValueError:
+                        continue
+        if ports:
+            found[name] = sorted(set(ports))
+    return found
+
+
 def advertise(tsbin: str, sock: str | None, svc: str, port: int, local: int,
               target: str | None = None) -> bool:
     url = target or f"http://127.0.0.1:{local}"
@@ -206,6 +247,10 @@ def main() -> int:
         return 0
 
     have = actual_vips(tsbin, sock)
+    for svc, ports in network_vips(tsbin, sock).items():
+        # CapMap 使用无前缀名称，注册表和 serve Services 使用 svc:<name>。
+        service_key = svc if svc.startswith("svc:") else f"svc:{svc}"
+        have[service_key] = sorted(set(have.get(service_key, []) + ports))
     missing, wrong = [], []
     for svc, port in want.items():
         ports = have.get(svc)

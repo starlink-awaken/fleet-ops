@@ -519,7 +519,6 @@ address = "100.68.80.44"
 local_port = 9290
 expose = "native"
 protocol = "http"
-protocol = "http"
 health_path = "/"
 tier = "T1"
 note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {status:ok}；VIP svc:aetherforge=100.83.100.1, aetherforge.starling-lungfish.ts.net, 2026-12-11 VIP 化"

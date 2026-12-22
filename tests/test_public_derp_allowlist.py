@@ -185,16 +185,17 @@ class FleetDerpUpstreamTier(unittest.TestCase):
     def test_fleet_derp_endpoints_are_allowed_on_the_upstream_tier(self):
         """在役与倒备那几台 ⇒⇒ 上行(借道)也必须能到。"""
         for host in ("derp.fshwjw.top", "43.142.115.242",
-                     "derp-bj2.fshwjw.top", "120.48.23.127"):
-            for port in (443, 8443):
+                     "derp-bj2.fshwjw.top", "120.48.23.127",
+                     "176.122.177.208", "143.203.52.36", "43.173.115.36"):
+            for port in (443, 8443, 9443):
                 with self.subTest(host=host, port=port):
                     self.assertTrue(proxy.is_allowed(host, port),
                                     f"舰队自建 DERP {host}:{port} 上行放行不了 ⇒⇒ "
                                     f"站点只能用公共 DERP ⇒⇒ 与对端不同中继 ⇒⇒ 中继不通")
 
     def test_fleet_derp_ports_stay_minimal(self):
-        """⚠ 只放 443/8443 ⇒⇒ 别的端口一律拒(暴露面按最小)。"""
-        for port in (80, 22, 8080, 9000, 5432):
+        """⚠ 只放 443/8443/9443 ⇒⇒ 别的端口一律拒(暴露面按最小)。"""
+        for port in (80, 22, 8080, 9000, 5432, 9444):
             with self.subTest(port=port):
                 self.assertFalse(proxy.is_allowed("derp.fshwjw.top", port))
 

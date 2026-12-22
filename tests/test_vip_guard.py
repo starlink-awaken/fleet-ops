@@ -14,6 +14,7 @@ VIP 丢失是**静默的**：`serve status` 的文本输出只显示普通 serve
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import tempfile
 import unittest
@@ -62,6 +63,25 @@ class VipDiffTest(unittest.TestCase):
         """一个 VIP 绑多个端口时，只要期望端口在其中就算对。"""
         missing, wrong = _diff({"svc:a": 80}, {"svc:a": [80, 443]})
         self.assertEqual((missing, wrong), ([], []))
+
+
+class NetworkVipReadbackTest(unittest.TestCase):
+    def test_network_capmap_is_converted_to_service_ports(self):
+        body = {
+            "Self": {
+                "CapMap": {
+                    "services/lm-studio": [{"Name": "svc:lm-studio", "Ports": ["tcp:80"]}],
+                    "services/ignored": [],
+                }
+            }
+        }
+
+        class Runner:
+            def __call__(self, *_args):
+                return 0, json.dumps(body), ""
+
+        with mock.patch.object(vg, "ts", Runner()):
+            self.assertEqual(vg.network_vips("tailscale", None), {"lm-studio": [80]})
 
 
 class ExpectedVipsStoppedTest(unittest.TestCase):

@@ -217,6 +217,20 @@ class LedgerContract(unittest.TestCase):
         from fleetlib import load_inventory, load_volumes, validate_volumes
         self.assertEqual(validate_volumes(load_inventory(), load_volumes()), [])
 
+    def test_internal_system_volume_is_valid(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        from fleetlib import validate_volumes
+        hosts = [{"id": "infer-01"}]
+        volumes = [{
+            "id": "internal-data",
+            "host": "infer-01",
+            "role": "weights",
+            "uuid": "A",
+            "mount": "/System/Volumes/Data",
+            "protocol": "internal",
+        }]
+        self.assertEqual(validate_volumes(hosts, volumes), [])
+
     def test_every_registered_volume_has_a_uuid(self):
         """⚠⚠⚥ **⚠ 身份就是 UUID** —— 没有 UUID 的卷不许进台账（⚠ 校验器会拦）。"""
         sys.path.insert(0, str(REPO / "tools"))

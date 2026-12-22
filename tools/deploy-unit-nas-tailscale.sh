@@ -6,7 +6,7 @@ set -euo pipefail
 #   + network_mode=host，状态持久化到 /volume1/docker/tailscale/state，免疫 UGOS 16GB overlay 固件升级；
 # - 自动检测 Docker daemon 状态，若处于 failed/inactive 则 reset-failed 并拉起（不改动 UGOS 原生 disable 策略），失败时打印诊断日志；
 # - 若同目录存在离线镜像 tailscale-arm64.tar，则先自动 docker load 再拉起容器；
-# - 注入 exec-host-01 (192.168.77.10:17890) 控制面代理，NO_PROXY 放行内网/Tailnet/自建 DERP；
+# - 注入 exec-host-01 (192.168.77.10:17890) 控制面代理，NO_PROXY 只放行内网/Tailnet（控制面走代理）；
 # - 自动配置幂等防火墙规则，仅放行 tailscale0（100.64.0.0/10 与 fd7a:115c:a1e0::/48）到 TCP 22 并通过 systemd timer 持久化；
 # - 顺带初始化 /volume1/backups/{pve-vzdump,fleet-state,models-archive} 目录结构。
 # 支持：--stage-only [--base-dir <dir>] [--image <ref>] [proxy_url] 仅生成 compose 与脚本（无需 sudo/docker）。
@@ -14,7 +14,7 @@ set -euo pipefail
 DEFAULT_BASE_DIR="/volume1/docker/tailscale"
 DEFAULT_PROXY_URL="http://192.168.77.10:17890"
 DEFAULT_IMAGE="ghcr.io/tailscale/tailscale:stable"
-NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-light.fshwjw.top"
+NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
 
 BASE_DIR="$DEFAULT_BASE_DIR"
 IMAGE="$DEFAULT_IMAGE"

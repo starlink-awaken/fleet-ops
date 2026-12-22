@@ -585,6 +585,7 @@ Host vm-browser-01 unit-vm-02
 # cloud-vps-01: 未生成 SSH 新入口；沿用本机 tencent-sv，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-02: 未生成 SSH 新入口；沿用本机 hk-vm，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-03: 未生成 SSH 新入口；沿用本机 tencent-sh，需逐机展开原 SSH 配置后迁移。
+# cloud-vps-09: 未生成 SSH 新入口；沿用本机 tencent-light-01，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-04: 未生成 SSH 新入口；沿用本机 bj-aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-05: 未生成 SSH 新入口；沿用本机 aly，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-06: 未生成 SSH 新入口；沿用本机 bd-bj，需逐机展开原 SSH 配置后迁移。

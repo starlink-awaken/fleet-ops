@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import pathlib
+import plistlib
 import re
 import sys
 import tomllib
@@ -45,9 +46,19 @@ UPSTREAM_TO_SERVICE = {
     "observatory_be": "world-observatory",
 }
 
-# 已退役/不可服务的后端（2026-12-21 实测）：写进任何 upstream 都是死路由
-RETIRED_BACKEND_IPS = ("100.93.88.38", "100.106.3.109")
+# 已退役、**不得再作为 upstream 后端出现**的 IP（2026-12-21 实测）
+#   unit-mac-03 (100.93.88.38)：六旧实例 2026-12-18 已退役
+# ⚠ unit-mac-04 (100.106.3.109) **不再属于这一类**：2026-12-22 起它是
+#   ops-console(18634) 的**活着的备用实例**（实测在监听、网关视角 200）。
+RETIRED_BACKEND_IPS = ("100.93.88.38",)
+
+# 注册表里这 5 条服务的**权威宿主**不得是这些节点
+#   （unit-mac-04 只是备用实例，**不是**权威宿主 ⇒ 注册表不能写它）
 RETIRED_HOST_NAMES = ("unit-mac-03", "unit-mac-04")
+
+# 备用实例的部署契约（模板）：backup 行必须与它一致，见 test_backup_row_matches_standby_deployment
+STANDBY_TMPL = (REPO / "hosts" / "unit-mac-04" / "standby"
+                / "com.fleetops.ops-console-standby.plist.tmpl")
 
 TAILNET_SUFFIX = ".starling-lungfish.ts.net"
 
@@ -141,13 +152,58 @@ class GatewayBackendContract(unittest.TestCase):
             self.assertNotIn("Host %s%s" % (host, TAILNET_SUFFIX), self.conf,
                              "仓内配置里仍有指向已退役节点的 Host 头")
 
-    def test_repo_config_has_no_dead_backup(self):
-        """没有可用备用 ⇒ upstream 里不许有 backup 行（挂死备只是错觉）。"""
-        self.assertNotIn("backup;", self.conf,
-                         "仓内配置仍有 backup 行，但 BACKENDS 表里没有任何可服务的备用")
+    def test_repo_config_backup_rows_match_backends(self):
+        """仓内配置的 backup 行 == BACKENDS 表里的 backup 行（一一对应，不多不少）。
+
+        口径变更（2026-12-22）：此前是"一条 backup 行都不许有"
+        （那时 unit-mac-04 的备用实例不可服务，挂死备只是维持"有备用"的错觉）。
+        现在该实例**实测能服务** ⇒ 允许 backup 行；
+        **不变**的是"死备进不来"这条铁律：backup 行只能来自 BACKENDS 表，
+        且必须与备用实例的部署契约一致（见下一条）。"""
+        conf_backups = []
+        for m in re.finditer(r"^upstream (\w+) \{(.*?)^\}", self.conf, re.S | re.M):
+            for line in m.group(2).splitlines():
+                line = line.strip()
+                if line.startswith("server ") and "backup;" in line:
+                    ip, port = line.split()[1].rsplit(":", 1)
+                    conf_backups.append((m.group(1), ip, int(port)))
+        table_backups = [
+            (name, ip, port)
+            for name, servers in gf.BACKENDS.items()
+            for role, ip, port in servers if role == "backup"
+        ]
+        self.assertEqual(sorted(conf_backups), sorted(table_backups),
+                         "仓内配置的 backup 行与 BACKENDS 表不一致（死备或漏备）")
+
+    def test_backup_row_matches_standby_deployment(self):
+        """BACKENDS 的 backup 行必须与备用实例的部署契约一致（地址/端口/标签）。
+
+        这是"死备进不来"的**仓库级**保证：backup 行指错地址或端口，
+        备用实例在跑也接不到流量 —— 而这正是 2026-12-21 之前的故障形态。"""
+        backups = [
+            (name, ip, port)
+            for name, servers in gf.BACKENDS.items()
+            for role, ip, port in servers if role == "backup"
+        ]
+        self.assertTrue(backups, "BACKENDS 里没有任何 backup 行")
+        parsed = plistlib.loads(
+            STANDBY_TMPL.read_text(encoding="utf-8")
+            .replace("__HOME__", "/Users/xiamingxing").encode()
+        )
+        self.assertEqual(parsed["Label"], "com.fleetops.ops-console-standby")
+        args = parsed["ProgramArguments"]
+        for _name, ip, port in backups:
+            self.assertEqual(args[args.index("--host") + 1], ip,
+                             "backup 行的 IP 与备用实例绑定的地址不一致")
+            self.assertEqual(args[args.index("--port") + 1], str(port),
+                             "backup 行的端口与备用实例监听的端口不一致")
 
     def test_repo_config_host_headers_use_backend_node_fqdn(self):
-        """所有 Host 头必须是后端节点的 MagicDNS 名（serve 按 Host 路由）。"""
+        """所有 Host 头必须是**主**后端节点的 MagicDNS 名（serve 按 Host 路由）。
+
+        ⚠ 备用实例不受这条约束：它绑的是自己的 tailnet IP（不经 tailscale serve）
+        ⇒ 网关 failover 时发过去的 Host 头仍是主节点名，它照答不误（实测任意 Host 均 200）。
+        若哪天把备用实例改成"回环 + serve"，这条就会开始打脸。"""
         hosts = set(re.findall(r"proxy_set_header Host ([^;]+);", self.conf))
         self.assertTrue(hosts, "仓内配置里没找到任何 Host 头")
         expect = "%s%s" % (gf.HUB_HOST, TAILNET_SUFFIX)

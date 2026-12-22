@@ -4,8 +4,15 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # 节点系统 Python 3.9 无 tomllib，回退 tomli
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
 
 REPO = Path(__file__).resolve().parent.parent
 INVENTORY = REPO / "inventory" / "hosts.toml"

@@ -26,16 +26,73 @@ case "$SCRIPT_PATH" in
   /*) ;;
   *) SCRIPT_PATH="$PWD/$SCRIPT_PATH" ;;
 esac
-T0_NODES="${FLEETOPS_TAILSCALE_T0_NODES:-unit-hv-02 unit-nas-01 unit-hv-03 unit-net-01 unit-mac-01 unit-mac-03 unit-mac-04}"
+# ⚠ 2026-12-22 名单口径订正(台账 §0.89): 旧名单是手写的 7 个 unit-* 别名,
+#   与 inventory 的 tier=T0/T1 口径对不上 —— control-01/exec-host-01/infra-ops-01
+#   是 T0 却没覆盖, 而 unit-nas-01 等 T1 又在里面; 更糟的是名单里的 unit-hv-02 /
+#   unit-hv-03 / unit-net-01 在 inventory 里根本不是 id(它们只是 SSH 别名)。
+#   ⇒ 名单改为「T0 全部 + 有 SSH 入口的 T1」, 用 SSH 别名做入口, 从 inventory 派生。
+#   ⇒ 顺序固定, 便于日志比对; 新增 T0 机器漏登记会在这里立刻表现为"少一台"。
+# ⚠ 2026-12-22 订正(§0.91): 上一版只认 ssh_alias, 把 genesis-obs-01 / infra-net-01
+#   两台 T0 漏掉了 —— 它们的入口是 access_name(unit-ops-02 / unit-net-01), 与 ssh_alias
+#   是同一套命名习惯, 但清单里没写 ssh_alias 字段。漏掉 = 两台 T0 从未被审计。
+#   ⇒ 候选按 ssh_alias → access_name → id → aliases 依次试 ssh -G, 第一个能解析的胜出。
+T0_NODES="${FLEETOPS_TAILSCALE_T0_NODES:-$(
+  # ⚠ 中枢上 `python3` 是系统 3.9(无 tomllib), 必须挑 3.11+ 的解释器。
+  PY=""
+  for c in /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 /usr/bin/python3.13 /usr/local/bin/python3.13 python3; do
+    if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import tomllib' >/dev/null 2>&1; then PY="$c"; break; fi
+  done
+  if [ -z "$PY" ]; then
+    printf 'unit-mac-03'
+  else
+    # 从脚本所在目录的上一级定位仓库根（audit 在 tools/ 下）。
+    FLEETOPS_ROOT="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)" "$PY" - <<'PYEOF' 2>/dev/null || printf 'unit-mac-03'
+import tomllib, subprocess, pathlib, os
+root = pathlib.Path(os.environ["FLEETOPS_ROOT"])
+try:
+    data = tomllib.loads((root / "inventory" / "hosts.toml").read_text())
+except Exception:
+    raise SystemExit(1)
+rows = []
+for h in data.get("host", []):
+    if h.get("status") != "active" or h.get("tier") not in ("T0", "T1"):
+        continue
+    # ⚠ T0 必须全部覆盖: 即便没有任何 SSH 入口也不丢, 用 tailnet IP 兜底
+    #   (审计脚本对 tailnet IP 一样能 ssh; 无 SSH 入口的会在远端探测阶段记 UNKNOWN)。
+    candidates = [h.get("ssh_alias"), h.get("access_name"), h["id"], *h.get("aliases", [])]
+    entry = None
+    for name in dict.fromkeys(c for c in candidates if c):
+        r = subprocess.run(["ssh", "-G", name], capture_output=True, text=True)
+        if r.returncode == 0:
+            entry = name
+            break
+    if entry is None:
+        if h.get("tier") != "T0":
+            continue  # T1 没有入口就算了; T0 不能漏。
+        entry = h.get("tailnet_ip") or h["id"]
+    rows.append((0 if h.get("tier") == "T0" else 1, h["id"], entry))
+for _, _id, entry in sorted(rows):
+    print(entry, end=" ")
+PYEOF
+  fi
+)}"
+
+# 传输类失败的特征串(2026-12-22 定义)。
+# ⚠ 背景: net-01 实测连续 6 次 SSH 全通、ping 0% 丢包、load 0.00, 但 100 次审计里
+#   83 次被记成 FAILED —— 全部来自同一条 `Operation timed out`。
+#   ⇒ 把「审计路径断了」和「服务健康异常」混判, 是告警疲劳的最大来源。
+#   ⇒ 凡命中这些串, 一律归 UNKNOWN(2), 与「明确健康异常」(rc=1)分开。
+TRANSPORT_ERROR_RE='operation timed out|connection timed out|timed out|no route to host|connection refused|permission denied|authentication|banner exchange|unknown port|host key verification failed|broken pipe|connection reset|could not resolve hostname'
 
 run_remote_audit() {
   local node="$1" primary_rc=0
-  if command ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 \
-      -o ServerAliveCountMax=2 "$node" 'bash -s -- --local' < "$SCRIPT_PATH" \
-      | sed "s/^/[$node] /"; then
+  local primary_output=""
+  primary_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=2 "$node" 'bash -s -- --local' < "$SCRIPT_PATH" 2>&1)"
+  primary_rc=$?
+  printf '%s\n' "$primary_output" | sed "s/^/[$node] /"
+  if [ "$primary_rc" -eq 0 ]; then
     return 0
-  else
-    primary_rc=$?
   fi
 
   # 对存在可靠 LAN 旁路的节点做第二路径复核，避免把“审计路径断”报成“主机故障”。
@@ -46,15 +103,26 @@ run_remote_audit() {
   case "$node" in
     unit-nas-01)
       # NAS 的 Tailscale 在 Docker 容器内，SSH 账号无 Docker socket 权限。
-      # hub 与 NAS 同网段，直连 SSH 后检查 tailscale0 接口状态作为健康代理。
+      # ⚠ 2026-12-22 修正: 审计是在 hub(unit-mac-03) 上跑的, hub 与 NAS 同网段可直连。
+      #   但若从**非 hub** 的机器手工跑 --fleet(本机 192.168.31.x 家庭网段), 直连 192.168.77.235
+      #   必然超时 ⇒ 加 `-J unit-hv-01` 兜底, 保证两条路径都试。
       echo "[$node] primary tailnet SSH or CLI unavailable; check tailscale0 interface via direct LAN"
       nas_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
         -o ServerAliveCountMax=2 xiamingxing@192.168.77.235 \
         'ip addr show tailscale0 2>/dev/null; echo NAS_IFACE_RC=$?' 2>&1)"
       nas_rc=$?
+      if [ "$nas_rc" -ne 0 ]; then
+        echo "[$node] direct LAN unreachable; retry via unit-hv-01 jump"
+        nas_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+          -o ServerAliveCountMax=2 -J unit-hv-01 xiamingxing@192.168.77.235 \
+          'ip addr show tailscale0 2>/dev/null; echo NAS_IFACE_RC=$?' 2>&1)"
+        nas_rc=$?
+      fi
       printf '%s\n' "$nas_output" | sed "s/^/[$node] /"
-      if echo "$nas_output" | grep -q 'UP,LOWER_UP' \
-          && echo "$nas_output" | grep -q '100\.78\.228\.91'; then
+      # ⚠ SC2337: pipefail 下 `echo | grep -q` 的退出码有竞态（grep 提前退出，
+      #   echo 吃 SIGPIPE ⇒ 管道返回 141）。改用 here-string，避免整段判据偶发翻转。
+      if grep -q 'UP,LOWER_UP' <<<"$nas_output" \
+          && grep -q '100\.78\.228\.91' <<<"$nas_output"; then
         echo "[$node] tailscale0 interface: UP with expected IP 100.78.228.91 (Docker container health proxied)"
         echo "[$node] audit result: OK (interface-level; container exec unavailable without Docker socket access)"
         return 0
@@ -95,12 +163,19 @@ run_remote_audit() {
       fallback_rc=$?
     fi
     printf '%s\n' "$fallback_output"
-    if [ "$node" = "unit-mac-04" ] && [ "$fallback_rc" -ne 0 ] \
-        && printf '%s\n' "$fallback_output" \
-        | grep -Eqi 'permission denied|authentication|timed out|banner exchange|unknown port|no route'; then
+    # 两条路径都走不通且是传输类错误 ⇒ 观测受限, 不是"服务坏了"。
+    # ⚠ SC2337: 用 here-string 取代 `printf | grep -q`，避免 pipefail 竞态误判。
+    if [ "$fallback_rc" -ne 0 ] \
+        && grep -Eqi "$TRANSPORT_ERROR_RE" <<<"$fallback_output"; then
+      echo "[$node] audit result: UNKNOWN (Tailscale SSH 与 LAN fallback 均不可达，未判定服务健康)"
       return 2
     fi
     return "$fallback_rc"
+  fi
+  # 主路径失败且没有 LAN 旁路: 同样是传输类错误 ⇒ UNKNOWN, 不冒充 FAILED。
+  if [ "$primary_rc" -ne 0 ] && grep -Eqi "$TRANSPORT_ERROR_RE" <<<"$primary_output"; then
+    echo "[$node] audit result: UNKNOWN (审计 SSH 链路传输失败，未判定服务健康)"
+    return 2
   fi
   return "$primary_rc"
 }
@@ -138,24 +213,61 @@ if [ "${1:-}" = "--fleet" ]; then
   done
 
   rc=0
+  unknown=0
+  total=0
   for job in $fleet_jobs; do
     node_index="${job%%:*}"
     pid="${job#*:}"
-    if ! wait "$pid"; then
-      rc=1
-    fi
+    wait "$pid" || true
     cat "$fleet_tmp/$node_index.out"
     node="$(cat "$fleet_tmp/$node_index.node" 2>/dev/null || true)"
     node_rc="$(cat "$fleet_tmp/$node_index.rc" 2>/dev/null || echo 1)"
-    if [ "$node_rc" -eq 2 ] && [ "$node" = "unit-nas-01" ]; then
-      echo "[$node] audit result: UNKNOWN (Tailscale 在容器内，当前 SSH 账号无 Docker socket 权限)"
-    elif [ "$node_rc" -eq 2 ] && [ "$node" = "unit-mac-04" ]; then
-      echo "[$node] audit result: UNKNOWN (Tailscale SSH 与 LAN fallback 均不可用，未判定服务健康)"
-    elif [ "$node_rc" -ne 0 ]; then
+    total=$((total + 1))
+    # 内层 run_remote_audit 已经为"观测受限"写过 audit result 行 ⇒ 不重复贴。
+    already=$(grep -c 'audit result:' "$fleet_tmp/$node_index.out" 2>/dev/null || true)
+    if [ "$node_rc" -eq 2 ]; then
+      [ "${already:-0}" -eq 0 ] && echo "[$node] audit result: UNKNOWN (未判定服务健康)"
+      # ⚠ UNKNOWN 不计入失败退出码: 观测受限 ≠ 节点故障。
+      #   2026-12-22 前把 SSH 超时当 FAILED ⇒ 100 次里 83 次 rc=1, 告警被噪声淹没。
+      # ⚠ 但「全是 UNKNOWN」等于审计器本身瞎了(2026-12-22 §0.91): 此时 exit 0 会
+      #   让一次全网故障看起来"全绿"。过半节点观测不到 ⇒ 记为观测面失效, exit 1。
+      unknown=$((unknown + 1))
+      continue
+    fi
+    if [ "$node_rc" -ne 0 ]; then
+      # §0.90 遗留 / §0.91: 掉线自愈窗口实测 2–8 分钟 ⇒ 首次 `Online=False` 很可能是
+      #   TCP 重传风暴的**瞬态**, 不代表节点真故障。只对这一确凿瞬态签名
+      #   (`BackendState=Running` + `Online=False`) 补一次延时复测:
+      #   复测自愈 ⇒ 记 TRANSIENT 不判死; 仍失败 ⇒ 真故障 FAILED。
+      #   真宕机(BackendState != Running)与传输类(rc=2 已在上分支)都不进这里, 不复核。
+      if grep -q 'BackendState      : Running' "$fleet_tmp/$node_index.out" 2>/dev/null \
+         && grep -q 'Online            : False' "$fleet_tmp/$node_index.out" 2>/dev/null; then
+        echo "[$node] 首次判掉线且命中 §0.90 瞬态签名, ${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}s 后复测一次…"
+        sleep "${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}"
+        if [ "$node" = "$self_host" ]; then
+          bash "$SCRIPT_PATH" --local >/dev/null 2>&1
+          rc2=$?
+        else
+          run_remote_audit "$node" >/dev/null 2>&1
+          rc2=$?
+        fi
+        if [ "$rc2" -eq 0 ]; then
+          echo "[$node] audit result: TRANSIENT (复测已自愈, §0.90 重传风暴瞬态, 不计失败)"
+          continue
+        elif [ "$rc2" -eq 2 ]; then
+          unknown=$((unknown + 1))
+          echo "[$node] audit result: UNKNOWN (复测传输失败, 未判定服务健康)"
+          continue
+        fi
+      fi
       echo "[$node] audit result: FAILED (明确健康异常或 SSH 不可达)"
       rc=1
     fi
   done
+  if [ "$total" -gt 0 ] && [ "$unknown" -gt $((total / 2)) ]; then
+    echo "tailscale_t0_audit: 观测面失效 —— $unknown/$total 节点 UNKNOWN(过半), 不是健康"
+    rc=1
+  fi
   exit "$rc"
 fi
 
@@ -209,10 +321,21 @@ fi
 printf "  BackendState      : %s\n" "$backend"
 printf "  Online            : %s\n" "$online"
 printf "  Health            : %s\n" "$health"
+# ⚠ 2026-12-22 §0.91: 区分「节点掉线」与「节点有降级告警」。
+#   实测: 285h-03/studio-ts/unit-studio 三台的 Health 是「could not connect to the
+#   'Alibaba-Beijing' relay server」, 但 Online=True —— 节点在 tailnet 里是活的,
+#   只是某个 DERP 区域不通(单条中继故障)。此前 health_count != 0 一律判 FAILED,
+#   把「降级」和「宕机」混为一谈 ⇒ 告警噪声。
+#   判据收敛为:
+#     - BackendState != Running 或 Online != True  ⇒ 真掉线 (rc=1)
+#     - Online=True 但 Health 非空                ⇒ 降级 (rc=0, 打 WARN 不判死)
+#     - 读不到                                    ⇒ UNKNOWN (rc=2)
 if [ "$backend" = "UNKNOWN" ] || [ "$online" = "UNKNOWN" ] || [ "$health_count" = "UNKNOWN" ]; then
   local_rc=2
-elif [ "$backend" != "Running" ] || [ "$online" != "True" ] || [ "$health_count" -ne 0 ]; then
+elif [ "$backend" != "Running" ] || [ "$online" != "True" ]; then
   local_rc=1
+elif [ "$health_count" -ne 0 ]; then
+  printf "  ⚠ 降级告警        : 节点 Online=True, 但 Health 非空(单条中继/路径故障, 非宕机)\n"
 fi
 printf "  local audit rc    : %s\n" "$local_rc"
 printf "  plist 有代理       : "; if command -v plutil >/dev/null 2>&1; then
@@ -248,8 +371,9 @@ else
   echo "  ✓ 控制面直连       : v4/v6 均通 ⇒ 直连路径正常"
 fi
 printf "  转发器(若有)       : "; if command -v launchctl >/dev/null 2>&1; then
-  if launchctl print "gui/$(id -u)/com.local.tailnet-forward" 2>/dev/null \
-      | grep -q "state = active"; then
+  # SC2337: 用命令替换接 here-string，避免 pipefail 下 grep -q 的竞态。
+  _forwarder_out="$(launchctl print "gui/$(id -u)/com.local.tailnet-forward" 2>/dev/null || true)"
+  if grep -q "state = active" <<<"$_forwarder_out"; then
     echo "active"
   else
     echo "无"

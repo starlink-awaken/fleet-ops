@@ -71,11 +71,32 @@ class ProbeRetryTest(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], run.call_args_list[1].args[0])
 
     def test_warm_pings_tailscale_address_only(self):
-        with patch.object(collect.subprocess, "run") as run:
+        import tailscale_runtime  # type: ignore[import-not-found]
+        with patch.object(tailscale_runtime, "resolve_tailscale_bin",
+                          return_value="/opt/homebrew/bin/tailscale"), \
+             patch.object(collect.subprocess, "run") as run:
             collect.warm_tailscale_path(TIMEOUT_ERR)
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:5], ["tailscale", "ping", "--timeout", "5s", "--c"])
-        self.assertEqual(run.call_args.args[0][-1], "100.101.117.120")
+        # 2026-12-22 §0.91: 必须用绝对路径(裸 "tailscale" 在 cron 的 PATH 里找不到 ⇒
+        # FileNotFoundError 被静默吞掉, 预热从未生效); `--c 1` 是有效标志, 保留。
+        args = run.call_args.args[0]
+        self.assertEqual(args[0], "/opt/homebrew/bin/tailscale")
+        self.assertIn("ping", args)
+        self.assertIn("--c", args)
+        self.assertIn("1", args)
+        self.assertEqual(args[-1], "100.101.117.120")
+
+    def test_warm_survives_missing_tailscale_binary(self):
+        # 没有 tailscale ⇒ 静默返回, 不影响 SSH 主流程。
+        import tailscale_runtime  # type: ignore[import-not-found]
+        with patch.object(tailscale_runtime, "resolve_tailscale_bin", return_value=None), \
+             patch.object(collect.subprocess, "run") as run:
+            collect.warm_tailscale_path(TIMEOUT_ERR)
+        run.assert_not_called()
+        # stderr 里没有 100.x 地址时也不该发起 ping。
+        with patch.object(collect.subprocess, "run") as run:
+            collect.warm_tailscale_path("ssh: connect to host 192.168.31.180 port 22: timed out\n")
+        run.assert_not_called()
         run.reset_mock()
         collect.warm_tailscale_path(
             "ssh: connect to host 192.168.31.180 port 22: Operation timed out\n")
@@ -175,8 +196,11 @@ class ProbeRetryTest(unittest.TestCase):
         return result, [invocation.args[0] for invocation in run.call_args_list]
 
     def test_two_timeouts_stay_down(self):
+        # ⚠ §0.91: SSH 两次超时后, probe_host 会补一次 tailnet 判活(tailnet_alive)。
+        #   这里它必须返回 False, 否则真实 tailscale ping 会让用例依赖网络。
         with patch.object(collect, "pick_ssh_name", return_value="285h-01"), \
              patch.object(collect, "warm_tailscale_path") as warm, \
+             patch.object(collect, "tailnet_alive", return_value=False) as alive, \
              patch.object(collect.subprocess, "run", side_effect=[
                  completed(255, stderr=TIMEOUT_ERR),
                  completed(255, stderr=TIMEOUT_ERR),
@@ -186,6 +210,24 @@ class ProbeRetryTest(unittest.TestCase):
         self.assertIn("Operation timed out", res["reason"])
         self.assertEqual(run.call_count, 2)
         self.assertEqual(warm.call_count, 1)
+        self.assertEqual(alive.call_count, 1)
+
+    def test_timeout_then_tailnet_alive_becomes_noaccess_not_down(self):
+        # ⚠ §0.91 回归: control-01 的入站 TCP 被 macOS 防火墙 stealth 丢弃, SSH 必超时,
+        #   但 tailscale ping 3/3 通(BackendState=Running)⇒ 判 down 是假告警(连续 890 次)。
+        #   现在: SSH 不通 + tailnet ping 通 ⇒ noaccess(不可达类), 不是 down(宕机)。
+        with patch.object(collect, "pick_ssh_name", return_value="mini-ts"), \
+             patch.object(collect, "warm_tailscale_path"), \
+             patch.object(collect, "tailnet_alive", return_value=True) as alive, \
+             patch.object(collect.subprocess, "run", side_effect=[
+                 completed(255, stderr=TIMEOUT_ERR),
+                 completed(255, stderr=TIMEOUT_ERR),
+             ]):
+            res = collect.probe_host(lab_host(), "control-01", False)
+        self.assertEqual(res["state"], "noaccess")
+        self.assertNotEqual(res["state"], "down")
+        self.assertIn("tailscale ping 通", res["reason"])
+        self.assertEqual(alive.call_count, 1)
 
     def test_hung_remote_script_is_not_retried(self):
         with patch.object(collect, "pick_ssh_name", return_value="285h-01"), \

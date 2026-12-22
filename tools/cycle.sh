@@ -42,6 +42,15 @@ if [ -n "$HUB" ] && [ "$ME" != "$HUB" ]; then
   exit 0
 fi
 
+# ⚠ 2026-12-22 fail-closed(§0.91): 原来 HUB 为空时**跳过**上面那个分支, 继续往下
+#   跑全量 collect —— 任何一台没配 ~/.config/fleet-ops/hub 的机器(例如 mbp)只要被
+#   手工执行一次 cycle.sh, 就会对 42 台主机发起跨网 SSH 风暴, 且写进中枢的
+#   state.json 造成假 down。⇒ HUB 缺失 = 本机角色未定, 直接拒绝执行。
+if [ -z "$HUB" ]; then
+  echo "$(stamp) == abort: 未配置 hub (缺 $CONF/hub) —— 拒绝执行采集/审计, 避免误当 hub" >&2
+  exit 3
+fi
+
 # 单位有线探测使用独立回执。state.json 的云端快照维持原有范围。
 if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
   step unit_endpoint_health /opt/homebrew/bin/python3.13 -I -B \

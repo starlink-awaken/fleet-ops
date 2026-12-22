@@ -919,14 +919,58 @@ def ssh_failure(stderr: str, rc: int) -> tuple[str, str]:
     return reason, endpoint
 
 
+def tailnet_alive(endpoint: str, timeout_s: int = 6) -> bool:
+    """tailnet 判活: `tailscale ping` 通即认为对端可达(与 SSH 无关)。
+
+    ⚠ 只用于「SSH 不通」之后的二级判据。tailscale ping 走 tailnet 控制面/数据面,
+      SSH 走 TCP:22 —— 两者可以一个通一个不通(control-01 的防火墙 stealth 就是).
+      ping 通 ⇒ 机器活着, 只是采集通道被挡 ⇒ 判 noaccess 而非 down。
+    ⚠ 必须用 resolve_tailscale_bin 选真 CLI: Mac 上 `~/.local/bin/tailscale` 可能是
+      自动注入 socket 的 wrapper, 再传 `--socket` 会 rc=2(§0.91 同类坑)。
+    """
+    match = re.search(r"\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", endpoint)
+    if not match:
+        return False
+    try:
+        from tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+    try:
+        cmd = tailscale_command("ping", f"--timeout={timeout_s}s", match.group(0))
+    except FileNotFoundError:
+        return False
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 4)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "pong from" in (r.stdout or "")
+
+
 def warm_tailscale_path(stderr: str) -> None:
-    """用 tailscale ping 把 100.x 的路径从无效打洞切到 DERP，再交给第二次 ssh。"""
+    """用 tailscale ping 把 100.x 的路径从无效打洞切到 DERP，再交给第二次 ssh。
+
+    ⚠ 2026-12-22 修(§0.91): 原来用**裸命令名** `"tailscale"`, 依赖 cron/systemd 的
+      PATH —— 采集器在 `*/5 * * * *` 的 cron 里跑, PATH 通常只有 /usr/bin:/bin,
+      而 tailscale 在 /opt/homebrew/bin ⇒ `FileNotFoundError` 被 except 静默吞掉,
+      **预热从未生效**。改为经 tailscale_runtime.resolve_tailscale_bin() 取绝对路径。
+    ⚠ `--c 1` 是**有效**标志(tailscale 1.106.7 实测 rc=0, 单次即停), 保留。
+    """
     match = re.search(r"\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", stderr)
     if not match:
         return
     try:
+        from tailscale_runtime import resolve_tailscale_bin  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import resolve_tailscale_bin  # type: ignore[import-not-found]
+    try:
+        binp = resolve_tailscale_bin()
+    except FileNotFoundError:
+        return
+    if not binp:
+        return
+    try:
         subprocess.run(
-            ["tailscale", "ping", "--timeout", "5s", "--c", "1", match.group(0)],
+            [binp, "ping", "--timeout", "5s", "--c", "1", match.group(0)],
             capture_output=True, text=True, timeout=8,
         )
     except (OSError, subprocess.SubprocessError):
@@ -1058,6 +1102,7 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     name = None
     warm = None
     dial = None
+    endpoint = ""
     if h["id"] == me:
         cmd, label, attempts = ["sh", "-s", "--", *args], "local", 1
     else:
@@ -1117,7 +1162,17 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     if r.returncode != 0 and "os=" not in r.stdout:
         if name is not None and (dial is not None or warm is not None):
             _lan_trace(name, warm, err)
-        return {"state": classify_failure(err), "reason": f"{label}: {err}"}
+        state = classify_failure(err)
+        reason = f"{label}: {err}"
+        # ⚠ 2026-12-22 §0.91: SSH 不通 ≠ 机器宕机。control-01 的入站 TCP 被 macOS
+        #   应用防火墙 stealth 丢掉(22/80/443/5900 全 closed), 但 tailscale ping
+        #   3/3 通、BackendState=Running ⇒ 判 down 是假告警(实测连续 890 次)。
+        #   只在「传输类失败」时补一次 tailnet 判活: ping 通 ⇒ 对端有响应,
+        #   归入 noaccess(不可达类, 下游已特殊处理), 而不是 down(宕机)。
+        if state == "down" and endpoint and tailnet_alive(endpoint):
+            state = "noaccess"
+            reason = f"{label}: SSH 不通但 tailscale ping 通(机器可达, 采集通道被挡)"
+        return {"state": state, "reason": reason}
     result = {"state": "up", "probe_ms": round((time.time() - t0) * 1000), **parse_probe(r.stdout)}
     if nas_probe:
         result["nas_storage"] = parse_nas_storage(r.stdout)
@@ -2668,8 +2723,17 @@ def main() -> int:
     # 采集 Tailnet peer 信息(用于拓扑连线)
     tailnet_peers = {}
     try:
-        ts_output = subprocess.run(["tailscale", "status", "--json"],
-                                   capture_output=True, text=True, timeout=5).stdout
+        # ⚠ 2026-12-22 §0.91 同类: 裸 "tailscale" 依赖 cron 的 PATH(通常只 /usr/bin:/bin),
+        #   Mac 上 tailscale 在 /opt/homebrew/bin ⇒ FileNotFoundError 被下面 except 静默吞,
+        #   每轮 tailnet_peers 恒空 ⇒ HawkUI-Fleet 拓扑连线拿不到 Peer(实测 state.json 0 peers)。
+        #   且必须带上 --socket: 中枢 tailscaled 跑在 brew sock, 裸 `tailscale status` 走默认
+        #   socket 会挂到超时。统一用 tailscale_command() 同时解析 bin + socket。
+        try:
+            from tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+        except ModuleNotFoundError:
+            from tools.tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+        ts_output = subprocess.run(tailscale_command("status", "--json"),
+                                   capture_output=True, text=True, timeout=8).stdout
         if ts_output:
             ts_data = json.loads(ts_output)
             tailnet_peers = ts_data.get("Peer", {})

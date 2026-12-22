@@ -171,6 +171,8 @@ class ObservationFailClosedTest(unittest.TestCase):
     def _verdict_with_observe(self, payload):
         import io
         import json
+        import os
+        import tempfile
         from unittest import mock
         import time as _t
 
@@ -196,7 +198,11 @@ class ObservationFailClosedTest(unittest.TestCase):
             return 0, ''
 
         buf = io.StringIO()
-        with mock.patch.object(sc, 'ssh', side_effect=fake_ssh), \
+        # 测试不得读取真实 HOME 下的 tskey，否则会触发 vip_health 的外部探测，
+        # 让结果依赖本机凭据并最长等待 240 秒。生产路径保持不变，这里只隔离测试环境。
+        with tempfile.TemporaryDirectory() as isolated_home, \
+             mock.patch.dict(os.environ, {'HOME': isolated_home}), \
+             mock.patch.object(sc, 'ssh', side_effect=fake_ssh), \
              mock.patch.object(sc, 'expected_from_registry', return_value=(set(), set())), \
              mock.patch.object(sc, 'http_code', return_value='200'), \
              mock.patch.object(sc, 'get_json', return_value={}), \

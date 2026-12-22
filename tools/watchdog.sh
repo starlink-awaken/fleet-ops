@@ -12,6 +12,7 @@
 # 部署示例(crontab -e):  */5 * * * * $HOME/.fleet-ops/watchdog.sh >>$HOME/.fleet-ops/watchdog.log 2>&1
 #
 # 2026-12-21: DERP 906 外部探针复用本看门狗的既有调度，不另建 cron。
+# 2026-12-22: 多 Region 观察器只提供显式开关，默认关闭，避免形成第二套告警链。
 set -eu
 
 BASE="${HOME}/.fleet-ops"
@@ -28,6 +29,11 @@ FLEET_HB="${FLEET_HB:-/var/lib/work-agent-fleet-heartbeat/state.json}"
 DERP_OBSERVER="${DERP_OBSERVER:-${BASE}/derp-external-watchdog.py}"
 DERP_STATE="${DERP_STATE:-/var/lib/fleet-ops/derp-external-watchdog.json}"
 DERP_PYTHON="${DERP_PYTHON:-/usr/bin/python3}"
+# 多 Region 观察器是预备接入口。只有明确设置 DERP_MULTI_ENABLE=1 才运行。
+DERP_MULTI_ENABLE="${DERP_MULTI_ENABLE:-0}"
+DERP_MULTI_OBSERVER="${DERP_MULTI_OBSERVER:-${BASE}/derp-multi-external-watchdog.py}"
+DERP_MULTI_STATE="${DERP_MULTI_STATE:-/var/lib/fleet-ops/derp-multi-external-watchdog.json}"
+DERP_MULTI_CONFIG="${DERP_MULTI_CONFIG:-${BASE}/derp_map.toml}"
 
 [ -r "$URLFILE" ] || { echo "$(date -u +%FT%TZ) 缺少 $URLFILE,无法推送" >&2; exit 3; }
 
@@ -93,5 +99,19 @@ if [ -x "$DERP_OBSERVER" ]; then
       --push-url "$URLFILE" \
       >> "${BASE}/derp-external-watchdog.log" 2>&1; then
     echo "$(date -u +%FT%TZ) DERP906 external probe failed" >> "${BASE}/watchdog.log"
+  fi
+fi
+
+# 多 Region 观察器不改变既有 906 探针，也不自动启用。
+# 启用时必须由部署方同时提供观察器副本、DERP SSOT 和推送地址。
+if [ "$DERP_MULTI_ENABLE" = "1" ]; then
+  if [ ! -x "$DERP_MULTI_OBSERVER" ]; then
+    echo "$(date -u +%FT%TZ) DERP multi-region observer missing: $DERP_MULTI_OBSERVER" >> "${BASE}/watchdog.log"
+  elif ! "$DERP_PYTHON" "$DERP_MULTI_OBSERVER" \
+      --config "$DERP_MULTI_CONFIG" \
+      --state "$DERP_MULTI_STATE" \
+      --push-url "$URLFILE" \
+      >> "${BASE}/derp-multi-external-watchdog.log" 2>&1; then
+    echo "$(date -u +%FT%TZ) DERP multi-region external probe failed" >> "${BASE}/watchdog.log"
   fi
 fi

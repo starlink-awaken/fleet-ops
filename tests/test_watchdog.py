@@ -37,6 +37,19 @@ class WatchdogSourceContractTests(unittest.TestCase):
         self.assertIn('>> "${BASE}/derp-external-watchdog.log" 2>&1; then', probe_block)
         self.assertNotIn('exit 1', probe_block)
 
+    def test_multi_region_probe_is_explicitly_disabled_by_default(self):
+        self.assertIn('DERP_MULTI_ENABLE="${DERP_MULTI_ENABLE:-0}"', self.source)
+        self.assertIn('if [ "$DERP_MULTI_ENABLE" = "1" ]; then', self.source)
+        self.assertIn('--config "$DERP_MULTI_CONFIG"', self.source)
+        self.assertIn('--state "$DERP_MULTI_STATE"', self.source)
+        self.assertIn('DERP multi-region external probe failed', self.source)
+
+    def test_multi_region_probe_does_not_abort_legacy_heartbeat(self):
+        probe_block = self.source.split('if [ "$DERP_MULTI_ENABLE" = "1" ]; then', 1)[1]
+        self.assertIn('elif ! "$DERP_PYTHON" "$DERP_MULTI_OBSERVER"', probe_block)
+        self.assertIn('>> "${BASE}/derp-multi-external-watchdog.log" 2>&1; then', probe_block)
+        self.assertNotIn('exit 1', probe_block)
+
     def test_runtime_paths_do_not_embed_push_secret(self):
         self.assertIn('URLFILE="${BASE}/push-url"', self.source)
         self.assertNotIn('https://ntfy.sh/', self.source)

@@ -70,7 +70,8 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
             }
         )
         return subprocess.run(
-            [str(WATCHDOG)], env=env, text=True, capture_output=True, check=False
+            [str(WATCHDOG)], env=env, text=True, capture_output=True, check=False,
+            stdin=subprocess.DEVNULL, timeout=30,
         )
 
     @staticmethod
@@ -129,7 +130,10 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
 
     def test_shell_syntax(self):
         for path in (WATCHDOG, INSTALLER):
-            result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+            result = subprocess.run(
+                ["bash", "-n", str(path)], capture_output=True, text=True,
+                stdin=subprocess.DEVNULL, timeout=30,
+            )
             self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
 
 

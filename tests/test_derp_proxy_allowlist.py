@@ -25,6 +25,7 @@ def _run(args: list[str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(CHECKER), *(args or [])],
         capture_output=True, text=True, check=False,
+        stdin=subprocess.DEVNULL, timeout=30,
     )
 
 

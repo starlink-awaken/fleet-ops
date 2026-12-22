@@ -1,11 +1,12 @@
 # 文件管理服务（File Management Service）系统性规划
 
 > 文档编号：`PLAN-2026-12-17-file-management-service`  
-> 版本：v0.1（规划稿）  
-> 日期：2026-12-17  
+> 版本：v0.1（规划稿；2026-12-22 实施更新见 §11）  
+> 日期：2026-12-17（更新：2026-12-22）  
 > 归属：fleet-ops / infer-01 `doc-backup` 演进  
 > 目标读者：产品、工程、运维、安全评审  
-> 事实基线：本文的现状与容量数字仅采用任务输入中的已确认口径；未在本文重新测量。标注「在建」的能力由并行实现交付，最终字段与文件名以实际落盘为准。
+> 事实基线：本文的现状与容量数字仅采用任务输入中的已确认口径；未在本文重新测量。标注「在建」的能力由并行实现交付，最终字段与文件名以实际落盘为准。  
+> **2026-12-22 实施订正（追加）**：`svc:doc-backup` 的隧道+serve 已由 `fleet-svc-b` 迁至 `unit-ops-01`（见 §11）；后端仍为 MBP `infer-01:18500`，数据落盘仍为 NAS。本文 §1/§2 中“经 unit-mac-04 serve/tunnel 暴露”的描述保留为历史现状，实际以 §11 为准。
 
 ## 摘要
 
@@ -24,7 +25,7 @@
 
 ### 1.1 背景
 
-fleet-ops 的文档备份服务运行在 MBP `infer-01`（`100.68.80.44:18500`），通过 `unit-mac-04` 的 `tailscale serve` 以 Tailscale Service `svc:doc-backup` 暴露，tailnet 内访问地址为 `http://doc-backup.starling-lungfish.ts.net/`。`unit-mac-04` 侧由常驻 LaunchAgent `com.fleetops.doc-backup-tunnel` 维护 SSH 隧道，`infer-01` 侧由 `com.fleetops.doc-backup-server`（KeepAlive）和 `com.fleetops.doc-backup-run`（每日 04:35）提供服务和定时备份。
+fleet-ops 的文档备份服务运行在 MBP `infer-01`（`100.68.80.44:18500`），后端由 `infer-01` 侧 `com.fleetops.doc-backup-server`（KeepAlive）和 `com.fleetops.doc-backup-run`（每日 04:35）提供。**2026-12-22 起** 对外入口改为 `unit-ops-01` 承载 `svc:doc-backup`（tailscale serve + systemd `doc-backup-tunnel.service` SSH 转发到 MBP:18500）；历史上曾由 unit-mac-04 serve/tunnel 承载（见 §11）。
 
 与此同时，fleet-ops 已积累三类与「文件」相关的资产：
 
@@ -39,8 +40,8 @@ fleet-ops 的文档备份服务运行在 MBP `infer-01`（`100.68.80.44:18500`�
 | 领域 | 现状能力 | 状态 |
 |---|---|---|
 | 服务端 | `fleet-ops/hosts/infer-01/bin/doc-backup`，Python 标准库 HTTP 服务，监听 `100.68.80.44:18500` | 已确认 |
-| 对外入口 | Tailscale Service `svc:doc-backup`，URL `http://doc-backup.starling-lungfish.ts.net/`，经 `unit-mac-04` 的 `tailscale serve` 暴露 | 已确认 |
-| 隧道 | `unit-mac-04` 侧常驻 LaunchAgent `com.fleetops.doc-backup-tunnel` | 已确认 |
+| 对外入口 | Tailscale Service `svc:doc-backup`，URL `http://doc-backup.starling-lungfish.ts.net/`，**2026-12-22 起由 `unit-ops-01` tailscale serve 暴露**（历史：unit-mac-04） | 已确认（2026-12-22 更新） |
+| 隧道 | **2026-12-22 起** `unit-ops-01` systemd `doc-backup-tunnel.service`（SSH `-L 127.0.0.1:18500 -> MBP:18500`，standby key）；`fleet-svc-b` 旧 tunnel 已停用（保留可回滚） | 已确认（2026-12-22 更新） |
 | 备份任务 | `documents` 备份 `~/Documents`；`ai-history` 备份 `~/.codex`、`~/.claude`、`~/.local/share/opencode`、`~/.gemini`，并对 sqlite 执行 `.backup` | 已确认 |
 | 备份目标 | rsync daemon：NAS `unit-nas-01:18730` / LAN `dest_lan`；目标路径 `/home/xiamingxing/backups/doc-backup/<job>/snapshots/<ts>/` | 已确认 |
 | 快照策略 | `--link-dest` 硬链接快照，`keep=7` | 已确认 |
@@ -171,7 +172,7 @@ fleet-ops 的文档备份服务运行在 MBP `infer-01`（`100.68.80.44:18500`�
 
 说明：
 
-- 用户请求先到 `svc:doc-backup`，再由 `unit-mac-04` 的 `tailscale serve` 与常驻隧道转发到 `infer-01` 的 `100.68.80.44:18500`。
+- 用户请求先到 `svc:doc-backup`，再由 `unit-ops-01` 的 `tailscale serve` 与常驻 SSH 隧道转发到 `infer-01` 的 `100.68.80.44:18500`（2026-12-22 起；历史为 unit-mac-04，见 §11）。
 - `archives` 与 `models` 模块只读索引文件、SSOT 和健康快照，不直接与 `svc:model-fleet` 做隐式写交互；模型库页面可以提供指向 `svc:model-fleet` 的深链。
 - 页面无法感知 `unit-mac-04` 上隧道 LaunchAgent 的本地详情；`系统` 页只能通过请求是否经 VIP 可达、已有健康证据和本地状态来展示「可达 / 未知 / 降级」，详细隧道诊断走运维命令与 runbook。
 
@@ -179,7 +180,7 @@ fleet-ops 的文档备份服务运行在 MBP `infer-01`（`100.68.80.44:18500`�
 
 1. 浏览器访问 `http://doc-backup.starling-lungfish.ts.net/<route>`。
 2. Tailscale Service 将请求转发到 `unit-mac-04` 的 `tailscale serve`。
-3. `unit-mac-04` 通过 `com.fleetops.doc-backup-tunnel` 维护的隧道把请求送到 `infer-01:18500`。
+3. `unit-ops-01` 通过 systemd `doc-backup-tunnel.service` 维护的隧道把请求送到 `infer-01:18500`（2026-12-22 起）。
 4. `doc-backup` 路由器根据路径选择页面模板或 API handler。
 5. 只读模块读取本地状态、索引、模型 SSOT 或健康快照，完成归一化后返回 HTML/JSON。
 6. 仅 `POST /api/v1/run` 进入写路径：认证通过后触发既有备份任务；其他 POST 默认 405/404，未认证返回 401。
@@ -353,7 +354,7 @@ hosts/infer-01/lib/doc_backup/                 # 规划中的模块化包
 - 组件状态表：
   - `com.fleetops.doc-backup-server`（KeepAlive）
   - `com.fleetops.doc-backup-run`（每日 04:35）
-  - `com.fleetops.doc-backup-tunnel`（在 `unit-mac-04` 侧；本服务仅能标记「通过当前请求路径可达」或「未知」，不能伪造远端 LaunchAgent 详情）
+  - `doc-backup-tunnel`（2026-12-22 起在 `unit-ops-01`，systemd；本服务仅能标记「通过当前请求路径可达」或「未知」，不能伪造远端详情）
   - `svc:doc-backup` 与 `svc:model-fleet` 注册状态摘要（配置/证据可读时显示）
 - 数据源状态：`state.json` 可读性、归档索引可读性与更新时间、模型 SSOT 可读性、健康快照最新时间。
 - 存储容量：NAS 根目录 `/home/xiamingxing/backups/` 下的 `archive`、`doc-backup`、`monitoring`、`office`；有容量数据时显示使用情况，无数据时显示 `UNKNOWN`。
@@ -1088,8 +1089,8 @@ SSOT 路径：`tools/model_fleet/ssot/models-inventory.yaml`。
 |---|---|---|---|---|
 | `doc-backup` HTTP 服务 | `infer-01` `100.68.80.44:18500` | 页面、API、只读模块聚合与备份控制 | `com.fleetops.doc-backup-server`，KeepAlive | `state.json`、`run.log` |
 | 备份任务 | `infer-01` | 执行 `documents` / `ai-history` 备份 | `com.fleetops.doc-backup-run`，每日 04:35 | `state.json`、`run.log` |
-| 隧道 | `unit-mac-04` | 将 `svc:doc-backup` 的 `serve` 流量转发到 `infer-01:18500` | `com.fleetops.doc-backup-tunnel`，常驻 | LaunchAgent 日志（按本机既有约定） |
-| `tailscale serve` | `unit-mac-04` | 暴露 Tailscale Service `svc:doc-backup` | Tailscale 运行态 | 服务 URL / 注册表 |
+| 隧道 | `unit-ops-01`（2026-12-22 起；历史 unit-mac-04） | 将 `svc:doc-backup` 的 `serve` 流量转发到 `infer-01:18500` | `doc-backup-tunnel.service`，systemd 常驻 | `journalctl -u doc-backup-tunnel.service` / LaunchAgent（历史） |
+| `tailscale serve` | `unit-ops-01`（2026-12-22 起；历史 unit-mac-04） | 暴露 Tailscale Service `svc:doc-backup` | Tailscale 运行态 | 服务 URL / 注册表 |
 | 独立模型服务 | `unit-mac-03` | `svc:model-fleet` 控制面 | 既有服务 | 模型健康快照与仓库 evidence |
 
 运维原则：
@@ -1316,7 +1317,7 @@ SSOT 路径：`tools/model_fleet/ssot/models-inventory.yaml`。
 | R1 | 跨机 verify 受 launchd SSH 上下文限制；HTTP 服务在 launchd 进程内无法像交互式 SSH 那样执行跨机校验 | 模型节点实时校验可能全部 missing/unknown，页面显示不准确 | 页面读取已有健康快照；跨机校验使用 CLI `fleet.py verify`；缺失证据标 `unknown`，不把 HTTP 探测失败当作节点故障 | 已确认限制 / 设计规避 |
 | R2 | NAS 写入必须走 SSH `cat` 流式路径 | 直接在 Web 请求中读入大文件会内存暴涨；任意路径写入会带来安全问题 | Phase 1–3 只读，不做 NAS 写操作；未来写能力必须流式、白名单、token + 确认 + 校验和 | 边界 |
 | R3 | 100G+ 索引/归档全量 sha256 耗时，可能阻塞页面或消耗 NAS IO | 页面首屏超时、CPU/网络压力 | 索引随附 `sha256sums.txt`；页面请求不重算；后台/离线分批校验并缓存结果；失败或未校验标 `unknown` | 边界 |
-| R4 | 隧道 LaunchAgent 在 `unit-mac-04`，服务端无法直接读取其详情；链路为请求单点 | 隧道异常时页面不可达或只能看到间接状态 | `com.fleetops.doc-backup-tunnel` KeepAlive；外部巡检访问 VIP；系统页明确区分「通过请求路径可达」与「远端未知」 | 已确认架构 |
+| R4 | 隧道在 `unit-ops-01`（2026-12-22 起；历史 unit-mac-04），服务端无法直接读取远端详情；链路为请求单点 | 隧道异常时页面不可达或只能看到间接状态 | `doc-backup-tunnel.service` KeepAlive（systemd）；外部巡检访问 VIP；系统页明确区分「通过请求路径可达」与「远端未知」 | 已确认架构（2026-12-22 更新） |
 | R5 | `svc:model-fleet` 独立运行在 `unit-mac-03`，模型事实源与展示页存在跨服务边界 | 两个入口状态不一致或重复建设 | 模型页面只读 SSOT/健康快照，控制操作深链到既有服务；不复制第二份模型清单 | 边界 |
 | R6 | 只读页面禁止写操作，但运维有触发备份需求 | 误把 POST 按钮放进页面造成误触发或 token 泄露 | 页面只读；`POST /api/v1/run` 仅通过 token API/CLI；确认弹窗组件仅用于未来受控操作，默认不绑定只读页面 | 边界 |
 | R7 | 归档/模型索引中的文件名、路径、备注可能含特殊字符或敏感文本 | HTML 注入、日志泄露或隐私暴露 | 输出 HTML 转义；同源 CSP；不执行索引内容；tailnet ACL；不记录敏感全文 | 设计约束 |
@@ -1392,7 +1393,7 @@ SSOT 路径：`tools/model_fleet/ssot/models-inventory.yaml`。
 | `100.68.80.44:18500` | `infer-01` 上 `doc-backup` 监听地址 | 已确认 |
 | `com.fleetops.doc-backup-server` | 服务 KeepAlive LaunchAgent（`infer-01`） | 已确认 |
 | `com.fleetops.doc-backup-run` | 每日 04:35 备份 LaunchAgent（`infer-01`） | 已确认 |
-| `com.fleetops.doc-backup-tunnel` | 隧道常驻 LaunchAgent（`unit-mac-04`） | 已确认 |
+| `doc-backup-tunnel.service` | 隧道常驻（`unit-ops-01`，systemd；2026-12-22 起） | 已确认 |
 | `~/.local/state/doc-backup/state.json` | 备份状态文件 | 已确认 |
 | `run.log` | 服务运行日志（按部署与状态目录约定） | 已确认存在 |
 | `~/.config/fleet-ops/doc-backup-token` | 写 API Bearer token 文件 | 已确认 |
@@ -1428,3 +1429,38 @@ SSOT 路径：`tools/model_fleet/ssot/models-inventory.yaml`。
 | 日期 | 版本 | 变更 |
 |---|---|---|
 | 2026-12-17 | v0.1 | 初版规划：现状评估、架构、信息架构、API、UI/UX、数据模型、运维安全、Phase 1–4 验收与风险附录 |
+## 11. 2026-12-22 实施订正（doc-backup 迁移 + 注册收口）
+
+> 本节为追加记录，不改写上文历史规划口径；上文“unit-mac-04 serve/tunnel”描述保留为 2026-12-17 现状。
+
+### 11.1 实际落地（已实测）
+
+- **后端（不变）**：MBP `infer-01`（`100.68.80.44`）`doc-backup` 监听 `18500`，源目录仍为 `~/Documents`、`~/.codex` 等；备份数据落 NAS `/home/xiamingxing/backups/doc-backup/{documents,ai-history}`（NAS 仅存储，不承载服务）。
+- **服务入口（已迁移）**：`svc:doc-backup` 由 `fleet-svc-b` 迁至 `unit-ops-01`（`100.111.221.105`）。
+  - `unit-ops-01`：`/etc/systemd/system/doc-backup-tunnel.service`（enabled+active）执行  
+    `ssh -N -T ... -i /home/ops/.ssh/id_ed25519_standby -L 127.0.0.1:18500:100.68.80.44:18500 xiamingxing@100.68.80.44`
+  - `tailscale serve --service=svc:doc-backup --http=80 http://127.0.0.1:18500`（已生效）
+  - 实测：ops-01 本地 `127.0.0.1:18500=200`，VIP `http://doc-backup.starling-lungfish.ts.net/`=200。
+- **旧宿主收尾**：`fleet-svc-b` 已 `tailscale serve clear svc:doc-backup`，`doc-backup-tunnel.service` stop+disable（unit 文件保留可回滚）；`fleet-svc-a` 保留 disabled 热备 tunnel unit+key（已验证可 SSH 到 MBP）。
+
+### 11.2 本次排障与前置修复（已落地）
+
+- **Tailscale ACL**：grant25/28 补 `tag:ops`（允许 ops-01 到 MBP tcp/22 及 18500 相关），ACL POST 200 生效；另已补 `tag:genesis-svc` SSH/icmp 规则（fleet-svc-a/b、genesis-obs-01 管理）。
+- **ops-01 -> MBP 不通根因**：`unit-ops-01` 的 `tailscaled` 受 `/etc/systemd/system/tailscaled.service.d/10-controlplane-proxy.conf` 代理影响，代理对 DERP CONNECT 返回 403，导致 ops-01 到 MBP（DERP 路径）不可达。已备份为 `10-controlplane-proxy.conf.bak-20261222-202521-mbp-derp`，改为无代理 drop-in 并重启 `tailscaled`（可回滚）。修后 ops-01 可 ping/SSH MBP。
+- **SSH 收口**：`fleet-svc-a`/`fleet-svc-b` 密钥 SSH OK；`genesis-obs-01` 直连 SSH 已恢复（本机 pubkey 写入 `/root/.ssh/authorized_keys`）；备选管理路径 `unit-mac-03 -> 285H-01 -> pct exec 100`。
+
+### 11.3 注册/文档同步
+
+- `fleet-ops/config/tailscale-service-registry.toml`（本地 + ops-01 `/home/ops/Project/fleet-ops/config/tailscale-service-registry.toml` + `/home/ops/.local/lib/fleet-ops-selfheal/config/tailscale-service-registry.toml`）已同步更新：
+  - `doc-backup` → `unit-ops-01/100.111.221.105`
+  - `cockpit` 漂移订正 → `home-mac-01`（serve 实际）
+  - `magpie-control-01`（svc:magpie）补 serve_target/manage，订正 serve
+  - `lm-studio`（svc:lm-studio）订正为 `home-mac-01` serve 实际宿主
+  - `kos`（svc:kos）订正为 `home-mac-01` serve 实际宿主（mac-04 仍有疑似重复进程，未动）
+  - `genesis-metrics-exporter` 订正为 `unit-ops-01` node_exporter+serve
+
+### 11.4 约束与待办
+
+- **未执行**：doc-backup 不放 NAS（NAS 无 tailscale，且到 MBP 18500/22 不通）；未做监控栈盲切（obs-01 vs u04 双栈漂移待拍板）；`compute-i9-01` 暂不可开机；`home-mac-02` 退休离线不动。
+- **安全**：TS API key 曾在聊天暴露，未落盘/未入仓，需立即轮换/吊销。
+- **后续**：若要彻底去 Mac 侧单点，可在确认 ops-01->MBP 稳定后保留 ops-01 方案；并评估 MBP 侧 tunnel 常驻化/LaunchDaemon（仅文档/方案层，本次未改）。

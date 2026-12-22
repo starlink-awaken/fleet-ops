@@ -160,7 +160,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 | 路径 | 现状 | 实测 |
 |---|---|---|
 | MBP→mini | **derp(fshwjw.top) 中继**(跨运营商打洞失败) | WebDAV 62ms |
-| MBP→unit-mac-04 | **derp(bjc=901) 中继**,非直连 | ⚠ 订正(12-09): 901 已改指 derp.fshwjw.top ⇒ 出口从 0.078 提到 **0.452 MB/s**(4.5×); 旧的 0.078 是撞 bd-bj 0.8 Mbps 上限的值(12-05 实测) |
+| MBP→unit-mac-04 | **derp(bjc=901) 中继**,非直连 | ⚠ 订正(12-09): 901 已改指 derp.fshwjw.top ⇒ 出口从 0.078 提到 **0.452 MB/s**(4.5×); 旧的 0.078 是撞 bd-bj 0.8 Mbps 上限的值(12-05 实测)。另：2026-12-22 doc-backup（svc:doc-backup）已从 fleet-svc-b 迁至 unit-ops-01（systemd tunnel+serve，VIP 200），不再依赖 unit-mac-04 tunnel。 |
 | MBP→国际(智能路由) | 腾讯硅谷 Reality | 1464ms(单位出口拥堵); 家宽对照仅单点 894ms |
 | MBP→AI 服务 | 池-搬瓦工-AI→bwg3 CN2 GIA | 1627-1813ms |
 | MBP→bwg2 | v6 经 ProxyJump mini(单位电信 v6 黑洞) | probe 2367ms |

@@ -19,6 +19,13 @@
 #   bash install_unit_mac04_ops_console_standby.sh --template /tmp/com.fleetops.ops-console-standby.plist.tmpl
 #   bash install_unit_mac04_ops_console_standby.sh --uninstall
 #
+# ⚠⚠ 本脚本装的是**用户域**（~/Library/LaunchAgents + launchctl bootstrap user/<uid>）。
+# 该机（0 个 console 登录会话）**实测**：非交互 SSH 下 bootstrap user/<uid> 报 EIO 5，
+# 且用户域作业在无登录会话时**不加载** ⇒ ⇒ 本脚本**不是无头运行路径**，
+# 只作「有会话时的安装/回滚参考」。无头运行靠 crontab + 本仓监督脚本
+# （见 hosts/unit-mac-04/standby/README.md）。
+# 系统域安装（需 root）请按该 README 的「升级路径」章节手写命令。
+#
 # 幂等：重复执行只重渲染 + 重载，不会产生第二份 plist。
 set -euo pipefail
 
@@ -109,7 +116,25 @@ fi
 mkdir -p "$AGENTS_DIR" "$LOGS"
 
 RENDERED="$(mktemp)"
-sed "s|__HOME__|$HOME|g" "$TEMPLATE" > "$RENDERED"
+sed -e "s|__HOME__|$HOME|g" \
+    -e "s|__USER__|$(id -un)|g" \
+    -e "s|__GROUP__|$(id -gn)|g" \
+    "$TEMPLATE" > "$RENDERED"
+
+# 用户域安装 ⇒ 剥掉系统域专用的 UserName/GroupName
+# （launchd 在用户域自行决定运行身份；不剥可能直接拒收该 plist）。
+/usr/bin/python3 - "$RENDERED" <<'PYEOF'
+import plistlib
+import sys
+
+path = sys.argv[1]
+with open(path, "rb") as fh:
+    data = plistlib.load(fh)
+for key in ("UserName", "GroupName"):
+    data.pop(key, None)
+with open(path, "wb") as fh:
+    plistlib.dump(data, fh)
+PYEOF
 
 if [ -f "$TARGET" ] && ! cmp -s "$RENDERED" "$TARGET"; then
   cp "$TARGET" "$TARGET.bak-$(date -u +%Y%m%dT%H%M%SZ)"

@@ -61,10 +61,28 @@ tools/ops_console.py 自己的 host 参数帮助写的也是同一件事：
 
 ## 升级路径（拿到 sudo 之后）
 
-改用系统域 LaunchDaemon（本目录 com.fleetops.ops-console-standby.plist.tmpl，
-以 UserName=<用户> 运行，由 scripts/install_unit_mac04_ops_console_standby.sh 渲染）：
+改用**系统域** LaunchDaemon：本目录 com.fleetops.ops-console-standby.plist.tmpl
+（以 UserName=<用户> 运行，脚本内已写死该模板渲染方式）。
 
-    ssh -t unit-mac-04 'sudo bash /tmp/install_unit_mac04_ops_console_standby.sh --template /tmp/com.fleetops.ops-console-standby.plist.tmpl'
+⚠ **不要**用 scripts/install_unit_mac04_ops_console_standby.sh 来做这件事：
+该脚本装的是**用户域**（~/Library/LaunchAgents + launchctl bootstrap user/<uid>），
+而本机**实测**用户域在无 console 登录会话时不加载、且非交互 SSH 下 bootstrap 报 EIO 5
+⇒ 它只是（有会话时的）安装/回滚参考，**不是**无头运行路径。
+
+系统域安装的实际命令（需要 root；远端 sudo 要交互密码 ⇒ 由属主在终端执行）：
+
+    # 1) 渲染模板并落到系统域
+    #    ⚠ sudo 下 $HOME 是 /var/root ⇒ 必须写显式路径，别用 $HOME
+    ssh -t unit-mac-04 'sudo bash -c '"'"'
+      sed -e "s|__HOME__|/Users/xiamingxing|g" \
+          -e "s|__USER__|xiamingxing|g" \
+          -e "s|__GROUP__|staff|g" \
+          ~/install/com.fleetops.ops-console-standby.plist.tmpl \
+        > /Library/LaunchDaemons/com.fleetops.ops-console-standby.plist
+      chown root:wheel /Library/LaunchDaemons/com.fleetops.ops-console-standby.plist
+      chmod 644 /Library/LaunchDaemons/com.fleetops.ops-console-standby.plist
+      /bin/launchctl bootstrap system /Library/LaunchDaemons/com.fleetops.ops-console-standby.plist
+    '"'"''
 
 **然后必须从 crontab 摘掉 cron 条目** —— 两个监督者会抢同一个端口。
 

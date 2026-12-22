@@ -74,6 +74,18 @@ class OpsConsoleStandbyContract(unittest.TestCase):
         self.assertTrue(self.args[1].endswith("/tools/ops_console.py"),
                         "必须跑仓内真源应用 tools/ops_console.py：%s" % self.args[1])
 
+    def test_template_declares_run_as_user_for_system_domain(self):
+        """系统域 LaunchDaemon 必须声明 UserName/GroupName。
+
+        不声明 ⇒ 作业以 **root** 跑 ⇒ HOME 落到 /var/root
+        ⇒ 应用的状态目录与访问台账都写进 root 家目录（台账与证据会散落）。
+        （用户域安装路径由 scripts/install_unit_mac04_ops_console_standby.sh 剥掉这两个键。）
+        """
+        self.assertEqual(self.plist.get("UserName"), "__USER__",
+                         "模板必须声明 UserName 占位符（系统域否则以 root 运行）")
+        self.assertEqual(self.plist.get("GroupName"), "__GROUP__",
+                         "模板必须声明 GroupName 占位符")
+
     # ── 2) 绑定形态：必须是 tailnet IP，且**不能**是回环 ────────────
     def test_binds_tailnet_ip_not_loopback(self):
         host = self.args[self.args.index("--host") + 1]

@@ -31,11 +31,19 @@
        本文件是**升级路径**（拿到 sudo 后改用系统域 LaunchDaemon，
        以 UserName=<用户> 运行；届时从 crontab 摘掉监督条目，两者不要同时跑）。
 
-     占位符 __HOME__ 由 scripts/install_unit_mac04_ops_console_standby.sh 渲染。 -->
+     占位符 __USER__ / __GROUP__ / __HOME__ 由渲染方填充。
+     ⚠ UserName/GroupName 是**系统域** LaunchDaemon 必需的（否则作业以 root 跑，
+       HOME 落到 /var/root ⇒ 应用状态目录与访问台账都跑到 root 家目录）。
+       用户域安装路径要把这两个键**剥掉**（launchd 在用户域自行决定运行身份）。
+     -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
 	<string>com.fleetops.ops-console-standby</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>GroupName</key>
+	<string>__GROUP__</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/bin/python3</string>

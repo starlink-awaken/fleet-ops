@@ -1149,6 +1149,163 @@ main() 里的注释也写了同一件事。**原因**（C 级实测）：网关 
 - 备用实例走 tailnet ⇒ **站点 tailnet 抖动会让这个探针偶发不通**（此时 verdict=DEGRADED、failover_ready=false，
   但主路径可能好着）⇒ 复核方应**结合 role 字段**读结论，别把 DEGRADED 直接当成「网关挂了」。
 
+### 二十一、备用位从 1/5 扩到 3/5：services-api 与 fleet-hub 在 unit-mac-04 上落地（2026-12-22 14:2x–14:5x CST）
+
+#### 一、起点与目标
+
+上一轮（§5.9 二十）收尾时，网关 5 条 upstream 里**只有 ops_console_be 有 backup（1/5）**，
+其余四条 primary-only ⇒ 主一挂就 502。
+本轮把备用位扩到 **3/5**（ops-console / services-api / fleet-hub），
+并对**为什么另两条不做**给出逐条实测依据（不靠猜）。
+
+#### 二、判定：先量「数据面一致性」与「副作用」，再动手
+
+实测 unit-ops-01 上的主实例形态（systemd 单元，2026-12-22 14:1x 实测）：
+
+| 单元 | 启动命令 | 写路径 |
+|---|---|---|
+| `fleet-services-api.service` | `python3 -B .../tools/services_api.py --port 18636` | **没有 `--allow-write`** ⇒ 主实例本身就是只读面 |
+| `fleet-fleet-hub.service` | `python3 -B .../tools/fleet_hub.py --port 18637` | 源码只有 `do_GET` |
+| `fleet-ops-console.service` | `python3 -B .../tools/ops_console.py --port 18634` | 只有 `do_GET` |
+| `fleet-world-observatory.service` | `python3 -B -m world_observatory.server --port 18633 --genesis-root /home/ops/Project/genesis-ops ...` | 只读 |
+| `fleet-hawkui.service` | `python3 -B .../hawkui/server.py` | 面板自身状态只写 `hawkui/` 目录 |
+
+⇒ **三个候选可做备用**（services-api / fleet-hub / ops-console），全部是只读面 ⇒ 挂 backup 不产生写分歧。
+
+**可运行性**（决定能不能在 mac-04 上起起来）：
+
+- `tools/services_api.py`、`tools/fleet_hub.py` **只依赖 stdlib**（`argparse/json/os/urllib/tomllib`）
+  ⇒ 同步过去就能跑；
+- `tools/ops_console.py` 依赖仓内 `tools/tailscale_runtime.py`（并发轨道**未入库**）
+  ⇒ 该机只能留 2026-12-13 的旧副本（与上一轮同因）。
+
+**两条明确不做（逐条实测依据）**：
+
+1. **观察台(18633) 不做**：代码（`world_observatory` 包）与数据源（`/home/ops/Project/genesis-ops` 工作区）
+   都不在 fleet-ops 仓，mac-04 上没有工作区副本 ⇒ 跨机数据面必然是空/陈旧
+   ⇒ **假绿比没有备用更危险**。
+2. **hawkui(3000) 不做**：`server.py` 启动即 `asyncio.create_task(observation_warm_loop())`
+   ⇒ 每 45s SSH 扫全舰队采集（`fetch_network` + `fetch_direct`）；
+   且 mac-04 的 `~/.local/state/fleet-ops/state.json` 实测是 **Dec 10** 的快照（陈旧 12 天）
+   ⇒ 在分钟级抖动的 tailnet 上代价与副作用过大。
+
+#### 三、ACL：**零变更**（并订正上一轮的一处口径）
+
+⚠ **订正**：§5.9 十九 §七写的是「`tag:net → tag:hub tcp:18634` 已放行」——**说法不完整**。
+2026-12-22 14:2x 拉 live ACL 复核（79 grants）才发现，这条 grant **本来就含六个端口**：
+
+    {"src":["tag:net"],"dst":["tag:hub"],
+     "ip":["tcp:18633","tcp:18634","tcp:18636","tcp:18637","tcp:3000","tcp:3001"]}
+
+⇒ 本轮两个新备用位**不需要任何 ACL 变更**（连上一轮那种「只扩展一条既有 grant」都不需要）。
+⇒ 上一轮那句「只放行 tcp:18634」会误导后来人以为还要加 grant ⇒ 在此订正。
+
+#### 四、仓内改造
+
+1. **`scripts/standby_supervisor.sh`（新增，取代单服务版）**
+   —— `scripts/ops_console_standby_supervisor.sh` 已删除（机上副本改名 `.retired-20261222`）：
+   - 表驱动：`ops-console|tools/ops_console.py|18634;services-api|tools/services_api.py|18636;fleet-hub|tools/fleet_hub.py|18637|FLEET_HUB_API_BASE=http://100.106.3.109:18636`
+   - 第 4 段 = **按服务**的环境变量：备用机上 services-api 绑的是 tailnet IP（不是回环），
+     而 `fleet_hub.py` 默认只认 `127.0.0.1:18636` ⇒ 必须显式指过去；
+   - ⚠ **健康判定必须确认「监听者就是本应用」**：只看「端口有没有人在听」会把**外来进程**
+     误判成自己的实例（写行为测试时实测到的真 bug：端口被别的程序占着时监督器误报「已监听」）。
+2. **`tools/fleet_hub.py`**：`API_BASE` 支持 `FLEET_HUB_API_BASE` 覆盖（默认仍是 `http://127.0.0.1:18636`）
+   ⇒ 主实例行为**完全不变**。
+3. **`tools/gateway_failover.py`**：BACKENDS 加两条 backup 行（**唯一真源** ⇒ 渲染/契约/自检三处自动跟上）。
+4. **`deploy/net01/gateway_readiness.py`**：TARGETS 加两条备用探针 ⇒ readiness 从 6 条变 **8 条**。
+5. **测试**：
+   - `tests/test_standby_supervisor.py`（**新增，行为测试**：起停/幂等/自愈/不误杀，真进程真端口）；
+   - `tests/test_standby_contract.py`（**新增**：监督服务表 ↔ BACKENDS backup 行**双向** + 只读性 + 「哪两个故意不做」）；
+   - `tests/test_gateway_backend_contract.py`：readiness ↔ BACKENDS 双向契约扩展到 8 条探针；
+   - `tests/test_ops_console_standby_contract.py`：plist 契约收窄到 ops-console（其余备用位由服务表管）。
+
+#### 五、mac-04 落地（现场，已生效）
+
+- **同步**（sha256 逐个核对；旧文件备份在 `~/Project/fleet-ops/.bak-20261222-standby/`）：
+  `scripts/standby_supervisor.sh`、`tools/fleet_hub.py`、`tools/services_api.py`、
+  `config/tailscale-service-registry.toml`、`inventory/hosts.toml`。
+  ⚠ `tools/ops_console.py` **刻意不同步**（依赖未入库的 `tailscale_runtime.py`）。
+  ⚠ 同步前实测：该机的 `services_api.py`/`fleet_hub.py` sha256 **已与仓内 HEAD 一致**；
+  而注册表与 hosts.toml 是**陈旧副本**（`a18ae7d0…` / `821883cb…`）⇒ 本轮同步为 HEAD（`8db31507…` / `0d27fa2b…`）。
+- **起实例**：18636（pid 1147）、18637（pid 1166）；18634 保持原进程（pid 91085）**不动** ⇒ 幂等的第一手证据。
+- **crontab 切换**：`ops_console_standby_supervisor.sh` → `standby_supervisor.sh`（旧脚本机上改名 `.retired-20261222`）。
+- **幂等实证**：重复调用监督器 ⇒ 三个 pid（91085 / 1147 / 1166）**一个都没变**。
+- **自愈实证**：06:33:53Z kill services-api 备用实例（pid 1147）⇒ 端口无监听 ⇒
+  **06:34:01Z cron 自动拉起（pid 1520）、06:34:02Z 端口在听**（无人工干预，8 秒）。
+
+#### 六、网关上线
+
+- 仓内 `config/fleet-gateway.conf` 由 BACKENDS 重新渲染（`render()` 幂等；diff **只有**两条 backup 行）。
+- `tools/deploy-gateway.sh` ⇒ **四哈希一致** `c8d5ccb4577384b23b5ea4d360b83465abd2d2594e14dd27c846b0881000aac7`
+  （staged / installed / applied / last-good），timer active，nginx active。
+
+#### 七、主备切换 / 回切 / 负控（实测）
+
+⚠ **取证方法说明（为什么先在隔离副本上做）**：
+网关 8443 的 `/services`、`/`、`/v1/*` 都走 basic auth（口令在 `.htpasswd` 里是 **APR1 哈希**，明文不可得）
+⇒ 无法在生产路径上无凭据地打请求。
+⇒ 做法：在网关上起一个**隔离副本 nginx**（`/tmp/fo-replica`，127.0.0.1:18081，
+**上游块从线上 conf 原样抽取**，日志带 `$upstream_addr`），**生产 nginx 一行未改**；取证后已停止并删除。
+
+**证据 A（services_api_be，隔离副本）**：
+
+- 基线：`upstream_addr=100.111.221.105:18636`（主）。
+- 06:40:15Z 停主（`sudo systemctl stop fleet-services-api.service`；实测 ops 用户在该机有**免密 sudo**）：
+  - 前两轮：`upstream_addr=100.111.221.105:18636, 100.106.3.109:18636 upstream_status=502, 200`
+    ⇒ **同一请求内重试到备用，客户端仍拿到 200**；
+  - 随后 11 轮：`upstream_addr=100.106.3.109:18636`（备用直出）；
+  - 客户端侧 **14/14 轮 200**（无可见中断）；
+  - nginx error log：`upstream server temporarily disabled while reading response header from upstream`
+    ⇒ 被动健康检查按预期摘除主。
+- **回切**：06:40:56Z 起主 ⇒ 过了 30s `fail_timeout` 后，06:41:59Z 复测
+  ⇒ `upstream_addr` 回到 `100.111.221.105:18636`（主）✓。
+- **fleet_hub_be 同形态复现**（18637：502→200 切换、持续走备用、回切回主，客户端全程 200）。
+
+**证据 B（生产 nginx 路径，ops_console_be）**：
+
+`/console-health` 是免认证路径 ⇒ 可以在**生产 nginx** 上直接验：
+
+- 06:46:11Z 停主（`fleet-ops-console.service`）⇒ 生产 error log 14:46:23 记
+  `upstream server temporarily disabled while reading response header from upstream ... upstream: "http://100.111.221.105:18634/"`；
+- 客户端 **12/12 轮 200**（生产 access log 同证）；
+- 06:46:47Z 起主 ⇒ 06:46:49Z active。
+
+**负控（主备同挂）**：停主 + kill mac-04 上两个备用实例 ⇒ 网关返回 **504×2 → 502×4**，
+**没有假 200**（502 行的 `upstream_addr` 显示 `services_api_be` ⇒ 整个 upstream 组已无存活后端）。
+复位后立即回到 200。
+
+⚠ **口径更正（台账里不要写错）**：备用实例的 `access-counts.json` **不是当日累计**——
+实测源码：内存计数**每 60s 落盘一次**且落盘后 `clear()` ⇒ 盘上只是**最后一个落盘窗口**的计数。
+⇒ 它只能当「备用机在这一分钟里确实服务过请求」的信号，**不能**当累计量或趋势。
+
+#### 八、readiness 与 ops_selfcheck 复验
+
+- readiness 已上线（sha256 `d70ec747ccc5d0f10a19a712c79a27dce324c5ab3f8a76b195b630f6e2374a98`，与仓内一致；
+  `systemctl --user restart gateway-readiness.service` 后 unit active）
+  ⇒ **`alive=8/8 verdict=OK failover_ready=True primary=5 backup=3/3`**，八行明细全 200。
+- `ops_selfcheck`（06:45:23Z，**干净窗口**——上一节的破坏性实验已全部复位后才跑）：
+  「网关 upstream 后端全部可达（**8 个**，从网关视角多轮探测）」✓；
+  problems 只剩「观测受限 36/60」；info：VIP 21/21、审计日志最后一条 9 分钟前、
+  服务观测 60 项 DOWN 36（观测受限 36、**真 DOWN 0**）、firing=17 crit=6 stale=6。
+  ⇒ 上一轮的「VIP 无响应 1 个」本轮未再出现（那条已证实是路径抖动）。
+
+#### 九、本轮未做 / 如实登记
+
+- **数据面新鲜度不保证**：备用实例读的是 mac-04 **本机**的 SSOT 副本与状态文件
+  （`state.json` 实测是 Dec 10 的快照）⇒ 切到备用位时看到的是**旧数据**。
+  本轮**刻意没有**在备用机上跑采集器（代价/副作用见第二节）
+  ⇒ 备用位保证的是**可达性**，不是数据面一致性（后者要 F4 完整接管演练）。
+- **观察台(18633) / hawkui(3000) 仍是 primary-only**（理由见第二节），
+  ⇒ 网关仍有 2 条 upstream 没有自动故障转移能力。
+- **备用机与主机的应用版本仍可能漂移**：`tools/ops_console.py` 在备用机上是 2026-12-13 旧副本。
+- **监督仍是 cron**（该机无免密 sudo）⇒ 分钟级自愈，不是 launchd 秒级 KeepAlive；
+  升级为系统域 LaunchDaemon 需属主在终端跑一次 sudo（命令见 `hosts/unit-mac-04/standby/README.md`），
+  **之后必须从 crontab 摘掉 cron 条目**（两个监督者会抢同一个端口）。
+- **生产路径上受保护路径的切换未直接取证**（无凭据）⇒ 证据 A 来自隔离副本
+  （上游块与线上逐字节一致、`proxy_next_upstream` 指令同源），证据 B 来自生产 nginx 的免认证路径；
+  两者合起来覆盖了「上游拓扑 + nginx 切换语义 + 生产路径行为」三层，
+  但**「有凭据时生产 /services 的切换」这一条仍属 UNKNOWN**，待有凭据时补。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

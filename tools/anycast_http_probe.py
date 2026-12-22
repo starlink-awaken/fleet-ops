@@ -57,7 +57,27 @@ REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 DERP_MAP = REPO / "config" / "derp_map.toml"
 VIP_MAP = REPO / "config" / "vip_ip_map.json"
-TAILSCALE_BIN = "/opt/homebrew/bin/tailscale"
+# ⚠ 2026-12-22 §0.91 同源: 不再硬编码 /opt/homebrew/bin/tailscale。Mac 上 CLI 在
+#   Homebrew, 但部署到别的节点/容器时该路径可能不存在(缺 CLI 时 pong_from 返回空,
+#   且 ip/serve 分支也会静默失败)。统一走 tailscale_runtime 解析 bin+socket。
+try:  # 同目录导入(tools/ 作为脚本目录时)
+    from tailscale_runtime import resolve_tailscale_bin as _resolve_ts_bin  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    try:
+        from tools.tailscale_runtime import resolve_tailscale_bin as _resolve_ts_bin  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        def _resolve_ts_bin() -> str:  # type: ignore[misc]
+            return "/opt/homebrew/bin/tailscale"
+
+
+def _tailscale_bin() -> str:
+    try:
+        return _resolve_ts_bin()
+    except FileNotFoundError:
+        return "/opt/homebrew/bin/tailscale"
+
+
+TAILSCALE_BIN = _tailscale_bin()
 TAILNET_DOMAIN = "starling-lungfish.ts.net"
 ALERT_HOST = "fleet-anycast"
 ALERT_CHECK = "anycast-http-blackhole"
@@ -174,7 +194,7 @@ def resolve_vip_ip(name: str) -> str | None:
     try:
         infos = socket.getaddrinfo(fqdn, None, proto=socket.IPPROTO_TCP)
         for info in infos:
-            ip = info[4][0]
+            ip = str(info[4][0])
             if ip.startswith("100."):
                 return ip
     except OSError:
@@ -232,9 +252,40 @@ def pong_from(ip: str) -> str:
 TS_PREFIX: list[str] = []
 
 
+def _ts_socket_prefix() -> list[list[str]]:
+    """CLI 前缀候选: 先解析出的真 socket, 再兜底候选(含 CLI 默认)。
+
+    每项是一个 [--socket=...] 参数列表; [] 表示用 CLI 自己的默认 socket。
+    """
+    prefixes: list[list[str]] = []
+    try:
+        from tailscale_runtime import resolve_tailscale_socket as _rss  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        try:
+            from tools.tailscale_runtime import resolve_tailscale_socket as _rss  # type: ignore[import-not-found]
+        except ModuleNotFoundError:
+            _rss = None  # type: ignore[assignment]
+    if _rss is not None:
+        try:
+            sock = _rss()
+        except Exception:  # noqa: BLE001
+            sock = None
+        if sock:
+            prefixes.append([f"--socket={sock}"])
+    prefixes.append([])
+    for sock in ("/var/run/tailscale.brew.sock", "/var/run/tailscaled.socket"):
+        prefixes.append([f"--socket={sock}"])
+    # 去重且保持顺序（解析出的真 socket 常与兜底候选重复）
+    unique: list[list[str]] = []
+    for p in prefixes:
+        if p not in unique:
+            unique.append(p)
+    return unique
+
+
 def local_tailnet_ip() -> str | None:
     """读本机 tailnet IPv4（100.x）；读不到即拒绝自愈。"""
-    for extra in ([], ["--socket=/var/run/tailscale.brew.sock"]):
+    for extra in _ts_socket_prefix():
         try:
             p = subprocess.run([TAILSCALE_BIN, *extra, "ip", "-4"],
                                capture_output=True, text=True, timeout=10)
@@ -254,7 +305,7 @@ def local_advertised_services() -> dict:
     """
     global TS_PREFIX
     last = ""
-    for extra in ([], ["--socket=/var/run/tailscale.brew.sock"]):
+    for extra in _ts_socket_prefix():
         try:
             p = subprocess.run([TAILSCALE_BIN, *extra, "serve", "status", "--json"],
                                capture_output=True, text=True, timeout=15)
@@ -449,7 +500,6 @@ def main() -> int:
         return 1
     print(f"[ok] {len(results)} 个 VIP 全部有响应", file=sys.stderr)
     return 0
-
 
 
 if __name__ == "__main__":

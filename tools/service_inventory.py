@@ -187,25 +187,28 @@ def discover_on(node: str, user: str | None = None,
 
 
 def _local_tailnet_ip() -> str | None:
-    """本机 tailnet IPv4（用于把"本机"从 ssh 目标里识别出来）。"""
-    ts = "/opt/homebrew/bin/tailscale"
-    if not os.path.exists(ts):
+    """本机 tailnet IPv4（用于把"本机"从 ssh 目标里识别出来）。
+
+    2026-12-22: 改用 tools/tailscale_runtime.py。原来硬编码
+    `/opt/homebrew/bin/tailscale` + brew socket，在 MBP/其他 macOS 上直接
+    return None，会让"本机"识别失效（与 unit-mac-04 同类双真源问题）。
+    """
+    try:
+        from tailscale_runtime import tailscale_command
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import tailscale_command
+    try:
+        cmd = tailscale_command("ip", "-4")
+    except FileNotFoundError:
         return None
-    for sock in (os.environ.get("TAILSCALE_SOCKET"),
-                 "/var/run/tailscale.brew.sock",
-                 "/var/run/tailscaled.socket",
-                 None):
-        if sock and not os.path.exists(sock):
-            continue
-        cmd = [ts] + ([f"--socket={sock}"] if sock else []) + ["ip", "-4"]
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        except Exception:
-            continue
-        if p.returncode == 0:
-            for line in p.stdout.splitlines():
-                if line.strip().startswith("100."):
-                    return line.strip()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+    if p.returncode == 0:
+        for line in p.stdout.splitlines():
+            if line.strip().startswith("100."):
+                return line.strip()
     return None
 
 

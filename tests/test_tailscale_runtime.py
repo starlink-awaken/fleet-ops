@@ -78,6 +78,36 @@ class TailscaleRuntimeTests(unittest.TestCase):
             self.assertNotIn('TS_BIN = "/opt/homebrew/bin/tailscale"', body)
             self.assertNotIn('TS_SOCKET = "/var/run/tailscale.brew.sock"', body)
 
+    def test_no_caller_hardcodes_a_single_tailscale_path(self):
+        """2026-12-22 §0.91 同源：CLI/socket 一律经 runtime 解析。
+
+        硬编码单一路径会在换机/换 socket 时**静默失效**（collect Peer 恒空就是
+        这么来的）。这里钉住：三个 ops 调用方必须引用 runtime，且不得把
+        `/opt/homebrew/bin/tailscale` 当作唯一入口。
+        """
+        callers = (
+            "ops_console.py",
+            "ops_hub_drill.py",
+            "discover_services.py",
+            "apply_tailscale_services.py",
+            "anycast_http_probe.py",
+        )
+        for name in callers:
+            body = (ROOT / "tools" / name).read_text(encoding="utf-8")
+            self.assertIn("tailscale_runtime", body, f"{name} 必须引用 tailscale_runtime")
+        for name in ("discover_services.py", "apply_tailscale_services.py"):
+            body = (ROOT / "tools" / name).read_text(encoding="utf-8")
+            self.assertNotIn(
+                'ts = "/opt/homebrew/bin/tailscale"',
+                body,
+                f"{name} 不得把 CLI 路径写死为单值",
+            )
+            self.assertNotIn(
+                '["tailscale", "ip", "-4"], ["/opt/homebrew/bin/tailscale", "ip", "-4"]',
+                body,
+                f"{name} 不得用写死的双候选调用 tailscale ip",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

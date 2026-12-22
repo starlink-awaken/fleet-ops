@@ -34,6 +34,21 @@ import subprocess
 import sys
 import time
 
+# 2026-12-22 §0.91 同源: 不再硬编码 /opt/homebrew/bin/tailscale。CLI 在 Homebrew
+#   但换机/容器里该路径可能不存在; socket 也因机而异(中枢是 brew sock, 传统默认
+#   /var/run/tailscaled.socket)。统一走 tailscale_runtime 解析, 并保留原候选兜底。
+try:  # 同目录导入(tools/ 作为脚本目录时)
+    from tailscale_runtime import resolve_tailscale_bin as _resolve_ts_bin, resolve_tailscale_socket as _resolve_ts_socket  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    try:
+        from tools.tailscale_runtime import resolve_tailscale_bin as _resolve_ts_bin, resolve_tailscale_socket as _resolve_ts_socket  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        def _resolve_ts_bin() -> str | None:  # type: ignore[misc]
+            return None
+
+        def _resolve_ts_socket() -> str | None:  # type: ignore[misc]
+            return None
+
 KNOWN_SERVICES = {
     # 进程名关键字 -> 服务名（可扩展；未命中则用进程名）
     "python": "python",
@@ -91,11 +106,12 @@ def scan_serve() -> dict[int, str]:
     ⚠ 探测必须逐个 socket 试到"真的拿到配置"为止：首个候选若用默认 socket
       连不上，会**不报错地返回空**，早期版本因此在 None 候选上就 return 了空。
     """
-    ts = "/opt/homebrew/bin/tailscale"
-    if not os.path.exists(ts):
+    ts = _resolve_ts_bin()
+    if not ts or not os.path.exists(ts):
         return {}
     candidates: list[str | None] = [
         os.environ.get("TAILSCALE_SOCKET"),
+        _resolve_ts_socket(),
         "/var/run/tailscale.brew.sock",
         "/var/run/tailscaled.socket",
         None,  # CLI 默认

@@ -33,6 +33,17 @@ REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "config/tailscale-service-registry.toml"
 INVENTORY = REPO / "inventory/hosts.toml"
 
+# 2026-12-22 §0.91 同源: 本机 tailscale 调用统一走 runtime(bin+socket)。
+try:  # 同目录导入(tools/ 作为脚本目录时)
+    from tailscale_runtime import tailscale_command as _ts_cmd  # type: ignore[import-not-found]
+except ModuleNotFoundError:
+    try:
+        from tools.tailscale_runtime import tailscale_command as _ts_cmd  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        def _ts_cmd(*args: str) -> list[str] | None:  # type: ignore[misc]
+            """runtime 不可用时退回 PATH 上的 tailscale（无 socket 注入）。"""
+            return ["tailscale", *args]
+
 
 def load_hosts() -> dict[str, dict]:
     """host id -> 清单条目（含 ssh_alias / access_name / aliases / tailnet_ip 等）。"""
@@ -41,16 +52,20 @@ def load_hosts() -> dict[str, dict]:
 
 
 def local_ips() -> set[str]:
-    """本机 tailnet/回环地址集合，用于判断"目标就是本机"（免 SSH）。"""
+    """本机 tailnet/回环地址集合，用于判断"目标就是本机"（免 SSH）。
+
+    ⚠ 2026-12-22 §0.91 同源: 走 tailscale_runtime 解析 bin+socket，不再把
+      `/opt/homebrew/bin/tailscale` 写死（换机/换 socket 会静默失效）。
+    """
     ips = {"127.0.0.1", "::1"}
-    for cmd in (["tailscale", "ip", "-4"], ["/opt/homebrew/bin/tailscale", "ip", "-4"]):
+    cmd = _ts_cmd("ip", "-4")
+    if cmd is not None:
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
             if p.returncode == 0:
                 ips.update(p.stdout.split())
-                break
         except Exception:
-            continue
+            pass
     return {i for i in ips if i}
 
 
@@ -247,22 +262,18 @@ def tailnet_domain() -> str:
     从 `tailscale status --json` 的 Self.DNSName 派生，避免硬编码；
     取不到时回退到本文件既有常量（apply 分支的节点级探测同样用它）。
     """
-    for cmd in (["tailscale", "status", "--json"],
-                ["/opt/homebrew/bin/tailscale", "status", "--json"]):
+    cmd = _ts_cmd("status", "--json")
+    if cmd is not None:
         try:
             p = subprocess.run(cmd, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=15)
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-        if p.returncode != 0 or not p.stdout:
-            continue
-        try:
-            dns = (json.loads(p.stdout).get("Self") or {}).get("DNSName") or ""
-        except ValueError:
-            continue
-        dns = dns.rstrip(".")
-        if "." in dns:
-            return dns.split(".", 1)[1]
+            if p.returncode == 0 and p.stdout:
+                dns = (json.loads(p.stdout).get("Self") or {}).get("DNSName") or ""
+                dns = dns.rstrip(".")
+                if "." in dns:
+                    return dns.split(".", 1)[1]
+        except (ValueError, subprocess.TimeoutExpired, OSError):
+            pass
     return "starling-lungfish.ts.net"
 
 

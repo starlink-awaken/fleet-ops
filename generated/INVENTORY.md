@@ -46,7 +46,7 @@
 | `cloud-vps-07` / 云端 VPS 07 | `bwg2` | — | 云 | vps | 网络 | T2 | linux | 可选/可离线 | 沿用既有别名 | 74.211.101.240 | `?@bwg2` |
 | `cloud-vps-08` / 云端 VPS 08 | `bwg3` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.104.110.44 | `root@bwg3` |
 | `cloud-vps-02` / 云端 VPS 02 | `hk-vm` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.102.71.17 | `root@hk-vm` |
-| `cloud-vps-09` / 云端 VPS 09（DERP 906） | `tencent-light-01` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | — | `root@tencent-light-01` |
+| `cloud-vps-09` / 云端 VPS 09（DERP 906） | `tencent-light-01` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 同网段直连 | 82.156.154.76 | `root@tencent-light-01` |
 | `cloud-vps-03` / 云端 VPS 03 | `tencent-sh` | — | 云 | vps | 网络 | T2 | linux | 在役 | 沿用既有别名 | 100.84.129.26 | `root@tencent-sh` |
 | `cloud-vps-01` / 云端 VPS 01 | `tencent-sv` | — | 云 | vps | 网络、管理 | T2 | linux | 在役 | 沿用既有别名 | 100.74.71.119 | `root@tencent-sv` |
 

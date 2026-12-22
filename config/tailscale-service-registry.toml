@@ -146,14 +146,15 @@ name = "lm-studio"
 owner = "UNKNOWN"
 vip = "svc:lm-studio"
 vip_port = 80
-host = "mobile-mac-01"
-address = "100.68.80.44"
+host = "home-mac-01"
+address = "100.64.110.118"
 local_port = 1234
-expose = "native"
+serve_target = "http://127.0.0.1:1234"
+expose = "serve"
 protocol = "http"
 health_path = "/v1/models"
 tier = "T1"
-note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+note = "LM Studio（2026-12-22 实测/订正）：svc:lm-studio 由 home-mac-01 tailscale serve -> 127.0.0.1:1234，VIP http://lm-studio.starling-lungfish.ts.net/=200。旧 mobile-mac-01 native 记录已漂移，订正为当前 serve 实际宿主。"
 
 [[service]]
 
@@ -273,7 +274,7 @@ expose = "native"
 protocol = "http"
 health_path = "/health"
 tier = "T1"
-note = "Aetherforge Gateway；已绑 tailnet"
+note = "Aetherforge Gateway（infer-01/mobile-mac-01 本地实例）；已绑 tailnet。对外 VIP svc:aetherforge 当前由 home-mac-01 serve（见 cockpit/lm-studio 同批订正，2026-12-22）。"
 
 [[service]]
 
@@ -284,11 +285,13 @@ vip_port = 80
 host = "home-mac-01"
 address = "100.64.110.118"
 local_port = 3425
-expose = "native"
+expose = "serve"
 protocol = "http"
 health_path = "/"
+serve_target = "http://127.0.0.1:3425"
+manage = "launchd:com.world.magpie"
 tier = "T1"
-note = "Magpie 网关；已绑 *"
+note = "Magpie 网关（2026-12-22 订正）：home-mac-01 实际 tailscale serve svc:magpie -> 127.0.0.1:3425；VIP 200/401(鉴权)；进程 LISTEN *:3425。"
 
 [[service]]
 
@@ -602,14 +605,14 @@ name = "cockpit"
 owner = "UNKNOWN"
 vip = "svc:cockpit"
 vip_port = 80
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "home-mac-01"
+address = "100.64.110.118"
 local_port = 8090
 expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"
-note = "cockpit L3 入口层——闭包组(omo+agora+cockpit) 2026-12-12 迁 mac04(128G)；rsync 1c6723604 自 MBP 真源(github 实验室网不可达)；功能链验收: cards-check compliant/doctor 与基线一致；VIP svc:cockpit=100.117.62.12 单宿主 mac04(control-01 serve 已摘,壳处置待创造者 A3)；probe 纳管"
+note = "cockpit L3 入口层（实测 2026-12-22：home-mac-01 serve -> 127.0.0.1:8090，VIP http://cockpit.starling-lungfish.ts.net/ = 200；home-mac-01 本地 /healthz=200）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
 
 # ── Genesis 监控栈（unit-mac-04，2026-12-12 登记）────────────────────────
 # L2 实现：Tailscale Services（svc:VIP）→ 以 expose="serve" 语义登记（单入口、后端绑回环），
@@ -692,12 +695,13 @@ host = "unit-ops-01"
 address = "100.111.221.105"
 local_port = 9100
 expose = "serve"
+serve_target = "http://127.0.0.1:9100"
 vip_service = "svc:genesis-metrics-exporter"
 protocol = "http"
 health_path = "/metrics"
-manage = "launchd:com.genesis.metrics-exporter"
+manage = "systemd:node_exporter.service (prometheus-node-exporter)"
 tier = "T1"
-note = "节点/launchd 指标；grants 限定具体设备 IP"
+note = "节点/指标导出（2026-12-22 订正）：当前 svc:genesis-metrics-exporter 由 unit-ops-01 tailscale serve :9100->127.0.0.1:9100，node_exporter active，VIP 200。旧 unit-mac-04/launchd 记录已漂移。"
 
 [[service]]
 
@@ -711,7 +715,7 @@ local_port = 9099
 expose = "serve"
 vip_service = "svc:genesis-alert-sink"
 protocol = "http"
-health_path = "/health"
+health_path = "/"
 manage = "systemd:genesis-alert-sink.service"
 tier = "T1"
 note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
@@ -739,10 +743,10 @@ address = "100.124.26.48"
 local_port = 9115
 expose = "none"
 protocol = "http"
-health_path = "/"
-manage = "launchd:com.genesis.blackbox"
+health_path = "/metrics"
+manage = "systemd:genesis-blackbox.service"
 tier = "T2"
-note = "Prometheus 本地探测用"
+note = "Prometheus blackbox 探测（2026-12-22 实测）：fleet-svc-a LXC101 运行中，127.0.0.1:9115 LISTEN，systemd active；/metrics 200。fleet-svc-b 重复副本已 stop+disable（可回滚）。"
 
 
 
@@ -768,15 +772,15 @@ name = "doc-backup"
 owner = "UNKNOWN"
 vip = "svc:doc-backup"
 vip_port = 80
-host = "fleet-svc-b"
-address = "100.120.125.119"
+host = "unit-ops-01"
+address = "100.111.221.105"
 local_port = 18500
 serve_target = "http://127.0.0.1:18500"
 expose = "serve"
 protocol = "http"
 health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
 tier = "T1"
-note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。【2026-12-17 二次订正（属主裁定：改系统 LaunchDaemon）】隧道由用户域 Agent 升级为系统域 LaunchDaemon /Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist（UserName=xiamingxing、RunAtLoad+KeepAlive、绝对 UserKnownHostsFile 与 id_ed25519_standby、HOME 显式）⇒ 开机无人登录即自启（mac-04 无自动登录）；用户域 Agent 已退役（plist 改名 .retired-daemon-migration-20261217）。实测：system 域 state=running、18500 监听进程为 ssh、回环 200、VIP 200；KeepAlive 杀进程后 14s 内 pid 22998→23566 自愈且回环 200。【2026-12-17 只读控制台（Phase 1/2，追加式）】doc-backup 新增统一五页（/、/jobs、/archives、/models、/system）与只读 JSON API（/api/jobs、/api/jobs/<job>/snapshots、/api/archives、/api/models、/api/system）；/api/status 追加 archives/models 摘要；/healthz 语义不变；写操作仍仅 POST /api/v1/run（Bearer）。归档索引经 archive-index-refresh 与 LaunchAgent com.fleetops.doc-backup-archive-index（每日 05:10）镜像到 ~/.local/state/doc-backup/；模型数据只读 fleet-ops SSOT 与 evidence/model-fleet/health-*.json。health_path 仍为 /。"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。【2026-12-17 二次订正（属主裁定：改系统 LaunchDaemon）】隧道由用户域 Agent 升级为系统域 LaunchDaemon /Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist（UserName=xiamingxing、RunAtLoad+KeepAlive、绝对 UserKnownHostsFile 与 id_ed25519_standby、HOME 显式）⇒ 开机无人登录即自启（mac-04 无自动登录）；用户域 Agent 已退役（plist 改名 .retired-daemon-migration-20261217）。实测：system 域 state=running、18500 监听进程为 ssh、回环 200、VIP 200；KeepAlive 杀进程后 14s 内 pid 22998→23566 自愈且回环 200。【2026-12-17 只读控制台（Phase 1/2，追加式）】doc-backup 新增统一五页（/、/jobs、/archives、/models、/system）与只读 JSON API（/api/jobs、/api/jobs/<job>/snapshots、/api/archives、/api/models、/api/system）；/api/status 追加 archives/models 摘要；/healthz 语义不变；写操作仍仅 POST /api/v1/run（Bearer）。归档索引经 archive-index-refresh 与 LaunchAgent com.fleetops.doc-backup-archive-index（每日 05:10）镜像到 ~/.local/state/doc-backup/；模型数据只读 fleet-ops SSOT 与 evidence/model-fleet/health-*.json。health_path 仍为 /。【2026-12-22 迁移（追加式）】doc-backup-tunnel+svc:doc-backup serve 由 fleet-svc-b 迁至 unit-ops-01（systemd doc-backup-tunnel.service，ssh -L 127.0.0.1:18500->MBP 100.68.80.44:18500，id_ed25519_standby；tailscale serve --service=svc:doc-backup --http=80 http://127.0.0.1:18500）。原因：ops-01 tailscaled 代理 192.168.77.10:17890 对 DERP CONNECT 返回 403 导致 ops-01->MBP 不可达，已备份并移除 10-controlplane-proxy.conf 后恢复；ACL grant25/28 补 tag:ops。fleet-svc-b 侧 tunnel 已 stop+disable、serve 已 clear（unit 文件保留可回滚）；fleet-svc-a 保留 disabled 热备 unit+key。实测：ops-01 本地 18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200。"
 
 [[service]]
 
@@ -911,11 +915,15 @@ name = "kos"
 owner = "UNKNOWN"
 vip = "svc:kos"
 vip_port = 80
-host = "unit-mac-04"
-address = "100.106.3.109"
+host = "home-mac-01"
+address = "100.64.110.118"
 local_port = 8766
 expose = "serve"
+serve_target = "http://127.0.0.1:8766"
 protocol = "http"
 health_path = "/api/v1/health"
 tier = "T1"
-note = "KOS 知识库 kairon (omostation/projects/knowledge/kairon, SPEC-KOS A4)。2026-12-18 复盘补登记(控制台已有注册、registry 漏账)。迁移评估见 T16。"
+note = "KOS 知识库 kairon (omostation/projects/knowledge/kairon, SPEC-KOS A4)。2026-12-22 订正：svc:kos 实际由 home-mac-01 tailscale serve -> 127.0.0.1:8766（本地/ VIP 200）。unit-mac-04 也有 kairon 进程监听 8766（疑似重复/旧实例），需后续确认是否下线；本次仅订正注册指向实际 serve 宿主。"
+
+
+

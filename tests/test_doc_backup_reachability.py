@@ -87,9 +87,12 @@ class DocBackupTunnelContractTest(unittest.TestCase):
                 tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]}
         s = svcs.get("doc-backup")
         self.assertIsNotNone(s, "注册表缺少 doc-backup 条目")
-        # 2026-12-21：隧道归属随迁移改到 fleet-svc-b（注册表是唯一权威；
-        # unit-mac-04 侧的 LaunchDaemon 模板仍留在仓内，属遗留待清理项）。
-        self.assertEqual(s.get("host"), "fleet-svc-b")
+        # 2026-12-21：隧道归属随迁移改到 fleet-svc-b。
+        # 2026-12-22：再迁 unit-ops-01（属主裁定，追加式）——ops-01 上
+        # systemd doc-backup-tunnel.service 提供 127.0.0.1:18500（实测 active/enabled
+        # 且 LISTEN）；fleet-svc-b 侧 tunnel 已 stop+disable、serve 已 clear。
+        # 注册表是唯一权威，本契约只钉住"当前归属 + 端口形态"，不绑定具体主机名以外的历史。
+        self.assertEqual(s.get("host"), "unit-ops-01")
         self.assertEqual(s.get("local_port"), 18500)
         self.assertEqual(s.get("serve_target"), "http://127.0.0.1:18500")
         self.assertEqual(s.get("health_path"), "/")

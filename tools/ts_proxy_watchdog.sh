@@ -353,7 +353,8 @@ wg_restart_allowed() {
 #   ⇒ 必须看 rx: 只有对端确认/回包才会让 rx 增长。
 #
 # ⚠ fail-safe: 取不到观测 ⇒ 判「未知」而不是「死」⇒ 不重启, 只在有过停滞计数时记一条 WARN。
-WG_SESSION_STALLED=0
+# 注: 曾有一个 write-only 的 WG_SESSION_STALLED 标志(置 1/0 但无人读取, shellcheck SC2034);
+#     停滞结论已完整体现在日志 + 计数文件里, 直接移除该死变量。
 WG_SKIP_REASON=""
 wg_snapshot=""
 if unit_installed "wg-quick@wg-tsproxy.service"; then
@@ -364,7 +365,9 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
       log "WARN wg session wg-tsproxy: 取不到会话观测(wg 缺失/接口不存在/输出异常), 证据不足, 不判定停滞, 不重启 wg-quick@wg-tsproxy.service"
     fi
   else
-    read -r wg_hs wg_rx wg_tx <<<"$wg_snapshot"
+    # tx 仅用于校验输出完整性(见 350 行注释: 判据只看 rx); 不参与判定, 故用 _ 前缀
+    # 规避 SC2034(未使用变量), 保留 read 三字段的结构以防 rx 串位。
+    read -r wg_hs wg_rx _wg_tx <<<"$wg_snapshot"
     wg_total="$wg_rx"
     wg_now="$(date +%s)"
     wg_prev=""
@@ -381,7 +384,6 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
             log "RECOVERED wg session wg-tsproxy (rx 增长 ${wg_prev_total} -> ${wg_total})"
           fi
         elif (( wg_hs_age >= WG_HANDSHAKE_STALE_SEC )); then
-          WG_SESSION_STALLED=1
           wg_stall_prev="$(read_counter "$WG_STALL_FILE")"
           wg_stall_curr=$((wg_stall_prev + 1))
           write_counter "$WG_STALL_FILE" "$wg_stall_curr"
@@ -392,7 +394,6 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
               systemctl restart wg-quick@wg-tsproxy.service || logger -t ts-proxy-watchdog "ERR restart wg-quick rc=$?"
               record_restart "$WG_RESTART_FILE" "$wg_now"
               rm -f "$WG_STALL_FILE"
-              WG_SESSION_STALLED=0
             else
               log "WARN skip restart wg-quick@wg-tsproxy.service: ${WG_SKIP_REASON}"
             fi

@@ -111,7 +111,7 @@ for tmpl in "$ROOT"/hosts/infer-01/launchd/*.plist.tmpl; do
     launchctl bootout "gui/$UID_NUM/$label" >/dev/null 2>&1 || true
     # bootout 后 launchd 可能尚未摘除旧作业，立即 bootstrap 偶发 EIO；短暂重试。
     loaded_ok=0
-    for attempt in 1 2 3 4 5; do
+    for _attempt in 1 2 3 4 5; do
       if launchctl bootstrap "gui/$UID_NUM" "$dst" 2>/dev/null; then
         loaded_ok=1
         break

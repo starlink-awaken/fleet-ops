@@ -106,8 +106,9 @@ else
     echo "   已登记"
 
     echo "== 3/4 校验"
-    crontab -l 2>/dev/null | grep -qF "$MARK" || { echo "[FAIL] crontab 未写入" >&2; exit 5; }
-    echo "   crontab 含 $(crontab -l 2>/dev/null | grep -cF "$MARK") 条"
+    _crontab_dump=$(crontab -l 2>/dev/null || true)
+    grep -qF "$MARK" <<<"$_crontab_dump" || { echo "[FAIL] crontab 未写入" >&2; exit 5; }
+    echo "   crontab 含 $(grep -cF "$MARK" <<<"$_crontab_dump") 条"
 
     echo "== 4/4 立即跑一次（等价 RunAtLoad）"
     if "$RUNNER" >>"$LOG" 2>&1; then echo "   首跑 OK"; else echo "   [WARN] 首跑非零退出，见 $LOG"; fi

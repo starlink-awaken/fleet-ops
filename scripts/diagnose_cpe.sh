@@ -23,7 +23,7 @@ echo ""
 echo "[1/3] 检查 ARP 表..."
 echo "从 bot-02 查询 $CPE_IP 的 ARP 记录:"
 
-if ssh bot-02 "ip neigh show $CPE_IP" 2>/dev/null | grep -q "REACHABLE\|STALE\|DELAY"; then
+if grep -q "REACHABLE\|STALE\|DELAY" <<<"$(ssh bot-02 "ip neigh show $CPE_IP" 2>/dev/null)"; then
     echo "✅ $CPE_IP 在 ARP 表中 (可达)"
     ssh bot-02 "ip neigh show $CPE_IP"
 else

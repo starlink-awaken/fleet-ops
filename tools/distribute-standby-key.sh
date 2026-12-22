@@ -83,12 +83,15 @@ while IFS=$'\t' read -r cid user ip <&3; do
         echo "  [WOULD-ADD] $cid ($dest)"; added=$((added+1)); continue
     fi
 
-    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" \
+    # SC2337: pipefail 下 `ssh | tail | grep -q` 的 grep 提前退出会让 ssh/tail 收到
+    # SIGPIPE(141) ⇒ 整个管道判失败, 明明加成功了却报 [FAIL]。先收全量再判断。
+    _key_count=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$dest" \
        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && \
         cp ~/.ssh/authorized_keys ~/.ssh/authorized_keys.bak-standby-\$(date +%Y%m%d-%H%M%S) 2>/dev/null; \
         printf '%s\n' '$PUB' >> ~/.ssh/authorized_keys && \
         chmod 600 ~/.ssh/authorized_keys && \
-        grep -cF '$KEYMARK' ~/.ssh/authorized_keys" 2>/dev/null | tail -1 | grep -q '^[1-9]'; then
+        grep -cF '$KEYMARK' ~/.ssh/authorized_keys" 2>/dev/null | tail -1)
+    if grep -q '^[1-9]' <<<"$_key_count"; then
         echo "  [ADDED] $cid"; ok=$((ok+1)); added=$((added+1))
     else
         echo "  [FAIL]  $cid"; failed=$((failed+1)); FAILED_LIST+=("$cid")

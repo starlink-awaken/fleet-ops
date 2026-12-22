@@ -37,7 +37,7 @@ if (( prune )); then
     [[ -L "$l" ]] || continue
     t="$(readlink "$l")"; [[ "$t" == "$SRC/"* ]] || continue
     n="$(basename "$l")"
-    if ! printf '%s\n' "${want[@]}" | grep -qx "$n"; then run rm "$l"; echo "- $n(已不在清单)"; fi
+    if ! grep -Fxq "$n" < <(printf '%s\n' "${want[@]}"); then run rm "$l"; echo "- $n(已不在清单)"; fi
   done
 fi
 exit $rc

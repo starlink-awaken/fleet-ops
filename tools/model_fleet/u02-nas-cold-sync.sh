@@ -18,7 +18,8 @@
 #   u02-nas-cold-sync.sh --verify
 set -u
 
-MBP_KEY="$HOME/.ssh/id_ed25519_um870"
+# 注: 曾声明 MBP_KEY(指向 um870 私钥), 但实际 SSH 走 ~/.ssh/config 的别名身份,
+#   该变量从未被引用(shellcheck SC2034)⇒ 移除, 避免误以为本脚本用 -i 指定密钥。
 U02="xiamingxing@192.168.77.200"
 NAS="xiamingxing@192.168.77.235"
 SRC_ROOT="/Volumes/SHAREDMODEL/lmstudio"

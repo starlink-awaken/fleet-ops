@@ -28,7 +28,7 @@ if [ "$cur_if" = "$GOOD_IF" ]; then
 fi
 
 # 2) 仅当 en10 持有 GOOD_IP（在该 LAN）时才动手，避免异地误加路由
-if ! /sbin/ifconfig "$GOOD_IF" 2>/dev/null | /usr/bin/grep -q "inet ${GOOD_IP} "; then
+if ! grep -q "inet ${GOOD_IP} " <<<"$(/sbin/ifconfig "$GOOD_IF" 2>/dev/null)"; then
   log "SKIP: ${GOOD_IF} 无 ${GOOD_IP}（当前不在该 LAN），cur_if=${cur_if:-none}"
   exit 0
 fi
@@ -41,7 +41,7 @@ add_out="$(/sbin/route -n add -net "$NET" -interface "$GOOD_IF" 2>&1)"
 add_rc=$?
 if [ "$add_rc" -eq 0 ]; then
   log "FIXED: 已补 ${NET} -> ${GOOD_IF}（原走 ${cur_if:-none}）"
-elif echo "$add_out" | /usr/bin/grep -q "exists"; then
+elif grep -q "exists" <<<"$add_out"; then
   # 路由已存在但仍未走 en10：删除全局条目后重建
   /sbin/route -n delete "$NET" >/dev/null 2>&1 || true
   if /sbin/route -n add -net "$NET" -interface "$GOOD_IF" >/dev/null 2>&1; then

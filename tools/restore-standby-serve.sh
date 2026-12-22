@@ -79,7 +79,7 @@ while IFS='|' read -r svc port backend; do
     #   在 `set -o pipefail` 下使整条命令非零、循环提前结束（实测只跑 1 条）。
     OUT=$(ssh -o BatchMode=yes "$STB" \
         "$TS serve --service=$svc --bg --http=$port $backend 2>&1" 2>&1)
-    if printf '%s' "$OUT" | grep -qi "available within\|already\|Available"; then
+    if grep -qi "available within\|already\|Available" <<<"$OUT"; then
         echo "OK"
     else
         echo "见输出: $(printf '%s' "$OUT" | sed -n '1p')"

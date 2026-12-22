@@ -220,7 +220,7 @@ print(f"Online={online} Relay={relay} Health={health}")
 sys.exit(0 if (online and len(health) == 0) else 1)' <<<"$raw" 2>/dev/null || true)
     if [[ -n "$readout" ]]; then
       echo "$readout"
-      if echo "$readout" | grep -q "Online=True" && echo "$readout" | grep -q "Health=\[\]"; then
+      if grep -q "Online=True" <<<"$readout" && grep -q "Health=\[\]" <<<"$readout"; then
         exit 0
       fi
     fi

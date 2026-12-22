@@ -18,8 +18,6 @@ echo
 echo "（等待 tailscaled 重新上线后校验 netmap 规则数）"
 for i in $(seq 1 12); do
   sleep 5
-  n=$(ssh -o BatchMode=yes -o ConnectTimeout=8 unit-mac-03 \
-        '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock debug netmap 2>/dev/null | grep -c PacketFilter' 2>/dev/null || echo "")
   rules=$(ssh -o BatchMode=yes -o ConnectTimeout=8 unit-mac-03 \
         '/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock debug netmap 2>/dev/null' 2>/dev/null \
         | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('PacketFilter') or []))" 2>/dev/null || echo "?")

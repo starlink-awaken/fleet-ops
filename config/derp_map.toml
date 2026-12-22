@@ -59,3 +59,41 @@ host_id = "tencent-sh"
 label = "derp-sh"
 port = 8443
 note = "官方备用(上海), 保持不动"
+
+# 2026-12-21: bd-bj (120.48.23.127) 已从控制面 derpMap 移除（低出口带宽在现役流量下造成 relay 拥塞/超时）；保留单元与 IP pin 说明供后续高带宽改造参考。
+
+[[region]]
+region_id = 903
+code = "bwg3-la"
+name = "BandwagonHost-LA"
+hostname = "176.122.177.208"
+ipv4 = "176.122.177.208"
+cert_name = "sha256-raw:19a396f21e4c641c875c87e140f802119a80470cae25508d1f73e33131a4e40b"
+host_id = "bwg3"
+label = "derp-bwg3"
+port = 8443
+note = "2026-12-21 受控部署完成: bwg3/176.122.177.208 为独立公网与物理故障域。AlmaLinux 9.8 x86_64，derper 1.102.4，TCP 8443/UDP 3478 已放行。IP 自签证书按 sha256-raw 固定，三点 TLS /derp/probe 与 tencent-sh STUN 实测通过。"
+
+[[region]]
+region_id = 904
+code = "hk-vultr"
+name = "Hong Kong-Vultr"
+hostname = "143.203.52.36"
+ipv4 = "143.203.52.36"
+cert_name = "sha256-raw:57e332ae162d89cba515d740b1ea52de072cacc694232259e0b9189b90406f76"
+host_id = "hk-vm"
+label = "derp-hk"
+port = 8443
+note = "2026-12-21 受控部署完成: hk-vm/143.203.52.36 为香港独立公网与物理故障域。Debian 12 x86_64，derper 1.102.4，TCP 8443/UDP 3478 实测可达。IP 自签证书按 sha256-raw 固定，HTTPS /derp/probe HTTP 200，STUN ok，watchdog rc=0。"
+
+[[region]]
+region_id = 906
+code = "tencent-light"
+name = "Tencent-Light"
+hostname = "82.156.154.76"
+ipv4 = "82.156.154.76"
+cert_name = "sha256-raw:f7ce816cf223569a904a9874c2c7a995106e00efd14ca7a991447106e43faa05"
+host_id = "tencent-light-01"
+label = "derp-tencent-light"
+port = 8443
+note = "2026-12-21 重装 Rocky Linux 9.4 后受控部署完成。TCP 8443/UDP 3478 主机与公网验收通过，HTTPS /generate_204=204、/derp/probe=200、外部 STUN=ok。IP 自签证书按 sha256-raw 固定。"

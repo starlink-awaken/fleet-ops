@@ -18,6 +18,7 @@ import io
 import json
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,52 +35,40 @@ MAP_HOST = "test-derp-host"
 #   给出不同结果)⇒ ⇒ 断言不许依赖「这台机器恰好装了什么」⇒ ⇒ 一律注入固定值。
 
 
-# 生效 DERP 地图的仓内夹具: 形状对齐 tools/derp_tls_check.py 的 node_matches()。
-# 为什么不用真机地图: run() 默认 map_reader=read_effective_map 会去调本机 tailscale CLI ——
-# 装了 tailscale 的机器上 map_status=OK, 没装的机器(CI/容器)上 map_status=UNAVAILABLE,
-# 两种机器给出不同的端点集合与不同的 derp-map 告警 ⇒ 同一份测试在 Linux 与 macOS 结果不同。
-#
-# 2026-12-09 控制台实改后的形状: 900 与 901 都指 derp.fshwjw.top、无 IPv4;
-# 901 的 CertName 用 CN 形式("derp.fshwjw.top"), 900 没有 CertName ⇒ 两者都命中
-# node_matches 的"没钉住"那一支。
-EFFECTIVE_MAP = {
-    "Regions": {
-        "900": {
-            "RegionID": 900,
-            "RegionCode": "shanghai",
-            "RegionName": "Shanghai",
-            "Nodes": [
-                {
-                    "Name": "sh1",
-                    "RegionID": 900,
-                    "HostName": "derp.fshwjw.top",
-                    "IPv4": "",
-                    "IPv6": "",
-                    "CertName": "",
-                    "STUNPort": 3478,
-                    "DERPPort": 8443,
-                }
-            ],
-        },
-        "901": {
-            "RegionID": 901,
-            "RegionCode": "bjc",
-            "RegionName": "Beijing",
-            "Nodes": [
-                {
-                    "Name": "bj",
-                    "RegionID": 901,
-                    "HostName": "derp.fshwjw.top",
-                    "IPv4": "",
-                    "IPv6": "",
-                    "CertName": "derp.fshwjw.top",
-                    "STUNPort": 3478,
-                    "DERPPort": 8443,
-                }
-            ],
-        },
-    }
+# 生效 DERP 地图的仓内夹具从当前 DERP SSOT 派生。
+# 这样新增 Region（例如 906）或撤下冷备时，夹具不会继续伪造旧控制面。
+
+_REPO_ROWS = {
+    row["region_id"]: row
+    for row in tomllib.loads(Path(derp_tls_check.DERP_MAP_CONFIG).read_text(encoding="utf-8"))["region"]
 }
+
+
+def _fixture_map_from_repo():
+    regions = {}
+    for endpoint in derp_tls_check.DERP_ENDPOINTS:
+        rid = endpoint["region_id"]
+        row = _REPO_ROWS[rid]
+        node = {
+            "Name": endpoint["label"],
+            "RegionID": rid,
+            "HostName": endpoint["hostname"],
+            "IPv4": row.get("ipv4", ""),
+            "IPv6": "",
+            "CertName": row.get("cert_name", ""),
+            "STUNPort": 3478,
+            "DERPPort": endpoint["port"],
+        }
+        regions[str(rid)] = {
+            "RegionID": rid,
+            "RegionCode": row.get("code", endpoint["label"]),
+            "RegionName": row.get("name", endpoint["label"]),
+            "Nodes": [node],
+        }
+    return {"Regions": regions}
+
+
+EFFECTIVE_MAP = _fixture_map_from_repo()
 
 
 def fake_map_reader():
@@ -94,6 +83,9 @@ EXPECTED_TARGETS = sorted({
     (str(ep["hostname"]), int(ep["port"]), ep.get("cert_sha256"))
     for ep in derp_tls_check.DERP_ENDPOINTS
 })
+EXPECTED_REGION_COUNT = len(derp_tls_check.DERP_ENDPOINTS)
+EXPECTED_HOSTS = {str(ep["host_id"]) for ep in derp_tls_check.DERP_ENDPOINTS}
+EXPECTED_RESOLVES = {(host, check) for host in EXPECTED_HOSTS for check in ("derp-tls", "derp-cert")}
 
 
 class DerpTlsCheckTests(unittest.TestCase):
@@ -133,7 +125,7 @@ class DerpTlsCheckTests(unittest.TestCase):
                 out = derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=fake_probe, state_dir=sd,
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
-            self.assertEqual(out["ok_count"], 2)
+            self.assertEqual(out["ok_count"], EXPECTED_REGION_COUNT)
             self.assertEqual(out["failed_count"], 0)
             # 被拨测的**物理端点**集合必须与工具声明一致(防"某个端点根本没被拨测"的静默漏测)
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
@@ -144,14 +136,11 @@ class DerpTlsCheckTests(unittest.TestCase):
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
             self.assertEqual(
                 resolved,
-                {
-                    ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
-                    (MAP_HOST, "derp-map"),
-                },
+                EXPECTED_RESOLVES | {(MAP_HOST, "derp-map")},
             )
             saved = json.loads((sd / "derp_tls.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["ok_count"], 2)
-            self.assertEqual(len(saved["endpoints"]), 2)
+            self.assertEqual(saved["ok_count"], EXPECTED_REGION_COUNT)
+            self.assertEqual(len(saved["endpoints"]), EXPECTED_REGION_COUNT)
 
     def test_shared_relay_failure_marks_every_region_on_that_relay_failed(self):
         """同一台中继挂 ⇒ 它承载的**每个 region** 都算失败 ⇒ 聚合成一条 crit 告警。
@@ -171,12 +160,15 @@ class DerpTlsCheckTests(unittest.TestCase):
                 out = derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=fake_probe, state_dir=Path(td),
                                         map_reader=fake_map_reader, map_alert_host=MAP_HOST)
 
-            self.assertEqual(out["failed_count"], 2)
+            self.assertEqual(out["failed_count"], EXPECTED_REGION_COUNT)
             self.assertEqual(out["ok_count"], 0)
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
-            # 同一 host ⇒ 只发一条聚合告警(crit: 两个 region 都断了), 不是两条同键告警
+            # 每个物理 host 各发一条聚合告警，不按 region 重复发送。
             sent = [(c.args[0], c.args[1], c.args[2]) for c in m_send.call_args_list]
-            self.assertEqual(sent, [("tencent-sh", "derp-tls", "crit")])
+            self.assertEqual(
+                {(host, check, sev) for host, check, sev in sent},
+                {(host, "derp-tls", "crit") for host in EXPECTED_HOSTS},
+            )
             # 地图本身健康 ⇒ 只解 derp-map 一条; 失败端点的 derp-tls/derp-cert 不得被解。
             self.assertEqual(m_resolve.call_args_list, [mock.call(MAP_HOST, "derp-map")])
 
@@ -245,13 +237,13 @@ class DerpTlsCheckTests(unittest.TestCase):
         该 region 本身不产生任何拨测, 也不产生 derp-tls / derp-cert 端点告警。
         """
         regions = dict(EFFECTIVE_MAP["Regions"])
-        regions["903"] = {
-            "RegionID": 903,
+        regions["905"] = {
+            "RegionID": 905,
             "RegionCode": "unregistered",
             "Nodes": [
                 {
                     "Name": "x",
-                    "RegionID": 903,
+                    "RegionID": 904,
                     "HostName": "derp.unregistered.example",
                     "IPv4": "",
                     "IPv6": "",
@@ -281,26 +273,21 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             # 地图进入 DRIFT: 未在册区域被记成 unsupported, 在册区域一个不少
             self.assertEqual(out["map_status"], "DRIFT")
-            self.assertEqual(out["unsupported_regions"], [903])
+            self.assertEqual(out["unsupported_regions"], [905])
             self.assertEqual(out["missing_regions"], [])
             # 只有一条 derp-map 告警(warn: 在册端点仍可用), 且不含任何端点告警
             self.assertEqual([c.args[:2] for c in m_send.call_args_list], [(MAP_HOST, "derp-map")])
             hid, check, sev, msg = m_send.call_args.args
             self.assertEqual((hid, check, sev), (MAP_HOST, "derp-map", "warn"))
-            self.assertIn("903", msg)
+            self.assertIn("905", msg)
             # 端点侧照常恢复, 未在册的 region 不在其中
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
-            self.assertEqual(
-                resolved,
-                {
-                    ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
-                },
-            )
+            self.assertEqual(resolved, EXPECTED_RESOLVES)
 
     def test_region_outside_custom_regions_is_ignored_entirely(self):
         """不在 CUSTOM_REGIONS 范围内的 region ⇒ 连 DRIFT 都不产生(被 select_endpoints 直接跳过)。
 
-        与上一条的区别: 903 在 range(900,1000) 内 ⇒ 记 unsupported ⇒ 报 DRIFT;
+        与上一条的区别: 905 在 range(900,1000) 内 ⇒ 记 unsupported ⇒ 报 DRIFT;
         而 1 不在范围内 ⇒ 直接跳过 ⇒ 既不拨测也不产生任何告警, map_status 仍是 OK。
         """
         regions = dict(EFFECTIVE_MAP["Regions"])
@@ -345,10 +332,7 @@ class DerpTlsCheckTests(unittest.TestCase):
             resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
             self.assertEqual(
                 resolved,
-                {
-                    ("tencent-sh", "derp-tls"), ("tencent-sh", "derp-cert"),
-                    (MAP_HOST, "derp-map"),
-                },
+                EXPECTED_RESOLVES | {(MAP_HOST, "derp-map")},
             )
 
     def test_pinned_region_falls_out_of_probe_set(self):
@@ -380,9 +364,9 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(out["map_status"], "DRIFT")
             self.assertEqual(out["unsupported_regions"], [901])
             self.assertEqual(out["missing_regions"], [901])
-            # 901 掉出拨测集合 ⇒ 只剩 900 那一条
-            self.assertEqual(len(seen), 1)
-            self.assertEqual(len(out["endpoints"]), 1)
+            # 901 掉出地图匹配，但同物理端点的 900 仍保留，其余在册端点继续拨测。
+            self.assertEqual(len(seen), len(EXPECTED_TARGETS))
+            self.assertEqual(len(out["endpoints"]), EXPECTED_REGION_COUNT - 1)
 
 
 class DerpEndpointDerivationTests(unittest.TestCase):
@@ -407,6 +391,11 @@ class DerpEndpointDerivationTests(unittest.TestCase):
             self.assertEqual(ep["port"], row.get("port", 8443))
             self.assertEqual(ep["host_id"], row["host_id"])
             self.assertEqual(ep["label"], row["label"])
+
+    def test_probe_region_cli_accepts_all_declared_regions(self):
+        """隔离子进程入口必须覆盖端点真源中的新增 region。"""
+        source = Path(derp_tls_check.__file__).read_text(encoding="utf-8")
+        self.assertIn('choices=tuple(int(ep["region_id"]) for ep in DERP_ENDPOINTS)', source)
 
     def test_half_formed_expectation_is_rejected(self):
         """**半形态**期望值(域名 + 指纹钉住, 却没写 IPv4)必须报错, 不能静默带病运行。

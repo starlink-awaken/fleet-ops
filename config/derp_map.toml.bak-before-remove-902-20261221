@@ -1,0 +1,97 @@
+# DERP 映射的【期望值】—— 唯一真源仍在 Tailscale 控制台(Access Controls → Edit file)。
+# 本文件是"我们认为它应该长什么样"的仓内声明, 由 tools/derp_map_check.py 对着本机
+# 生效值(tailscale debug derp-map)逐字段核对: 控制台改了、仓里没改 ⇒ 漂移被抓到,
+# 不再靠人记"改 derpMap 要同批同步四处"。
+#
+# ⚠⚠ 2026-12-09 起本文件同时是 **在册端点表的唯一真源**: tools/derp_tls_check.py 的
+#   DERP_ENDPOINTS 直接由本文件派生(不再手抄第二份)⇒ ⇒ 两处期望值再也不可能各说各话。
+#   ⇒ 派生规则与自洽校验见该工具的 load_endpoints(); 非法形态**直接报错**, 不静默带病运行。
+#
+# 每个 [[region]] 的字段:
+#   region_id / code / name  —— region 身份(控制台 RegionID / RegionCode / RegionName)
+#   hostname                 —— 控制台节点的 HostName
+#   ipv4                     —— 控制台节点的 IPv4(空 = 按主机名解析, 不写死 IP)
+#   cert_name                —— 控制台节点的 CertName; "sha256-raw:<hex>" = 指纹钉住,
+#                              等于 hostname 或空 = 按证书名(CN)验证
+#   host_id / label / port   —— 在册端点的归属主机(告警路由键)、显示名、数据面端口
+#   note                     —— 决策与订正留档
+#
+# ⚠ 形态自洽(改的时候按这两条写, 派生端点表会替你验):
+#   · **按域名解析**(cert_name = hostname 或空)⇒ ipv4 必须留空
+#   · **指纹钉住**(cert_name = "sha256-raw:<hex>")⇒ ipv4 必须等于 hostname(IP 当主机名)
+#   写成"一半"(比如 hostname 是域名却带指纹钉住)⇒ 派生时报错, 不会变成"拨测不到也不报警"。
+#
+# 2026-12-05 实测出口带宽: 901/bd-bj(120.48.23.127) 0.0998 MB/s;
+#                          900/derp.fshwjw.top(43.142.115.242) 0.452 MB/s;
+#                          直连成立时 4.000 MB/s(相对 DERP 基线 0.075 MB/s 提升 53×)。
+# ⇒ 零成本改法: 901 改指 derp.fshwjw.top(证书 CN=derp.fshwjw.top, notAfter 2027-02-21,
+#   raw sha256 bd17d60d…58b3)。直连一旦成立, DERP 只是兜底层。
+#
+# 2026-12-09 已执行: 控制台 region 901 的节点已改成 HostName=derp.fshwjw.top / 无 IPv4 /
+#   CertName="derp.fshwjw.top"(CN 形式, 与 region 900 同形)。
+#   ⚠ 为什么用 CN 形式而不是 sha256-raw 钉住: 仓内 tools/derp_tls_check.py 的 node_matches
+#   契约是"有 cert_sha256 钉住 ⇒ 节点 IPv4 必须等于 hostname(裸 IP 钉法)"、
+#   "没钉住 ⇒ 节点无 IPv4 且 CertName ∈ {'', hostname}" ⇒ ⇒ sha256-raw 钉法会把这条
+#   按域名解析的节点判成 unsupported(从 TLS 拨测集合里掉落)⇒ ⇒ CN 形式命中没钉住那一支,
+#   不改任何匹配器、不动安全判定, 且 TLS 仍按证书名验证。
+#   ⇒ ⇒ 结果: 900 与 901 现在是**同一台物理中继**(43.142.115.242), bd-bj 退为倒备。
+
+[[region]]
+region_id = 901
+code = "bjc"
+name = "Beijing"
+hostname = "derp.fshwjw.top"
+ipv4 = ""                        # 用主机名解析(43.142.115.242), 不写死 IP
+cert_name = "derp.fshwjw.top"     # 2026-12-09 控制台已执行: CN 形式(与 region 900 同形), 不再用 sha256-raw 钉住
+host_id = "tencent-sh"           # 告警路由键(物理宿主)⇒ 900/901 同机 ⇒ 告警按 host 聚合
+label = "derp-bj"                # 该 region 的显示身份(与 900 的 derp-sh 区分)
+port = 8443                      # 数据面端口(与控制台节点的 DERPPort 一致)
+note = "2026-12-05 决策: 901 从 bd-bj(0.0998 MB/s) 换到 tencent-sh 宿主(0.452 MB/s); 2026-12-09 15:2x 控制台已实际改完(CertName=CN 形式), bd-bj 退为倒备"
+
+[[region]]
+region_id = 900
+code = "shanghai"
+name = "Shanghai"
+hostname = "derp.fshwjw.top"
+ipv4 = ""
+cert_name = ""
+host_id = "tencent-sh"
+label = "derp-sh"
+port = 8443
+note = "官方备用(上海), 保持不动"
+
+[[region]]
+region_id = 902
+code = "bjc2"
+name = "Beijing-Cold"
+hostname = "120.48.23.127"
+ipv4 = "120.48.23.127"
+cert_name = "sha256-raw:1b06763939ae1115429bca7f1eb55cf1a7c9c962dea37e4fb6ef78805b4d7593"
+host_id = "bd-bj"
+label = "derp-bj2"
+port = 8443
+note = "2026-12-21 控制面已纳入 Region 902 作为跨物理宿主倒备; bd-bj 仍是冷备，不与 900/901 共享物理故障域。证书按 IP + sha256-raw 固定，/derp/probe 实测 HTTP 200。"
+
+[[region]]
+region_id = 903
+code = "bwg3-la"
+name = "BandwagonHost-LA"
+hostname = "176.122.177.208"
+ipv4 = "176.122.177.208"
+cert_name = "sha256-raw:19a396f21e4c641c875c87e140f802119a80470cae25508d1f73e33131a4e40b"
+host_id = "bwg3"
+label = "derp-bwg3"
+port = 8443
+note = "2026-12-21 受控部署完成: bwg3/176.122.177.208 为独立公网与物理故障域。AlmaLinux 9.8 x86_64，derper 1.102.4，TCP 8443/UDP 3478 已放行。IP 自签证书按 sha256-raw 固定，三点 TLS /derp/probe 与 tencent-sh STUN 实测通过。"
+
+[[region]]
+region_id = 904
+code = "hk-vultr"
+name = "Hong Kong-Vultr"
+hostname = "143.203.52.36"
+ipv4 = "143.203.52.36"
+cert_name = "sha256-raw:57e332ae162d89cba515d740b1ea52de072cacc694232259e0b9189b90406f76"
+host_id = "hk-vm"
+label = "derp-hk"
+port = 8443
+note = "2026-12-21 受控部署完成: hk-vm/143.203.52.36 为香港独立公网与物理故障域。Debian 12 x86_64，derper 1.102.4，TCP 8443/UDP 3478 实测可达。IP 自签证书按 sha256-raw 固定，HTTPS /derp/probe HTTP 200，STUN ok，watchdog rc=0。"

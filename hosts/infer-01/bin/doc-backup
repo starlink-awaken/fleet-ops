@@ -617,8 +617,8 @@ def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger, src_ip: str | N
         # 避免 rsync daemon 日志无限增长（曾涨到 324MB）；排查靠客户端 stderr。
         "log file = /dev/null",
         f"lock file = {lock_path}",
-        "max connections = 4",
-        "timeout = 1800",
+        "max connections = 64",
+        "timeout = 300",
     ]
     allowed_hosts = " ".join(rsync_hosts_allow(host, src_ip=src_ip))
     for name, base in modules:
@@ -749,6 +749,22 @@ def remote_update_latest(host: str | None, base: str, ts_name: str,
     if rc != 0:
         raise RuntimeError(f"ssh latest 失败: {(err or out).strip()[:300]}")
 
+
+def remote_latest_snapshot(host: str | None, base: str,
+                            src_ip: str | None = None) -> str | None:
+    if host is None:
+        link = Path(base) / "latest"
+        try:
+            target = os.readlink(link)
+        except OSError:
+            return None
+    else:
+        rc, out, err = ssh_exec(host, f"readlink {shlex.quote(base + '/latest')}", src_ip=src_ip)
+        if rc != 0:
+            return None
+        target = out.strip()
+    name = Path(target).name
+    return name if is_valid_snapshot_name(name) else None
 
 def backup_sqlite_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -906,19 +922,23 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     existing = remote_list_snapshots(host, base_norm, src_ip=src_ip)
     if forced_snapshot:
         existing = [n for n in existing if n != ts_name]
-    prev = existing[-1] if existing else None
+    latest_name = remote_latest_snapshot(host, base_norm, src_ip=src_ip)
+    prev = latest_name if latest_name in existing else (existing[-1] if existing else None)
     if prev == ts_name:
         # 同一秒内重跑：等一秒避免时间戳碰撞
         time.sleep(1)
         ts_name = snapshot_name()
         snap_root = f"{snapshots_root}/{ts_name}"
 
+    skip_sources = os.environ.get("DOC_BACKUP_SKIP_SOURCES") == "1"
     sources = [Path(os.path.expanduser(s)) for s in job.get("sources", [])]
     present_sources = [(s, source_subdir(str(s))) for s in sources if s.exists()]
     missing_sources = [str(s) for s in sources if not s.exists()]
     for m in missing_sources:
         logger.log(f"[{name}] 跳过不存在的源: {m}")
-    if not present_sources:
+    if skip_sources:
+        logger.log(f"[{name}] 跳过源 rsync（DOC_BACKUP_SKIP_SOURCES=1）")
+    if not present_sources and not skip_sources:
         raise RuntimeError("没有可备份的源目录")
 
     remote_mkdir(host, snap_root, src_ip=src_ip)
@@ -943,7 +963,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
     try:
         # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
-        for src, subdir in present_sources:
+        for src, subdir in ([] if skip_sources else present_sources):
             scanned, skipped = scan_source_excludes(
                 str(src), int(job.get("min_age_seconds", 0) or 0))
             skipped_dataless_total += skipped

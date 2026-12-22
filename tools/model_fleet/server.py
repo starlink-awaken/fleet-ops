@@ -6,6 +6,7 @@
   /inventory       -> SSOT 清单摘要
   /status          -> 各节点 LM Studio 状态
   /verify?node=X   -> 按 SSOT 校验某机模型
+  /gaps            -> 只读对账：SSOT 冷备/温备缺口
 默认绑定 127.0.0.1:18690（tailscale serve/ssh -R 代理到 VIP）。
 """
 from __future__ import annotations
@@ -71,6 +72,30 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         mismatch += 1
                 self._json(200, {"node": node, "ok": ok, "mismatch": mismatch, "missing": missing})
+            elif path == "/gaps":
+                models = fleet.parse_inventory(__import__("pathlib").Path(fleet.DEFAULT_INVENTORY))
+                missing_cold = []
+                missing_warm = []
+                missing_primary = []
+                no_hosts = []
+                for m in models:
+                    hosts = [h.strip() for h in m.get("hosts", []) if h and str(h).strip()]
+                    mp = m.get("path", "?")
+                    if not hosts:
+                        no_hosts.append(mp)
+                    if "unit-nas-01" not in hosts:
+                        missing_cold.append({"path": mp, "hosts": hosts, "bytes": m.get("bytes", 0)})
+                    if "unit-mac-02" not in hosts:
+                        missing_warm.append({"path": mp, "hosts": hosts, "bytes": m.get("bytes", 0)})
+                    if not m.get("primary"):
+                        missing_primary.append(mp)
+                self._json(200, {
+                    "total": len(models),
+                    "missing_cold_unit_nas_01": missing_cold,
+                    "missing_warm_unit_mac_02": missing_warm,
+                    "missing_primary": missing_primary,
+                    "no_hosts": no_hosts,
+                })
             else:
                 self._json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001

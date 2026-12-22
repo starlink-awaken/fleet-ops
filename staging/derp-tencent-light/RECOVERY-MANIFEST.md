@@ -17,14 +17,14 @@
 2. 确认 `/usr/local/bin/derper`、`/usr/local/bin/derp-watchdog.sh`、`/usr/local/bin/ts_stun.py` 和 `/etc/derper/` 文件存在。
 3. 确认 `/etc/systemd/system/derper.service` 的 `-a :8443`、`-stun-port 3478` 和 `-certmode manual` 未漂移。
 4. 执行本地 HTTPS `/generate_204`、`/derp/probe` 和 STUN 验收。
-5. 再执行 Fleet Ops `derp_map_check` 与 `derp_tls_check`，确认 900、901、903、904、906 均通过。
+5. 再执行 Fleet Ops `derp_map_check` 与 `derp_tls_check`，确认当前八个在册 Region 900、901、903、904、905、906、907、908 均通过。
 
 ## 控制面回退
 
 - 应用前快照
   `~/.local/share/fleet-ops/.secrets/acl-backup/acl-before-906-20261221T124308Z.json`
 - 回退必须使用完整策略文档和 `If-Match` 当前 ETag。
-- 回退后必须确认 Region 906 已消失，其他四个 Region、tagOwners、grants、ssh、nodeAttrs、autoApprovers 和 tests 未被误删。
+- 回退后必须确认 Region 906 已消失，其他七个在册 Region、tagOwners、grants、ssh、nodeAttrs、autoApprovers 和 tests 未被误删。
 - 回退后重新运行控制面读回、`derp_map_check` 和 TLS 检查。
 
 ## SSH 安全收口
@@ -51,5 +51,9 @@
 
 ## 未闭合风险
 
-- `derp_fault_domain_audit.py --json` 当前为 `REVIEW_REQUIRED`，原因是 Region 900 与 901 都解析到 `derp.fshwjw.top:8443`，实际宿主均为 `tencent-sh`。
-- Region 903、904、906 已分别落在三个独立公网主机上，当前五端点可用性检查为 5/5。900/901 的同宿主关系仍需后续获得第二个可验证的上海/北京故障域后，才适合调整控制面映射。
+- `derp_fault_domain_audit.py --json` 当前为 `REVIEW_REQUIRED`，原因是 Region 900 与 901 都解析到 `derp.fshwjw.top:8443`，实际宿主均为 `tencent-sh`，且 Tencent Cloud 与 Alibaba Cloud 内仍存在供应商/ASN 集中度。
+- Region 903、904、905、906、907、908 已分别落在六个独立公网主机上。当前八端点可用性检查以现场观察器结果为准。900/901 的同宿主关系仍需后续获得第二个可验证的上海/北京故障域后，才适合调整控制面映射。
+
+## 2026-12-22 现状订正
+
+本卡保留 906 首次准入时的历史回退证据。当前 DERP 期望值以 `config/derp_map.toml` 为准，已包含八个 Region。Region 905、907、908 的准入和三点外部验收不改变本卡的 906 回退合同。全 Region 观察器已在仓内通过合同测试和本机 dry-run，仍未部署到任何 VPS，也未替换既有看门狗。

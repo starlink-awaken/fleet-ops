@@ -3,7 +3,8 @@
 > 2026-11-09 首版 · 覆盖全部 30 台机器的网络面架构文档。
 > 2026-12-04 订正：网络设施层现场核认（§1.1）—— 交换机地址/型号订正、清单外设备核认表、
 > 两台已登记机器的 LAN 现址校正（compute-i9-01 .109→.215、infra-net-01 补 .237）。
-> 2026-12-21 订正：tencent-light-01（82.156.154.76）重装 Rocky Linux 9.4 后重新纳管为 DERP Region 906。当前控制面自建 DERP 为 900、901、903、904、906 五个 Region，906 的 TCP 8443、UDP 3478、HTTPS /derp/probe、外部 STUN 均已验收；SSH 已收口为公钥认证。下方早期段落保留为历史过程证据，当前机器事实以 `inventory/hosts.toml` 与 `config/derp_map.toml` 为准。
+> 2026-12-22 订正：tencent-sv（43.173.115.36）完成 TCP 9443/UDP 3478 安全组放行、跨观测点 HTTPS/STUN 验收，并纳管为 DERP Region 905；aly（47.253.89.56）重装 Rocky Linux 9.4 后完成 DERP Region 907 部署与三点 HTTPS/STUN 验收；bj-aly（39.105.203.11）完成旧 Region 901 配置隔离、DERP Region 908 部署与三点 HTTPS/STUN 验收。当前控制面自建 DERP 为 900、901、903、904、905、906、907、908 八个 Region；907/908 位于 Alibaba Cloud AS45102，彼此共享云厂商和 ASN，但物理宿主独立，并与 Tencent Cloud 族分离。下方早期段落保留为历史过程证据，当前机器事实以 `inventory/hosts.toml` 与 `config/derp_map.toml` 为准。
+> 2026-12-21 订正：tencent-light-01（82.156.154.76）重装 Rocky Linux 9.4 后重新纳管为 DERP Region 906。906 的 TCP 8443、UDP 3478、HTTPS /derp/probe、外部 STUN 均已验收；SSH 已收口为公钥认证。
 > 2026-12-09 订正：**自建 DERP 收敛成 1 台在役中继** —— 控制台 derpMap 的 region 901 已从
 > bd-bj(120.48.23.127) 切到 derp.fshwjw.top(43.142.115.242, 与 900 同机)⇒ §1 图 / §3.1 /
 > §4 域名表 / §5 关键路径 / §6 故障矩阵 / §7 红①′ 均已按新拓扑重写; 代价 = 跨中继冗余没了
@@ -33,8 +34,8 @@
 └──────────────────────────────────────────────────────────────────────────┘
         │三条并行传输通道(分工见 §2)
 ┌─ 传输层 ────────────────────────────────────────────────────────────────┐
-│ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 自建中继(现役 5 Region): │
-│    900/901 derp(tencent-sh, 同主机) / 903 bwg3 / 904 hk-vm / 906 tencent-light │
+│ ① Tailscale tailnet: 9+1 节点(CGNAT 100.64/10) ── DERP 自建中继(现役 8 Region): │
+│    900/901 derp(tencent-sh, 同主机) / 903 bwg3 / 904 hk-vm / 905 tencent-sv / 906 tencent-light / 907 aly / 908 bj-aly │
 │    ★实测(11-09): MBP→mini 走 901 bjc 中继非 P2P —— DERP 是活跃路径       │
 │    ★实测(12-05): 901 宿主 bd-bj 出口仅 0.0998 MB/s(0.8Mbps) ⇒ 单位网带宽  │
 │      天花板在**中继机**而非网关; 候选宿主排名见 RUNBOOK-tailscale-direct  │
@@ -49,8 +50,8 @@
         │
 ┌─ 服务层 ────────────────────────────────────────────────────────────────┐
 │ 代理节点池: tencent-sv Reality(主力) / bwg3 CN2 GIA(AI/住宅) /           │
-│   bwg2(v6+relay 备份) / hk-vm Reality / aly(optional) / parked ×5        │
-│ DERP 中继 现役×5(900/901/903/904/906) · 外部心跳看门狗 sv/bd-bj · bd-bj 既有看门狗已接入 906 探针 │
+│   bwg2(v6+relay 备份) / hk-vm Reality / aly(DERP 907 + Xray) / bj-aly(DERP 908) / parked ×4 │
+│ DERP 中继 现役×8(900/901/903/904/905/906/907/908) · 外部心跳看门狗 sv/bd-bj · bd-bj 既有看门狗已接入 906 探针 │
 └──────────────────────────────────────────────────────────────────────────┘
         │
 ┌─ 支撑层 ────────────────────────────────────────────────────────────────┐
@@ -99,12 +100,12 @@
 
 | 通道 | 职责 | 出口/依赖 | 不负责 |
 |---|---|---|---|
-| Tailscale | 跨域互联平面(9+1 节点): hub 采集、WebDAV、跨网 ssh、TS 服务 | DERP 自建中继现役 5 Region、3 个独立故障域，另有 bd-bj 倒备；办公室封 UDP→全靠 TCP 中继 | 公网翻墙(明确不用 TS 出国) |
+| Tailscale | 跨域互联平面(9+1 节点): hub 采集、WebDAV、跨网 ssh、TS 服务 | DERP 自建中继现役 8 Region、7 个独立物理宿主故障域；900/901 共用 tencent-sh，900/901/905/906 属 Tencent Cloud，900/901/906 共享 AS45090，905 为 ASN 132203；907/908 属 Alibaba Cloud、共享 AS45102；另有 bd-bj 倒备 | 公网翻墙(明确不用 TS 出国) |
 | Clash | 对外代理(20 节点/11 组) + 本地 DNS(6053 防污染) | SSOT 在 dotfiles 仓 → mini build → WebDAV 8090 分发; 智能路由 URLTest 自动择优 | 内网/tailnet 流量(NO_PROXY 放行 *.ts.net) |
 | 直连 ssh | VPS 运维通道: bwg2=v6 主路(v4 全墙) + ProxyJump mini(单位 v6 黑洞) + tencent-sv 跳板(家宽被墙时) | bwg2 v6 2607:8700:5501:b294::2; KiwiVM 每月 23 重置(drift_check 哨兵) | — |
 
 **NO_PROXY 关键规则**(踩坑史): `*.tailscale.com` 必须走代理(controlplane 被墙=次日僵死); 自建 `derp.fshwjw.top` 留直连; `derp-bj` 走 Clash CONNECT 隧道恰好绕开 DPI 干扰——此分工是正解, 勿"顺手统一"。
-⚠ 订正(2026-12-09): 901 切到 derp.fshwjw.top 之后, **两条自建 DERP 域名都直连**; 另: 单位侧代理(exec-host-01 控制面代理)的白名单只放行控制面域名 + 5 个自建 DERP, 公共 `derpNN.tailscale.com` 一律 403 ⇒ ⇒ 自建中继全挂时单位节点**回落不到公共 DERP**(数据面会断, 见台账 §0.27 §八)。
+⚠ 订正(2026-12-09，按 2026-12-22 现状补充): 901 切到 derp.fshwjw.top 之后, **两条自建 DERP 域名都直连**; 另: 单位侧代理(exec-host-01 控制面代理)的白名单当前只放行控制面域名 + **7 个现役拨号主机（对应 8 个 Region）**, 公共 `derpNN.tailscale.com` 一律 403 ⇒ ⇒ 自建中继全挂时单位节点**回落不到公共 DERP**(数据面会断, 见台账 §0.27 §八)。
 
 **Clash 分发链现状**: mini 发布→WebDAV→各机 09:20/21:20 pull。infer-01:9843 dist-serve 是设计冗余但 HOST 硬编码 MBP 地址 → mini 同名实例形同虚设(hosts.toml:708-716, 整改④)。
 
@@ -114,7 +115,7 @@
 | 接入方式 | 台数 | 机器 |
 |---|---|---|
 | tailnet (100.x) | 9 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
-| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900/901 同机) · tencent-light-01(DERP 906+自监控，bd-bj 既有看门狗外部探针) · bj-aly(原 DERP 901, 2026-12-03 停) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗+906 外部探针) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(opt) |
+| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900/901 同机) · tencent-light-01(DERP 906+自监控，bd-bj 既有看门狗外部探针) · bj-aly(DERP 908，旧 901 配置不复用) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗+906 外部探针) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(DERP 907 + Xray) |
 | LAN-only | 1 | nas(.180, 不可达≠不存在) |
 | via bot-01 跳板 | 11 | bot-02..08 · exec-host-01 · um870 · vm-code-01 · vm-browser-01 (全部 wol_mac 登记) |
 
@@ -125,7 +126,14 @@
 - **运营商黑洞**: 单位电信 v6→HE 段黑洞(MBP 无法直连 bwg2 v6, 须 ProxyJump mini 经家宽绕)
 
 ### 3.3 外部心跳看门狗 ×2，DERP 906 探针复用 bd-bj 既有调度
-tencent-sv(西) + bd-bj(京) → ntfy POST 推送 mini hub 心跳。bd-bj 已将独立探针接入既有 `*/5` 看门狗，每 5 分钟从独立公网故障域校验 tencent-light-01 的 HTTPS、证书指纹和 STUN；不新增第二套 cron。
+tencent-sv(西) + bd-bj(京) → ntfy POST 推送 mini hub 心跳。bd-bj 已将独立探针接入既有 `*/5` 看门狗，每 5 分钟从独立公网故障域校验 tencent-light-01 的 HTTPS、证书指纹和 STUN；不新增第二套 cron。Region 907 与 908 本轮均通过本机和两个独立公网观测点的 HTTPS、证书指纹与 STUN 验收，持续观察计划由全 Region 观察器统一承接。
+
+### 3.4 全 Region 观察器（仓内已验收，尚未部署）
+`tools/derp_multi_external_watchdog.py` 从 `config/derp_map.toml` 派生八个现役 Region，逐个检查 HTTPS、证书校验和 STUN，并按 Region 保存状态；推送失败不会丢弃观测，恢复通知会保留待重试状态。它只读配置和网络端点，不改 ACL、不切换 Region、不启动或停止 derper。
+
+2026-12-22 本机使用 Python 3.13 的逐点串行 `--dry-run --json` 实测为 **8/8 Region HTTPS + STUN 通过**，失败列表为空；907 与 908 的证书指纹分别在三个独立观测点一致。故障域审计同时确认 `unjudgeable=[]`，但保留 `REVIEW_REQUIRED`，因为 900/901 共用 `tencent-sh`，900/901/905/906 共享 Tencent Cloud，900/901/906 共享 AS45090。907 与 908 使用 Alibaba Cloud AS45102，和现有 Tencent 族分离，但两者仍共享云厂商和 ASN。ASN 读数不能替代物理宿主级隔离证明。全 Region 观察器仍只完成仓内代码和现场 dry-run，尚未写入任何 VPS 的 systemd/cron，也未替换现有 bd-bj 看门狗。部署需要单独的运行窗口和回退点，避免形成两套并行告警链。
+
+现有 `tools/watchdog.sh` 已提供兼容接入口，但 `DERP_MULTI_ENABLE` 默认是 `0`。只有部署方明确提供观察器副本、DERP SSOT 和推送地址并显式启用时才会执行。多 Region 观察失败只记录，不阻断既有心跳和 906 探针。
 
 ## 4. 支撑层 — DNS/域名/证书/监控
 
@@ -180,8 +188,8 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 ### 红(单点且无兜底)
 | # | 风险 | 触发场景 | 整改动作(建议, 待用户决策) | 量 |
 |---|---|---|---|---|
-| ① | **fshwjw.top 域=DERP 全家单点**(在役+倒备同域, 注册到 2033-12-28) | 域名过期/CF 封禁/CF 账号风控 | a) 保持 expiry 哨兵; b) 评估备用域名或 IP 形态; c) 让证书和代理白名单进入同一门禁 | 小-中 |
-| ①' | ⚠ 新增(2026-12-09): **在役 DERP 收敛成 1 台**(900 与 901 同机 derp.fshwjw.top)⇒ ⇒ 跨中继冗余没了 | derp.fshwjw.top 挂 ⇒ 单位侧回落不到公共 DERP(代理白名单 403)⇒ 数据面断 | a) bd-bj 保持 derper 存活(倒备, 8443 实测 OPEN); b) 改指它是分钟级控制台动作; c) 考虑给倒备换个域名(否则同域一起死) | 中 |
+| ① | **fshwjw.top 仍是 900/901 与 bd-bj 倒备的共同域名单点**(注册到 2033-12-28) | 域名过期/CF 封禁/CF 账号风控 | a) 保持 expiry 哨兵; b) 评估备用域名或 IP 形态; c) 让证书和代理白名单进入同一门禁 | 小-中 |
+| ①' | **供应商集中度仍存在**：900/901/905/906 属 Tencent Cloud，900/901/906 共享 AS45090；900/901 还共用 tencent-sh | 腾讯云或其区域网络故障会同时影响 4 个 Region；AS45090 区域性故障会同时影响 3 个 Region；这不等于物理宿主同时故障 | a) bd-bj 保持 derper 存活并保留换指合同; b) 将倒备改用独立域名; c) 后续新增 Region 优先选择不同云厂商和 ASN | 中 |
 | ② | **mini 四合一单点**(hub/分发/ProxyJump/心跳) | mini 宕机→fleet 全盲+bwg2 断 | a) bd-bj 冷备升热备(部署 collect 只读副职, 心跳双推已具备); b) ProxyJump 备份路(直连 v6 家宽, 单位黑洞时不可用, 评估 sv 跳板当二跳) | 中 |
 | ③ | **随身 WiFi=实验网 11 台单出口**(★2026-11-09 审核实锤: .1 网关活着且 egress 通——bot-01/02 全员实走 .1, "状态未知"销案; 仍无监控) | 断电/欠费/故障→lab 全断且无出口质量数据 | a) bot-01 出口拨测告警(✅11-09 已落 alert_hosts); b) lab-gw-01 已降级为扩容触发(ADR-0006) | 部分落地 |
 

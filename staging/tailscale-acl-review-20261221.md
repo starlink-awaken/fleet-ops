@@ -32,3 +32,12 @@
 ## 当前结论
 
 策略没有发现可直接判定为灾难性的 wildcard，Region 906 已正确接入。下一轮 ACL 优化应以服务责任确认和消费者矩阵为前置条件，当前不自动删除重叠 grants，也不把 `UNKNOWN` 属主猜成具名责任人。
+
+## 2026-12-22 现状订正
+
+本复核的 live policy 快照时间是 2026-12-21，文中的 DERP 分母为当时的五个
+Region，不能作为今天控制面状态的完整读回。当前 Fleet Ops SSOT 已登记
+900、901、903、904、905、906、907、908 八个 Region，且仓内 map、allowlist
+和 TLS/STUN 现场检查均已通过。此订正没有重新读取或写入 Tailscale 控制面，
+因此不宣称 2026-12-22 的 live policy hash、ETag 或 grants 数量。任何 ACL
+写入仍须按本卡原定流程重新 GET、保存快照、validate、ETag 条件提交并回读。

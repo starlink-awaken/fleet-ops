@@ -580,7 +580,7 @@ notes = "82.156.154.76；2026-12-21 重装 Rocky Linux 9.4 后重新纳管。承
 id = "bj-aly"
 ssh_user = "root"
 access_name = "cloud-vps-04"
-display_name = "云端 VPS 04"
+display_name = "云端 VPS 04（DERP 908）"
 aliases = []
 role = "vps"
 node_types = ["network"]
@@ -592,25 +592,26 @@ reach = "alias"
   tailnet_name = "cloud-vps-04"
   tailnet_ip = "100.105.22.93"
 ssh_alias = "bj-aly"
-notes = "无 v6 路由。2026-12-01 补写 acme.sh Le_ReloadCmd='systemctl restart derper' 并重启加载 2027-02-21 新证书；因外部 curl 仍触发阿里云 SNI RST，迁至 bd-bj 方案已就绪于 docs/RUNBOOK-derp-bj-migrate-to-bd-bj.md。"
+notes = "无 v6 路由。历史 Region 901 因阿里云 SNI RST 迁出，旧域名配置不复用。2026-12-22 受控恢复为独立 DERP Region 908（TCP 8443 / UDP 3478），使用 39.105.203.11 IP 自签证书；本机、hk-vm、tencent-light-01 三点 HTTPS /derp/probe、证书指纹和 STUN 验收通过，控制面已 ETag 保护提交并回读确认。"
 
 [[host]]
 id = "aly"
 ssh_user = "root"
 access_name = "cloud-vps-05"
-display_name = "云端 VPS 05"
+display_name = "云端 VPS 05（DERP 907 / Xray）"
 aliases = []
 role = "vps"
 node_types = ["network"]
 tier = "T2"
 zone = "cloud"
 os = "linux"
-status = "optional"
-legacy_python = "3.6"   # CentOS 8 的 /usr/bin/python3；推送时自动降级
-notes = "阿里云按量机器, 时开时关。2026-11-05 复活窗口实测单日 ssh 暴破 1085 次, 当期加固批次(12台)因 optional 跳过了它——待办: fail2ban + 密码认证核验(下次长期在线时补)。 2026-12-03 加固完成(用户授权): ① fail2ban —— 此前只有空元包(rpmdb 有 fail2ban 记录, 但 fail2ban-server/firewalld 子包从未安装 ⇒ 暴破零自动封禁), 已装齐并起 sshd jail (ignoreip 豁免 127.0.0.1/8 ::1 100.64.0.0/10 192.168.31.0/24 192.168.77.0/24 10.0.0.0/8, maxretry 5 / findtime 600 / bantime 86400, banaction firewallcmd-ipset); ② 密码认证本就为 no(实测 /usr/sbin/sshd -T), 30 天内密码登录成功 0 次 ⇒ 无入侵痕迹, 暴破计数是【被拒尝试】而非可入侵面; ③ sshd 加 LoginGraceTime 30 + MaxStartups 10:30:200 (限流+半开握手快速丢弃, 抬高并发上限以免扫描洪峰丢弃自家采集连接); 注: 本机 sshd_config 无 Include 支持(OpenSSH 8.0p1 解析拒绝), 故直接追加; ④ 待办(需云控制台权限): 安全组收口 22 端口来源段"
+status = "active"
+legacy_python = "3.9"   # 2026-12-22 重装 Rocky Linux 9.4 后实测 Python 3.9.18
+notes = "阿里云按量机器。2026-12-22 重装 Rocky Linux 9.4 后重新启用，承担 DERP Region 907（47.253.89.56:8443 / UDP 3478）与 Xray（443/8444）；DERP 本机、hk-vm、bwg3 三点 HTTPS/STUN 验收通过，控制面已 ETag 保护准入。重装后未安装 tailscaled，历史 tailnet 字段清空；SSH 仍为公钥入口。此前 2026-12-03 的 fail2ban、sshd 加固记录保留在历史回执中。"
 reach = "alias"
-  tailnet_name = "cloud-vps-05"
-  tailnet_ip = "100.103.168.72"
+  tailnet_name = ""
+  tailnet_ip = ""
+tailnet_state = "not_installed_after_20261222_reimage"
 ssh_alias = "aly"
 
 [[host]]

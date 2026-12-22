@@ -413,6 +413,147 @@ def _task_inventory() -> dict:
 PROBE_TIMEOUT_S = 1.5
 PROBE_WORKERS = 48
 
+# ── 探针地址口径（2026-12-23 第六轮自检「观测受限 35/60」根因修复）────────────────
+# ⚠ 本段修的是**观测方法**，不是服务：注册表头部已写明「验活一律走 VIP+health_path」，
+#   但本函数此前按另外三套口径拼地址 ⇒ ⇒ 观测面自曝 35/60 受限（实为假盲）。
+#   四处口径错配（均 2026-12-23 在 unit-ops-01 实测钉死，非推断）：
+#   ① 本机 serve 服务探 127.0.0.1:<vip_port>（vip_port=80 是**对外**端口）⇒ Connection refused。
+#      实测：127.0.0.1:3000=200 / :80=refused。
+#   ② 远端 serve 服务用注册表 host 字段拼 MagicDNS 名 —— 该字段是 **access_name**，
+#      不是 tailnet 名（genesis-obs-01 的 access_name=unit-ops-02、tailnet_name=genesis-obs-01）
+#      ⇒ unit-ops-02.* 解析失败（NXDOMAIN）。
+#   ③ MagicDNS 名字在 Linux（中枢）上 **v6 优先解析** ⇒ 1.5s 探测预算被 v6 尝试吃光
+#      ⇒ 名字口径即使拼对也会假盲（实测中枢同名探 3012ms，v4 直连仅 3ms）。
+#      ⇒ 改为**按 VIP 的 100.x IPv4 字面量探测**（同 tools/anycast_http_probe.py 口径），
+#         顺带绕开单位网节点 MagicDNS 缺失（config/vip_ip_map.json 静态映射兜底）。
+#   ④ 本机 native 服务只绑一种地址：ops-origin 只绑回环、fleet-ntfy 只绑 tailnet IP
+#      ⇒ 单一口径必误判 ⇒ 本机 native 按「回环优先、tailnet IP 兜底」双候选。
+TAILNET_DOMAIN = "starling-lungfish.ts.net"
+HOSTS_INVENTORY = REPO / "inventory" / "hosts.toml"
+
+# inventory/hosts.toml 解析缓存（60s）：清单不会秒级变，没必要每次 /api/observe 重读
+_HOSTS_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+def _hosts_inventory() -> list[dict]:
+    """inventory/hosts.toml 里的 [[host]] 条目（带 60s 缓存）。"""
+    now = time.time()
+    if _HOSTS_CACHE["data"] is not None and now - _HOSTS_CACHE["at"] < 60:
+        return _HOSTS_CACHE["data"]
+    rows: list[dict] = []
+    try:
+        raw = _toml_loads(HOSTS_INVENTORY.read_text(encoding="utf-8"))
+        for h in raw.get("host", []) or []:
+            if isinstance(h, dict):
+                rows.append(h)
+    except Exception:
+        rows = []
+    _HOSTS_CACHE["data"] = rows
+    _HOSTS_CACHE["at"] = now
+    return rows
+
+
+def _host_identity_index() -> dict[str, dict]:
+    """{id / access_name / tailnet_name / tailnet_ip → host 条目}。"""
+    idx: dict[str, dict] = {}
+    for h in _hosts_inventory():
+        for k in ("id", "access_name", "tailnet_name", "tailnet_ip"):
+            v = h.get(k)
+            if v:
+                idx.setdefault(str(v), h)
+    return idx
+
+
+def _local_host_aliases() -> set[str]:
+    """本机身份别名集合。
+
+    ⚠ 注册表 host 字段是 **access_name**，而 hostname -s 给的是 tailnet 名
+      ⇒ 直接相等比较会漏判「服务就在本机」（实测 genesis-obs-01：access_name=unit-ops-02、
+      tailnet_name=genesis-obs-01）。⇒ 用 inventory/hosts.toml 把本机的
+      id/access_name/tailnet_name 一次性收齐。
+    """
+    hostname = _this_host()
+    if not hostname:
+        return set()
+    aliases = {hostname}
+    for h in _hosts_inventory():
+        names = {str(h.get(k)) for k in ("id", "access_name", "tailnet_name") if h.get(k)}
+        if hostname in names:
+            aliases |= names
+    return aliases
+
+
+def _node_tailnet_name(host_field: str, address: str) -> str:
+    """注册表 host 字段（access_name）→ 真实 tailnet 名（inventory/hosts.toml 为准）。"""
+    idx = _host_identity_index()
+    ent = idx.get(str(host_field)) or idx.get(str(address)) or {}
+    return str(ent.get("tailnet_name") or host_field or "")
+
+
+def _vip_ip(name: str) -> str:
+    """VIP 名 → 100.x IPv4（DNS 优先，静态映射回退）。
+
+    ⚠ 口径真源是 tools/anycast_http_probe.py 的 resolve_vip_ip（同一份解析，不另起炉灶）；
+      它内部只认 100.x 前缀 ⇒ 天然绕开 AAAA 优先问题。
+    """
+    if not name:
+        return ""
+    try:
+        from anycast_http_probe import resolve_vip_ip as _resolve  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - 解析不了就退到名字口径，不静默判死
+        return ""
+    try:
+        return str(_resolve(name) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _probe_candidates(s: dict, local_aliases: set[str]) -> list[dict]:
+    """为一条注册表服务生成探测候选（按优先级，第一个有应答者胜）。
+
+    每项 = {"url":..., "host_header":..., "scope": "local"/"remote", "kind": ...}
+    scope 决定失败后算「观测受限」还是「真 DOWN」：本机目标连接失败是**服务真挂**，
+    跨机目标连接失败才可能是 ACL 可见面问题（见 _probe_into 的 blind 判据）。
+    """
+    scheme = "https" if str(s.get("protocol", "http")).lower() == "https" else "http"
+    path = s.get("health_path", "/") or "/"
+    local_port = s.get("local_port")
+    vip_port = s.get("vip_port") or local_port
+    host_field = str(s.get("host") or "")
+    address = str(s.get("address") or "")
+    vip = str(s.get("vip") or "")
+    expose = s.get("expose")
+    is_local = bool(host_field) and host_field in local_aliases
+
+    if expose == "serve" and is_local:
+        # serve 只绑回环 ⇒ 本机直接探回环真实端口（vip_port 是对外端口，本机不监听它）
+        return [{"url": f"{scheme}://127.0.0.1:{local_port}{path}",
+                 "host_header": "", "scope": "local", "kind": "local-serve"}]
+    if expose == "serve" and vip:
+        fqdn = f"{vip.removeprefix('svc:')}.{TAILNET_DOMAIN}"
+        ip = _vip_ip(vip)
+        if ip:
+            # 按 VIP 的 100.x 字面量连（绕开 v6 优先 + 单位网 MagicDNS 缺失），
+            # Host 头仍用 VIP 名（tailscaled 按目的地址路由，Host 走给后端 vhost 匹配）
+            return [{"url": f"{scheme}://{ip}:{vip_port}{path}",
+                     "host_header": fqdn, "scope": "remote", "kind": "vip-ip"}]
+        return [{"url": f"{scheme}://{fqdn}:{vip_port}{path}",
+                 "host_header": fqdn, "scope": "remote", "kind": "vip-name"}]
+    if expose == "serve":
+        tn = _node_tailnet_name(host_field, address)
+        fqdn = f"{tn}.{TAILNET_DOMAIN}"
+        return [{"url": f"{scheme}://{fqdn}:{vip_port}{path}",
+                 "host_header": fqdn, "scope": "remote", "kind": "serve-node"}]
+    # native：绑 tailnet IP
+    if is_local:
+        # 本机 native 可能只绑回环（ops-origin），也可能只绑 tailnet IP（fleet-ntfy）
+        return [{"url": f"{scheme}://127.0.0.1:{local_port}{path}",
+                 "host_header": "", "scope": "local", "kind": "local-native-loopback"},
+                {"url": f"{scheme}://{address}:{local_port}{path}",
+                 "host_header": "", "scope": "local", "kind": "local-native-tailnetip"}]
+    return [{"url": f"{scheme}://{address}:{local_port}{path}",
+             "host_header": "", "scope": "remote", "kind": "native"}]
+
 
 def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) -> dict:
     """按注册表探测每个服务的健康。
@@ -427,11 +568,13 @@ def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) ->
 
     items = []
     maintenance = _maintenance_set()
+    # 本机身份别名（access_name / tailnet_name / id 三个口径都收进来）
+    local_aliases = _local_host_aliases()
     # ★ 两阶段探测（2026-12-13 修）：先生成待探列表，再**并行**探测。
     # 为什么必须并行：注册表已有 44 个服务，串行 × 4s 超时 = **最坏 176 秒**，
     # 实测把 /api/observe 卡到 45s+ 无响应（进程 SYN_SENT 挂在不可达的 9100）。
     # 而服务数只会继续增长 ⇒ 串行不可扩展。
-    pending: list[tuple[dict, str]] = []
+    pending: list[tuple[dict, list[dict]]] = []
     for s in cfg.get("service", []):
         item = {
             "name": s.get("name"),
@@ -451,103 +594,107 @@ def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) ->
             item["state"] = "NOT_EXPOSED" if s.get("expose") == "none" else "UNKNOWN"
             items.append(item)
             continue
-        # 探测地址构造：
-        #   · 服务就在本机（unit-mac-03）→ 用 127.0.0.1：tailscaled serve 对"自己访问自己"
-        #     的 MagicDNS 名不保证回环，会误报 DOWN。
-        #   · native → 用清单里的 tailnet IP（更贴近真实使用）。
-        #   · serve  → 用 MagicDNS 名（模拟跨机使用者的真实路径）。
-        scheme = "https" if str(s.get("protocol", "http")).lower() == "https" else "http"
-        local_host = _this_host()
-        if s.get("host") == local_host:
-            host_part = "127.0.0.1"
-        elif s.get("expose") == "native":
-            host_part = s.get("address")
-        elif s.get("vip"):
-            # VIP 服务探哪个 Host（2026-12-14 第二次修正）：
-            #   第一次改为 `svc 名`（alerts.starling-lungfish.ts.net）—— 对 **宿主机**
-            #   有效，但对 **serve 转发路径** 无效：`tailscale serve` 先按
-            #   **自己节点的名字** 匹配 Host，不匹配直接 404 或 502。
-            #   实测：Host=unit-mac-04 得 200，Host=cockpit... 得 502。
-            # ⇒ 探 `<host>.starling-lungfish.ts.net`（宿主机名），端口用 vip_port。
-            hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
-            host_part = f"{hostname}.starling-lungfish.ts.net"
-        else:
-            hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
-            host_part = f"{hostname}.starling-lungfish.ts.net"
-        # ⚠ VIP 服务要用 **VIP 端口**，不是 local_port（codex 复核 2.4 连带发现）：
-        #   例：alerts 的 local_port=9210 只绑 127.0.0.1，对外是 vip_port=80
-        #   ⇒ 拿 local_port 去探跨机必然 DOWN（假阳性）。
-        probe_port = s.get("vip_port") or s.get("local_port")
-        url = f"{scheme}://{host_part}:{probe_port}{s.get('health_path','/')}"
+        # 探测地址：统一走 _probe_candidates（四条口径错配的修法都在那个函数里）
+        cands = _probe_candidates(s, local_aliases)
         items.append(item)
-        pending.append((item, url))
+        pending.append((item, cands))
 
-    def _probe_into(pair: tuple[dict, str]) -> None:
-        item, url = pair
+    def _probe_into(pair: tuple[dict, list[dict]]) -> None:
+        item, cands = pair
         t0 = time.time()
-        try:
-            with _NO_PROXY.open(url, timeout=timeout) as resp:
-                resp.read(256)
-                item.update(state="UP", http=resp.status,
-                            latency_ms=round((time.time() - t0) * 1000, 1))
-        except urllib.error.HTTPError as exc:
-            # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
-            # 421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
-            # 401/403/421 已知是"活着但要认证/拒绝 Host"。
-            # 2026-12-14 追加 404/502：实测两条 VIP
-            #   omlx-gateway-mac04 → 404（后端路径不对，但 serve 在应答）
-            #   cockpit            → 502（serve 在，后端临时不可用）
-            # 都说明**该 VIP 的 serve 层在应答** ⇒ 服务面不是全黑。
-            # 但 502 表示后端确实有问题 ⇒ 标 UP_DEGRADED 比 UP 诚实。
-            alive = exc.code in (401, 403, 421, 404)
-            if not alive and item.get("expected") == "stopped":
-                item.update(state="STOPPED_DESIGN", http=exc.code,
-                            latency_ms=round((time.time() - t0) * 1000, 1))
-            else:
-                if exc.code == 502:
-                    # serve 层在、后端不通 ⇒ 降级而非全黑
-                    item.update(state="UP_DEGRADED", http=exc.code,
+        last_exc: Exception | None = None
+        for cand in cands:
+            url = cand["url"]
+            try:
+                req = urllib.request.Request(url)
+                if cand.get("host_header"):
+                    # Host 头走 VIP 名：tailscaled 按**目的地址**路由，Host 交给后端做 vhost 匹配
+                    req.add_header("Host", cand["host_header"])
+                with _NO_PROXY.open(req, timeout=timeout) as resp:
+                    resp.read(256)
+                    item.update(state="UP", http=resp.status,
                                 latency_ms=round((time.time() - t0) * 1000, 1),
-                                note="serve 在应答但后端 502（后端临时不可用）")
+                                probe_scope=cand["scope"], probe_kind=cand["kind"],
+                                probe_target=url)
+                    return
+            except urllib.error.HTTPError as exc:
+                # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
+                # 421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
+                # 2026-12-14 追加 404/502：实测两条 VIP
+                #   omlx-gateway-mac04 → 404（后端路径不对，但 serve 在应答）
+                #   cockpit            → 502（serve 在，后端临时不可用）
+                # 都说明**该 VIP 的 serve 层在应答** ⇒ 服务面不是全黑。
+                # 但 502 表示后端确实有问题 ⇒ 标 UP_DEGRADED 比 UP 诚实。
+                # ⚠ 2026-12-23：HTTP 层有应答 ⇒ 该候选**终局**（服务在应答），
+                #   不再试下一个候选 —— 换候选只会把真应答掩盖成别的形态。
+                alive = exc.code in (401, 403, 421, 404)
+                if not alive and item.get("expected") == "stopped":
+                    item.update(state="STOPPED_DESIGN", http=exc.code,
+                                latency_ms=round((time.time() - t0) * 1000, 1),
+                                probe_scope=cand["scope"], probe_kind=cand["kind"],
+                                probe_target=url)
                 else:
-                    item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
-                                latency_ms=round((time.time() - t0) * 1000, 1))
-        except Exception as exc:
-            if item.get("expected") == "stopped":
-                item.update(state="STOPPED_DESIGN",
-                            latency_ms=round((time.time() - t0) * 1000, 1))
-            else:
-                # ⚠ 区分"服务挂了"与"观测者权限不够"（2026-12-13 实测）：
-                # 抽验 control-01:1234 / studio-01:3425 ——
-                #   **从 MBP 探 OPEN，从枢纽(tag:hub) 探 closed**
-                # ⇒ 是 ACL 可见面差异，不是服务宕机。
-                # 把"枢纽探不到"直接读成 DOWN 会产生大量假阳性。
-                # 判据：URLError 且底层是 ConnectionRefused/超时 ⇒ 标 OBSERVER_BLIND
-                #       （观察受限），而不是 DOWN。
-                name = type(exc).__name__
-                reason = str(getattr(exc, "reason", "") or exc).lower()
-                # VIP 服务的探测失败**一律**按观测受限处理（2026-12-14）：
-                # VIP 名走 tailscaled 内部路由，能否解析/连上取决于**观测点**的
-                # ACL 与 MagicDNS 状态，与后端服务健康无关。
-                # 实测：alerts 从 MBP 探 200，从枢纽(tag:hub) 探 URLError。
-                is_vip = bool(item.get("vip"))
-                # 2026-12-14 追加 TimeoutError：control-01:1234 实测抛 TimeoutError
-                # （ACL 对 tag:hub 不放行该端口），同样是**观测受限**不是服务坏。
-                blind = is_vip or name in ("URLError", "TimeoutError") and any(
-                    k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
-                # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
-                #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
-                #   为什么不直接把 state 改成 OBSERVER_BLIND：
-                #   那样会掩盖"连接确实失败"这个事实，且破坏既有 STOPPED_DESIGN/DOWN 口径
-                #   （实测导致 test_stopped_service_connection_error_is_not_down 失败）。
-                item.update(state="DOWN", error=name,
-                            latency_ms=round((time.time() - t0) * 1000, 1))
-                if blind:
-                    item["observer_blind"] = True
-                    item["note"] = (
-                        "本观测点(tag:hub)到该目标连接被拒/超时 —— 可能是 ACL "
-                        "可见面限制而非服务宕机。请从成员侧(autogroup:member)复核后再定性。"
-                    )
+                    if exc.code == 502:
+                        # serve 层在、后端不通 ⇒ 降级而非全黑
+                        item.update(state="UP_DEGRADED", http=exc.code,
+                                    latency_ms=round((time.time() - t0) * 1000, 1),
+                                    probe_scope=cand["scope"], probe_kind=cand["kind"],
+                                    probe_target=url,
+                                    note="serve 在应答但后端 502（后端临时不可用）")
+                    else:
+                        item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
+                                    latency_ms=round((time.time() - t0) * 1000, 1),
+                                    probe_scope=cand["scope"], probe_kind=cand["kind"],
+                                    probe_target=url)
+                return
+            except Exception as exc:
+                # 连接层失败（refused/超时/DNS 失败）⇒ 换下一个候选继续试
+                last_exc = exc
+                continue
+        # 全部候选都失败 ⇒ 才是「受限」或「真挂」
+        exc = last_exc
+        if item.get("expected") == "stopped":
+            item.update(state="STOPPED_DESIGN",
+                        latency_ms=round((time.time() - t0) * 1000, 1))
+        else:
+            # ⚠ 区分"服务挂了"与"观测者权限不够"（2026-12-13 实测）：
+            # 抽验 control-01:1234 / studio-01:3425 ——
+            #   **从 MBP 探 OPEN，从枢纽(tag:hub) 探 closed**
+            # ⇒ 是 ACL 可见面差异，不是服务宕机。
+            # 把"枢纽探不到"直接读成 DOWN 会产生大量假阳性。
+            # 判据：URLError 且底层是 ConnectionRefused/超时 ⇒ 标 OBSERVER_BLIND
+            #       （观察受限），而不是 DOWN。
+            name = type(exc).__name__ if exc is not None else "Unknown"
+            reason = str(getattr(exc, "reason", "") or exc or "").lower()
+            # VIP 服务的探测失败**一律**按观测受限处理（2026-12-14）：
+            # VIP 名走 tailscaled 内部路由，能否解析/连上取决于**观测点**的
+            # ACL 与 MagicDNS 状态，与后端服务健康无关。
+            # 实测：alerts 从 MBP 探 200，从枢纽(tag:hub) 探 URLError。
+            is_vip = bool(item.get("vip"))
+            # 2026-12-14 追加 TimeoutError：control-01:1234 实测抛 TimeoutError
+            # （ACL 对 tag:hub 不放行该端口），同样是**观测受限**不是服务坏。
+            # ⚠ 2026-12-23 追加 scope 判据：**观测受限只对跨机目标成立**。
+            #   本机目标（scope=local）连不上 = 服务真挂 —— ACL 管不到自己，
+            #   再标「观测受限」会把真挂洗成看不见（实测 fleet-ntfy 曾被这样洗过）。
+            scope = cands[-1]["scope"] if cands else "remote"
+            blind = scope == "remote" and (is_vip or (name in ("URLError", "TimeoutError") and any(
+                k in reason for k in ("refused", "timed out", "timeout", "unreachable"))))
+            # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
+            #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
+            #   为什么不直接把 state 改成 OBSERVER_BLIND：
+            #   那样会掩盖"连接确实失败"这个事实，且破坏既有 STOPPED_DESIGN/DOWN 口径
+            #   （实测导致 test_stopped_service_connection_error_is_not_down 失败）。
+            item.update(state="DOWN", error=name,
+                        latency_ms=round((time.time() - t0) * 1000, 1),
+                        probe_scope=scope,
+                        probe_kind=cands[-1]["kind"] if cands else "",
+                        probe_target=cands[-1]["url"] if cands else "")
+            if blind:
+                item["observer_blind"] = True
+                item["note"] = (
+                    "本观测点(tag:ops)到该目标连接被拒/超时 —— 可能是 ACL "
+                    "可见面限制而非服务宕机。请从成员侧(autogroup:member)复核后再定性。"
+                )
 
     if pending:
         # 线程池并发；上限 24 避免把本机 fd/连接打满

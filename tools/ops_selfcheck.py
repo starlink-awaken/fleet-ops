@@ -323,6 +323,9 @@ def main() -> int:
     ap.add_argument("--gw-host", default="ops@100.127.82.84",
                     help="网关检查用的 SSH 目标。实测 2026-12-13：网关 127.0.0.1:80/8443 "
                          "在 ops 会话可达、xiamingxing 会话 000（macOS 会话/防火墙差异）")
+    ap.add_argument("--host-jump", default="",
+                    help="中枢侧检查的 SSH 跳板（如 unit-mac-03）：家侧↔站点 tailnet 断时，"
+                         "经站点 LAN 内的机器跳过去；与 --gw-jump 同机制")
     ap.add_argument("--gw-jump", default="",
                     help="网关检查的 SSH 跳板（如 ops@unit-ops-01）：家侧→网关链路抖断时"
                          "经中枢走，报告的才是真状态而不是链路假象")
@@ -330,6 +333,8 @@ def main() -> int:
     args = ap.parse_args()
 
     gw_jump = args.gw_jump.strip()
+    host_jump = args.host_jump.strip()
+    host_jump_kw = {"jump": host_jump} if host_jump else {}
     # ⚠ 只在**真要用跳板**时才传 jump= 这个 kwarg：
     #   测试会用 side_effect=fake_ssh(host, cmd) 打桩 ssh()，多传一个 kwarg 就 TypeError。
     gw_jump_kw = {"jump": gw_jump} if gw_jump else {}
@@ -339,7 +344,7 @@ def main() -> int:
     rc, out = ssh(args.host,
                   'crontab -l 2>/dev/null | grep -vE "^#|^$" | '
                   'grep -oE "/Users/[^ ]*\\.(py|sh)" | sort -u | while read f; do '
-                  '[ -f "$f" ] || echo "$f"; done')
+                  '[ -f "$f" ] || echo "$f"; done', **host_jump_kw)
     missing = [l for l in out.splitlines() if l.strip().startswith("/")]
     if missing:
         problems.append(f"cron 引用的脚本缺失 {len(missing)} 个: {missing[:3]}")
@@ -354,7 +359,8 @@ def main() -> int:
                       f'f="$HOME/.local/state/fleet-ops/{fn}"; '
                       f'if [ -f "$f" ]; then '
                       f'm=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null); '
-                      f'echo $(( ( $(date +%s) - m ) / 60 )); else echo MISSING; fi')
+                      f'echo $(( ( $(date +%s) - m ) / 60 )); else echo MISSING; fi',
+                      **host_jump_kw)
         v = out.strip().splitlines()[-1] if out.strip() else "ERR"
         # ⚠ fail-closed（codex 复核 2.4 指出）：原来 `ERR` 既不等于 MISSING
         #   也不是数字 ⇒ **静默跳过**，SSH 失败时自检照样报 OK。
@@ -374,7 +380,7 @@ def main() -> int:
         tailscale_cmd = ('/opt/homebrew/bin/tailscale --socket=/var/run/tailscale.brew.sock '
                          'serve status --json 2>/dev/null || '
                          'tailscale serve status --json 2>/dev/null')
-        rc, out = ssh(args.host, tailscale_cmd)
+        rc, out = ssh(args.host, tailscale_cmd, **host_jump_kw)
         try:
             sd = json.loads(out) if out.strip().startswith("{") else {}
         except Exception:
@@ -461,7 +467,8 @@ def main() -> int:
     # 而自检是**内部健康检查**，不该为了读自己的告警去持有一个网关口令。
     # 直连 18636 还少一跳，更能反映"告警面本身是否活着"。
     rc_a, out_a = ssh(args.host,
-                      'curl -s --max-time 20 http://127.0.0.1:18636/v1/alerts 2>/dev/null')
+                      'curl -s --max-time 20 http://127.0.0.1:18636/v1/alerts 2>/dev/null',
+                      **host_jump_kw)
     try:
         al = json.loads(out_a) if (out_a or "").strip().startswith("{") else {}
     except Exception:
@@ -528,7 +535,7 @@ def main() -> int:
                       'if [ -f "$d/$f" ]; then echo "FILE=$f"; tail -1 "$d/$f"; break; fi; '
                       'done; '
                       '[ -f "$d/jobs.jsonl" ] || [ -f "$d/history.jsonl" ] || echo FILE=NONE',
-                      timeout=40)
+                      timeout=40, **host_jump_kw)
     ts_j = None
     src_j = "NONE"
     if "FILE=NONE" not in (out_j or ""):
@@ -632,7 +639,8 @@ def main() -> int:
 
     # 4.8) 观测受限比例（OBSERVER_BLIND）—— 过多说明观测点权限不足
     rc_o, out_o = ssh(args.host,
-                      'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null')
+                      'curl -s --max-time 25 http://127.0.0.1:18634/api/observe 2>/dev/null',
+                      **host_jump_kw)
     try:
         ob = json.loads(out_o) if (out_o or "").strip().startswith("{") else {}
     except Exception:
@@ -705,6 +713,8 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"=== 运维中枢健康自检（{args.host}）===")
+    if host_jump:
+        print(f"  · 中枢检查跳板：{host_jump}")
     if gw_jump:
         print(f"  · 网关检查跳板：{gw_jump}（家侧直连网关的链路会抖断 ⇒ 报告要分清"
               "「链路不通」与「网关故障」）")

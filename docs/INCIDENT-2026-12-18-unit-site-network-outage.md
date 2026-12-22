@@ -1633,6 +1633,59 @@ open-conn-track: flow TCP 100.111.221.105:39656 > 100.106.3.109:18636 rejected d
   ⚠ 同 `--gw-jump`：**只在真要用跳板时才传 `jump=` kwarg**（测试用 `side_effect=fake_ssh(host, cmd)` 打桩，多传一个 kwarg 就 TypeError）。
 - 新增 `tests/test_ops_selfcheck_jump.py`（6 条）：跳板进 argv 的行为、**中枢侧每次 ssh 调用都必须带跳板 kwarg**（AST 扫描，
   防止以后新增调用时静默漏带）、跳板 kwarg 条件构造、`--help` 可见。
+#### 八之四、只读核查：拒绝 `tag:ops` 访问 mac-04 的 ACL 规则与修复点（2026-12-22 20:1x–20:3x CST）
+
+**① 拒绝发生在哪一端**（中枢 tailscaled 日志，近 30 分钟按流向归类）：
+
+```
+9  100.111.221.105 -> 100.106.3.109:18636      ← 中枢 → 备用机 services-api
+2  100.111.221.105 -> 100.106.3.109:9000       ← 中枢 → 备用机 omlx-router
+```
+
+⇒ 都是**中枢主动发起**、被**中枢自己端的包过滤器**拒的（`open-conn-track … rejected due to acl`）
+⇒ 不是 mac-04 拒绝、也不是网络不通 ⇒ **纯 ACL 事实**。
+
+**② 当场生效的规则**（中枢本地 `sudo -n tailscale debug netmap` 的 `PacketFilterRules`，12 条）：
+
+- 中枢自身标签 `tag:ops`；mac-04 = `tag:genesis-svc` + `tag:hub` + `tag:inference`；网关 = `tag:net`。
+- **12 条规则里没有任何一条把 `100.106.3.109`（mac-04）列为目的端口** ⇒ 中枢→mac-04 的**任何**端口都没放行。
+- 反向是通的：规则[1]/[2] 的**源**含 mac-04 ⇒ 目的为中枢 `0-65535` / `22` / `53` / `18080` ⇒ **mac-04 → 中枢 放行**。
+
+**③ 与仓内 ACL 快照逐条对齐**（`config/tailscale-acl-applied-20261221.json`，78 grants）：
+
+| grant | 内容 | 对本问题的意义 |
+|---|---|---|
+| [27] | `src=[tag:hub,tag:inference,tag:worker,tag:storage,tag:hv,tag:ops,tag:net] → dst=[tag:hub] ip=[tcp:3000,tcp:18633,tcp:443,tcp:80]` | 中枢→tag:hub 只放行 3000/18633/443/80 ⇒ mac-04 虽是 tag:hub，但它的 **18634/18636/18637 不在名单里** |
+| [11] | `tag:ops → [tag:net,tag:hv,tag:worker,tag:storage,tag:inference] tcp:22,icmp` | 目的列表**没有** tag:hub / tag:genesis-svc ⇒ 中枢→mac-04:22 也不通 |
+| [2]/[3]/[5] | `tag:hub → tag:ops` tcp:22+icmp / 53 / 18080 | ⇒ **mac-04 → 中枢 是放行的**（备用机可反向取数） |
+| [30] | `src=[home-mac-01, unit-mac-03, unit-mac-04] → dst=host:unit-mac-04 tcp:9000` | 中枢不在源列表 ⇒ 中枢→mac-04:9000（omlx-router）被拒 |
+
+⇒ **根因**：上一轮把备用实例放到 mac-04 时，只核对了「网关(tag:net) → 中枢(tag:hub)」这个方向
+（并据此写下「ACL 零变更」），**没有核对「中枢(tag:ops) → 备用机」这个方向** ——
+新上的 18634/18636/18637 从未进入任何一条放行 ⇒ 中枢的采集器一扫到 mac-04 就被拒。
+⚠ **订正 §5.9 二十一 §三 的「ACL 零变更」**：该结论对**网关→中枢**方向成立，但**不覆盖**中枢→备用机方向；
+当时的口径写得过宽了。
+
+**④ 修复点（三处，按优先级）**
+
+1. **live ACL（Tailscale 控制面）** —— 需新增一条，**按 host 身份**而不是按 tag（避免连带放开所有 tag:hub 节点）：
+   `{"src":["tag:ops"],"dst":["host:unit-mac-04-node"],"ip":["tcp:18634","tcp:18636","tcp:18637"]}`
+   ⚠ **不建议**去扩 [27] 的 ip 列表（它的 dst=tag:hub ⇒ 会把 18634/18636/18637 对**所有** tag:hub 节点放开）。
+   ⚠ 若还要让采集器 SSH 到 mac-04 读写 inventory，另加 `tcp:22`，并同步处理 mac-04 本地 collector-guard 的白名单。
+2. **中枢的 netmap 新鲜度** —— 中枢 tailscaled 的控制面轮询被掐断 ⇒ 它执行的是**陈旧的 ACL 表**；
+   ACL 改完若中枢不刷新 netmap，**拒绝依旧**（表现为「改了没用」）。这属并发轨道在办的代理/NAT 问题。
+3. **更优、可能 ACL 零变更** —— 备用数据面新鲜度所需的同步**方向可以反过来**：
+   `mac-04 → 中枢:22` 已被 grant [2] 放行 ⇒ 让备用机**主动从中枢取 inventory**（而不是中枢推过去）
+   ⇒ 不动 ACL 就能解掉「备用清单停在 Dec 13」这条（§七）。
+
+**⑤ 授权与凭据（阻塞项）** —— live ACL 的写入端点是 **POST**（PUT 405），需完整文档 + ETag；
+而仓内 `~/.config/fleet-ops/tskey` 现在 `GET` 返回 **401 `API token invalid`** ⇒ **本轮无法读写 live ACL**。
+⇒ 落地修复点 1 需要属主新建一把 Admin token，或在控制台手改
+（流程见并发轨道《Tailscale ACL 只读复核》§待治理项 4：先 GET live → 存快照 → 生成候选 diff → validate → 带 ETag POST）。
+
+**⑥ 本轮只读**：未改任何 ACL、未动任何凭据、未改任何配置（台账除外）。
+
+
 #### 九、本轮未做 / 如实登记
 
 - **旧口令语义不再保留**：回滚路径见 §二（回滚 = 账号失效，因为旧哈希本就无主）。
@@ -1656,6 +1709,10 @@ open-conn-track: flow TCP 100.111.221.105:39656 > 100.106.3.109:18636 rejected d
 - **⚠ 新增待办（属并发轨道/属主决策，本轮未动）**：中枢 → mac-04:18636 被 **ACL 拒绝**（tailscaled 日志实证），
   这直接导致「备用实例的数据面永远停在 Dec 13」（§七）⇒ 需要查 live ACL 里 `tag:ops → mac-04` 那条 grant 是否存在/正确。
   ⚠ 本轮**没有**改任何 ACL（授权与风险都不在本轮范围）。
+  ✅ **该待办已只读查清（§八之四）**：live ACL 里**确实没有**这条放行（中枢 12 条生效规则无一条以 mac-04 为目的端口）；
+  修复点三处已定位：① live ACL 加一条按 host 身份的 grant；② 中枢 netmap 陈旧需刷新否则「改了没用」；
+  ③ 更优解是把数据同步方向反过来（`mac-04 → 中枢:22` 已被放行）⇒ 可能**ACL 零变更**。
+  ⚠ 落地阻塞：仓内 `~/.config/fleet-ops/tskey` 对 live ACL 已 **401** ⇒ 需要属主新 token 或控制台手改。
   本轮所有「需要到站点」的结论都取到了（切换验证 8/8 全 PASS + nginx 生产侧日志），
   **唯一没取到的是「链路恢复后的第三轮干净自检」**。
 

@@ -320,6 +320,7 @@
       "aliases": [],
       "display_name": "Fleet service container B · 285H-03 LXC101",
       "id": "fleet-svc-b",
+      "lan_ip": "192.168.77.208",
       "node_types": [
         "app"
       ],

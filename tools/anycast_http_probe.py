@@ -63,11 +63,26 @@ def _notify_import():
     return notify
 
 
+class RegistryError(RuntimeError):
+    """registry 不可解析/不可用——巡检失去真源，属异常，不可静默放行。"""
+
+
 def expected_vips() -> dict[str, int]:
-    """从 registry 读 {svc:name -> vip_port}，排除 expected=stopped。"""
-    if tomllib is None or not REGISTRY.exists():
-        return {}
-    cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    """从 registry 读 {svc:name -> vip_port}，排除 expected=stopped。
+
+    解析失败/文件缺失/tomllib 不可用一律抛 RegistryError：
+    巡检失去真源时静默跳过（旧行为）会让配置损坏无人知晓
+    （2026-12-22 实测 registry 出现重复键 protocol=... 导致解析失败，
+    旧脚本会打印 [skip] 后退出 0，巡检实际失效）。
+    """
+    if tomllib is None:
+        raise RegistryError("无 tomllib/tomli，无法解析 registry")
+    if not REGISTRY.exists():
+        raise RegistryError(f"registry 不存在: {REGISTRY}")
+    try:
+        cfg = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - TOMLDecodeError 等
+        raise RegistryError(f"registry 解析失败: {exc}") from exc
     out: dict[str, int] = {}
     for s in cfg.get("service", []):
         name = s.get("vip")
@@ -134,7 +149,18 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true", help="打印每个 VIP 的 pong from")
     args = ap.parse_args()
 
-    vips = expected_vips()
+    try:
+        vips = expected_vips()
+    except RegistryError as exc:
+        # 真源损坏 ⇒ 巡检失效，必须告警而非静默放行。
+        print(f"[UNUSABLE] {exc}", file=sys.stderr)
+        if not args.check:
+            try:
+                notify = _notify_import()
+                notify.send(ALERT_HOST, "anycast-registry-broken", "crit", str(exc))
+            except Exception as nexc:  # noqa: BLE001
+                print(f"[warn] 告警发送失败: {nexc}", file=sys.stderr)
+        return 2
     if args.only:
         vips = {k: v for k, v in vips.items() if args.only in k}
     if not vips:

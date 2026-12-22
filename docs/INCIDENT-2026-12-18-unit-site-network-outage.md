@@ -1886,6 +1886,89 @@ verdict: ISSUES（1 项）
 - **唯一剩余项仍是既有项**「观测受限 36/60」（§5.9 十八以来就登记）⇒ 与本轮改动无关。
 - 链路侧已全绿：直连 tailnet，不再需要跳板（20:17 起 22 端口全 OPEN，relay=tencent-light）。
 - 本轮与第四轮（20:15）的差别只有一处，且是本轮的目标：**备用数据面从「12-13 快照」变成「与主同源」**。
+## 5.9 二十五、derp 907/908 登记补齐与 CI 复跑（2026-12-22 21:1x–21:3x CST）
+
+#### 一、承接
+
+§5.9 二十四 §八 登记的「main 的 CI 仍红，4 条属并发轨道在途的 derp 改动」。
+本节是它的收口：**derp 907/908 登记补齐 → CI 复跑 → 结果留档**。
+
+#### 二、并发轨道的在途状态与接手（属主授权）
+
+- 接手前实测：并发轨道**已把 derp 修复放进工作树但一直没提交**（`config/derp_map.toml` 20:09 改、
+  `tests/test_derp_fault_domain_audit.py` 21:04:36 仍在改 ⇒ 当时他们正在动 derp）。
+  `origin/main`（`0da54e4`）上 `config/derp_map.toml` **无 907/908 条目**，而代理白名单里
+  `47.253.89.56`（907）与 `39.105.203.11`（908）都在 ⇒ 检查器判「有不在册的自建端点」⇒ CI 红。
+- 属主 21:1x 明确授权：「若并发轨道仍未提交，请接手提交 derp 907/908 修复，复跑 CI 并将结果补入台账」。
+  ⇒ 本会话**接手代提交**其工作树在途作品（**内容一字未改**，只做提交与验证）。
+- 提交前加**暂存区白名单守卫**（必须正好是那 9 个文件，否则中止）⇒ 提交 `a0556e9`。
+
+#### 三、derp 修复的语义（9 文件）
+
+| 文件 | 变更 |
+|---|---|
+| `config/derp_map.toml` | 登记 **905**(tencent-sv 43.173.115.36) 与 **907**(aliyun-us 47.253.89.56)；各现役 region 补 `physical_domain`/`provider`/`asn` 故障域元数据；**908**(aliyun-bj 39.105.203.11) 按 2026-12-22 20:09 实测退役（derper 已停、ACL 已移除、unit 侧长连接持续 reset）⇒ 保留说明、不列入在册拨测集合 |
+| `tools/ts_controlplane_proxy.py` | 白名单移除 `39.105.203.11`（按退役处理，保留注释说明） |
+| `tools/derp_proxy_allowlist_check.py` | `43.173.115.36` 不再算退役例外（已升为在册 region 905） |
+| `tools/derp_map_check.py` | 新增 `CUSTOM_REGION_MIN=900`：只审计自建编号段；并检出「控制面存在但仓内无期望值」的自建 region（`unexpected_region`） |
+| `tools/derp_tls_check.py` | 拨测集合与注释同步到 900/901/903/904/905/906/907/908 口径 |
+| `tests/test_derp_*.py`（4 条） | 契约同步 |
+
+本地实测：derp 全组 **94 passed**；检查器实跑 `rc=0`、`stale_in_allowlist=[]`、`status=MATCH`。
+
+#### 四、CI 复跑序列（失败数逐次收敛）
+
+| CI run | 提交 | 单元测试结论 | 说明 |
+|---|---|---|---|
+| `51063676372` | `407bbcc`（我上轮） | failures=3 | 3 条**全是 derp** |
+| `51068748222` | `a86cef`（含我的 `a0556e9` + 并发轨道 11 提交） | failures=4, errors=1 | **derp 3 条归零**；并发轨道新提交带来 5 条新问题 |
+| `51070524503` | `2bf63cd`（我的 exec 位修复） | **failures=3, errors=1** | 再归零 1 条 |
+
+⇒ 「清单同步检查」与「依赖可导入冒烟」两关**持续绿**；单元测试入口的红只剩下述 4 条。
+
+#### 五、5 条新失败的逐条定性（全部来自并发轨道那 11 个提交，非本会话改动）
+
+1. **FAIL `test_pve_dumps_retention...test_script_exists_and_is_executable`**（断言 `os.access(SCRIPT, os.X_OK)`）
+   —— 与本会话 `aaa28bc` 同款：`core.fileMode=false` ⇒ 新脚本入库成 644，本地磁盘 755 ⇒ **本地过、CI 全新检出红**。
+   ✅ **已修**：`git update-index --chmod=+x tools/pve-dumps-retention.sh`（提交 `2bf63cd`）；
+   验证：`git archive HEAD` 全新解出仍是 755 ⇒ 该组 7 条测试在全新检出上全过。
+2. **FAIL `test_doc_backup_reachability...test_registry_doc_backup_points_at_local_tunnel`**
+   —— 断言注册表 doc-backup 的 `host == fleet-svc-b`，而注册表已迁 **`unit-ops-01`**（并发轨道 `b3330e6`）。
+   ✅ **实测证据（硬）**：中枢 `systemctl is-active doc-backup-tunnel.service` = **active**、
+   `127.0.0.1:18500` = **200** ⇒ 隧道确在 unit-ops-01 ⇒ **是契约期望过期，不是注册表错**。
+   修法：期望改 `unit-ops-01` 并同步注释（「2026-12-21 改到 fleet-svc-b」→ 2026-12-22 迁 unit-ops-01）。
+3. **FAIL `test_exposure_ports_contract...test_registry_ports_on_probed_zones_are_covered`**
+   —— `{8766: ['kos']} != {}`：并发轨道把 kos 的宿主从 `unit-mac-04` 订正为 `home-mac-01`（其 note 写明
+   「svc:kos 实际由 home-mac-01 serve -> 127.0.0.1:8766，本地/VIP 200」），kos 落进 home 探测区，
+   但 `config/exposure.toml` 的 `ports` 里没有 8766。
+   ⚠ 该文件有硬约束：**ports 必须与 `tools/v6_fixed_transport.py` 的 `PORTS` 逐字相同**
+   ⇒ 修法要么两处同批加 8766，要么回退 kos 的宿主 ⇒ **属拓扑口径决策，未代改**。
+4. **FAIL `test_service_discovery...test_scan_serve_keeps_trying_until_non_empty_config`**
+   —— `{} != {3000: 'http://127.0.0.1:3000'}`：并发轨道 `31c6c81` 把 CLI/socket 解析统一到 `tailscale_runtime` 后，
+   `scan_serve` 的**解析缝变了** ⇒ 测试里 monkeypatch 的 `subprocess.run`/`os.path.exists` 拦不到新的解析函数
+   ⇒ 拿到空配置直接返回。**属他们重构的连带面**，修法是把 fake 改到新解析缝上。
+5. **ERROR `test_registry_standby_native.NativeApplyNeverServesTest.test_native_apply_issues_no_serve_bg`**
+   —— 栈：`apply_tailscale_services.main() → local_ips() → _ts_cmd("ip","-4")`；
+   CI runner 上**没有 tailscale** ⇒ 工具抛错 ⇒ 该用例 ERROR（不是 FAIL）。
+   ⇒ 需要 `apply_tailscale_services` 在「无 tailscale」时优雅降级（返回空），或该用例先探测再决定跳过。
+
+#### 六、本节结论
+
+- ✅ **derp 907/908 条目已补齐并入库**（`a0556e9`），CI 里 derp 相关失败**从 3 条归零**；
+- ✅ 另修 1 条 exec 位（`2bf63cd`）⇒ 单元测试失败数 5 → 4；
+- ⚠ 剩余 4 条**全部落在并发轨道 21:0x–21:2x 那批重构/注册表订正的连带面**，与本会话改动无关；
+  其中第 2、3、4、5 条各自有明确修法（见上），但第 3 条涉及拓扑口径、第 1 条涉及工具降级语义
+  ⇒ **未代并发轨道改动**（避免与其在途重构碰撞），逐条留档供其下一批同批修掉。
+
+#### 七、本节未做 / 如实登记
+
+- 上述 4 条剩余失败**未由本会话修**（诊断已给出，修法已给出，执行归属并发轨道）。
+- 并发轨道 21:30 又推了 `feat(acl): 应用五个观测服务放行 unit-ops-01 并落盘应用态快照`
+  ⇒ **ACL 侧正在被他们改动**（与 §5.9 二十四 §六 登记的「可选 ACL 增强」重叠）⇒
+  本节不碰 ACL，等他们那批落定后再复核。
+- 站��现场状态未因本节变化：主/备/网关仍绿（readiness 8/8、primary 5 / backup 3、failover_ready=true），
+  备用数据面仍与中枢同源（每 5 分钟拉取）。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

@@ -88,7 +88,22 @@ def _is_local_host(host: str) -> bool:
         return False
 
 
-def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, str]:
+def _ssh_argv(host: str, cmd: str, jump: str = "") -> list[str]:
+    """ssh 的 argv。
+
+    jump 非空 => 加 `-J <jump>`（**目标与跳板相同时不套**，别自己跳自己）。
+    为什么需要：站点 tailnet 到家侧的链路会分钟级抖断（2026-12-22 实测 22/8443 全 CLOSED），
+    而**中枢→网关恒通** ⇒ 网关相关的检查可以经中枢走，报告的才是真状态而不是链路假象。
+    """
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if jump and host != jump:
+        argv += ["-J", jump]
+    argv += [host, cmd]
+    return argv
+
+
+def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2,
+        jump: str = "") -> tuple[int, str]:
     """跑一条远端命令；**连接层失败**时做有界重试。
 
     ⚠ 为什么加重试（2026-12-21）：站点 tailnet 分钟级抖动会让单次 SSH 直接失败
@@ -107,7 +122,7 @@ def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, 
                     capture_output=True, text=True, timeout=timeout, errors="replace")
             else:
                 p = subprocess.run(
-                    ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+                    _ssh_argv(host, cmd, jump),
                     capture_output=True, text=True, timeout=timeout, errors="replace")
             # 只返回 stdout：远端 shell 的 setlocale 警告走 stderr，
             # 拼进来会污染 curl 的 http_code（实测导致误判 ERR）。
@@ -126,7 +141,7 @@ def ssh(host: str, cmd: str, timeout: int = 25, retries: int = 2) -> tuple[int, 
 
 
 def ssh_stdin(host: str, cmd: str, stdin_data: str,
-              timeout: int = 30, retries: int = 2) -> tuple[int, str]:
+              timeout: int = 30, retries: int = 2, jump: str = "") -> tuple[int, str]:
     """跑一条远端命令并**从 stdin 喂数据**（凭据走这条路，不进 argv、不落盘）。
 
     为什么需要它（2026-12-22）：网关是 basic auth，而受保护路径（/services、/v1/*）
@@ -141,7 +156,7 @@ def ssh_stdin(host: str, cmd: str, stdin_data: str,
     for attempt in range(retries + 1):
         try:
             p = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, cmd],
+                _ssh_argv(host, cmd, jump),
                 input=stdin_data, capture_output=True, text=True,
                 timeout=timeout, errors="replace")
             if p.returncode == 0:
@@ -154,7 +169,8 @@ def ssh_stdin(host: str, cmd: str, stdin_data: str,
     return last_rc, last_out
 
 
-def check_protected_path(gw_host: str, gw_url: str, cred: str) -> tuple[str, str]:
+def check_protected_path(gw_host: str, gw_url: str, cred: str,
+                          jump: str = "") -> tuple[str, str]:
     """核验网关**受保护**路径（/services）—— 单独立函数以便单测。
 
     返回 (状态, 说明)，状态 ∈ {"ok", "no-credential", "bad"}。
@@ -166,7 +182,12 @@ def check_protected_path(gw_host: str, gw_url: str, cred: str) -> tuple[str, str
     rc_p, out_p = ssh_stdin(
         gw_host,
         f'curl -sk --max-time 15 -K - -w "\\n__CODE__%{{http_code}}" {gw_url}/services 2>/dev/null',
-        stdin_data='user = "%s"\n' % cred)
+        stdin_data='user = "%s"\n' % cred, jump=jump)
+    if rc_p != 0:
+        # ⚠ 链路层失败（SSH 连不上/超时）⇒ **不能**判成「网关受保护面坏了」：
+        #   2026-12-22 实测家侧→网关 22/8443 CLOSED 时，报「受保护面有问题」是**归因错误**。
+        return "unreachable", ("SSH 到网关不通（rc=%s）⇒ 本轮未核验"
+                               "（链路问题，不是网关故障）" % rc_p)
     body_p, _sep, code_p = (out_p or "").rpartition("\n__CODE__")
     svc_code = code_p.strip()
     try:
@@ -226,11 +247,17 @@ def http_code(url: str, timeout: int = 10) -> str:
     cmd = ["curl", "--noproxy", "*", "-sk", "--max-time", str(timeout),
            "-o", "/dev/null", "-w", "%{http_code}"]
     cred = _gw_cred()
+    stdin_data = ""
     if cred:
-        cmd += ["-u", cred]
+        # ⚠ 凭据只走 stdin（curl -K -）⇒ **不进 argv**：
+        #   argv 会出现在本机 ps 里，落地凭据后这就是真实的暴露面。
+        cmd += ["-K", "-"]
+        stdin_data = 'user = "%s"\n' % cred
     cmd.append(url)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        p = subprocess.run(cmd, input=stdin_data or None, capture_output=True, text=True,
+                           timeout=timeout + 5,
+                           stdin=None if stdin_data else subprocess.DEVNULL)
         v = (p.stdout or "").strip()
         return v if v and v != "000" else "ERR"
     except Exception:
@@ -240,11 +267,16 @@ def http_code(url: str, timeout: int = 10) -> str:
 def get_json(url: str, timeout: int = 15) -> dict:
     cmd = ["curl", "--noproxy", "*", "-skL", "--max-time", str(timeout)]
     cred = _gw_cred()
+    stdin_data = ""
     if cred:
-        cmd += ["-u", cred]
+        # ⚠ 同 http_code：凭据只走 stdin，不进 argv
+        cmd += ["-K", "-"]
+        stdin_data = 'user = "%s"\n' % cred
     cmd.append(url)
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
+        p = subprocess.run(cmd, input=stdin_data or None, capture_output=True, text=True,
+                           timeout=timeout + 5,
+                           stdin=None if stdin_data else subprocess.DEVNULL)
         s = (p.stdout or "").strip()
         return json.loads(s) if s.startswith("{") else {}
     except Exception:
@@ -284,9 +316,16 @@ def main() -> int:
     ap.add_argument("--gw-host", default="ops@100.127.82.84",
                     help="网关检查用的 SSH 目标。实测 2026-12-13：网关 127.0.0.1:80/8443 "
                          "在 ops 会话可达、xiamingxing 会话 000（macOS 会话/防火墙差异）")
+    ap.add_argument("--gw-jump", default="",
+                    help="网关检查的 SSH 跳板（如 ops@unit-ops-01）：家侧→网关链路抖断时"
+                         "经中枢走，报告的才是真状态而不是链路假象")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
+    gw_jump = args.gw_jump.strip()
+    # ⚠ 只在**真要用跳板**时才传 jump= 这个 kwarg：
+    #   测试会用 side_effect=fake_ssh(host, cmd) 打桩 ssh()，多传一个 kwarg 就 TypeError。
+    gw_jump_kw = {"jump": gw_jump} if gw_jump else {}
     problems, infos = [], []
 
     # 1) cron 脚本存在
@@ -373,16 +412,20 @@ def main() -> int:
     GWH = args.gw_host
     # 4.5) /readiness 端点（复核方的免认证通道，挂了复核就会断）
     rc_r, out_r = ssh(args.gw_host,
-                      f'curl -sk --max-time 12 -o /dev/null -w "%{{http_code}}" {gw}/readiness 2>/dev/null')
+                      f'curl -sk --max-time 12 -o /dev/null -w "%{{http_code}}" {gw}/readiness 2>/dev/null',
+                      **gw_jump_kw)
     m_r = re.search(r"(\d{3})\s*$", (out_r or "").strip())
     rd_code = m_r.group(1) if m_r else "ERR"
     if rd_code != "200":
-        problems.append(f"网关 /readiness -> {rd_code}"
-                        f"（独立复核方靠它免认证核验后端；挂了复核会断）")
+        why = ("（SSH 到网关不通 rc=%s ⇒ **链路问题，不能据此判网关故障**）" % rc_r
+               if rc_r != 0 else
+               "（独立复核方靠它免认证核验后端；挂了复核会断）")
+        problems.append(f"网关 /readiness -> {rd_code}" + why)
 
     # 只取 http_code：curl 的 -w 输出追加在正文之后，若走 -o /dev/null 则只有码。
     # ⚠ 不能用 out.strip()[-3:] —— 若 curl 输出了错误页，会截到 "ory" 之类的碎片。
-    rc_w, out_w = ssh(GWH, f'curl -sk --max-time 10 -o /dev/null -w "%{{http_code}}" {gw}/healthz 2>/dev/null')
+    rc_w, out_w = ssh(GWH, f'curl -sk --max-time 10 -o /dev/null -w "%{{http_code}}" {gw}/healthz 2>/dev/null',
+                       **gw_jump_kw)
     m = re.search(r"(\d{3})\s*$", (out_w or "").strip())
     gw_health = m.group(1) if m else "ERR"
     if gw_health != "200":
@@ -395,15 +438,17 @@ def main() -> int:
     #   而验证它需要网关口令 ⇒ **凭据不可用时必须明说未核验**，
     #   既不能静默跳过、也不能假装通过（台账 §5.9 二十一 §九 登记的那条 UNKNOWN）。
     cred = _gw_cred()
-    st_path, detail_path = check_protected_path(GWH, gw, cred)
+    st_path, detail_path = check_protected_path(GWH, gw, cred, **gw_jump_kw)
     if st_path == "ok":
         infos.append(f"网关受保护路径 /services 可达（{detail_path}）")
     elif st_path == "no-credential":
         infos.append("网关受保护路径（/services）**未核验**（无凭据：GATEWAY_AUTH 与 "
                      "~/.config/fleet-ops/gateway.auth 均缺）⇒ 该路径『主挂落备用』仍属 UNKNOWN")
+    elif st_path == "unreachable":
+        problems.append(f"网关受保护路径 /services **未核验**：{detail_path}")
     else:
         problems.append(f"网关受保护路径 /services -> {detail_path}"
-                        f"（有凭据但读不到 ⇒ 网关受保护面有问题）")
+                        f"（有凭据、链路也通，但没读到 ⇒ 网关受保护面确实有问题）")
     # 告警读取：**直连中枢后端**（不经网关）。
     # 理由：网关已加 basic auth（另一路 agent 2026-12-13 改造），
     # 而自检是**内部健康检查**，不该为了读自己的告警去持有一个网关口令。
@@ -533,7 +578,7 @@ def main() -> int:
         # ⚠ 重试次数给到 6：站点 tailnet 抖动会让 home→网关的 SSH 整段失败，
         #   而这条探测是整个自检里**唯一直接回答"网关能不能到后端"**的判据
         #   ⇒ 它因抖动失败 = 自检没验成（不是后端坏了）。
-        rc_b, out_b = ssh(args.gw_host, cmd, timeout=180, retries=2)
+        rc_b, out_b = ssh(args.gw_host, cmd, timeout=180, retries=2, **gw_jump_kw)
         # 多轮结果聚合：每个端点统计"通了几轮" ⇒ 全通 / 时通时不通 / 全不通
         hits: dict[str, int] = {}
         rounds_seen: dict[str, int] = {}
@@ -653,6 +698,9 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
         print(f"=== 运维中枢健康自检（{args.host}）===")
+    if gw_jump:
+        print(f"  · 网关检查跳板：{gw_jump}（家侧直连网关的链路会抖断 ⇒ 报告要分清"
+              "「链路不通」与「网关故障」）")
         for i in infos:
             print(f"  · {i}")
         if problems:

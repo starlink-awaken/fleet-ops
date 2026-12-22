@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -80,6 +81,83 @@ class FailoverToolContract(unittest.TestCase):
         self.assertIn("基线", p.stdout)
         self.assertNotIn("停主", p.stdout,
                          "基线不通时不得停主（否则把验证变成事故）")
+
+
+class FailoverToolVantage(unittest.TestCase):
+    """跳板（--ssh-jump）与取证视角（--gw-curl-via）的行为契约。
+
+    ## 为什么要有这组契约
+    2026-12-22 实测：站点 tailnet 到家侧的链路会**分钟级剧烈抖动**——
+    家侧→网关 22/8443 全 CLOSED、`tailscale ping` 无回包，
+    而**中枢→网关 8443 恒 200**。
+    这时「打不通」是**路断了**，不是「网关挂了」；两者必须能分开，
+    否则验证工具会把链路抖动误判成生产故障（或反过来把故障当抖动放过）。
+
+    ⇒ 三条硬要求：
+      1. 跳板只在**目标不是跳板自身**时才套（别自己跳自己）；
+      2. 换视角时**凭据仍然只走 stdin**（不进 argv、不落盘）；
+      3. 视角与跳板必须**出现在输出里**，读日志的人才知道证据从哪打的。
+    """
+
+    @staticmethod
+    def _fake_run(calls, stdout='{"services": []}__CODE__200', rc=0):
+        def fake(cmd, stdin_data="", timeout=30):
+            calls.append({"cmd": list(cmd), "stdin": stdin_data})
+            return rc, stdout, ""
+        return fake
+
+    # ── 1) 跳板确实生效 ─────────────────────────────────────
+    def test_jump_adds_proxy_jump_to_ssh_argv(self):
+        calls = []
+        with mock.patch.object(gsf, "_run", side_effect=self._fake_run(calls)):
+            gsf.ssh_cmd("ops@unit-net-01", "echo hi", jump="ops@unit-ops-01")
+        self.assertIn("-J", calls[0]["cmd"], "跳板必须落到 ssh 的 -J 参数")
+        self.assertIn("ops@unit-ops-01", calls[0]["cmd"])
+
+    # ── 2) 目标==跳板时不套跳板（别自己跳自己）──────────────
+    def test_jump_is_skipped_when_target_is_the_jump_itself(self):
+        calls = []
+        with mock.patch.object(gsf, "_run", side_effect=self._fake_run(calls)):
+            gsf.ssh_cmd("ops@unit-ops-01", "echo hi", jump="ops@unit-ops-01")
+        self.assertNotIn("-J", calls[0]["cmd"])
+
+    # ── 3) 默认仍走本机 curl（不改变既有行为）──────────────
+    def test_default_vantage_is_local_curl(self):
+        calls = []
+        with mock.patch.object(gsf, "_run", side_effect=self._fake_run(calls)):
+            gsf.fetch_services("https://gw:8443", "genesis:TOPSECRET")
+        self.assertEqual(calls[0]["cmd"][0], "curl")
+        self.assertIn("-K", calls[0]["cmd"], "凭据仍走 curl 的 stdin 配置")
+
+    # ── 4) 换视角后凭据依然只在 stdin 里 ───────────────────
+    def test_via_uses_ssh_and_keeps_credential_out_of_argv(self):
+        calls = []
+        with mock.patch.object(gsf, "_run", side_effect=self._fake_run(calls)):
+            code, body, err = gsf.fetch_services("https://gw:8443", "genesis:TOPSECRET",
+                                                 via="ops@vantage")
+        self.assertEqual(code, 200, "受保护路径应解析出 http_code")
+        self.assertEqual(body, '{"services": []}')
+        self.assertEqual(calls[0]["cmd"][0], "ssh", "换视角后请求由该 vantage 代发")
+        self.assertIn("ops@vantage", calls[0]["cmd"])
+        self.assertNotIn("TOPSECRET", " ".join(calls[0]["cmd"]),
+                         "凭据绝不能进 argv（会出现在远端 ps 里）")
+        self.assertIn("TOPSECRET", calls[0]["stdin"], "凭据只走 stdin")
+
+    # ── 5) 视角/跳板必须出现在输出里（读日志的人才知道证据从哪打）──
+    def test_vantage_and_jump_are_reported_in_output(self):
+        src = TOOL.read_text(encoding="utf-8")
+        self.assertIn("取证视角", src, "输出头部要写明取证视角")
+        self.assertIn("via_note", src, "每条检查的证据里要带 vantage")
+        self.assertIn("--ssh-jump", src)
+        self.assertIn("--gw-curl-via", src)
+
+    # ── 6) 命令行开关真的存在（--help 里可见）──────────────
+    def test_cli_exposes_jump_and_via_options(self):
+        p = subprocess.run([sys.executable, str(TOOL), "--help"], capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("--ssh-jump", p.stdout)
+        self.assertIn("--gw-curl-via", p.stdout)
 
 
 if __name__ == "__main__":

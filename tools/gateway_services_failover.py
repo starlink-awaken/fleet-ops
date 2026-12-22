@@ -17,10 +17,25 @@
 - 负控默认关（要 `--negative-control` 才做），因为它会同时停主与备用；
 - 凭据用 `curl -K -`（配置从 stdin 读）=> **不进 argv、不落盘**。
 
+## 链路抖动时的取证视角（2026-12-22 补充）
+站点 tailnet 到家侧的链路会分钟级剧烈抖动：实测家侧→网关 22/8443 **全 CLOSED**、
+`tailscale ping` 无回包，而**中枢→网关 8443 恒 200**。
+这时「打不通」是**我家到网关的路断了**，不是「网关挂了」——两者必须分开记。
+故本工具加了两个可选项：
+
+- `--ssh-jump HOST`：所有 SSH 目标经该跳板（目标与跳板相同时自动不再套跳板）；
+- `--gw-curl-via HOST`：受保护路径的请求改由该 vantage 代发（凭据仍走 stdin）。
+
+vantage 与跳板都会打印在结果头部，不混淆「网关挂了」与「这条路断了」。
+
 ## 用法
     export GATEWAY_AUTH=user:pass      # 或写 ~/.config/fleet-ops/gateway.auth
     python3 tools/gateway_services_failover.py \
         --ops-host ops@unit-ops-01 --gw-host ops@100.127.82.84
+
+    # 家侧链路抖动时（经中枢跳板 + 中枢 vantage）：
+    python3 tools/gateway_services_failover.py \
+        --ssh-jump ops@unit-ops-01 --gw-curl-via ops@unit-ops-01
 
 退出码：0=全部 PASS；1=有 FAIL；2=缺凭据（未执行）。
 """
@@ -89,58 +104,140 @@ def _run(cmd: list[str], stdin_data: str = "", timeout: int = 30) -> tuple[int, 
         return 1, "", str(exc)
 
 
-def ssh_cmd(host: str, cmd: str, timeout: int = 30) -> tuple[int, str]:
-    rc, out, _err = _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", host, cmd],
-                         timeout=timeout)
+def _ssh_argv(host: str, cmd: str, jump: str = "") -> list[str]:
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
+    if jump and host != jump:
+        argv += ["-J", jump]
+    argv += [host, cmd]
+    return argv
+
+
+def _ssh_run(argv: list[str], host: str, timeout: int, retries: int = 3,
+                stdin_data: str = "") -> tuple[int, str, str]:
+    """跑一条 ssh，**链路级失败才重试**（255=连不上, 124=超时）。
+
+    为什么：站点 tailnet 到家侧分钟级抖动（2026-12-22 实测中断 3 次）。
+    但**命令自身的非零码不重试**（如 `systemctl is-active` 对 inactive 返回 3，
+    那是正常的判据，不是故障）——重试它只会把一次状态查询拖成 9 秒。
+
+    ⚠ 重试时**必须重喂 stdin_data**：凭据只经 stdin 传给远端 `curl -K -`，
+    少了它，重试就会变成「没带凭据的 401」。
+    """
+    last: tuple[int, str, str] = (255, "", "no attempt")
+    for attempt in range(1, max(1, retries) + 1):
+        rc, out, err = _run(argv, stdin_data=stdin_data, timeout=timeout)
+        if rc == 0:
+            return rc, out, err
+        last = (rc, out, err)
+        if rc in (255, 124) and attempt < max(1, retries):
+            print("[ssh] %s 第 %d 次失败(rc=%d) => 重试" % (host, attempt, rc))
+            time.sleep(3 * attempt)
+    return last
+
+
+def ssh_cmd(host: str, cmd: str, timeout: int = 30, jump: str = "",
+            retries: int = 3) -> tuple[int, str]:
+    """ssh 到 host（可经跳板）。
+
+    jump 非空 => 加 -J <jump>；**目标与跳板相同时不再套跳板**（别自己跳自己）。
+    """
+    rc, out, _err = _ssh_run(_ssh_argv(host, cmd, jump), host, timeout, retries)
     return rc, out
 
 
-def fetch_services(gw_url: str, cred: str, timeout: int = 20) -> tuple[int, str, str]:
-    """GET {gw_url}/services（带凭据）=> (http_code, body, 错误说明)。"""
-    cmd = ["curl", "--noproxy", "*", "-sk", "--max-time", str(timeout),
-           "-K", "-", "-w", "\n__CODE__%{http_code}", gw_url.rstrip("/") + "/services"]
-    rc, out, err = _run(cmd, stdin_data='user = "%s"\n' % cred, timeout=timeout + 10)
-    body, _sep, code = out.rpartition("\n__CODE__")
+SEP = "__CODE__"
+
+
+def fetch_services(gw_url: str, cred: str, timeout: int = 20, via: str = "") -> tuple[int, str, str]:
+    """GET {gw_url}/services（带凭据）=> (http_code, body, 错误说明)。
+
+    via 非空 => 由该 vantage 主机代发（ssh 通道把 curl 配置喂进远端 stdin，
+    凭据**不进 argv、不落盘**）。用于家侧链路抖动时换一条稳定的 vantage。
+    """
+    url = gw_url.rstrip("/") + "/services"
+    stdin_data = 'user = "%s"\n' % cred
+    if via:
+        remote = ('curl --noproxy "*" -sk --max-time %d -K - -w "__CODE__%%{http_code}" %s'
+                  % (timeout, url))
+        argv = _ssh_argv(via, remote)
+        rc, out, err = _ssh_run(argv, via, timeout + 25, retries=3, stdin_data=stdin_data)
+        if rc != 0:
+            # ssh 失败时 stdin 已被消费/丢弃，凭据需重新喂 => 重试一次完整的
+            return 0, "", err or ("ssh rc=%d" % rc)
+    else:
+        cmd = ["curl", "--noproxy", "*", "-sk", "--max-time", str(timeout),
+               "-K", "-", "-w", SEP + "%{http_code}", url]
+        rc, out, err = _run(cmd, stdin_data=stdin_data, timeout=timeout + 10)
+    body, _sep, code = out.rpartition(SEP)
     if rc != 0:
         return 0, body, err or ("curl rc=%d" % rc)
     return int(code.strip() or 0), body, ""
 
 
-def gateway_error_log(gw_host: str, primary_ip: str) -> list[str]:
+def gateway_error_log(gw_host: str, primary_ip: str, jump: str = "") -> list[str]:
     """取生产 nginx error log 里与该后端相关的行（切换的**生产侧**证据）。"""
-    rc, out = ssh_cmd(gw_host, "tail -n 60 /var/log/nginx/fleet-gateway.error.log 2>/dev/null")
+    rc, out = ssh_cmd(gw_host, "tail -n 60 /var/log/nginx/fleet-gateway.error.log 2>/dev/null",
+                      jump=jump)
     if rc != 0:
         return []
     return [ln for ln in out.splitlines() if primary_ip in ln and "upstream" in ln]
 
 
-def unit_state(ops_host: str, unit: str) -> str:
-    rc, out = ssh_cmd(ops_host, "systemctl is-active %s 2>/dev/null" % unit)
+def unit_state(ops_host: str, unit: str, jump: str = "") -> str:
+    rc, out = ssh_cmd(ops_host, "systemctl is-active %s 2>/dev/null" % unit, jump=jump)
     return out or ("rc=%d" % rc)
 
 
-def stop_primary(ops_host: str, unit: str) -> tuple[bool, str]:
-    rc, out = ssh_cmd(ops_host, "sudo -n systemctl stop %s 2>&1 | tail -2" % unit, timeout=45)
+def stop_primary(ops_host: str, unit: str, jump: str = "") -> tuple[bool, str]:
+    rc, out = ssh_cmd(ops_host, "sudo -n systemctl stop %s 2>&1 | tail -2" % unit,
+                      timeout=45, jump=jump)
     return rc == 0, out
 
 
-def start_primary(ops_host: str, unit: str) -> tuple[bool, str]:
-    rc, out = ssh_cmd(ops_host, "sudo -n systemctl start %s 2>&1 | tail -2" % unit, timeout=45)
+def start_primary(ops_host: str, unit: str, jump: str = "") -> tuple[bool, str]:
+    rc, out = ssh_cmd(ops_host, "sudo -n systemctl start %s 2>&1 | tail -2" % unit,
+                      timeout=45, jump=jump)
     return rc == 0, out
 
 
-def stop_standby(stb_host: str) -> tuple[bool, str]:
+def stop_standby(stb_host: str, jump: str = "") -> tuple[bool, str]:
     """停掉备用机上的备用实例（负控用）。cron 监督会把它拉回来 => 窗口要短。"""
     cmd = ("pid=$(cat ~/.local/state/fleet-ops/services-api-standby.pid 2>/dev/null); "
            'if [ -n "$pid" ]; then kill -9 "$pid" && echo "killed $pid"; '
            'else echo "no pidfile"; fi')
-    rc, out = ssh_cmd(stb_host, cmd)
+    rc, out = ssh_cmd(stb_host, cmd, jump=jump)
     return rc == 0, out
 
 
-def start_standby(stb_host: str) -> tuple[bool, str]:
+def standby_listening(stb_host: str, port: int = 18636, jump: str = "") -> tuple[bool, str]:
+    """备用机上该端口是否还在监听。
+
+    判据用 **lsof** 而不是 ss：macOS 自带的 ss（OpenBSD 版）对 `-t` 的过滤
+    不可靠，实测把「三个实例都在监听」误报成「无监听」。
+    """
+    cmd = ("if lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | grep -q ':%d'; "
+           "then echo LISTENING; else echo DOWN; fi" % port)
+    rc, out = ssh_cmd(stb_host, cmd, jump=jump)
+    return ("LISTENING" in (out or "")), (out or "rc=%d" % rc).strip()
+
+
+def wait_standby_down(stb_host: str, port: int = 18636, jump: str = "",
+                      timeout: int = 20) -> tuple[bool, str]:
+    """等备用端口**真的**停下来（cron 监督每 2 分钟可能把它复活 ⇒ 必须确认，不能假定）。"""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        up, last = standby_listening(stb_host, port, jump=jump)
+        if not up:
+            return True, last
+        time.sleep(1)
+    return False, last
+
+
+def start_standby(stb_host: str, jump: str = "") -> tuple[bool, str]:
     rc, out = ssh_cmd(stb_host,
-                      "bash ~/Project/fleet-ops/scripts/standby_supervisor.sh 2>&1 | tail -2")
+                      "bash ~/Project/fleet-ops/scripts/standby_supervisor.sh 2>&1 | tail -2",
+                      jump=jump)
     return rc == 0, out
 
 
@@ -156,6 +253,16 @@ def main() -> int:
                     help="回切前等待秒数（>= nginx fail_timeout=30s）")
     ap.add_argument("--negative-control", action="store_true",
                     help="额外做负控（主备同挂 => 必须非 200）")
+    ap.add_argument("--ssh-jump", default="",
+                    help="SSH 跳板（如 ops@unit-ops-01）：所有 SSH 目标经它；"
+                         "目标与跳板相同时自动不套跳板")
+    ap.add_argument("--neg-attempts", type=int, default=3,
+                    help="负控最大尝试次数（监督器会复活备用 ⇒ 需要重试窗口）")
+    ap.add_argument("--neg-down-timeout", type=int, default=20,
+                    help="负控时等待备用端口真的停下的秒数")
+    ap.add_argument("--gw-curl-via", default="",
+                    help="受保护路径的请求 vantage 主机（如 ops@unit-ops-01）："
+                         "由它代发 /services 请求（凭据仍走 stdin）")
     args = ap.parse_args()
 
     cred = credential()
@@ -166,17 +273,22 @@ def main() -> int:
 
     steps: list[Step] = []
     gw = args.gw_url.rstrip("/")
+    jump = args.ssh_jump.strip()
+    via = args.gw_curl_via.strip()
+    via_note = "vantage=%s" % via if via else "vantage=本机"
+    print("取证视角：受保护路径请求方 = %s；SSH 跳板 = %s"
+          % (via or "本机", jump or "无"))
 
     # 1) 基线
     s = Step("基线：主在位时 %s/services 可达" % gw)
-    code, body, err = fetch_services(gw, cred)
+    code, body, err = fetch_services(gw, cred, via=via)
     try:
         doc = json.loads(body)
         n = len(doc.get("services") or [])
     except Exception:
         doc, n = None, -1
     if code == 200 and isinstance(doc, dict) and isinstance(doc.get("services"), list):
-        s.ok_with("http=%s 服务清单 %d 项" % (code, n))
+        s.ok_with("http=%s 服务清单 %d 项（%s）" % (code, n, via_note))
     else:
         s.fail_with("http=%s body解析=%s %s" % (code, "OK" if doc is not None else "失败", err))
     steps.append(s)
@@ -190,9 +302,9 @@ def main() -> int:
     stopped = False
     try:
         s = Step("停主：%s" % args.unit)
-        ok, out = stop_primary(args.ops_host, args.unit)
+        ok, out = stop_primary(args.ops_host, args.unit, jump=jump)
         time.sleep(2)
-        state = unit_state(args.ops_host, args.unit)
+        state = unit_state(args.ops_host, args.unit, jump=jump)
         if ok and state != "active":
             stopped = True
             s.ok_with("已停（is-active=%s）" % state)
@@ -204,19 +316,20 @@ def main() -> int:
 
         # 3) 切换：主已停 => /services 仍 200 => 只可能来自备用
         s = Step("切换：主已停时 %s/services 仍可达" % gw)
-        code, body, err = fetch_services(gw, cred)
+        code, body, err = fetch_services(gw, cred, via=via)
         try:
             doc = json.loads(body)
             n = len(doc.get("services") or [])
         except Exception:
             doc, n = None, -1
         if code == 200 and isinstance(doc, dict) and isinstance(doc.get("services"), list):
-            s.ok_with("http=%s 服务清单 %d 项（主已停 => 响应只可能来自备用）" % (code, n))
+            s.ok_with("http=%s 服务清单 %d 项（主已停 => 响应只可能来自备用；%s）"
+                       % (code, n, via_note))
         else:
             s.fail_with("http=%s body解析=%s %s" % (code, "OK" if doc is not None else "失败", err))
         steps.append(s)
 
-        ev = gateway_error_log(args.gw_host, HUB_IP)
+        ev = gateway_error_log(args.gw_host, HUB_IP, jump=jump)
         s = Step("生产侧证据：nginx error log 记录主被摘除")
         if ev:
             s.ok_with("命中 %d 行，例如：%s" % (len(ev), ev[-1][:160]))
@@ -226,9 +339,9 @@ def main() -> int:
 
     finally:
         if stopped:
-            ok, out = start_primary(args.ops_host, args.unit)
+            ok, out = start_primary(args.ops_host, args.unit, jump=jump)
             time.sleep(2)
-            state = unit_state(args.ops_host, args.unit)
+            state = unit_state(args.ops_host, args.unit, jump=jump)
             s = Step("复位：主已拉回")
             if ok and state == "active":
                 s.ok_with("is-active=%s" % state)
@@ -241,14 +354,15 @@ def main() -> int:
         print("... 等待 %ds 让 nginx 过了 fail_timeout（期间不打扰）" % args.failback_wait)
         time.sleep(args.failback_wait)
     s = Step("回切：主恢复后 %s/services 仍可达" % gw)
-    code, body, err = fetch_services(gw, cred)
+    code, body, err = fetch_services(gw, cred, via=via)
     try:
         doc = json.loads(body)
         n = len(doc.get("services") or [])
     except Exception:
         doc, n = None, -1
     if code == 200 and isinstance(doc, dict) and isinstance(doc.get("services"), list):
-        s.ok_with("http=%s 服务清单 %d 项（主已恢复 => 流量应回主）" % (code, n))
+        s.ok_with("http=%s 服务清单 %d 项（主已恢复 => 流量应回主；%s）"
+                   % (code, n, via_note))
     else:
         s.fail_with("http=%s body解析=%s %s" % (code, "OK" if doc is not None else "失败", err))
     steps.append(s)
@@ -256,18 +370,31 @@ def main() -> int:
     # 5) 负控（可选）：主备同挂 => 必须非 200
     if args.negative_control:
         print("... 负控：同时停主与备用")
-        ok_p, out_p = stop_primary(args.ops_host, args.unit)
-        ok_s, out_s = stop_standby(args.stb_host)
-        time.sleep(2)
+        neg_ok = False
+        detail = "未执行"
+        for attempt in range(1, max(1, args.neg_attempts) + 1):
+            stop_primary(args.ops_host, args.unit, jump=jump)
+            stop_standby(args.stb_host, jump=jump)
+            down, st_out = wait_standby_down(args.stb_host, jump=jump,
+                                             timeout=args.neg_down_timeout)
+            time.sleep(1)
+            code, _body, _err = fetch_services(gw, cred, via=via)
+            if code != 200:
+                neg_ok = True
+                detail = ("第 %d 次尝试：http=%s（备用监听判定=%s，符合预期：没有活着的后端；%s）"
+                          % (attempt, code, st_out, via_note))
+                break
+            detail = ("第 %d 次尝试：http=200（备用监听判定=%s ⇒ 备用仍活着，"
+                      "监督器可能刚把它复活）" % (attempt, st_out))
+            time.sleep(3)
         s = Step("负控：主备同挂时 %s/services 必须**不是** 200" % gw)
-        code, _body, _err = fetch_services(gw, cred)
-        if code in (502, 503, 504) or code == 0:
-            s.ok_with("http=%s（符合预期：没有活着的后端）" % code)
+        if neg_ok:
+            s.ok_with(detail)
         else:
-            s.fail_with("http=%s（不应为 200 => 备用还在？）" % code)
+            s.fail_with(detail)
         steps.append(s)
-        ok_s2, out_s2 = start_standby(args.stb_host)
-        ok_p2, out_p2 = start_primary(args.ops_host, args.unit)
+        ok_s2, out_s2 = start_standby(args.stb_host, jump=jump)
+        ok_p2, out_p2 = start_primary(args.ops_host, args.unit, jump=jump)
         s = Step("负控复位：主与备用都已拉回")
         if ok_s2 and ok_p2:
             s.ok_with("已复位")

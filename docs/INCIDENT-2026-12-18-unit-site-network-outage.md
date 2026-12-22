@@ -1306,6 +1306,96 @@ main() 里的注释也写了同一件事。**原因**（C 级实测）：网关 
   两者合起来覆盖了「上游拓扑 + nginx 切换语义 + 生产路径行为」三层，
   但**「有凭据时生产 /services 的切换」这一条仍属 UNKNOWN**，待有凭据时补。
 
+### 二十二、受保护路径（/services）的主备切换验证：凭据不在体系内 ⇒ 验证器已备好，等凭据到位即跑（2026-12-22 15:0x–15:2x CST）
+
+#### 一、任务与口径
+
+上一轮（§5.9 二十一 §九）登记的最后一条 UNKNOWN：**「有凭据时生产 /services 的切换」未直接取证**。
+本轮按属主指令处理：**凭据到位后补齐**，并重跑 ops_selfcheck。
+
+#### 二、凭据现状：体系内**确实没有**明文来源（2026-12-22 15:0x–15:1x 逐处查证）
+
+| 可能来源 | 实测结果 |
+|---|---|
+| 家侧环境变量 `GATEWAY_AUTH` | 未设置 |
+| 家侧 `~/.config/fleet-ops/gateway.auth` | **文件不存在**（该目录下只有 doc-backup / hawkui / omlx / tskey 等） |
+| 网关 `~/gateway/.htpasswd` | 只有 **APR1 哈希**（`$apr1$…`，46 字节）⇒ 明文不可得 |
+| 网关 `~/gateway/` 其他凭据文件 | 无 |
+| 仓内 `deploy/net01/`、`scripts/`、`tools/` | **没有任何 htpasswd 相关脚本** ⇒ 哈希是 2026-12-13 人工造的，明文从未入库 |
+| 中枢 `unit-ops-01` 的 ops_console 单元与源码 | **不持有**网关凭据（它不向网关做鉴权） |
+
+⇒ 结论：**凭据只能由属主提供**（写 `~/.config/fleet-ops/gateway.auth` 或给 `GATEWAY_AUTH`）。
+在此之前那一条 UNKNOWN **不撤**。
+
+#### 三、交付：一条命令可跑的验证器（凭据到位即用）
+
+`tools/gateway_services_failover.py`（新增）：
+
+- **没有凭据就拒绝运行**（退出码 2，打印「未执行」）⇒ 不产生假绿记录；
+- 完整循环：基线 → 停主 → **切换验证**（主已停 ⇒ `/services` 仍 200 ⇒ 响应**只可能**来自备用）
+  → 取生产 nginx error log 作**生产侧证据** → 复位主 → 等 `fail_timeout` → **回切验证**
+  → 可选**负控**（主备同挂 ⇒ 必须非 200）；
+- **主一定被拉回**（try/finally）；负控默认关（要 `--negative-control` 才做，它会同时停主与备用）；
+- 凭据用 `curl -K -`（配置从 stdin 读）⇒ **不进 argv、不落盘**。
+
+    export GATEWAY_AUTH='user:pass'      # 或写 ~/.config/fleet-ops/gateway.auth
+    python3 tools/gateway_services_failover.py --ops-host ops@unit-ops-01 --gw-host ops@100.127.82.84
+    # 加 --negative-control 可把负控一起做掉
+
+#### 四、机制演练（用**错**口令：证明管道与判据都通，且**不碰**任何服务）
+
+- `GATEWAY_AUTH='genesis:definitely-wrong-password' python3 tools/gateway_services_failover.py --failback-wait 0`
+  ⇒ `[FAIL] 基线 … http=401 body解析=失败` + 「基线就不通 ⇒ 后续切换无意义，终止」+ 退出码 1；
+  ⇒ 输出里**没有**「停主」⇒ 证明**基线不通时不会去停中枢**（否则把验证变成事故）。
+- 另在网关上直接验过 `curl -K -` 机制：
+  `printf 'user = "genesis:wrong"\n' | ssh … 'curl -sk -K - …'` ⇒ **401**（已抵达鉴权层）、rc=0。
+
+#### 五、ops_selfcheck 改造：受保护路径变成**常设判据**
+
+`tools/ops_selfcheck.py` 新增 4.6 段与 `ssh_stdin()`：
+
+- **有凭据** ⇒ 读网关 `/services`，要求 HTTP 200 **且**正文可解析为 JSON **且**含 `services` 列表 ⇒ 记入 info；
+- **无凭据** ⇒ 明确记「**未核验**（无凭据）⇒ 该路径『主挂落备用』仍属 UNKNOWN」
+  ⇒ **既不静默跳过、也不假装通过**；
+- 有凭据但读不到 ⇒ 记为 problem。
+- 凭据同样走 stdin（`curl -K -`）⇒ 不进网关那台机的 argv。
+
+⚠ 与既有口径不冲突：自检是**内部健康检查**，此前刻意**不持**网关口令
+（「不该为了读自己的告警去持有一个网关口令」）；本段**不改变**那个原则 ——
+凭据是**可选**的：没有它就如实记「未核验」。
+
+#### 六、ops_selfcheck 复验（2026-12-22 15:15:44 CST）
+
+```
+problems:
+  - VIP 无响应 1 个: svc:omlx-studio-01
+  - 观测受限 36/60 超过一半 ⇒ 当前观测点(tag:hub) ACL 可见面不足，看台的 DOWN 判定不可信
+info:
+  - 网关受保护路径（/services）**未核验**（无凭据：GATEWAY_AUTH 与 ~/.config/fleet-ops/gateway.auth 均缺）
+    ⇒ 该路径『主挂落备用』仍属 UNKNOWN        ← 本轮新增的判据行（按预期如实报缺凭据）
+  - VIP 健康: 20/21 有响应
+  - 审计日志: 最后一条 5 分钟前
+  - 网关 upstream 后端全部可达（8 个，从网关视角多轮探测）
+  - 服务观测: 共 60 项 · DOWN 36（其中观测受限 36，真 DOWN 0）
+  - firing=14 crit=4 stale=7 silenced=0
+```
+
+- 网关就绪未变：`alive=8/8 verdict=OK failover_ready=True primary=5 backup=3/3`。
+- **VIP 那条这次不是抖动**：紧接两轮 `vip_health.py --json` ⇒ **20/21**，失败对象**两次都是** `svc:omlx-studio-01`
+  ⇒ 与上一轮「失败对象每轮会变」的那种抖动不同 ⇒ 这次是**持续不通**。
+  但**宿主是活的**：`http://100.85.78.34:8000/v1/models`（unit-mac-01 直连）⇒ **401**（服务在、只是要鉴权）
+  ⇒ 问题在 **VIP/serve 侧**，不在应用本身。
+  ⚠ 属 oMLX/推理那条线（另一轨），本轮**未处置**（ssh 到 unit-mac-01 超时，取不到 serve 现场），
+  只如实登记，不在这里猜结论。
+
+#### 七、本节未做 / 如实登记
+
+- **凭据到位后必做**：跑 `tools/gateway_services_failover.py`（建议带 `--negative-control`），
+  把逐项 PASS/FAIL 与证据写回本节；在此之前「生产 /services 的主备切换」**仍属 UNKNOWN**。
+- **备用机的 SSOT 副本会再漂**：本轮 14:30 同步过去的 `config/tailscale-service-registry.toml`、
+  `inventory/hosts.toml`，在 15:2x 已被并发轨道改动 ⇒ 备用机上的副本**又变陈旧**
+  （这是 §5.9 二十一 已登记的版本漂移，不是新问题）；换新数据前需重新同步。
+- 其它遗留（观察台/hawkui 不做备用、数据面新鲜度、cron → LaunchDaemon 升级）见 §5.9 二十一 §九，不重复。
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

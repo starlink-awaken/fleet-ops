@@ -253,6 +253,52 @@ def cmd_verify(args) -> int:
     return 0 if mismatch == 0 and missing == 0 else 2
 
 
+def cmd_gaps(args) -> int:
+    """只读：对账 SSOT 四层备份缺口（不做任何写入/传输）。"""
+    models = parse_inventory(Path(args.inventory))
+    missing_cold = []   # no unit-nas-01
+    missing_warm = []   # no unit-mac-02
+    missing_primary = []
+    no_hosts = []
+    for m in models:
+        hosts = [h.strip() for h in m.get("hosts", []) if h and str(h).strip()]
+        path = m.get("path", "?")
+        if not hosts:
+            no_hosts.append(path)
+        if "unit-nas-01" not in hosts:
+            missing_cold.append({"path": path, "hosts": hosts, "bytes": m.get("bytes", 0)})
+        if "unit-mac-02" not in hosts:
+            missing_warm.append({"path": path, "hosts": hosts, "bytes": m.get("bytes", 0)})
+        if not m.get("primary"):
+            missing_primary.append(path)
+    report = {
+        "total": len(models),
+        "missing_cold_unit_nas_01": missing_cold,
+        "missing_warm_unit_mac_02": missing_warm,
+        "missing_primary": missing_primary,
+        "no_hosts": no_hosts,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+    print(f"SSOT: {args.inventory}")
+    print(f"模型总数: {len(models)}")
+    print(f"缺冷备(unit-nas-01): {len(missing_cold)}")
+    for x in missing_cold:
+        print(f"  - {x['path']}  ({x['bytes']/1024**3:.2f}G) hosts={x['hosts']}")
+    print(f"缺温备(unit-mac-02): {len(missing_warm)}")
+    for x in missing_warm:
+        print(f"  - {x['path']}  ({x['bytes']/1024**3:.2f}G) hosts={x['hosts']}")
+    print(f"缺primary: {len(missing_primary)}")
+    for x in missing_primary:
+        print(f"  - {x}")
+    print(f"无hosts: {len(no_hosts)}")
+    for x in no_hosts:
+        print(f"  - {x}")
+    # exit nonzero only when there are gaps? keep 0 for read-only report; caller can parse.
+    return 0
+
+
 def cmd_cold_backup(args) -> int:
     """把 SSOT 中各 primary 节点的模型增量同步到 NAS 冷备盘。dry-run 默认。"""
     models = parse_inventory(Path(args.inventory))
@@ -313,6 +359,10 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("--apply", action="store_true", help="真实写入（默认 dry-run）")
     pb.add_argument("--timeout", type=int, default=3600)
     pb.set_defaults(func=cmd_cold_backup)
+
+    pg = sub.add_parser("gaps", help="只读对账：SSOT 四层备份缺口（不做写入）")
+    pg.add_argument("--json", action="store_true")
+    pg.set_defaults(func=cmd_gaps)
     return p
 
 

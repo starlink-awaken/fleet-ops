@@ -230,7 +230,14 @@ def _gw_cred() -> str:
 
     网关已升级为 TLS + basic auth（另一路 agent 2026-12-13 改造）。
     凭据来源优先级：环境变量 GATEWAY_AUTH > ~/.config/fleet-ops/gateway.auth。
-    未配置时以无认证访问 —— 对白名单内的源 IP（127.0.0.1 / 中枢）仍可通。
+
+    ⚠ 2026-12-22 订正：原注释写「未配置时以无认证访问 —— 对白名单内的源 IP 仍可通」，
+    这是**错的**：nginx 里的 `allow/deny` 只管 **IP**（第 134–141 行），
+    `auth_basic` 是**另一层**（第 127–128 行）—— 白名单内的源 IP 访问**受保护路径**
+    照样 **401**。实测：家侧 100.68.80.44（在 allow 列表内）无凭据取 /services ⇒ 401，
+    带 genesis 凭据 ⇒ 200（网关 access log 15:27:56 两条并列）。
+    只有 `auth_basic off` 的免认证路径（/readiness、/healthz、/console-health、
+    /observatory-health）才真的免凭据。
     """
     v = os.environ.get("GATEWAY_AUTH")
     if v:

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- control-01(mini-home-01) LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.work-agent.mac-role-config-backup.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.work-agent.mac-role-config-backup</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/python3.13</string>
+		<string>-I</string>
+		<string>-B</string>
+		<string>__HOME__/.local/share/work-agent/mac-role-config-backup/mac-role-capture-integrated.316817e7f4da58a7/run.py</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>5</integer>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.local/state/work-agent/mac-role-config-backup/schedule.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.local/state/work-agent/mac-role-config-backup/schedule.log</string>
+</dict>
+</plist>

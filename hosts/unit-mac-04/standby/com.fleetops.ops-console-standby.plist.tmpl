@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-04 · ops-console 备用实例（standby）
+     2026-12-22 创造者决定：unit-mac-04 重新提供 18634，作为网关 upstream
+     ops_console_be 的 **backup** 后端（主 = unit-ops-01）。
+
+     与 2026-12-18 de-mac 记录的关系（重要，别混淆）：
+       那条记录针对的是**旧实例** —— label com.fleetops.ops-console，
+       其 plist 已被改名为 .retired-de-mac-20261218 / .retired-launchd-daemon-20261218T024457Z。
+       旧实例**保持退役**（守卫清单 config/unit-mac04-launchd-migration.json
+       继续要求该 label 在系统域与用户域都缺席）。
+       本 plist 是**新角色**：label 独立为 com.fleetops.ops-console-standby，
+       ⇒ 不与"旧 label 必须缺席"的守卫互相打架。
+
+     为什么绑 tailnet IP（100.106.3.109）而不是回环 + tailscale serve：
+       网关 location 的 proxy_set_header Host 是**主**后端节点的节点名
+       （unit-ops-01.starling-lungfish.ts.net），而 tailscale serve **按 Host 路由**
+       ⇒ 走回环+serve 的话，备用机会被 serve 判成"别的 Host"而 404。
+       tools/ops_console.py 自己的 host 参数帮助写的也是同一件事：
+       "备用机(unit-mac-04)只有绑 tailnet IP 才能做网关主备后端"。
+       实测（2026-12-22 网关视角）：任意 Host 头访问 100.106.3.109:18634 均 200。
+
+     监督方式（当前形态 = cron，不是 launchd）：
+       该机 0 个 console 用户登录 ⇒ 用户域 LaunchAgent **不加载**
+       （2026-12-18 重启复核实测：17 个用户域 LaunchAgent 全部没起来），
+       且非交互 SSH 会话里 launchctl bootstrap user/<uid> 会 EIO 5；
+       系统域 LaunchDaemon 需要 root（该机 sudo 要密码，无免密授权）。
+       ⇒ 无 root 前提下，cron（com.vix.cron，系统守护进程，与登录会话无关）
+         是该机唯一"无登录会话也生效"的监督机制。
+       实际生效形态：scripts/ops_console_standby_supervisor.sh + crontab（每 2 分钟）。
+       本文件是**升级路径**（拿到 sudo 后改用系统域 LaunchDaemon，
+       以 UserName=<用户> 运行；届时从 crontab 摘掉监督条目，两者不要同时跑）。
+
+     占位符 __HOME__ 由 scripts/install_unit_mac04_ops_console_standby.sh 渲染。 -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.fleetops.ops-console-standby</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>__HOME__/Project/fleet-ops/tools/ops_console.py</string>
+		<string>--port</string>
+		<string>18634</string>
+		<string>--host</string>
+		<string>100.106.3.109</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__HOME__/Project/fleet-ops</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/ops-console-standby.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/ops-console-standby-error.log</string>
+</dict>
+</plist>

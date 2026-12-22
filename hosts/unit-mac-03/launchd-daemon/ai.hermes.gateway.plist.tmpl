@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-03 LaunchDaemon template (migrated from ~/Library/LaunchAgents/ai.hermes.gateway.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.hermes.gateway</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.hermes/hermes-agent/venv/bin/python</string>
+		<string>-m</string>
+		<string>hermes_cli.main</string>
+		<string>gateway</string>
+		<string>run</string>
+		<string>--replace</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.hermes/hermes-agent/venv/bin:__HOME__/.hermes/hermes-agent/node_modules/.bin:/opt/homebrew/Cellar/node/26.0.0/bin:/opt/homebrew/opt/findutils/libexec/gnubin:__HOME__/bin:__HOME__/.local/bin:/opt/homebrew/opt/node/bin:/opt/homebrew/bin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/opt/pkg/env/active/bin:/opt/pmk/env/global/bin:/Library/Apple/usr/bin:/Applications/quarto/bin:/Applications/iTerm.app/Contents/Resources/utilities:/Applications/Obsidian.app/Contents/MacOS:/opt/homebrew/opt/fzf/bin:__HOME__/.lmstudio/bin</string>
+		<key>HERMES_HOME</key>
+		<string>__HOME__/.hermes</string>
+		<key>VIRTUAL_ENV</key>
+		<string>__HOME__/.hermes/hermes-agent/venv</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>__HOME__/.hermes/hermes-agent</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.hermes/logs/gateway.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.hermes/logs/gateway.error.log</string>
+</dict>
+</plist>

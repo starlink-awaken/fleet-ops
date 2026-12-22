@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- control-01(mini-home-01) LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.cockpit.dashboard.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.cockpit.dashboard</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/.local/bin/uv</string>
+		<string>run</string>
+		<string>--directory</string>
+		<string>__HOME__/.local/opt/omostation/projects/cockpit</string>
+		<string>python</string>
+		<string>-m</string>
+		<string>cockpit.dashboard_server</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>8090</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<key>RUNTIME_HOME</key>
+		<string>__HOME__/runtime</string>
+		<key>WORKSPACE_HOME</key>
+		<string>__HOME__/Workspace</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+		<key>Crashed</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Workspace/.omo/_delivery/cockpit-dashboard-stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Workspace/.omo/_delivery/cockpit-dashboard-stderr.log</string>
+</dict>
+</plist>

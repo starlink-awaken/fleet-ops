@@ -1040,6 +1040,115 @@ main() 里的注释也写了同一件事。**原因**（C 级实测）：网关 
 
 #### 九、本轮未做 / 如实登记
 
+### 二十、备用 upstream 纳入网关只读就绪通道（gateway_readiness）（2026-12-22 13:4x–14:0x CST）
+
+承接 §5.9 十九 的遗留登记第 6 条：「网关的 gateway_readiness.py 仍只探 5 个主后端，未含备用端点」。
+
+#### 一、先说问题：复核方看不到「备用位」这件事
+
+`deploy/net01/gateway_readiness.py` 是网关上那个**免认证**的只读核验通道（`/readiness`，经 nginx 反代），
+独立复核方没密码时全靠它判断后端死活。它的 `TARGETS` 是**手写的第二份后端清单**
+（脚本自己的注释写着「后端清单的唯一真源是 BACKENDS」，但**并没有** import BACKENDS ⇒ 注释与实现不符）。
+
+⇒ 后果（实测，2026-12-22 13:5x 前）：`/readiness` 报 **5/5 alive, verdict=OK**，
+而此时备用实例**已经**在 unit-mac-04 上跑着（§5.9 十九）⇒ **备用位对复核方完全隐形**：
+即使备用实例整个挂掉，复核方看到的仍是「全通」，**看不出网关已失去故障转移能力**。
+
+#### 二、改法：探测表带角色 + 输出显式给出故障转移就绪度
+
+- `TARGETS` 每项改为 `(名称, 角色, URL, Host)`，新增备用行：
+  `("ops-console-standby", "backup", "http://100.106.3.109:18634/healthz", "unit-mac-04.starling-lungfish.ts.net")`
+  ⇒ Host 给**备用实例自己**的节点 FQDN（它是直绑 tailnet IP、不经 serve；写自己的名字才经得起将来改成 serve）。
+- 输出新增 `role` 字段与三个汇总：`backends_primary_alive` / `backends_backup_alive` / `backends_backup_total`；
+  并给出 **`failover_ready`**（主备全在且至少有一个备用）⇒ 复核方一眼能区分
+  「主路径挂了」与「只是备用挂了」。`verdict` 口径不变（任一探针不通即 DEGRADED）。
+
+#### 三、漂移防线：把「第二份手写清单」变成**双向契约**（本轮的关键改动）
+
+脚本必须**独立部署**到网关、不带仓内代码 ⇒ 运行时没法 import BACKENDS ⇒ 漂移只能在**契约测试**这一层兜住
+（与仓内对 `config/fleet-gateway.conf` 的做法一致）。
+
+`tests/test_gateway_backend_contract.py` 新增 `test_readiness_targets_match_backends`（静态 `ast` 解析 TARGETS，不执行脚本）：
+
+1. **漏探针**要红：BACKENDS 里每个 (角色, IP, 端口) 都必须在 readiness 有探针；
+2. **多探针**要红：每个探针都必须在 BACKENDS 里真实存在；
+3. 探针名不许重复；
+4. **Host 头**必须是该后端**所在节点**的 FQDN（primary→中枢节点、backup→备用节点）。
+
+**变异测试实测会红**（4 类，逐条验过）：
+
+| 变异 | 结果 |
+|---|---|
+| 删掉备用行（漏探针） | RED |
+| 角色写错（backup→primary） | RED |
+| Host 写成主节点名 | RED |
+| 指向已退役 unit-mac-03 (100.93.88.38) | RED |
+| 还原后 | 10 passed |
+
+#### 四、上线与复验（C 级实测，2026-12-22 13:5x CST）
+
+- 部署：文件落到 `/home/ops/gateway/gateway_readiness.py`（sha256 `e6b839ad897a13066a3aebedcc094f2ece3a11b8c0425d1c44c0ab331b8bb48a`，7139 字节），
+  `systemctl --user restart gateway-readiness.service` ⇒ unit active（**不需要 sudo**：user 单元 + linger 已开）。
+- 本机 `/readiness`：**HTTP 200，53ms / 51ms / 50ms**（3 轮），`alive=6/6 verdict=OK failover_ready=True primary_alive=5 backup_alive=1/1`；
+  行明细：`hawkui/primary/200`、`world-observatory/primary/200`、`ops-console/primary/200`、
+  `ops-console-standby/backup/200`、`services-api/primary/200`、`fleet-hub/primary/200`。
+- 复核方视角（经 nginx、免认证）：`https://127.0.0.1:8443/readiness` → **HTTP 200，64ms**。
+- 延迟代价：加备用探针只多了约 3ms（47ms → 50ms）⇒ 复核通道仍远低于任何超时阈值。
+- **负控（证明这条备用探针真的在探、不是摆设）**：把备用实例停掉 ⇒ `/readiness` 变为 **alive=5/6、verdict=DEGRADED**，
+  行明细里 `ops-console-standby` 记 **000**、而 5 个 primary 全 200（不是把备用行删掉，也不是整条判据塌）；
+  恢复后立刻回到 **6/6 OK**（51ms）。⚠ 代价：备用挂时总延迟升到 **5.05s**（备用探针等满 5s 超时）⇒ 复核方的超时阈值要能吃下这个上限。
+
+#### 五、ops_selfcheck 复验（三轮，2026-12-22 13:55–14:03 CST）
+
+三轮自检（`python3 tools/ops_selfcheck.py --host ops@unit-ops-01 --gw-host ops@100.127.82.84 --gw https://127.0.0.1:8443 --json`，RC=1 / verdict=ISSUES），逐轮如实记录：
+
+**第 1 轮（2026-12-22 13:55:14 CST）—— 被本轮自己的负控实验污染，作废。**
+这一轮正好打在我自己做的「停备用实例做负控」的窗口里（备用实例 13:54:50–13:55:27 CST 停着）
+⇒ 4.9 段读出「间歇可达 2/3」。
+⚠ **自踩教训（写下来免得再犯）**：破坏性实验与自检**不要重叠** —— 否则会把「我刚停的东西」读成「链路在抖」。
+本轮结论作废，等环境恢复干净后重跑。
+
+**第 2 轮（2026-12-22 13:57:39 CST，干净）—— 本轮改造的判据全绿。**
+
+- ✅ 「网关 upstream 后端全部可达（**6 个**，从网关视角多轮探测）」
+  —— 6 个 = 5 主 + 1 备（备用端点 `100.106.3.109:18634` 也被多轮探到，不是只探主）。
+- problems 只剩两条，且**与本轮改造无关**：
+  1. `VIP 无响应 1 个: svc:doc-backup`
+  2. `观测受限 36/60`（观测点 tag:hub 的 ACL 可见面不足 ⇒ 看台 DOWN 判定不可信）
+- info：VIP 健康 20/21、审计日志最后一条 1 分钟前、服务观测 60 项 DOWN 36（观测受限 36、真 DOWN 0）、firing=14 crit=6 stale=6。
+
+**VIP 那条已验证是瞬时抖动（不是服务死）**：
+
+- 紧接着两轮 `python3 tools/vip_health.py --json`（家侧跑）⇒ **21/21 全活、零 dead**。
+- 失败对象**每轮会变**：上一轮（§5.9 十九 §八）报 `svc:omlx-studio-01`，本轮报 `svc:doc-backup`
+  ⇒ 是**路径抖动**，不是某个服务持续不可用。
+
+**第 3 轮（2026-12-22 14:02:48 CST）—— 4.5 段两条同时 ERR，但不是后端问题。**
+
+- problems：`网关 /readiness -> ERR`、`网关 /healthz -> ERR（经 ops@100.127.82.84 执行）`。
+- **同轮** 4.9 段仍然是「网关 upstream 后端全部可达（6 个）」⇒ 后端没问题。
+- 机理（证据支持，非直接抓到 rc）：4.5 的两条探测都是 `ssh ops@100.127.82.84` 之后在**网关自己身上** curl，
+  共用**同一条 SSH 跳板**、**同一时刻**一起 ERR；ERR 的定义是「stdout 里根本没有 http_code」，
+  而 curl 超时会打印 `000`（本机实测 rc=28 时 stdout 为 `000`）⇒ 只能是**连接层就失败了**
+  ⇒ 命中的是**家侧 → 网关那一跳的瞬时不通**（已知 tailnet 分钟级抖动），不是 nginx / readiness 服务的问题。
+- 立即复测（网关本机）：经 nginx 连打 `/readiness` **3 轮全 200**，`alive=6/6 verdict=OK failover_ready=True primary=5 backup=1/1`；
+  `gateway-readiness.service` = **active、NRestarts=0**（ActiveEnterTimestamp 13:52:48 CST ⇒ 部署后没重启过）。
+- 从 unit-ops-01 侧连打 **6 轮** `https://100.127.82.84:8443/readiness` 与 `/healthz` ⇒ **12/12 全 200**。
+
+⇒ **三轮合并结论**：本轮改造的判据（4.5 `/readiness` + 4.9 后端多轮探测）在**环境干净时全绿**；
+剩下三条 ISSUES 分别来自「瞬时路径抖动」（VIP 那条、4.5 那一跳）与「观测点 ACL 可见面不足」（36/60），**都不是本轮引入**。
+⚠ 代价已登记：4.5 的 ERR 在跳板抖动时会以「两条一起 ERR」的形式出现，**不能直接读成网关挂了**。
+
+#### 六、本节未做 / 如实登记
+
+- **readiness 的 TARGETS 仍是手写的**（脚本要独立部署 ⇒ 不能运行时 import 仓内代码）。
+  ⇒ 漂移风险由**契约测试**兜住（CI 门禁），不是由运行时保证。
+  ⚠ 谁改了 BACKENDS 而忘了改 TARGETS ⇒ **CI 会红**（这是刻意的）。
+- **网关的 `gateway_readiness.py` 仍只探 6 个后端**（5 主 + 1 备）；
+  该机其余五个端口（18633/18636/18637/3000/3001）仍无备用实例 ⇒ 没有可探的备用行。
+- 备用实例走 tailnet ⇒ **站点 tailnet 抖动会让这个探针偶发不通**（此时 verdict=DEGRADED、failover_ready=false，
+  但主路径可能好着）⇒ 复核方应**结合 role 字段**读结论，别把 DEGRADED 直接当成「网关挂了」。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

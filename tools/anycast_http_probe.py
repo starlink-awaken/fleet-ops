@@ -56,6 +56,7 @@ except ModuleNotFoundError:  # 3.9/3.10 回退
 REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
 DERP_MAP = REPO / "config" / "derp_map.toml"
+VIP_MAP = REPO / "config" / "vip_ip_map.json"
 TAILSCALE_BIN = "/opt/homebrew/bin/tailscale"
 TAILNET_DOMAIN = "starling-lungfish.ts.net"
 ALERT_HOST = "fleet-anycast"
@@ -177,6 +178,16 @@ def resolve_vip_ip(name: str) -> str | None:
             if ip.startswith("100."):
                 return ip
     except OSError:
+        pass
+    # 单位网节点 systemd-resolved 未注入 tailnet DNS，getaddrinfo 一律 gaierror；
+    # 只认 DNS 会把 20 个 VIP 全误判 dead（实测 VIP HTTP 200）。静态映射作回退。
+    try:
+        if VIP_MAP.exists():
+            mapping = json.loads(VIP_MAP.read_text(encoding="utf-8"))
+            ip = mapping.get(name)
+            if ip and str(ip).startswith("100."):
+                return str(ip)
+    except Exception:  # noqa: BLE001 - 映射损坏不阻断 DNS 已成功的路径
         pass
     return None
 

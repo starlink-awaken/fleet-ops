@@ -27,7 +27,9 @@ import drift_check  # noqa: E402
 
 THR = {
     "swap_used_pct": {"warn": 60, "crit": 90},
-    "swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024},
+    # ⚠ 2026-12-11(台账 §0.92): 判据组扩到四条(③ 的下限 1024⇒256, 新增 panic 现场两条护栏)。
+    "swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024,
+                     "segments_alarm_pct": 80, "compressed_alarm_pct": 20},
 }
 
 
@@ -117,9 +119,22 @@ class SwapResidue(unittest.TestCase):
     def test_missing_swap_warn_is_reported(self):
         f = self.findings(state_of(a={"swap_used_pct": 68.6, "mem_used_pct": 35.0,
                                        "swap_free_mb": 1285.0}),
-                          thr={"swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024}})
+                          thr={"swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024,
+                                                "segments_alarm_pct": 80,
+                                                "compressed_alarm_pct": 20}})
         self.assertEqual(len(f), 1)
         self.assertEqual(f[0]["key"], "thresholds")
+
+    def test_incomplete_criterion_group_is_reported(self):
+        """⚠ 2026-12-11(台账 §0.92): 判据组缺任何一条 ⇒ ⇒ 报「不可判定」, 不许用默认值蒙过去。"""
+        f = self.findings(state_of(a={"swap_used_pct": 68.6, "mem_used_pct": 35.0,
+                                       "swap_free_mb": 1285.0}),
+                          thr={"swap_used_pct": {"warn": 60, "crit": 90},
+                               "swap_residue": {"pressure_pct": 80, "min_headroom_mb": 1024}})
+        self.assertEqual(len(f), 1)
+        self.assertEqual(f[0]["key"], "thresholds")
+        self.assertIn("segments_alarm_pct", f[0]["msg"])
+        self.assertIn("compressed_alarm_pct", f[0]["msg"])
 
     def test_boolean_is_not_a_number(self):
         """bool 是 int 的子类 ⇒ True 不能当 1.0 用(否则 mem=True 会被判成「没有压力」)。"""
@@ -170,11 +185,13 @@ class SwapResidueThresholdsLive(unittest.TestCase):
         raw = drift_check.load_toml(drift_check.CONFIG / "thresholds.toml")
         cfg = raw.get("swap_residue")
         self.assertIsInstance(cfg, dict)
-        for key in ("pressure_pct", "min_headroom_mb"):
+        for key in ("pressure_pct", "min_headroom_mb", "segments_alarm_pct", "compressed_alarm_pct"):
             self.assertIsInstance(cfg.get(key), (int, float))
             self.assertNotIsInstance(cfg.get(key), bool)
         self.assertGreater(cfg["pressure_pct"], 0)
         self.assertGreater(cfg["min_headroom_mb"], 0)
+        self.assertGreater(cfg["segments_alarm_pct"], 0)
+        self.assertGreater(cfg["compressed_alarm_pct"], 0)
 
     def test_live_group_is_inert_for_collector(self):
         """本组没有 warn/crit ⇒ ⇒ 采集器(breaches)与面板(flatten)都看不见它 ⇒ ⇒ 零告警面影响。"""

@@ -30,6 +30,29 @@ case "$(uname -s)" in
         if (t+0 > 0) { printf "swap_total_mb=%.0f\n", t; printf "swap_free_mb=%.0f\n", f }
       }' 2>/dev/null
     fi
+    # ⚠⚠⚥ 2026-12-11 增补(台账 §0.87): panic 现场的两个百分比 —— **可实测**。
+    #   panic 日志原文(2026-12-05 unit-mac-04 内核 panic):
+    #     "Compressor Info: 21% of compressed pages limit (OK) and
+    #      100% of segments limit (BAD) with 100 swapfiles and LOW swap space"
+    #   ⇒⇒ 日志里印的这两个百分比就是 vm.compressor.pages_compressed / pages_compressed_limit
+    #     与 vm.compressor.segment.total / segment.limit ⇒⇒ 「崩溃现场」能被现场读数复现
+    #     ⇒⇒ swap 残留判据因此可以锚在崩溃现场, 而不是锚在拍脑袋的字节数上。
+    #   ⚠ panic_sig=darwin 是**平台适用性标记**: 有它 ⇒ 平台适用这两个百分比;
+    #     没有它(Linux 根本没有 compressor)⇒⇒ 该护栏**不适用**(不是"读不到")。
+    #     有标记但百分比读不到 ⇒⇒ 判定侧按「不可判定」处理 ⇒⇒ 不判残留(读不到 ≠ 没有)。
+    echo "panic_sig=darwin"
+    _pc=$(/usr/sbin/sysctl -n vm.compressor.pages_compressed 2>/dev/null) || _pc=""
+    _pcl=$(/usr/sbin/sysctl -n vm.compressor.pages_compressed_limit 2>/dev/null) || _pcl=""
+    _sg=$(/usr/sbin/sysctl -n vm.compressor.segment.total 2>/dev/null) || _sg=""
+    _sgl=$(/usr/sbin/sysctl -n vm.compressor.segment.limit 2>/dev/null) || _sgl=""
+    # ⚠ 分子为 0 是**有效读数**(没有压缩/没有 segment)⇒⇒ 不能拿 "> 0" 当"读到了"的前提,
+    #   否则 unit-mac-02(无 swap ⇒ 两个计数器都是 0)会被误判成"读不到"。
+    awk -v c="$_pc" -v l="$_pcl" 'BEGIN{
+      if (l ~ /^[0-9]+$/ && l+0 > 0 && c ~ /^[0-9]+$/) printf "compressor_pages_pct=%.2f\n", 100*c/l
+    }' 2>/dev/null
+    awk -v c="$_sg" -v l="$_sgl" 'BEGIN{
+      if (l ~ /^[0-9]+$/ && l+0 > 0 && c ~ /^[0-9]+$/) printf "compressor_seg_pct=%.2f\n", 100*c/l
+    }' 2>/dev/null
     # panic 报告: 用户级与系统级两个目录都要(2026-12-05 那次落在用户级目录)
     # ⚠ $HOME 未设置时 "$HOME/Library/..." 会退化成 "/Library/..." —— 与系统级目录
     #   是同一条路径, find 会把同一目录数两遍(计数翻倍)。故先判 HOME, 再逐个目录数。

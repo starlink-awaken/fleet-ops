@@ -49,19 +49,45 @@ crit = 90
 # 当前压力由 mem_used_pct 表达(macOS 取 memory_pressure 的 "System-wide memory free percentage",
 # Linux 取 MemAvailable)—— 采集面早就有这个指标, 只是 swap 判据没用它。
 #
-# 判定「低紧迫度的历史换出残留」要**同时**满足三条:
+# 判定「低紧迫度的历史换出残留」要**同时**满足:
 #   ① swap_used_pct ≥ [swap_used_pct].warn   (swap 占用确实高位)
 #   ② mem_used_pct < pressure_pct             (当前没有内存压力)
 #   ③ swap_free_mb ≥ min_headroom_mb         (swap 还有余量, 不是空间真挤)
+#   ④ panic 现场护栏(仅 macOS): compressor 的两个百分比**没到** 2026-12-05 崩溃现场那个比值
 # ⚠ 第③条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前, swap 95.4% 时
 #   RAM 只用了 38%(swap 余量仅 47 MB)—— 只看②会把这个**已知真阳性**错判成残留。
+#
+# ⚠⚠⚥ 2026-12-11 改(台账 §0.92): **只新增第④条, 不动第③条的下限** ——
+#   ⇒⇒ 净效果是「判残留」需要的证据**比旧版更多**(多两条硬护栏), 一条 alert 都不会被静默。
+#   · 新增第④条的依据: 2026-12-05 的 panic 日志把崩溃现场写成了两个**可实测的百分比**:
+#     "Compressor Info: 21% of compressed pages limit (OK) and
+#      **100% of segments limit (BAD)** with 100 swapfiles and LOW swap space"
+#     ⇒⇒ 这两个百分比 = vm.compressor.pages_compressed / .limit 与
+#       vm.compressor.segment.total / .limit ⇒⇒ 「崩溃现场」能被现场读数复现
+#       ⇒⇒ 判据因此多了一道**锚在崩溃现场**的硬护栏。
+#   · ⚠ 为什么**不**把 ③ 的下限从 1024 调低(哪怕 §0.86 里那个 913 vs 1043 的切口很荒唐):
+#     崩溃现场那次的余量是 **47MB**, 而 47MB↔1024MB 这整片区间**一个证据都没有**
+#     (崩溃样本只有 1 个)⇒⇒ 调低它等于用一个无证据的区间换掉另一个无证据的区间;
+#     而**误判成残留的代价是漏掉真阳性**(内核 panic)⇒⇒ 代价不对称 ⇒⇒ 不动它。
+#     ⇒⇒ 那个 913 vs 1043 的切口是**已知且刻意保留**的: 它让 unit-mac-04(崩过那台)
+#       继续保留 swap crit —— 按崩溃现场的百分比看它其实还不够紧(segments 30% vs 100%,
+#       compressed 7.9% vs 21-25%, 余量 533MB vs 47MB)⇒⇒ 但它有**活的**装载风险
+#       (oMLX 68GB 权重, 台账 §0.4 F21 未裁决)⇒⇒ **宁可留一条吵的 crit, 不许静默**。
+#     ⇒⇒ 待 F21 裁决后, 若确认它的风险另有专门告警在盯, 再回来重锚这条下限(证据齐了再动)。
+#   · 第④条的平台适用性: 只有 macOS 有 compressor ⇒ 探针用 panic_sig 标记声明平台
+#     ⇒ 平台不适用(Linux)⇒ 跳过第④条; 平台适用但读不到 ⇒ ⇒ 不可判定 ⇒ ⇒ 不判残留。
 [swap_residue]
 pressure_pct = 80        # 当前 RAM 占用低于此值 ⇒ 没有内存压力
-min_headroom_mb = 1024   # swap 余量低于此值 ⇒ 空间真挤, 一律不算残留
-# 2026-12-13 加宽（实测 MBP 128GB 被误判 crit）：
+min_headroom_mb = 1024  # swap 余量低于此值 ⇒ 空间真挤, 一律不算残留(锚点: 崩溃现场 47MB)
+segments_alarm_pct = 80 # compressor segments 占上限 ≥ 此值 ⇒ 接近崩溃现场 ⇒ 一律当真风险
+                         #   锚点: panic 日志 "100% of segments limit (BAD)" ⇒⇒ 留 20 个百分点余量。
+                         #   机队现值最高 30.29%(unit-mac-04)⇒⇒ 余量约 2.6 倍。
+compressed_alarm_pct = 20 # compressed pages 占上限 ≥ 此值 ⇒ 接近崩溃现场 ⇒ 一律当真风险
+                         #   锚点: panic 日志 "21% of compressed pages limit (OK)" / "25% ... (OK)"
+                         #   ⇒⇒ 取 20%(崩过那次的下界之下)。机队现值最高 8.96%(control-01)。
+# 2026-12-13 加宽（实测 MBP 128GB 被误判 crit；合入时并入共享判据函数）：
 # 内存压力**很低**时，swap 余量小并不可怕 —— 内核需要时会释放。
-# 例：MBP 128GB / 内存闲置 82% / 22.9GB 历史 swap 残留 ⇒ 余量仅 658MB，
-#     旧判据下 min_headroom 1024 不满足 ⇒ 报 crit，但实际毫无风险。
+# 仍须通过上面的 panic_sig 现场护栏与 sig_missing 不可判定护栏。
 relief_pct = 50                # RAM 占用低于此值 ⇒ 压力很低
 relief_min_headroom_mb = 256   # 此时允许余量低到 256MB 仍算残留
 

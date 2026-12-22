@@ -468,3 +468,101 @@ def validate_endpoints(hosts: list[dict], endpoints: list[dict]) -> list[str]:
 
 def active(hosts: list[dict]) -> list[dict]:
     return [h for h in hosts if h.get("status") in ("active", "optional")]
+
+
+# ───────────────── swap 残留判据(判定侧与检测侧共用这一份) ─────────────────
+# 2026-12-11(台账 §0.87)。判据组是 [swap_residue](config/thresholds.toml)。
+#
+# 为什么规则只能有一份实现: 判定侧(告警面 collect.py)与检测侧(漂移面 drift_check.py)
+# 必须**永远同口径** ⇒ ⇒ 同一条规则只能有一份代码 ⇒ ⇒ 放这里两边都 import。
+SWAP_RESIDUE_GROUP = "swap_residue"
+# 崩溃现场(2026-12-05 unit-mac-04 内核 panic)的两个百分比 —— panic 日志原文:
+#   "Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)
+#    with 100 swapfiles and LOW swap space"
+# ⇒ ⇒ 「崩溃现场」是可以被**现场读数复现**的, 不必靠猜。
+SWAP_SIG_KEYS = ("compressor_seg_pct", "compressor_pages_pct")
+
+
+def _num(value: object) -> float | None:
+    """数值化: bool 不算数(它是 int 的子类, 会让 True 变成 1.0)。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def swap_residue_assessment(metrics: dict, thr: dict) -> dict:
+    """判定「swap 高位」是当前内存压力, 还是低紧迫度的历史换出残留。
+
+    返回 {"verdict": str, "residue": bool, "detail": dict}。
+    verdict:
+      "unknown"   —— 判据读不到或阈值组不完整 ⇒ ⇒ **不判残留**(读不到 ≠ 没有)
+      "pressure"  —— 当前 RAM 有压力(mem_used_pct ≥ pressure_pct)
+      "tight"     —— swap 空间真挤(swap_free_mb < min_headroom_mb)
+      "panic_sig" —— compressor 到了 2026-12-05 崩溃现场的那个比值 ⇒ ⇒ 一律当真风险
+      "residue"   —— 全部通过 ⇒ ⇒ 历史换出残留(紧迫度低)
+
+    ⚠ panic_sig 护栏的适用性: 只有 macOS 有 compressor(⇒ panic_sig 标记)。
+      平台**不适用**(Linux)⇒ 跳过该护栏; 平台适用但**读不到**⇒ ⇒ 不可判定 ⇒ ⇒ 不判残留
+      (「读不到 ≠ 没有」)。这条区分靠探针的 panic_sig 标记承担, 不能靠"键缺了就当不适用"。
+    """
+    cfg = thr.get(SWAP_RESIDUE_GROUP)
+    cfg = cfg if isinstance(cfg, dict) else {}
+    pressure_pct = _num(cfg.get("pressure_pct"))
+    min_headroom = _num(cfg.get("min_headroom_mb"))
+    relief_pct = _num(cfg.get("relief_pct"))
+    relief_headroom = _num(cfg.get("relief_min_headroom_mb"))
+    seg_alarm = _num(cfg.get("segments_alarm_pct"))
+    comp_alarm = _num(cfg.get("compressed_alarm_pct"))
+    detail: dict = {
+        "pressure_pct": pressure_pct,
+        "min_headroom_mb": min_headroom,
+        "segments_alarm_pct": seg_alarm,
+        "compressed_alarm_pct": comp_alarm,
+    }
+    # 阈值组不完整 ⇒ ⇒ 无法判定(不许用默认值蒙过去)。
+    if None in (pressure_pct, min_headroom, seg_alarm, comp_alarm):
+        detail["missing_thresholds"] = sorted(
+            k for k, v in (("pressure_pct", pressure_pct), ("min_headroom_mb", min_headroom),
+                           ("segments_alarm_pct", seg_alarm), ("compressed_alarm_pct", comp_alarm))
+            if v is None)
+        return {"verdict": "unknown", "residue": False, "detail": detail}
+
+    mem = _num(metrics.get("mem_used_pct"))
+    free = _num(metrics.get("swap_free_mb"))
+    detail["mem_used_pct"] = mem
+    detail["swap_free_mb"] = free
+    if mem is None or free is None:
+        detail["missing_metrics"] = [k for k, v in (("mem_used_pct", mem), ("swap_free_mb", free))
+                                     if v is None]
+        return {"verdict": "unknown", "residue": False, "detail": detail}
+    if mem >= pressure_pct:
+        return {"verdict": "pressure", "residue": False, "detail": detail}
+
+    # panic 现场护栏(仅在平台适用时)。⚠ 顺序: 它比③更硬 —— 「就是崩溃现场那个状态」
+    #   是最强的真风险理由 ⇒⇒ 命中它就以此定性(文案也要点明为什么)。
+    sig_missing = False
+    if metrics.get("panic_sig"):
+        seg = _num(metrics.get("compressor_seg_pct"))
+        comp = _num(metrics.get("compressor_pages_pct"))
+        detail["compressor_seg_pct"] = seg
+        detail["compressor_pages_pct"] = comp
+        if seg is None or comp is None:
+            sig_missing = True          # 平台适用但读不到 ⇒⇒ 记下来, 后面再决定怎么定性
+        elif seg >= seg_alarm or comp >= comp_alarm:
+            return {"verdict": "panic_sig", "residue": False, "detail": detail}
+    relief_ok = (
+        relief_pct is not None and relief_headroom is not None
+        and mem < relief_pct and free >= relief_headroom
+    )
+    if relief_ok:
+        detail["relief_applied"] = True
+    if free < min_headroom and not relief_ok:
+        # swap 空间真挤 —— 这条比"百分比读不到"更硬 ⇒⇒ 即便百分比缺失也按它定性。
+        # 例外: 满足 main 2026-12-13 低内存压力放宽(relief_pct/relief_min_headroom_mb)时继续走残留判定。
+        return {"verdict": "tight", "residue": False, "detail": detail}
+    if sig_missing:
+        detail["missing_metrics"] = [k for k, v in (("compressor_seg_pct", detail.get("compressor_seg_pct")),
+                                                    ("compressor_pages_pct", detail.get("compressor_pages_pct")))
+                                     if v is None]
+        return {"verdict": "unknown", "residue": False, "detail": detail}
+    return {"verdict": "residue", "residue": True, "detail": detail}

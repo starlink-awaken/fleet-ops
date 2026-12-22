@@ -51,8 +51,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import notify
-from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, load_inventory, load_toml,
-                     local_config_dir, local_host_id, state_dir)
+from fleetlib import (CONFIG, MOBILE_ENDPOINT_NAME, REPO, SWAP_RESIDUE_GROUP, load_inventory, load_toml,
+                     local_config_dir, local_host_id, state_dir, swap_residue_assessment)
 
 # 第三层(站网关)的判据逻辑住在判据评估器里 ⇒ ⇒ 这里**只取用**它, 不另写一套口径
 # ⇒ ⇒ 免得「评估器认的判据」与「告警侧认的判据」悄悄分叉(SSOT)。
@@ -552,7 +552,8 @@ def collect_launch_findings_from_disk() -> list[dict]:
 #   前, swap 95.4% 而 RAM 只用 38%(swap 余量仅 47MB)—— 高 swap 本身就是真风险
 #   (活着的进程的页被换出去了, 机器在颠簸)。所以本检查项只把「这条告警紧迫度低」
 #   这件事讲清楚 ⇒ ⇒ 降级/合并键/改文案这类判据改动留给 collect.py 那层由人裁决。
-SWAP_RESIDUE_GROUP = "swap_residue"
+# ⚠ 2026-12-11(台账 §0.87): 判据本体移到 fleetlib.swap_residue_assessment —— 检测侧与
+#   判定侧共用同一份实现 ⇒⇒ 两边不可能悄悄分叉(SWAP_RESIDUE_GROUP 也从那里取)。
 
 
 def _num(value: object) -> float | None:
@@ -575,7 +576,8 @@ def _swap_residue_assess(state: dict, thr: dict, state_err: str | None = None
     """内部: (findings, 覆盖率)。判定与覆盖率必须同源 ⇒ ⇒ 不允许各算各的。"""
     findings: list[dict] = []
     coverage = {"hosts_total": 0, "with_swap": 0, "swap_high": 0,
-                "judged": 0, "residue": 0, "pressure": 0, "tight": 0, "unknown": 0}
+                "judged": 0, "residue": 0, "pressure": 0, "tight": 0,
+                "panic_sig": 0, "unknown": 0}
 
     def add(key: str, msg: str) -> None:
         # severity=info: 这是**元信息**(告警面在讲错一件事), 不是舰队故障 ⇒ ⇒ 不占
@@ -591,10 +593,14 @@ def _swap_residue_assess(state: dict, thr: dict, state_err: str | None = None
     cfg = cfg if isinstance(cfg, dict) else {}
     pressure_pct = _num(cfg.get("pressure_pct"))
     min_headroom = _num(cfg.get("min_headroom_mb"))
-    if pressure_pct is None or min_headroom is None:
+    seg_alarm = _num(cfg.get("segments_alarm_pct"))
+    comp_alarm = _num(cfg.get("compressed_alarm_pct"))
+    if None in (pressure_pct, min_headroom, seg_alarm, comp_alarm):
         add("thresholds", f"thresholds.toml 的 [{SWAP_RESIDUE_GROUP}] 判据不完整"
                           f"(pressure_pct={cfg.get('pressure_pct')!r}, "
-                          f"min_headroom_mb={cfg.get('min_headroom_mb')!r})"
+                          f"min_headroom_mb={cfg.get('min_headroom_mb')!r}, "
+                          f"segments_alarm_pct={cfg.get('segments_alarm_pct')!r}, "
+                          f"compressed_alarm_pct={cfg.get('compressed_alarm_pct')!r})"
                           f" ⇒ ⇒ 无法判定 swap 残留")
         return findings, coverage
 
@@ -622,22 +628,43 @@ def _swap_residue_assess(state: dict, thr: dict, state_err: str | None = None
         coverage["swap_high"] += 1
         mem = _num(m.get("mem_used_pct"))
         free_mb = _num(m.get("swap_free_mb"))
-        if mem is None or free_mb is None:
+        # ⚠ 判据本体在 fleetlib.swap_residue_assessment(与 collect.py 的告警侧同一份)。
+        #   ⚠ 缺项的判定也归它管(mem/swap_free_mb 缺、panic_sig 平台适用但百分比缺)⇒⇒
+        #   这里不再另写一份"缺项"规则 ⇒⇒ 两边不可能对同一台机器给出不同结论。
+        assess = swap_residue_assessment(m, thr)
+        verdict = assess["verdict"]
+        if verdict == "unknown":
             coverage["unknown"] += 1
-            missing = "mem_used_pct" if mem is None else "swap_free_mb"
+            missing = ",".join(assess["detail"].get("missing_metrics") or []) or "判据读不到"
             add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但 {missing} 缺失 "
                      f"⇒ ⇒ 无法判定这一条(读不到 ≠ 没有)")
             continue
         coverage["judged"] += 1
-        if mem >= pressure_pct:
+        if verdict == "pressure":
             coverage["pressure"] += 1
             continue                       # 当前有内存压力 ⇒ 不是残留(collect.py 的 swap 告警是对的)
-        if free_mb < min_headroom:
+        if verdict == "tight":
             coverage["tight"] += 1
             continue                       # swap 空间真挤 ⇒ 是真风险, 不算残留(见文件头注释)
+        if verdict == "panic_sig":
+            coverage["panic_sig"] += 1
+            detail = assess["detail"]
+            add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 且 compressor 到了 "
+                     f"2026-12-05 崩溃现场那个比值(segments {detail.get('compressor_seg_pct'):g}% / "
+                     f"compressed pages {detail.get('compressor_pages_pct'):g}%)"
+                     f" ⇒ ⇒ 这一条是**真风险**, 不是历史换出残留")
+            continue
         coverage["residue"] += 1
+        detail = assess["detail"]
+        seg = detail.get("compressor_seg_pct")
+        comp = detail.get("compressor_pages_pct")
+        sig = ""
+        if isinstance(seg, (int, float)) and isinstance(comp, (int, float)):
+            sig = (f", 且 compressor 离 2026-12-05 崩溃现场还有余量"
+                   f"(segments {seg:g}% < {seg_alarm:g}% / compressed pages {comp:g}% < {comp_alarm:g}%)")
         add(hid, f"swap_used_pct={swap:g}% (≥ {swap_warn:g}%) 但当前 mem_used_pct={mem:g}% "
                  f"< {pressure_pct:g}%(没有内存压力), 且 swap 还剩 {free_mb:g} MB 余量 "
+                 f"(≥ {min_headroom:g} MB){sig} "
                  f"⇒ ⇒ 这是**历史换出残留**不是当前内存压力 ⇒ ⇒ 本条 swap 告警紧迫度低"
                  f"(不据此抑制 collect.py 的告警)")
     return findings, coverage

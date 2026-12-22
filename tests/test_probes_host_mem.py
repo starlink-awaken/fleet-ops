@@ -317,5 +317,72 @@ class HostMemHangingFindTests(unittest.TestCase):
                          f"探针往 stderr 写了东西: {self.proc.stderr!r}")
 
 
+class PanicSignatureProbeTests(unittest.TestCase):
+    """⚠ 2026-12-11(台账 §0.92): panic 现场的两个百分比必须能被现场读数复现。
+
+    2026-12-05 unit-mac-04 内核 panic 日志原文:
+      "Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)"
+    ⇒⇒ 这两个百分比 = vm.compressor.pages_compressed / pages_compressed_limit 与
+      vm.compressor.segment.total / segment.limit ⇒⇒ 探针要把它们**采上来**,
+      swap 残留判据才能锚在崩溃现场而不是拍脑袋的字节数上。
+
+    平台口径: 只有 macOS 有 compressor ⇒ panic_sig 标记与两个百分比都只在 Darwin 产出;
+    Linux 上这两个指标**不存在**(不适用 ≠ 失败 ⇒ 不许输出 0 冒充)。
+    """
+
+    def setUp(self):
+        self.proc = run_probe()
+        self.keys = parse_keys(self.proc.stdout)
+
+    @staticmethod
+    def sysctl_int(name):
+        proc = subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True)
+        if proc.returncode != 0:
+            return None
+        try:
+            return int(proc.stdout.strip())
+        except ValueError:
+            return None
+
+    @unittest.skipUnless(SYSTEM == "Darwin", "compressor 只有 macOS 有")
+    def test_panic_sig_marker_is_present(self):
+        """平台适用性标记必须恒有 —— 判定侧靠它区分「不适用」与「读不到」。"""
+        self.assertEqual(self.keys.get("panic_sig"), "darwin")
+
+    @unittest.skipUnless(SYSTEM == "Darwin", "compressor 只有 macOS 有")
+    def test_percentages_match_the_sysctl_source(self):
+        """采上来的百分比必须与现场 sysctl 读数一致(不许自己造一个数)。"""
+        for metric, num, lim in (("compressor_seg_pct", "vm.compressor.segment.total",
+                                  "vm.compressor.segment.limit"),
+                                 ("compressor_pages_pct", "vm.compressor.pages_compressed",
+                                  "vm.compressor.pages_compressed_limit")):
+            n = self.sysctl_int(num)
+            l = self.sysctl_int(lim)
+            if n is None or not l:
+                self.assertNotIn(metric, self.keys, f"{num} 读不到 ⇒⇒ {metric} 必须整行不输出")
+                continue
+            self.assertIn(metric, self.keys)
+            got = float(self.keys[metric])
+            self.assertAlmostEqual(got, 100.0 * n / l, places=1,
+                                   msg=f"{metric} 与现场 sysctl 读数不符")
+
+    @unittest.skipUnless(SYSTEM == "Darwin", "compressor 只有 macOS 有")
+    def test_percentages_are_in_range(self):
+        """百分比必须是 0..100 的实数(不是空、不是 NaN)。"""
+        for metric in ("compressor_seg_pct", "compressor_pages_pct"):
+            if metric not in self.keys:
+                continue
+            val = float(self.keys[metric])
+            self.assertGreaterEqual(val, 0.0)
+            self.assertLessEqual(val, 100.0)
+
+    @unittest.skipIf(SYSTEM == "Darwin", "Linux 没有 compressor")
+    def test_linux_has_no_panic_signature(self):
+        """Linux 上这两个指标**不存在** ⇒⇒ 不许输出 0 冒充(不适用 ≠ 失败)。"""
+        self.assertNotIn("panic_sig", self.keys)
+        self.assertNotIn("compressor_seg_pct", self.keys)
+        self.assertNotIn("compressor_pages_pct", self.keys)
+
+
 if __name__ == "__main__":
     unittest.main()

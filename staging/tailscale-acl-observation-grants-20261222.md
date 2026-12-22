@@ -67,3 +67,13 @@ done
 - 本修改只影响 ACL 策略源清单，**不自动生效**；须 owner 在 Tailscale 管理台应用后才会下发 netmap。
 - 应用后各节点 netmap 刷新可能需要数分钟；若 unit-ops-01 仍不通，核对 `PacketFilterRules[5]` 的 src 是否含 100.111.221.105。
 - 这是 selfcheck 台账 §九「观测受限 36/60」中一条可消除的观测盲区。
+
+## 七、应用回执（2026-12-22，C）
+
+owner 授权后已应用到 Tailscale 控制面：
+
+- `POST /api/v2/tailnet/-/acl` → `200`；随后 `GET` 回读对比本次 POST 前后：79 条 grant 中**仅 5 处变化**，每处只在 `src` 末尾追加 `host:unit-ops-01-node`（索引 55/56/57/58/60），dst/ip 与 grant 总数均未变。
+- 应用后 ACL 全量快照落盘 `config/tailscale-acl-applied-20261222.json`（与 `20261221` 快照相比还含他轨期间已生效的 derpMap/autoApprovers/ssh 及 9 条其他 grant 变更，均非本提案所改，未触碰）。
+- 从 `unit-ops-01`（经 `fleet-svc-b` LAN 跳板）实测 5 个观测 VIP：`100.96.80.6:9090 OPEN`、`100.107.228.14:3000 OPEN`、`100.75.140.191:9093 OPEN`、`100.122.55.191:3100 OPEN`、`100.93.186.188:9099 OPEN`（5/5）。
+- `unit-ops-01` 上 `anycast_http_probe.py --check` 由 14/20 恢复到 **20/20**（首轮 `svc:omlx-studio-01` 瞬时抖动，复测 20/20 全 alive）。
+- 回滚仍按第五节：从这 5 条 grant 的 `src` 移除 `host:unit-ops-01-node` 后重新应用。

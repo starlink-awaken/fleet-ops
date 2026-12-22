@@ -55,6 +55,7 @@ except ModuleNotFoundError:  # 3.9/3.10 回退
 
 REPO = Path(__file__).resolve().parent.parent
 REGISTRY = REPO / "config" / "tailscale-service-registry.toml"
+DERP_MAP = REPO / "config" / "derp_map.toml"
 TAILSCALE_BIN = "/opt/homebrew/bin/tailscale"
 TAILNET_DOMAIN = "starling-lungfish.ts.net"
 ALERT_HOST = "fleet-anycast"
@@ -114,6 +115,56 @@ def expected_services() -> dict[str, dict]:
             "note": str(s.get("note", "")),
         }
     return out
+
+
+def expected_derp_endpoints() -> list[tuple[str, int]]:
+    """从 derp_map.toml 读自建 DERP 端点（ipv4 优先，hostname 兜底），供代理白名单探测。"""
+    if not DERP_MAP.exists():
+        raise RegistryError(f"derp_map 不存在: {DERP_MAP}")
+    if tomllib is None:
+        raise RegistryError("无 tomllib/tomli，无法解析 derp_map")
+    try:
+        cfg = tomllib.loads(DERP_MAP.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise RegistryError(f"derp_map 解析失败: {exc}") from exc
+    seen: set[tuple[str, int]] = set()
+    out: list[tuple[str, int]] = []
+    for r in cfg.get("region", []):
+        host = r.get("ipv4") or r.get("hostname")
+        if not host:
+            continue
+        ep = (str(host), int(r.get("port") or 443))
+        if ep not in seen:
+            seen.add(ep)
+            out.append(ep)
+    return out
+
+
+def proxy_whitelist_check(proxy_addr: str) -> dict:
+    """对本机 tailscaled 的 CONNECT 代理逐端点探测，403 即白名单漂移。
+
+    2026-12-22 根因：代理白名单缺自建 DERP IP ⇒ CONNECT 返回 403 ⇒ tailscaled
+    PollNetMap 超时、控制面掉线，而 VIP HTTP 仍全 200，巡检静默数小时。
+    """
+    host, sep, port_s = proxy_addr.rpartition(":")
+    if not sep or not port_s.isdigit():
+        raise RegistryError(f"非法代理地址 {proxy_addr!r}，需 host:port")
+    endpoints = expected_derp_endpoints()
+    results = []
+    for target, tport in endpoints:
+        status = "no-response"
+        try:
+            s = socket.create_connection((host, int(port_s)), timeout=5)
+            s.sendall(f"CONNECT {target}:{tport} HTTP/1.1\r\nHost: {target}:{tport}\r\n\r\n".encode())
+            s.settimeout(5)
+            line = s.recv(200).decode(errors="replace").splitlines()
+            status = line[0] if line else "no-response"
+            s.close()
+        except Exception as exc:  # noqa: BLE001
+            status = f"ERROR:{type(exc).__name__}"
+        results.append({"target": f"{target}:{tport}", "status": status})
+    forbidden = [r for r in results if "403" in r["status"]]
+    return {"proxy": proxy_addr, "results": results, "forbidden": forbidden}
 
 
 def resolve_vip_ip(name: str) -> str | None:
@@ -287,6 +338,8 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="只探测不告警")
     ap.add_argument("--only", default="", help="只探名字含此串的 VIP")
     ap.add_argument("--verbose", action="store_true", help="打印每个 VIP 的 pong from")
+    ap.add_argument("--proxy-check", default="", metavar="HOST:PORT",
+                    help="探测 tailscaled 的 CONNECT 代理白名单，403 即 crit 告警（单位网节点用）")
     ap.add_argument("--self-heal-local", action="store_true",
                     help="本机自愈：清本机 advertise 但 registry 期望非本机的 serve（默认 dry-run）")
     ap.add_argument("--apply", action="store_true",
@@ -334,6 +387,28 @@ def main() -> int:
 
     print(json.dumps(results, ensure_ascii=False, indent=2))
 
+    proxy_bad = False
+    if args.proxy_check:
+        try:
+            proxy_result = proxy_whitelist_check(args.proxy_check)
+        except RegistryError as exc:
+            print(f"[UNUSABLE] 代理白名单探测不可用: {exc}", file=sys.stderr)
+            return 2
+        proxy_bad = bool(proxy_result["forbidden"])
+        print(json.dumps({"proxy_check": proxy_result}, ensure_ascii=False, indent=2))
+        if not args.check:
+            try:
+                notify = _notify_import()
+                if proxy_bad:
+                    msg = (f"CONNECT 代理 {args.proxy_check} 对 "
+                           f"{', '.join(r['target'] for r in proxy_result['forbidden'])} 返回 403，"
+                           f"白名单漂移会让 tailscaled 控制面掉线")
+                    notify.send(ALERT_HOST, "anycast-proxy-whitelist-broken", "crit", msg)
+                else:
+                    notify.resolve(ALERT_HOST, "anycast-proxy-whitelist-broken")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[warn] 代理白名单告警发送失败: {exc}", file=sys.stderr)
+
     if args.self_heal_local:
         try:
             plan = self_heal_local(apply=args.apply, only=args.only)
@@ -355,11 +430,15 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 - 告警失败不影响巡检结论
             print(f"[warn] 告警发送失败（不影响巡检）: {exc}", file=sys.stderr)
 
-    if dead:
-        print(f"[FAIL] {len(dead)} 个 VIP 无响应: {', '.join(dead)}", file=sys.stderr)
+    if dead or proxy_bad:
+        if dead:
+            print(f"[FAIL] {len(dead)} 个 VIP 无响应: {', '.join(dead)}", file=sys.stderr)
+        if proxy_bad:
+            print("[FAIL] CONNECT 代理白名单漂移（403），tailscaled 控制面有掉线风险", file=sys.stderr)
         return 1
     print(f"[ok] {len(results)} 个 VIP 全部有响应", file=sys.stderr)
     return 0
+
 
 
 if __name__ == "__main__":

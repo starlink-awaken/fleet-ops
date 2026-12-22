@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-03 LaunchDaemon template (migrated from ~/Library/LaunchAgents/ai.modelfleet.d.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.modelfleet.d</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/python3</string>
+		<string>__HOME__/Project/fleet-ops/tools/model_fleet/server.py</string>
+		<string>--host</string>
+		<string>127.0.0.1</string>
+		<string>--port</string>
+		<string>18690</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/modelfleet.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/modelfleet.err.log</string>
+</dict>
+</plist>

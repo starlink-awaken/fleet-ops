@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-03 LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.omostation.embed-node.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.omostation.embed-node</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/omlx-embed/.venv/bin/python</string>
+		<string>__HOME__/omlx-embed/embed_node_server.py</string>
+		<string>--port</string>
+		<string>18700</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/tmp/embed-node.log</string>
+	<key>StandardErrorPath</key>
+	<string>/tmp/embed-node.log</string>
+</dict>
+</plist>

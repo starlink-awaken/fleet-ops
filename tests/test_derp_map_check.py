@@ -39,6 +39,29 @@ EFFECTIVE = {
     }
 }
 
+
+def _consistent_effective_from_repo():
+    rows = derp_map_check.load_expected(ROOT / "config" / "derp_map.toml")
+    regions = {}
+    for row in rows:
+        rid = row["region_id"]
+        node = {
+            "Name": row.get("label", f"region-{rid}"),
+            "RegionID": rid,
+            "HostName": row["hostname"],
+            "DERPPort": row.get("port", 8443),
+            "STUNPort": 3478,
+        }
+        if row.get("ipv4"):
+            node["IPv4"] = row["ipv4"]
+        if row.get("cert_name"):
+            node["CertName"] = row["cert_name"]
+        regions[str(rid)] = {"RegionID": rid, "Nodes": [node]}
+    return {"Regions": regions}
+
+
+CONSISTENT_EFFECTIVE = _consistent_effective_from_repo()
+
 # 目标值(901 改指 tencent-sh 之后的证书写法): 2026-12-09 控制台实改后用 **CN 形式**,
 # 与 region 900 同形 —— 不用 sha256-raw 钉住(理由见 config/derp_map.toml 的说明:
 # 钉住那一支要求节点 IPv4 == hostname, 与"按域名解析、无 IPv4"的节点形态不兼容)。
@@ -61,7 +84,7 @@ def one_region_effective(node, region_id=901):
 class DerpMapCompareTests(unittest.TestCase):
     def test_matching_region_has_no_drift(self):
         expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
-        self.assertEqual(derp_map_check.compare(expected, EFFECTIVE), [])
+        self.assertEqual(derp_map_check.compare(expected, {"Regions": {"900": EFFECTIVE["Regions"]["900"]}}), [])
 
     def test_hostname_drift_is_reported(self):
         expected = [{"region_id": 901, "hostname": "derp.fshwjw.top", "ipv4": "",
@@ -74,11 +97,37 @@ class DerpMapCompareTests(unittest.TestCase):
         self.assertEqual(hits[0]["actual"], "120.48.23.127")
 
     def test_missing_region_is_reported(self):
-        expected = [{"region_id": 902, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        expected = [{"region_id": 907, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
         drift = derp_map_check.compare(expected, EFFECTIVE)
         hits = drift_for(drift, "region")
         self.assertEqual(len(hits), 1)
-        self.assertEqual(hits[0]["region_id"], 902)
+        self.assertEqual(hits[0]["region_id"], 907)
+
+    def test_unexpected_custom_region_is_reported(self):
+        expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        effective = {
+            "Regions": {
+                "900": {"RegionID": 900, "Nodes": [{"HostName": "derp.fshwjw.top"}]},
+                "902": {"RegionID": 902, "Nodes": [{"HostName": "old.example"}]},
+                "28": {"RegionID": 28, "Nodes": [{"HostName": "derp28d.tailscale.com"}]},
+            }
+        }
+        drift = derp_map_check.compare(expected, effective)
+        self.assertEqual(
+            [item for item in drift if item["field"] == "unexpected_region"],
+            [{"region_id": 902, "field": "unexpected_region",
+              "expected": "(不在仓内期望值)", "actual": "(控制面存在)"}],
+        )
+
+    def test_public_region_is_not_treated_as_extra_custom_region(self):
+        expected = [{"region_id": 900, "hostname": "derp.fshwjw.top", "ipv4": "", "cert_name": ""}]
+        effective = {
+            "Regions": {
+                "900": {"RegionID": 900, "Nodes": [{"HostName": "derp.fshwjw.top"}]},
+                "1": {"RegionID": 1, "Nodes": [{"HostName": "derp1i.tailscale.com"}]},
+            }
+        }
+        self.assertEqual(derp_map_check.compare(expected, effective), [])
 
     def test_cert_name_drift_is_reported_with_expected_and_actual(self):
         """证书指纹是本工具存在的唯一理由 ⇒ 指纹不符必须报出来。"""
@@ -153,10 +202,24 @@ class DerpMapCompareTests(unittest.TestCase):
 
 
 class DerpMapConfigTests(unittest.TestCase):
-    def test_repo_config_exists_and_covers_900_and_901(self):
+    def test_repo_config_covers_active_regions_and_pins_906(self):
         expected = derp_map_check.load_expected(ROOT / "config" / "derp_map.toml")
         ids = {row["region_id"] for row in expected}
-        self.assertEqual(ids, {900, 901})
+        self.assertTrue({900, 901, 903, 904, 906}.issubset(ids))
+        self.assertNotIn(902, ids)
+        by_id = {row["region_id"]: row for row in expected}
+        # 900/901 是共享 derp.fshwjw.top 的现役基线，必须保留相同域名形态。
+        self.assertEqual(by_id[900]["hostname"], "derp.fshwjw.top")
+        self.assertEqual(by_id[900]["ipv4"], "")
+        self.assertEqual(by_id[901]["hostname"], "derp.fshwjw.top")
+        self.assertEqual(by_id[901]["cert_name"], "derp.fshwjw.top")
+        # 906 是新纳管 IP DERP，IP 与 sha256-raw 证书钉扎不可静默丢失。
+        self.assertEqual(by_id[906]["hostname"], "82.156.154.76")
+        self.assertEqual(by_id[906]["ipv4"], "82.156.154.76")
+        self.assertEqual(
+            by_id[906]["cert_name"],
+            "sha256-raw:f7ce816cf223569a904a9874c2c7a995106e00efd14ca7a991447106e43faa05",
+        )
         for row in expected:
             self.assertTrue(row["hostname"])
 
@@ -198,13 +261,7 @@ class DerpMapExitCodeTests(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
     def test_exit_zero_when_effective_matches_expected(self):
-        effective = {"Regions": {
-            "900": {"RegionID": 900, "Nodes": [
-                {"Name": "sh1", "RegionID": 900, "HostName": "derp.fshwjw.top"}]},
-            "901": {"RegionID": 901, "Nodes": [
-                {"Name": "bj", "RegionID": 901, "HostName": "derp.fshwjw.top",
-                 "CertName": CERT_TARGET}]},
-        }}
+        effective = CONSISTENT_EFFECTIVE
         rc, out = self._run(effective)
         self.assertEqual(rc, 0)
         self.assertNotIn("DRIFT", out)
@@ -377,13 +434,7 @@ class DerpMapCheckAliasAndNotifyTests(unittest.TestCase):
     CONFIG = str(ROOT / "config" / "derp_map.toml")
     HOST = "test-derp-host"
 
-    CONSISTENT = {"Regions": {
-        "900": {"RegionID": 900, "Nodes": [
-            {"Name": "sh1", "RegionID": 900, "HostName": "derp.fshwjw.top"}]},
-        "901": {"RegionID": 901, "Nodes": [
-            {"Name": "bj", "RegionID": 901, "HostName": "derp.fshwjw.top",
-             "CertName": "derp.fshwjw.top"}]},
-    }}
+    CONSISTENT = CONSISTENT_EFFECTIVE
 
     def _run(self, effective, argv):
         buf = io.StringIO()

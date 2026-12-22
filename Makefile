@@ -1,29 +1,44 @@
-.PHONY: test test-pytest gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift
+# ⚠ 解释器探测（2026-12-14）：中枢机器**没有 uv**，原先所有 `uv run` 都失败。
+#   优先级：uv（若装了）> /opt/homebrew/bin/python3.13 > python3。
+#   `test` 那条需要 pytest/pyyaml，只有 uv 能自动装 ⇒ 无 uv 时明确报错而非静默失败。
+UV := $(shell command -v uv 2>/dev/null)
+PY313 := /opt/homebrew/bin/python3.13
+RUN := $(if $(UV),$(UV) run --script, $(if $(wildcard $(PY313)),$(PY313) -B, python3 -B))
 
-# 依赖从 requirements-dev.txt 取（仓内唯一声明处）
-UV_RUN := uv run --with-requirements requirements-dev.txt --python 3.12
+.PHONY: test test-pytest gen check lint install-swiftbar brew-check skills-sync sync-iterm2 drift norm
 
-# 仓内 pytest 风格的纯函数模块。unittest 只收 TestCase 子类 ⇒ 这两个模块在
-# unittest 入口下**收集到 0 个用例** ⇒ 必须显式再跑一次 pytest，否则它们从没有跑过。
-# 名单与 .github/workflows/ci.yml 的 pytest 步骤逐字一致 —— 改一处必须改另一处。
-PYTEST_MODULES := tests/test_world_observatory_agy.py tests/test_federated_config_projection.py
+# `test` 与 .github/workflows/ci.yml 的两条测试命令逐字一致；改一处必须改两处。
+# 依赖只从 requirements-dev.txt（仓内唯一声明处）取，不在此另写版本清单。
+# unittest 入口收不到 pytest 风格的纯函数模块 ⇒ 第二步用 pytest 显式补跑。
+test: norm
+	@if [ -z "$(UV)" ]; then \
+	  echo '[SKIP] make test 需要 uv（自动装 requirements-dev.txt 依赖）；本机无 uv。' >&2; \
+	  exit 2; \
+	fi
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v
 
-test:
-	# 两类用例都要跑：unittest 主体 + pytest 纯函数风格模块（见 test-pytest）。
-	$(UV_RUN) python -m unittest discover -s tests -v
-	@$(MAKE) --no-print-directory test-pytest
-
+# 只跑 pytest 入口（README「测试入口」承诺的快捷目标），命令与 test 第二步逐字一致。
 test-pytest:
-	$(UV_RUN) python -m pytest $(PYTEST_MODULES) -v
+	@if [ -z "$(UV)" ]; then \
+	  echo '[SKIP] make test-pytest 需要 uv；本机无 uv。' >&2; \
+	  exit 2; \
+	fi
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v
 
 gen:
-	uv run --script tools/inventory_gen.py --write
+	$(RUN) tools/inventory_gen.py --write
 
 check:
-	uv run --script tools/inventory_gen.py --check
+	$(RUN) tools/inventory_gen.py --check
 
 drift:
-	uv run --script tools/drift_check.py
+	$(RUN) tools/drift_check.py
+
+# 服务运维规范校验（harness/SERVICE-OPS.md 的可机器判定部分）。
+# 新增/修改服务登记后必须先跑这个再提交；违规会以非零码退出。
+norm:
+	$(RUN) tools/norm_check.py
 
 sync-iterm2:
 	@DP="$(HOME)/Library/Application Support/iTerm2/DynamicProfiles"; \

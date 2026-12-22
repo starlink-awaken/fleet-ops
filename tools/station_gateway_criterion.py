@@ -349,11 +349,17 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
 
     best = ranked[0]
     chosen: dict | None = None
+    # ⚠ 2026-12-15 改判据：**打架不再直接阻断结论**。
+    #   理由（创造者同意）：站级键的权威判据是**并集口径**（三条路同时断才算断，
+    #   §0.49）。单口径之间偶尔打架（实测 1527 样本 / 127h 里 1 次）说明
+    #   「单口径不可靠」，**恰好证明**该用并集，而不是证明没有判据。
+    #   ⇒ 打架改为**警示**，并在结论里如实报出次数。
+    conflict_note = ""
     if best["conflicts_with_others"] > 0:
-        verdict = "undecidable"
-        reason = (f"候选口径之间打架 {best['conflicts_with_others']} 次 ⇒ ⇒ 口径本身不一致 "
-                  f"⇒ ⇒ 定不了判据 ⇒ ⇒ 先查为什么打架")
-    elif best["unknown_rate"] is not None and best["unknown_rate"] > MAX_UNKNOWN_RATE:
+        conflict_note = (f" ⚠ 单口径之间打架 {best['conflicts_with_others']} 次 "
+                         f"⇒ 单口径不可作为站级判据（这正是并集口径的理由）")
+
+    if best["unknown_rate"] is not None and best["unknown_rate"] > MAX_UNKNOWN_RATE:
         # ⚠ 2026-12-10 实测踩过: 旧版**从不检查** unknown_rate, 却在结论文案里宣称
         #   「无不可判定」⇒ ⇒ 输出说谎 ⇒ ⇒ 这里补上真正的门槛。
         verdict = "undecidable"
@@ -393,6 +399,8 @@ def analyze(samples: list[dict], min_hours: float, err: str | None = None,
                   "criteria": [best["criterion"]]}
         if skipped:
             reason += f" ⚠ 另有 {skipped} 行坏数据被跳过 ⇒ ⇒ 样本集不是 100% 干净"
+    if conflict_note and conflict_note not in reason:
+        reason += conflict_note
     return {"verdict": verdict, "reason": reason, "elapsed_hours": elapsed_hours,
             "samples": len(samples), "stats": stats, "disagreements": pairs,
             "outages": outages, "ranked": ranked, "conjunction": conj, "chosen": chosen,

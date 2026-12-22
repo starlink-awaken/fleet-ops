@@ -93,7 +93,15 @@ if [ "$is_proxy" = "1" ]; then
   printf '%s' "${FAKE_PROXY_CODE:-302}"
   exit "${FAKE_PROXY_RC:-0}"
 fi
+# v4: 站点出口探针(URL 含 IP 字面量 223.5.5.5) —— 默认健康,
+#     测试用 FAKE_EGRESS_CODE=000 模拟「站点无出口」。
+for a in "$@"; do
+  case "$a" in
+    *223.5.5.5*) printf '%s' "${FAKE_EGRESS_CODE:-200}"; exit "${FAKE_EGRESS_RC:-0}" ;;
+  esac
+done
 code="${FAKE_SOCKS_CODE:-000}"
+rc="${FAKE_SOCKS_RC:-0}"
 old_ifs="$IFS"
 IFS=','
 for pair in ${FAKE_SOCKS_CODES:-}; do
@@ -101,9 +109,16 @@ for pair in ${FAKE_SOCKS_CODES:-}; do
   c="${pair#*=}"
   if [ "$p" = "$port" ]; then code="$c"; fi
 done
+# v4: 按端口指定 curl 退出码 —— 7=CURLE_COULDNT_CONNECT(端口未监听),
+#     97=代理握手失败(端口在听), 28=超时。
+for pair in ${FAKE_SOCKS_RCS:-}; do
+  p="${pair%%=*}"
+  c="${pair#*=}"
+  if [ "$p" = "$port" ]; then rc="$c"; fi
+done
 IFS="$old_ifs"
 printf '%s' "$code"
-exit "${FAKE_SOCKS_RC:-0}"
+exit "$rc"
 """
 
 # 假 date: 补上 GNU 的 `-d "<YYYY-MM-DD HH:MM:SS>" +%s`(watchdog 用它换算 active 时长)
@@ -213,7 +228,11 @@ class WatchdogSourceContractTests(unittest.TestCase):
             r"-w\s+'%\{http_code\}'[^\n]*\|\|\s*echo\s+000",
             "curl 失败处理不得用 `|| echo 000`(会与 -w 输出叠加成 000000)",
         )
-        self.assertRegex(self.src, r"\|\|\s*code=000", "SOCKS 探测失败应写成 || code=000")
+        self.assertRegex(
+            self.src,
+            r"\|\|\s*(\{\s*curl_rc=\$\?;\s*)?code=000",
+            "SOCKS 探测失败必须用 code=000 覆盖(不能追加), 并保留 curl 退出码",
+        )
         self.assertRegex(self.src, r"\|\|\s*proxy_code=000", "端到端探测失败应写成 || proxy_code=000")
 
     def test_script_passes_strict_mode(self):
@@ -751,6 +770,113 @@ class WatchdogRetirementMarkerTests(_FakeWatchdogEnv):
         self.assertIn("TS_PROXY_RETIRED_MARKER", text)
         self.assertIn("/etc/ts-controlplane-proxy.retired", text)
 
+
+
+class WatchdogSiteEgressGateTests(_FakeWatchdogEnv):
+    """v4: 判据从「unit active」改成「端口在听 + e2e 探针」, 并加「站点出口可达性」闸。
+
+    背景 (2026-12-18 16:4x 真机事故, 单位站整站断网):
+        三条隧道 unit `systemctl is-active` 全是 **active**, 但三个 SOCKS 端口
+        **一个都没在听**(ssh 卡在「连接超时 → exit 255 → Restart=always」循环里)。
+        旧判据: 「探测失败 + unit active 满 120s + 连续失败 3 次」⇒ watchdog 主动 restart
+        ⇒ 而站点**根本没有出口**时 SSH 连 VPS 都到不了 ⇒ 每 300s 一次的重启
+        **永远不可能成功** ⇒ 重启风暴(2026-12-08 触发腾讯云云镜封 IP 的同款形状)。
+
+    v4 的止血点:
+        ① 站点出口不可达 ⇒ 一律不重启(隧道与代理都是), 只报事实;
+        ② 端口在听与否单独探、单独报 ⇒ 「active 但服务没起」不再被含糊成探测失败。
+    """
+
+    def _all_tunnels_failing(self, **extra) -> dict:
+        env = {
+            "FAKE_SOCKS_CODES": "17891=000,17892=000,17893=000",
+            "FAKE_PROXY_CODE": "302",
+            "FAKE_ACTIVE_TS": _local_ts(-600),
+        }
+        env.update(extra)
+        return env
+
+    def test_site_egress_down_blocks_tunnel_restart(self):
+        """出口不可达 ⇒ 隧道一律不重启(即使 unit active 且连续失败已过阈值)。"""
+        env = self._all_tunnels_failing(FAKE_EGRESS_CODE="000")
+        out = ""
+        for _ in range(4):
+            out = self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"),
+            0,
+            "站点出口不可达时不得重启隧道(重启也不可能成功)",
+        )
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-wg-hk.service"), 0)
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-hk.service"), 0)
+        self.assertIn("站点出口不可达", out)
+        self.assertIn("skip restart ts-proxy-tunnel-sv.service", out)
+
+    def test_site_egress_down_blocks_proxy_restart(self):
+        """出口不可达 ⇒ 代理也不重启(上游全断时重启代理救不回出网能力)。"""
+        env = {
+            "FAKE_SOCKS_CODES": "17891=200,17892=200,17893=200",
+            "FAKE_PROXY_CODE": "000",
+            "FAKE_EGRESS_CODE": "000",
+        }
+        out = ""
+        for _ in range(3):
+            out = self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-controlplane-proxy.service"),
+            0,
+            "站点出口不可达时不得重启代理",
+        )
+        self.assertIn("skip restart ts-controlplane-proxy.service", out)
+
+    def test_site_egress_up_keeps_healing(self):
+        """出口可达时行为不变(别把这条做成「一律不重启」的假修复)。"""
+        env = self._all_tunnels_failing()
+        for _ in range(3):
+            self._run(**env)
+        self.assertEqual(self._restart_count("ts-proxy-tunnel-sv.service"), 1)
+
+    def test_connection_refused_is_reported_as_port_not_listening(self):
+        """curl 退出码 7(连不上) ⇒ 必须报「端口未监听」(unit active 是假绿)。"""
+        env = self._all_tunnels_failing(FAKE_SOCKS_RCS="17891=7,17892=7,17893=7")
+        out = self._run(**env)
+        self.assertIn("(socks5:17891 HTTP 000)", out)
+        self.assertIn("端口未监听", out)
+        self.assertIn("unit active 但服务没起", out)
+
+    def test_handshake_failure_is_reported_as_port_listening(self):
+        """curl 退出码 97(握手失败) ⇒ 端口在听 ⇒ 报「端口在听但探针失败」。"""
+        env = self._all_tunnels_failing(FAKE_SOCKS_RCS="17891=97,17892=97,17893=97")
+        out = self._run(**env)
+        self.assertIn("端口在听但探针失败", out)
+        self.assertNotIn("端口未监听", out)
+
+    def test_egress_probe_uses_ip_literal(self):
+        """出口探针必须用 IP 字面量(站点 DNS 坏了, 用域名会被误判成「没出口」)。"""
+        src = _read_watchdog()
+        self.assertRegex(
+            src,
+            r'SITE_EGRESS_PROBE_URL="\$\{SITE_EGRESS_PROBE_URL:-http://\d+\.\d+\.\d+\.\d+/}"',
+            "出口探针必须默认用 IP 字面量(不能是域名)",
+        )
+
+    def test_port_state_comes_from_curl_exit_code_not_a_second_connect(self):
+        """端口状态必须来自 curl 退出码, 不得再做第二次独立连接尝试。
+
+        理由: 独立探针在端口被丢包或 accept 队列积压时会**阻塞到系统连接超时**
+        ⇒ 2026-12-18 实测让 watchdog 整轮挂起 120s(它每分钟跑一次, 不可接受)。
+        """
+        # 只看可执行代码: 注释里可以保留「曾用 /dev/tcp」的历史说明
+        code = "\n".join(
+            line for line in _read_watchdog().splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertNotIn("/dev/tcp", code, "不得使用 /dev/tcp 独立探端口(会阻塞到系统超时)")
+        self.assertRegex(code, r"curl_rc=\$\?", "必须捕获 curl 退出码")
+        self.assertRegex(
+            code,
+            r"curl_rc\s*==\s*7",
+            "退出码 7(CURLE_COULDNT_CONNECT) 必须映射为「端口未监听」",
+        )
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,20 +4,27 @@ omlx-smart-gateway.py — Intelligent Multi-Node Heterogeneous Gateway v3.6
 Listens on: 127.0.0.1:18080
 
 Cluster Nodes (V6.2 Unified Tailnet Naming):
-  - unit-mac-01 (100.85.78.34):
+  - unit-mac-01 (studio-01):
       * Splash (:8001 / :8002) & oMLX (:8000)
-  - unit-mac-02 (100.124.50.75):
+  - unit-mac-02 (unit-studio-01):
       * Splash (:8001 / :8002) & oMLX (:8000)
-  - home-pc-01 (100.64.43.36):
+  - home-pc-01 (y7000p):
       * CUDA (:1234): Multimodal, OCR (glm-ocr), Vision (qwen3-vl), Audio (whisper)
-  - home-mac-01 (100.64.110.118):
+  - home-mac-01 (control-01):
       * Ollama (:11434)
-  - mobile-mac-01 (127.0.0.1):
-      * Auxiliary 1M Long-Context (:18083)
 
 Features (v3.6):
   - Zero-hardcoded-secrets Keychain/Env loader (no plaintext tokens in source)
-  - SSOT-aligned Tailscale-first endpoint routing (reads ~/Project/fleet-ops/generated/ports.json)
+  - SSOT-derived Tailscale-first endpoint routing: the endpoint SET and every
+    address come from the fleet-ops SSOT (generated/ports.json for the endpoint
+    inventory + bind rules, generated/nodes.json for access_name -> tailnet_ip);
+    SSOT root overridable via $FLEET_OPS_GENERATED_DIR (default
+    ~/Project/fleet-ops/generated). Endpoint type (splash/omlx/cuda/ollama),
+    weight_bias and endpoint order are this gateway's own routing semantics and
+    stay local (ENDPOINT_POLICY). Slots absent from the SSOT fall back to the
+    deprecated hardcoded URL when one exists; if the SSOT itself is unreadable
+    the whole pool falls back to the deprecated hardcoded table and says so
+    loudly in the startup log.
   - Persistent TCP Keep-Alive connection pooling via urllib3 with zero handshake overhead
   - Concurrent multi-node background health monitoring via ThreadPoolExecutor
   - Sub-millisecond zero-buffering SSE streaming pass-through with immediate socket flush
@@ -115,47 +122,299 @@ MODEL_ALIASES = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Endpoint pool — facts come from the fleet-ops SSOT, policy stays local.
+# ---------------------------------------------------------------------------
+# FACTS (which host/port/service exists and where it binds) are read from
+# fleet-ops generated/ports.json + generated/nodes.json — the SSOT.
+# SSOT root: $FLEET_OPS_GENERATED_DIR, default ~/Project/fleet-ops/generated.
+#
+# POLICY (smart-gateway's own routing semantics, NOT fleet facts):
+#   type        - splash / omlx / cuda / ollama (drives auth + probe behaviour)
+#   weight_bias - latency scoring tilt
+#   order       - failover preference; ENDPOINTS[0] is the startup default
+#                 coding target and MUST stay unit-mac-01-splash-8001.
+ENDPOINT_POLICY = [
+    # access_name,  service,    port, type,    weight_bias
+    ("unit-mac-01", "splash",    8001, "splash", 0),
+    ("unit-mac-01", "splash",    8002, "splash", 5),
+    ("unit-mac-02", "splash",    8001, "splash", 0),
+    ("unit-mac-02", "splash",    8002, "splash", 5),
+    ("unit-mac-01", "omlx",      8000, "omlx",   30),
+    ("unit-mac-02", "omlx",      8000, "omlx",   30),
+    ("home-pc-01",  "lm-studio", 1234, "cuda",   20),
+    ("home-mac-01", "ollama",   11434, "ollama", 20),
+    ("home-mac-01", "lm-studio", 1234, "cuda",  20),
+    ("unit-mac-03", "lm-studio", 1234, "cuda",   15),
+    ("unit-mac-03", "ollama",   11434, "ollama", 20),
+    ("unit-mac-04", "omlx",      8000, "omlx",   25),
+    ("mobile-mac-01", "lm-studio", 1234, "cuda", 10),
+]
+
+# DEPRECATED: pre-SSOT hardcoded tailnet IPs. Last-resort fallback only, used
+# when the SSOT cannot be read at all. Not a second source of truth.
+LEGACY_NODE_IPS = {
+    "unit-mac-01": "100.85.78.34",
+    "unit-mac-02": "100.124.50.75",
+    "home-pc-01": "100.64.43.36",
+    "home-mac-01": "100.64.110.118",
+    "unit-mac-03": "100.93.88.38",
+    "unit-mac-04": "100.106.3.109",
+    "mobile-mac-01": "127.0.0.1",
+}
+
+# DEPRECATED: the pre-SSOT hardcoded endpoint list, kept so that (a) a slot
+# missing from the SSOT keeps its old URL instead of vanishing from the pool,
+# and (b) the gateway still has upstream endpoints if the SSOT is unreadable.
+# The old v3.6 list also carried a dead "mobile-mac-01:18083" slot; it is
+# deliberately NOT reinstated here (nothing listens on that port — it only
+# burned a probe timeout per cycle).
+LEGACY_FALLBACK_SLOTS = {
+    ("unit-mac-01", "splash",    8001),
+    ("unit-mac-01", "splash",    8002),
+    ("unit-mac-02", "splash",    8001),
+    ("unit-mac-02", "splash",    8002),
+    ("unit-mac-01", "omlx",      8000),
+    ("unit-mac-02", "omlx",      8000),
+    ("home-pc-01",  "lm-studio", 1234),
+    ("home-mac-01", "ollama",   11434),
+    ("home-mac-01", "lm-studio", 1234),
+    ("unit-mac-03", "lm-studio", 1234),
+    ("unit-mac-03", "ollama",   11434),
+    ("unit-mac-04", "omlx",      8000),
+    ("mobile-mac-01", "lm-studio", 1234),
+}
+
+# For nodes where raw TS IP is not reachable but Tailscale Serve FQDN/LAN is.
+# Value can be a string URL or a list of URLs to try in order.
+NODE_URL_OVERRIDES = {
+    ("unit-mac-04", "omlx", 8000): "http://unit-mac-04.starling-lungfish.ts.net:8000",
+    # LAN-first fallbacks (tailnet HTTP to these ports currently timing out from MBP)
+    ("home-mac-01", "lm-studio", 1234): ["http://192.168.31.184:1234", "http://100.64.110.118:1234"],
+    ("home-mac-01", "ollama",   11434): ["http://192.168.31.184:11434", "http://100.64.110.118:11434"],
+    ("home-pc-01",  "lm-studio", 1234): ["http://192.168.31.36:1234", "http://100.64.43.36:1234"],
+    # unit-mac-03 LM Studio: direct tailnet/LAN HTTP times out from MBP; local SSH tunnel is stable.
+    ("unit-mac-03", "lm-studio", 1234): ["http://127.0.0.1:11234", "http://100.93.88.38:1234"],
+}
+
+
+_warned_once = set()
+
+def _warn(msg, once_key=None):
+    """Loud warning: goes to both launchd log streams (stdout + stderr) so a
+    skipped slot or an SSOT fallback can never be silently dropped."""
+    if once_key is not None:
+        if once_key in _warned_once:
+            return
+        _warned_once.add(once_key)
+    sys.stderr.write(f"[smart-gateway] {msg}\n")
+    sys.stderr.flush()
+    print(f"[smart-gateway] {msg}")
+    sys.stdout.flush()
+
+
+def _ssot_dir():
+    """Root of the fleet-ops generated SSOT (override: FLEET_OPS_GENERATED_DIR)."""
+    override = os.environ.get("FLEET_OPS_GENERATED_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / "Project" / "fleet-ops" / "generated"
+
+
+def _load_ssot(gen_dir):
+    """Read nodes.json + ports.json from the SSOT.
+
+    Returns (by_access, tailnet_by_host, ports_by_host_service_port) where
+    by_access maps access_name -> [host_id, ...] and tailnet_by_host maps
+    host_id -> tailnet_ip. Raises on missing/unparsable files.
+    """
+    nodes = json.loads((gen_dir / "nodes.json").read_text(encoding="utf-8"))
+    ports = json.loads((gen_dir / "ports.json").read_text(encoding="utf-8"))
+
+    by_access = {}
+    tailnet = {}
+    for n in nodes.get("nodes", []):
+        host_id = n.get("id")
+        access = n.get("access_name")
+        if host_id and access:
+            by_access.setdefault(access, []).append(host_id)
+        if host_id and n.get("tailnet_ip"):
+            tailnet[host_id] = n["tailnet_ip"]
+
+    rows = {}
+    for e in ports.get("endpoints", []):
+        rows.setdefault((e.get("host"), e.get("service"), e.get("port")), e)
+    return by_access, tailnet, rows
+
+
+def _endpoint_ids(policy):
+    """Stable, gateway-local endpoint ids (clients key on them via
+    /gateway/status and the model registry). When a node carries several
+    endpoints of the same type the port is appended so ids stay unique.
+    """
+    counts = {}
+    for (access, _svc, _port, etype, _bias) in policy:
+        counts[(access, etype)] = counts.get((access, etype), 0) + 1
+    ids = []
+    for (access, _svc, port, etype, _bias) in policy:
+        if counts[(access, etype)] > 1:
+            ids.append(f"{access}-{etype}-{port}")
+        else:
+            ids.append(f"{access}-{etype}")
+    return ids
+
+
+def _token_for_ep(ep):
+    tok = ep.get("token")
+    if tok:
+        return tok
+    node = ep.get("node","")
+    # per-node keychain/env override (no secrets in source)
+    if node:
+        envk = os.environ.get(f"OMLX_TOKEN_{node.upper().replace('-','_')}")
+        if envk:
+            return envk.strip()
+        try:
+            r = subprocess.run(
+                ["security", "find-generic-password", "-a", f"omlx-smart-gateway-{node}", "-s", f"omlx-smart-gateway-{node}", "-w"],
+                capture_output=True, text=True, timeout=2
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+    if ep["type"] in ("omlx", "splash"):
+        return OMLX_TOKEN
+    return None
+
 def _build_endpoints():
-    # Default Tailscale-first endpoint pool aligned with fleet-ops V6.2 naming
-    node_ips = {
-        "unit-mac-01": "100.85.78.34",
-        "unit-mac-02": "100.124.50.75",
-        "home-pc-01": "100.64.43.36",
-        "home-mac-01": "100.64.110.118",
-    }
-    fleet_gen = Path.home() / "Project" / "fleet-ops" / "generated"
-    nodes_file = fleet_gen / "nodes.json"
-    if nodes_file.is_file():
-        try:
-            ndata = json.loads(nodes_file.read_text(encoding="utf-8"))
-            for n in ndata.get("nodes", []):
-                aname = n.get("access_name")
-                tip = n.get("tailnet_ip")
-                if aname in node_ips and tip:
-                    node_ips[aname] = tip
-        except Exception:
-            pass
+    """Derive the endpoint pool from the fleet-ops SSOT.
 
-    endpoints = [
-        {"id": "unit-mac-01-splash-8001", "node": "unit-mac-01", "url": f"http://{node_ips['unit-mac-01']}:8001", "weight_bias": 0,  "type": "splash"},
-        {"id": "unit-mac-01-splash-8002", "node": "unit-mac-01", "url": f"http://{node_ips['unit-mac-01']}:8002", "weight_bias": 5,  "type": "splash"},
-        {"id": "unit-mac-02-splash-8001", "node": "unit-mac-02", "url": f"http://{node_ips['unit-mac-02']}:8001", "weight_bias": 0,  "type": "splash"},
-        {"id": "unit-mac-02-splash-8002", "node": "unit-mac-02", "url": f"http://{node_ips['unit-mac-02']}:8002", "weight_bias": 5,  "type": "splash"},
-        {"id": "unit-mac-01-omlx",        "node": "unit-mac-01", "url": f"http://{node_ips['unit-mac-01']}:8000", "weight_bias": 30, "type": "omlx"},
-        {"id": "unit-mac-02-omlx",        "node": "unit-mac-02", "url": f"http://{node_ips['unit-mac-02']}:8000", "weight_bias": 30, "type": "omlx"},
-        {"id": "home-pc-01-cuda",         "node": "home-pc-01",  "url": f"http://{node_ips['home-pc-01']}:1234",  "weight_bias": 20, "type": "cuda"},
-        {"id": "home-mac-01-ollama",      "node": "home-mac-01", "url": f"http://{node_ips['home-mac-01']}:11434", "weight_bias": 20, "type": "ollama"},
-        {"id": "mobile-mac-01-1m",        "node": "mobile-mac-01", "url": "http://127.0.0.1:18083",                "weight_bias": 0,  "type": "splash"},
-    ]
+    Address resolution follows ports.json `bind`:
+      concrete IP      -> use it
+      * / 0.0.0.0 / :: -> use the host's tailnet_ip from nodes.json
+      127.0.0.1        -> local-only slot, not reachable cross-node -> skip
+    """
+    gen_dir = _ssot_dir()
+    node_ips = dict(LEGACY_NODE_IPS)
+    by_access, tailnet, ports_rows = {}, {}, {}
+    ssot_ok = True
+    try:
+        by_access, tailnet, ports_rows = _load_ssot(gen_dir)
+    except Exception as exc:
+        ssot_ok = False
+        _warn(f"WARNING: fleet-ops SSOT unavailable at {gen_dir} "
+              f"({type(exc).__name__}: {exc})")
+        _warn("WARNING: 回退到已废弃的硬编码端点表 (deprecated legacy fallback) — "
+              "ports.json 一旦可用即不再走这条路径")
 
-    # Optionally validate against fleet-ops generated/ports.json when present
-    ports_file = fleet_gen / "ports.json"
-    if ports_file.is_file():
-        try:
-            pdata = json.loads(ports_file.read_text(encoding="utf-8"))
-            _ = len(pdata.get("endpoints", []))
-        except Exception:
-            pass
+    if ssot_ok:
+        # Node IPs are SSOT-derived: access_name -> tailnet_ip (nodes.json).
+        for access, _svc, _port, _etype, _bias in ENDPOINT_POLICY:
+            for host_id in by_access.get(access, []):
+                ip = tailnet.get(host_id)
+                if ip:
+                    node_ips[access] = ip
+                    break
+
+    endpoints = []
+    ids = _endpoint_ids(ENDPOINT_POLICY)
+    for idx, (access, service, port, etype, bias) in enumerate(ENDPOINT_POLICY):
+        row = None
+        host_id = None
+        for hid in by_access.get(access, []):
+            cand = ports_rows.get((hid, service, port))
+            if cand is not None:
+                row, host_id = cand, hid
+                break
+
+        if row is None:
+            # Slot not registered in the SSOT. Keep the old hardcoded URL when
+            # one exists (the :8002 slots are live but not yet in the ledger);
+            # otherwise drop the slot and say so by name.
+            if (access, service, port) not in LEGACY_FALLBACK_SLOTS:
+                _warn(f"WARNING: 跳过端点 {access}/{service}:{port} —— "
+                      "SSOT 未登记且无旧硬编码值可回退")
+                continue
+            legacy_ip = node_ips.get(access)
+            if not legacy_ip:
+                _warn(f"WARNING: 跳过端点 {access}/{service}:{port} —— 无旧硬编码 IP 可回退")
+                continue
+            override = NODE_URL_OVERRIDES.get((access, service, port))
+            override_urls = _ov_urls(override)
+            if override_urls:
+                url = override_urls[0]
+                if ssot_ok:
+                    _warn(f"WARNING: SSOT 未登记该端点 ⇒ 使用显式覆盖(旧硬编码兜底被覆盖): {access}/{service}:{port} -> {url}",
+                          once_key=("legacy_slot_override", access, service, port, url))
+            else:
+                url = f"http://{legacy_ip}:{port}"
+                if ssot_ok:
+                    _warn(f"WARNING: SSOT 未登记该端点 ⇒ 沿用已废弃硬编码值"
+                          f"（台账合并后自动切回）: {access}/{service}:{port} -> {url}",
+                          once_key=("legacy_slot", access, service, port))
+            ep_rec = {"id": ids[idx], "node": access, "url": url,
+                              "weight_bias": bias, "type": etype, "token": _token_for_ep({"node":access,"type":etype,"token":None})}
+            if len(override_urls) > 1:
+                ep_rec["urls"] = override_urls
+            endpoints.append(ep_rec)
+            continue
+
+        # Insurance against F29 regression: unit-mac-04's gateway is a
+        # model_name facade; treating it as an upstream would make 04 load
+        # models on demand, breaking the "10 slots are never bulk-loaded"
+        # invariant. Never route through a gateway-typed endpoint.
+        if "gateway" in (row.get("service") or ""):
+            _warn(f"WARNING: 跳过端点 {row.get('id')} —— service 含 'gateway'"
+                  "（网关是 model_name 门面，当上游会触发 04 侧按需加载，破坏 F29 不变量）")
+            continue
+
+        bind = str(row.get("bind") or "").strip()
+        override = NODE_URL_OVERRIDES.get((access, service, port))
+        local_host = os.uname().nodename.split('.')[0]
+        is_local_node = access in (local_host, "mobile-mac-01") and local_host in ("mbp", "mobile-mac-01")
+        def _ov_urls(ov):
+            if ov is None: return []
+            if isinstance(ov, str): return [ov]
+            if isinstance(ov, (list, tuple)): return [u for u in ov if isinstance(u, str) and u]
+            return []
+        override_urls = _ov_urls(override)
+        if bind in ("127.0.0.1", "localhost", "::1"):
+            if override_urls:
+                url = override_urls[0]
+                _warn(f"INFO: {row.get('id')} bind={bind} 本机槽位但存在显式覆盖，使用 {url}" + (f" (+{len(override_urls)-1} fallback)" if len(override_urls)>1 else ""),
+                      once_key=("override", access, service, port, url))
+                ep_rec = {"id": ids[idx], "node": access, "url": url, "weight_bias": bias, "type": etype, "token": _token_for_ep({"node":access,"type":etype,"token":None})}
+                if len(override_urls) > 1: ep_rec["urls"] = override_urls
+                endpoints.append(ep_rec)
+                continue
+            if is_local_node:
+                url = f"http://127.0.0.1:{port}"
+                endpoints.append({"id": ids[idx], "node": access, "url": url,
+                                  "weight_bias": bias, "type": etype, "token": _token_for_ep({"node":access,"type":etype,"token":None})})
+                continue
+            _warn(f"SKIP: {row.get('id')} bind={bind} 是本机专属槽位，跨节点不可用")
+            continue
+        if bind in ("", "*", "0.0.0.0", "::"):
+            ip = tailnet.get(host_id)
+            if not ip:
+                _warn(f"SKIP: {row.get('id')} bind={bind} 但 nodes.json 无该 host 的 tailnet_ip")
+                continue
+        else:
+            ip = bind
+        if override_urls:
+            url = override_urls[0]
+        else:
+            url = f"http://{ip}:{port}"
+        ep_rec = {"id": ids[idx], "node": access, "url": url, "weight_bias": bias, "type": etype, "token": _token_for_ep({"node":access,"type":etype,"token":None})}
+        if len(override_urls) > 1:
+            ep_rec["urls"] = override_urls
+        endpoints.append(ep_rec)
+
+    print(f"[smart-gateway] endpoint pool: {len(endpoints)} endpoint(s) from {gen_dir}"
+          f"{'' if ssot_ok else ' [LEGACY FALLBACK]'}")
+    for ep in endpoints:
+        print(f"[smart-gateway]   {ep['id']:26s} {ep['type']:8s} {ep['url']}")
     return endpoints, node_ips
 
 
@@ -163,11 +422,76 @@ ENDPOINTS, NODE_IPS = _build_endpoints()
 
 # Shared cluster state
 cluster_lock = threading.Lock()
+_probe_cooldown_until = {}
+_probe_cooldown_lock = threading.Lock()
+_probe_fail_streak = {}
+_probe_fail_streak_lock = threading.Lock()
+PROBE_FAIL_GRACE = 5  # keep last-good on transient net errors for this many consecutive failures
+PROBE_INTERVAL_SEC = 20  # avoid hammering oMLX /models (mac-04 has strict rate limits)
+GATEWAY_STATE_FILE = os.path.expanduser("~/.local/state/omlx-smart-gateway-state.json")
+
+def _load_gateway_state():
+    global health_status, unified_models_cache, model_registry
+    try:
+        d = json.load(open(GATEWAY_STATE_FILE))
+    except Exception:
+        return
+    hs = d.get("health_status")
+    if isinstance(hs, dict) and hs:
+        with cluster_lock:
+            # only seed keys that look known; keep structure minimal
+            for k, v in hs.items():
+                if isinstance(v, dict):
+                    health_status.setdefault(k, v)
+    um = d.get("unified_models_cache")
+    if isinstance(um, dict) and um.get("data"):
+        with cluster_lock:
+            if not unified_models_cache.get("data"):
+                unified_models_cache = um
+    mr = d.get("model_registry")
+    if isinstance(mr, dict) and mr:
+        with cluster_lock:
+            if not model_registry:
+                model_registry = mr
+    cds = d.get("probe_cooldown_until")
+    if isinstance(cds, dict) and cds:
+        now = time.time()
+        with _probe_cooldown_lock:
+            for k, v in cds.items():
+                try:
+                    fv = float(v)
+                    if fv > now:
+                        _probe_cooldown_until[k] = fv
+                except Exception:
+                    pass
+
+def _save_gateway_state():
+    try:
+        os.makedirs(os.path.dirname(GATEWAY_STATE_FILE), exist_ok=True)
+        with _probe_cooldown_lock:
+            cds = {k: v for k, v in _probe_cooldown_until.items() if isinstance(v, (int, float)) and v > time.time()}
+        with cluster_lock:
+            payload = {
+                "saved_at": int(time.time()),
+                "health_status": health_status,
+                "unified_models_cache": unified_models_cache,
+                "model_registry": model_registry,
+                "probe_cooldown_until": cds,
+            }
+        tmp = GATEWAY_STATE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, GATEWAY_STATE_FILE)
+    except Exception as e:
+        sys.stderr.write(f"[smart-gateway] state save error: {e}\n")
+
 current_coding_target = ENDPOINTS[0]["url"]
 current_coding_id = ENDPOINTS[0]["id"]
 health_status = {}
 model_registry = {}  # {model_id: [{"id": ..., "node": ..., "url": ..., "type": ..., "latency_ms": ...}]}
 unified_models_cache = {"object": "list", "data": []}
+
+_load_gateway_state()
 
 # Prefix-Affinity & Session Sticky State (ADR-0204 / Prefix Caching Enhancement)
 affinity_lock = threading.Lock()
@@ -219,43 +543,133 @@ def extract_prefix_affinity_key(headers, parsed_body):
     return None
 
 
-def probe_single_endpoint(ep):
-    url = ep["url"] + "/v1/models"
+def _probe_urls(ep):
+    urls = ep.get("urls")
+    if isinstance(urls, list) and urls:
+        return [u for u in urls if isinstance(u, str) and u]
+    return [ep["url"]]
+
+def probe_single_endpoint(ep, _retry=True, _url_idx=0):
+    urls = _probe_urls(ep)
+    if _url_idx >= len(urls):
+        _url_idx = 0
+    base_url = urls[_url_idx]
+    url = base_url + "/v1/models"
     headers = {}
-    if OMLX_TOKEN and ep["type"] in ("omlx", "splash"):
-        headers["Authorization"] = f"Bearer {OMLX_TOKEN}"
+    now = time.time()
+    with _probe_cooldown_lock:
+        until = _probe_cooldown_until.get(ep["id"], 0)
+    if now < until:
+        with cluster_lock:
+            prev = health_status.get(ep["id"], {})
+        if prev.get("ok") and prev.get("models"):
+            return ep, True, prev.get("latency_ms", 9999.0), prev.get("models", []), prev.get("raw_models", [])
+        return ep, False, 9999.0, [], []
+    tok = _token_for_ep(ep)
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
     
     start = time.perf_counter()
     try:
         if HAS_URLLIB3 and HTTP_POOL is not None:
-            pool = LAN_POOL if (LAN_POOL is not None and ep["url"].startswith("http://192.168.77.")) else HTTP_POOL
-            resp = pool.request("GET", url, headers=headers, timeout=urllib3.Timeout(connect=1.5, read=3.0))
+            pool = LAN_POOL if (LAN_POOL is not None and base_url.startswith("http://192.168.77.")) else HTTP_POOL
+            # tailnet/FQDN links can be slower; keep bounded but tolerant
+            resp = pool.request("GET", url, headers=headers, timeout=urllib3.Timeout(connect=2.5, read=10.0))
             if resp.status == 200:
                 raw = resp.data
                 latency_ms = (time.perf_counter() - start) * 1000 + ep["weight_bias"]
                 data = json.loads(raw.decode("utf-8"))
                 models = [m.get("id") for m in data.get("data", []) if m.get("id")]
                 raw_models_data = data.get("data", [])
+                with _probe_fail_streak_lock:
+                    _probe_fail_streak[ep["id"]] = 0
+                if hasattr(probe_single_endpoint, '_last_err'):
+                    probe_single_endpoint._last_err.pop(ep.get('id'), None)
+                if ep.get("url") != base_url:
+                    ep["url"] = base_url
                 return ep, True, latency_ms, models, raw_models_data
+            if resp.status == 429:
+                with _probe_cooldown_lock:
+                    _probe_cooldown_until[ep["id"]] = time.time() + 300
+                with cluster_lock:
+                    prev = health_status.get(ep["id"], {})
+                with _probe_fail_streak_lock:
+                    _probe_fail_streak[ep["id"]] = 0
+                if prev.get("ok") and prev.get("models"):
+                    return ep, True, prev.get("latency_ms", 9999.0), prev.get("models", []), prev.get("raw_models", [])
+                return ep, False, 9999.0, [], []
+            # non-200: try next URL fallback before failing
+            if _url_idx + 1 < len(urls):
+                return probe_single_endpoint(ep, _retry=_retry, _url_idx=_url_idx + 1)
         else:
             req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
-                if resp.status == 200:
-                    raw = resp.read()
-                    latency_ms = (time.perf_counter() - start) * 1000 + ep["weight_bias"]
-                    data = json.loads(raw.decode("utf-8"))
-                    models = [m.get("id") for m in data.get("data", []) if m.get("id")]
-                    raw_models_data = data.get("data", [])
-                    return ep, True, latency_ms, models, raw_models_data
+            try:
+                with urllib.request.urlopen(req, timeout=10.0) as resp:
+                    if resp.status == 200:
+                        raw = resp.read()
+                        latency_ms = (time.perf_counter() - start) * 1000 + ep["weight_bias"]
+                        data = json.loads(raw.decode("utf-8"))
+                        models = [m.get("id") for m in data.get("data", []) if m.get("id")]
+                        raw_models_data = data.get("data", [])
+                        with _probe_fail_streak_lock:
+                            _probe_fail_streak[ep["id"]] = 0
+                        if hasattr(probe_single_endpoint, '_last_err'):
+                            probe_single_endpoint._last_err.pop(ep.get('id'), None)
+                        if ep.get("url") != base_url:
+                            ep["url"] = base_url
+                        return ep, True, latency_ms, models, raw_models_data
+                    if _url_idx + 1 < len(urls):
+                        return probe_single_endpoint(ep, _retry=_retry, _url_idx=_url_idx + 1)
+            except urllib.error.HTTPError as he:
+                if he.code == 429:
+                    with _probe_cooldown_lock:
+                        _probe_cooldown_until[ep["id"]] = time.time() + 300
+                    with cluster_lock:
+                        prev = health_status.get(ep["id"], {})
+                    if prev.get("ok") and prev.get("models"):
+                        return ep, True, prev.get("latency_ms", 9999.0), prev.get("models", []), prev.get("raw_models", [])
+                if _url_idx + 1 < len(urls):
+                    return probe_single_endpoint(ep, _retry=_retry, _url_idx=_url_idx + 1)
+                raise
     except Exception as e:
-        sys.stderr.write(f"Probe error {ep.get('id')}: {type(e).__name__}: {e}\n")
-        sys.stderr.flush()
+        with cluster_lock:
+            prev = health_status.get(ep["id"], {})
+        _raw = f"{type(e).__name__}: {e}"
+        import re as _re
+        _raw = _re.sub(r' at 0x[0-9a-fA-F]+', '', _raw)
+        _raw = _re.sub(r' object at 0x[0-9a-fA-F]+', '', _raw)
+        msg = f"Probe error {ep.get('id')}: {_raw}"
+        # avoid filling disk: log only when state changes (first fail / after ok)
+        if prev.get("ok") or not getattr(probe_single_endpoint, '_last_err', {}).get(ep.get('id')) == msg:
+            if not hasattr(probe_single_endpoint, '_last_err'):
+                probe_single_endpoint._last_err = {}
+            probe_single_endpoint._last_err[ep.get('id')] = msg
+            sys.stderr.write(msg + "\n")
+            sys.stderr.flush()
+        transient = isinstance(e, (TimeoutError, OSError, ConnectionError))
+        name = type(e).__name__.lower()
+        if any(x in name for x in ("timeout", "connect", "protocolerror", "readtimeout", "remotedisconnected", "connectionreset")):
+            transient = True
+        if transient and _url_idx + 1 < len(urls):
+            return probe_single_endpoint(ep, _retry=_retry, _url_idx=_url_idx + 1)
+        if transient and _retry:
+            time.sleep(0.6)
+            return probe_single_endpoint(ep, _retry=False, _url_idx=_url_idx)
+        if transient and prev.get("ok") and prev.get("models"):
+            with _probe_fail_streak_lock:
+                n = _probe_fail_streak.get(ep["id"], 0) + 1
+                _probe_fail_streak[ep["id"]] = n
+            if n <= PROBE_FAIL_GRACE:
+                return ep, True, prev.get("latency_ms", 9999.0), prev.get("models", []), prev.get("raw_models", [])
+        else:
+            with _probe_fail_streak_lock:
+                _probe_fail_streak[ep["id"]] = _probe_fail_streak.get(ep["id"], 0) + 1
     return ep, False, 9999.0, [], []
 
 
 def background_monitor():
     global current_coding_target, current_coding_id, unified_models_cache
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENDPOINTS)) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(ENDPOINTS))) as executor:
         while True:
             best_target = None
             best_id = None
@@ -273,13 +687,23 @@ def background_monitor():
                 except Exception:
                     continue
 
+                prev_h = health_status.get(ep["id"], {})
+                with _probe_fail_streak_lock:
+                    fs = _probe_fail_streak.get(ep["id"], 0)
+                with _probe_cooldown_lock:
+                    cd_until = _probe_cooldown_until.get(ep["id"], 0)
+                cd_remain = max(0, int(cd_until - time.time()))
                 new_health[ep["id"]] = {
                     "ok": ok,
                     "latency_ms": round(lat, 1),
                     "node": ep["node"],
                     "type": ep["type"],
                     "url": ep["url"],
-                    "model_count": len(model_list)
+                    "model_count": len(model_list),
+                    "models": model_list[:200],
+                    "last_ok_ts": time.time() if ok else prev_h.get("last_ok_ts"),
+                    "fail_streak": 0 if ok else fs,
+                    "cooldown_remaining_s": cd_remain,
                 }
 
                 if ok:
@@ -303,7 +727,8 @@ def background_monitor():
                             all_models_dict[mid] = annotated
 
                     # Best default coding target (Splash or lowest latency oMLX)
-                    if ep["type"] in ("splash", "omlx") and lat < min_lat:
+                    # Prefer healthy endpoints with models; keep bias in lat.
+                    if ep["type"] in ("splash", "omlx") and model_list and lat < min_lat:
                         min_lat = lat
                         best_target = ep["url"]
                         best_id = ep["id"]
@@ -320,8 +745,9 @@ def background_monitor():
                     "object": "list",
                     "data": list(all_models_dict.values())
                 }
+            _save_gateway_state()
 
-            time.sleep(3.0)
+            time.sleep(PROBE_INTERVAL_SEC)
 
 
 class SmartGatewayHandler(BaseHTTPRequestHandler):
@@ -375,6 +801,16 @@ class SmartGatewayHandler(BaseHTTPRequestHandler):
                         "ttl_seconds": AFFINITY_TTL,
                         "default_context_tokens": 172025,
                         "kv_format": "int8"
+                    },
+                    "status_counts": {
+                        "ok": sum(1 for v in health_status.values() if v.get("ok")),
+                        "bad": sum(1 for v in health_status.values() if not v.get("ok")),
+                    },
+                    "bad_endpoints": [k for k,v in health_status.items() if not v.get("ok")],
+                    "probe_interval_sec": PROBE_INTERVAL_SEC,
+                    "compute_summary": {
+                        "ok_model_slots": sum((v.get("model_count") or 0) for v in health_status.values() if v.get("ok")),
+                        "unique_models": len({m for v in health_status.values() for m in (v.get("models") or [])}),
                     },
                     "model_inventory": {
                         m: [e["id"] + " (" + e["type"] + ")" for e in eps]
@@ -551,9 +987,16 @@ class SmartGatewayHandler(BaseHTTPRequestHandler):
             target_url = target_base + forward_path
             current_headers = dict(req_headers)
             
-            # Auto-inject Bearer Token for Splash/oMLX backends
-            if OMLX_TOKEN and not target_base.startswith(f"http://{NODE_IPS['home-pc-01']}") and not target_base.startswith(f"http://{NODE_IPS['home-mac-01']}"):
-                current_headers["Authorization"] = f"Bearer {OMLX_TOKEN}"
+            # Auto-inject Bearer Token for Splash/oMLX backends (per-endpoint override supported)
+            ep_tok = None
+            for _ep in ENDPOINTS:
+                if _ep["url"] == target_base:
+                    ep_tok = _token_for_ep(_ep)
+                    break
+            if ep_tok is None and not target_base.startswith(f"http://{NODE_IPS['home-pc-01']}") and not target_base.startswith(f"http://{NODE_IPS['home-mac-01']}"):
+                ep_tok = OMLX_TOKEN
+            if ep_tok:
+                current_headers["Authorization"] = f"Bearer {ep_tok}"
 
             try:
                 # Path A: urllib3 with Connection Pooling

@@ -98,7 +98,7 @@
       "os": "macos",
       "reach": "tailnet",
       "role": "workstation",
-      "status": "unregistered",
+      "status": "retired",
       "tailnet_ip": "100.67.160.30",
       "tailnet_name": "mbp-5-rex",
       "tier": "T2",
@@ -298,6 +298,42 @@
       "zone": "lab"
     },
     {
+      "access_name": "unit-node-06",
+      "aliases": [],
+      "display_name": "Fleet service container A · 285H-01 LXC101",
+      "id": "fleet-svc-a",
+      "lan_ip": "192.168.77.205",
+      "node_types": [
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "compute",
+      "status": "active",
+      "tailnet_ip": "100.124.26.48",
+      "tailnet_name": "fleet-svc-a",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "access_name": "unit-node-07",
+      "aliases": [],
+      "display_name": "Fleet service container B · 285H-03 LXC101",
+      "id": "fleet-svc-b",
+      "lan_ip": "192.168.77.208",
+      "node_types": [
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "compute",
+      "status": "active",
+      "tailnet_ip": "100.120.125.119",
+      "tailnet_name": "fleet-svc-b",
+      "tier": "T1",
+      "zone": "lab"
+    },
+    {
       "access_name": "unit-bot-02",
       "aliases": [],
       "display_name": "单位 Bot 02",
@@ -386,7 +422,7 @@
       "os": "linux",
       "reach": "lan",
       "role": "hypervisor",
-      "status": "proposed",
+      "status": "active",
       "tier": "T2",
       "zone": "lab"
     },
@@ -509,9 +545,27 @@
       "zone": "cloud"
     },
     {
+      "access_name": "cloud-vps-09",
+      "aliases": [],
+      "display_name": "云端 VPS 09（DERP 906）",
+      "id": "tencent-light-01",
+      "lan_ip": "82.156.154.76",
+      "node_types": [
+        "network",
+        "ops"
+      ],
+      "os": "linux",
+      "reach": "lan",
+      "role": "vps",
+      "ssh_alias": "tencent-light-01",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
       "access_name": "cloud-vps-04",
       "aliases": [],
-      "display_name": "云端 VPS 04",
+      "display_name": "云端 VPS 04（DERP 908）",
       "id": "bj-aly",
       "node_types": [
         "network"
@@ -529,7 +583,7 @@
     {
       "access_name": "cloud-vps-05",
       "aliases": [],
-      "display_name": "云端 VPS 05",
+      "display_name": "云端 VPS 05（DERP 907 / Xray）",
       "id": "aly",
       "node_types": [
         "network"
@@ -538,9 +592,9 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "aly",
-      "status": "optional",
-      "tailnet_ip": "100.103.168.72",
-      "tailnet_name": "cloud-vps-05",
+      "status": "active",
+      "tailnet_ip": "",
+      "tailnet_name": "",
       "tier": "T2",
       "zone": "cloud"
     },
@@ -770,6 +824,27 @@
       "tailnet_ip": "100.106.3.109",
       "tailnet_name": "unit-mac-04",
       "tier": "T1",
+      "zone": "lab"
+    },
+    {
+      "access_name": "unit-ops-02",
+      "aliases": [
+        "genesis-obs-01"
+      ],
+      "display_name": "Genesis 观测服务主实例 · genesis-obs-01",
+      "id": "genesis-obs-01",
+      "lan_ip": "192.168.77.214",
+      "node_types": [
+        "ops",
+        "app"
+      ],
+      "os": "linux",
+      "reach": "tailnet",
+      "role": "infra-ops",
+      "status": "active",
+      "tailnet_ip": "100.108.26.53",
+      "tailnet_name": "genesis-obs-01",
+      "tier": "T0",
       "zone": "lab"
     },
     {

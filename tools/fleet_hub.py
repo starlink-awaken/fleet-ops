@@ -7,15 +7,25 @@
 设计：零依赖（stdlib），单文件，只读。
 
     python3 tools/fleet_hub.py --port 18637
+
+⚠ services-api 的基址可用环境变量 **FLEET_HUB_API_BASE** 覆盖 ——
+  备用机（unit-mac-04）上 services-api 备用实例绑的是**自己的 tailnet IP**
+  （网关主备后端必须绑 tailnet IP，见 hosts/unit-mac-04/standby/README.md）
+  ⇒ 该机回环上没有 services-api ⇒ 备用实例用这个变量指过去。
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-SERVICES_API = "http://127.0.0.1:18636/v1/services"
+# services-api 的基址。默认本机回环（**主实例形态**：services-api 与 fleet-hub 同机）。
+# ⚠ 备用实例形态（unit-mac-04）：services-api 备用实例绑**自己的 tailnet IP**
+#   ⇒ 该机回环上没有 services-api ⇒ 用 FLEET_HUB_API_BASE 指过去。
+#   （备用实例形态与理由见 hosts/unit-mac-04/standby/README.md）
+API_BASE = os.environ.get("FLEET_HUB_API_BASE", "http://127.0.0.1:18636")
 
 # 门户里固定展示的核心入口（网关自身的路由）
 CORE = [
@@ -96,6 +106,7 @@ PAGE = """<!doctype html>
 </header>
 <main>
   <input class="search" id="q" placeholder="搜索服务名 / 端口 / 节点…">
+  <div id="alerts"></div>
   <div id="vip"></div>
   <div id="core"></div>
   <div id="groups"></div>
@@ -173,13 +184,53 @@ function svcHref(s){
   // 已登记且有端口的，指向网关同名路径（没有则指向服务清单锚点）
   return "/console/";
 }
+function renderAlerts(a){
+  const el = document.getElementById("alerts");
+  const firing = (a.firing||[]);
+  const stale = (a.stale||[]);
+  if(!firing.length && !stale.length){
+    el.innerHTML = `<h2>当前告警 <span style="color:#3ddc97">全部正常</span></h2>`;
+    return;
+  }
+  const c = a.counts||{};
+  const pill = (n,label,color)=> n ? `<span class="tag" style="border-color:${color};color:${color}">${label} ${n}</span>` : "";
+  let html = `<h2>当前告警 <span style="color:${c.crit?'#f31260':'#3ddc97'}">${firing.length} 条未解决</span>
+    ${pill(c.crit,"crit","#f31260")}${pill(c.warn,"warn","#f5a524")}${pill(c.info,"info","#4c9aff")}
+    ${stale.length?`<span class="tag" style="border-color:#8b93a7;color:#8b93a7">陈旧 ${stale.length}</span>`:""}
+  </h2><div class="grid">`;
+  const sevColor = s => s==="crit"?"#f31260":s==="warn"?"#f5a524":"#4c9aff";
+  for(const x of firing.slice(0, 12)){
+    html += `<a class="card" href="/v1/alerts" target="_blank" rel="noopener" style="border-left:3px solid ${sevColor(x.severity)}">
+      <div class="row"><span class="name" style="font-size:13px">${x.key}</span></div>
+      <div class="desc" title="${(x.msg||"").replace(/"/g,"&quot;")}">${x.msg||""}</div>
+      <div class="tags"><span class="tag" style="color:${sevColor(x.severity)};border-color:${sevColor(x.severity)}">${x.severity}</span>
+        <span class="tag">${x.age_hours!=null?x.age_hours+"h 前":"-"}</span>
+        ${x.count?`<span class="tag">×${x.count}</span>`:""}</div>
+    </a>`;
+  }
+  html += `</div>`;
+  if(stale.length){
+    html += `<h2>陈旧告警 <span style="color:#8b93a7">${stale.length}（上报源可能已断）</span></h2><div class="grid">` +
+      stale.map(x=>`<a class="card" href="/v1/alerts" target="_blank" rel="noopener">
+        <div class="row"><span class="dot off"></span><span class="name" style="font-size:13px">${x.key}</span></div>
+        <div class="desc">${x.msg||""}</div>
+        <div class="tags"><span class="tag">${x.age_hours}h 未更新</span></div></a>`).join("") + `</div>`;
+  }
+  el.innerHTML = html;
+}
 async function boot(){
   document.getElementById("gen").textContent = new Date().toLocaleString("zh-CN");
   let data = {services:[]};
+  let al = {firing:[]};
   try {
-    const r = await fetch("/v1/services", {cache:"no-store"});
-    if(r.ok) data = await r.json();
+    const [r1, r2] = await Promise.all([
+      fetch("/v1/services", {cache:"no-store"}),
+      fetch("/v1/alerts", {cache:"no-store"})
+    ]);
+    if(r1.ok) data = await r1.json();
+    if(r2.ok) al = await r2.json();
   } catch(e) {}
+  try { renderAlerts(al); } catch(e) {}
   const up = (data.services||[]).filter(s=>s.state==="UP").length;
   const total = (data.services||[]).length;
   document.getElementById("meta").innerHTML =
@@ -195,12 +246,13 @@ boot();
 """
 
 
-def fetch_services() -> dict:
+def fetch_json(path: str) -> dict:
+    """透传 services-api 的只读端点（/v1/services, /v1/alerts）。"""
     try:
-        with urllib.request.urlopen(SERVICES_API, timeout=8) as r:
+        with urllib.request.urlopen(API_BASE + path, timeout=8) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
-        return {"services": []}
+        return {"services": []} if path.endswith("services") else {"firing": [], "counts": {}}
 
 
 def render_page() -> bytes:
@@ -228,8 +280,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path == "/v1/services":
-            data = fetch_services()
+        if path in ("/v1/services", "/v1/alerts"):
+            data = fetch_json(path)
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")

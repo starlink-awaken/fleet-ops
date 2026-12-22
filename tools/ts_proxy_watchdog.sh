@@ -59,6 +59,26 @@
 #        「transfer 字节数在观测窗口内没有增长」(keepalive 心跳缺失)。
 #   ⚠ 取不到观测(wg 命令缺失/接口不存在/输出异常)= **证据不足 ⇒ 判「未知」而不是「死」**
 #      ⇒ 绝不重启(fail-safe)。宁可漏修一次, 不可误杀正在工作的会话。
+# 【v4 新增 —— 判据从「unit active」改成「端口在听 + e2e 探针」, 并加「站点出口可达性」闸】
+#   ⚠⚠⚥ 2026-12-18 16:4x 真机事故(单位站整站断网)暴露的盲区:
+#     三条隧道 unit `systemctl is-active` 全是 **active**, 但 `ss -ltn` 里
+#     **17891/17892/17893 三个 SOCKS 端口一个都没在听** ——
+#     ssh 进程卡在「连接超时 → exit 255 → Restart=always」循环里,
+#     systemd 认为它 active, 旧判据(P2 的 (a) 条件)因此认为「交给 systemd 就行」,
+#     可实际**端口根本没起** ⇒ 「active」是假绿。
+#   更糟的一层: 旧判据里「SOCKS 探测失败 + unit active 满 120s」会触发 watchdog
+#   **主动 restart** ⇒ 而站点**根本没有出口**时, SSH 连 VPS 都到不了,
+#   每 300s 一次的重启**永远不可能成功** ⇒⇒ 站点无出口期间就是一场
+#   「永不可能成功的重启风暴」(2026-12-08 触发腾讯云云镜封 IP 的同款形状)。
+#
+#   v4 的两条新判据:
+#     (1) **站点出口可达性**(DNS 无关的 IP 字面量探针):
+#         出口不可达 ⇒ 任何重启都不可能成功 ⇒ **一律不重启**(隧道与代理都是),
+#         只报事实。这条直接掐死「无出口期间的重启风暴」复发路径。
+#     (2) **端口在听**(复用同一次 curl SOCKS 探针的退出码, 不做第二次连接):
+#         unit active ≠ 端口在听 ⇒ 两者必须分开探、分开报,
+#         否则「active 但服务没起」会被含糊成一句「SOCKS 探测失败」而看不出病根。
+
 set -euo pipefail
 
 STATE_DIR="/run/ts-proxy-watchdog"
@@ -95,6 +115,13 @@ WG_RESTART_FILE="${STATE_DIR}/wg-quick@wg-tsproxy.service.restart_epoch"
 # 代理自身的监听地址 (与 ts-controlplane-proxy.service 的 --bind 一致)
 PROXY_PROBE_URL="http://127.0.0.1:17890"
 PROXY_FAIL_FILE="${STATE_DIR}/ts-controlplane-proxy.service.fails"
+# v4: 站点出口探针。
+# ⚠ 必须用 **IP 字面量**, 不能用域名: 2026-12-18 实测单位站的 DNS 已经坏了
+#   (对任意域名返回损坏应答) ⇒ 若用域名探针, DNS 坏会被误判成「出口不可达」,
+#   而真实故障是 DNS 坏 —— 两者必须分开判。
+#   判据: 拿到**非 000** 的 HTTP 码即说明 TCP 连上了(223.5.5.5 会回 404)。
+SITE_EGRESS_PROBE_URL="${SITE_EGRESS_PROBE_URL:-http://223.5.5.5/}"
+SITE_EGRESS_PROBE_TIMEOUT=6
 
 log() {
   logger -t ts-proxy-watchdog "$*" || true
@@ -127,6 +154,21 @@ fi
 # 健康码: 200/301/302/307/308
 is_healthy_code() {
   [[ "$1" == "200" || "$1" == "301" || "$1" == "302" || "$1" == "307" || "$1" == "308" ]]
+}
+
+# ── v4 判据①: 站点出口可达性 ─────────────────────────────────────────────
+# 出口不可达 ⇒ 重启隧道/代理都**不可能成功** ⇒ 一律不动作(只报事实)。
+# ⚠ fail-safe: 探针本身失败(curl 不在 / 网络栈异常)也会落到 000 ⇒ 判「不可达」
+#   ⇒ 不动作。宁可漏修一次, 不可在站点无出口时制造重启风暴。
+SITE_EGRESS_CODE="000"
+SITE_EGRESS_OK=0
+site_egress_reachable() {
+  local code
+  code="$(curl -sS --connect-timeout 3 --max-time "$SITE_EGRESS_PROBE_TIMEOUT" \
+    -o /dev/null -w '%{http_code}' "$SITE_EGRESS_PROBE_URL" 2>/dev/null)" || code=000
+  [[ -n "$code" ]] || code=000
+  SITE_EGRESS_CODE="$code"
+  [[ "$code" != "000" ]]
 }
 
 # 读计数文件: 缺文件 / 内容不是非负整数 一律当 0(set -e 下安全)
@@ -226,6 +268,15 @@ unit_active_seconds() {
   printf '%s' "$age"
 }
 
+# ── v4: 先探一次站点出口可达性(隧道段与代理段共用同一个结论) ──────────────
+if site_egress_reachable; then
+  SITE_EGRESS_OK=1
+  log "INFO 站点出口可达 (${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE})"
+else
+  SITE_EGRESS_OK=0
+  log "WARN 站点出口不可达 (${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE}) ⇒ 本轮不重启任何隧道/代理(重启也不可能成功)"
+fi
+
 # ── WireGuard 会话观测(v3) ────────────────────────────────────────────
 # 读 wg 会话观测值 ⇒ "<handshake_epoch> <rx_bytes> <tx_bytes>"
 # 取不到(wg 命令缺失 / 接口不存在 / 输出无法解析)⇒ 返回非 0 ⇒ 调用方按「证据不足」处理。
@@ -302,7 +353,8 @@ wg_restart_allowed() {
 #   ⇒ 必须看 rx: 只有对端确认/回包才会让 rx 增长。
 #
 # ⚠ fail-safe: 取不到观测 ⇒ 判「未知」而不是「死」⇒ 不重启, 只在有过停滞计数时记一条 WARN。
-WG_SESSION_STALLED=0
+# 注: 曾有一个 write-only 的 WG_SESSION_STALLED 标志(置 1/0 但无人读取, shellcheck SC2034);
+#     停滞结论已完整体现在日志 + 计数文件里, 直接移除该死变量。
 WG_SKIP_REASON=""
 wg_snapshot=""
 if unit_installed "wg-quick@wg-tsproxy.service"; then
@@ -313,7 +365,9 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
       log "WARN wg session wg-tsproxy: 取不到会话观测(wg 缺失/接口不存在/输出异常), 证据不足, 不判定停滞, 不重启 wg-quick@wg-tsproxy.service"
     fi
   else
-    read -r wg_hs wg_rx wg_tx <<<"$wg_snapshot"
+    # tx 仅用于校验输出完整性(见 350 行注释: 判据只看 rx); 不参与判定, 故用 _ 前缀
+    # 规避 SC2034(未使用变量), 保留 read 三字段的结构以防 rx 串位。
+    read -r wg_hs wg_rx _wg_tx <<<"$wg_snapshot"
     wg_total="$wg_rx"
     wg_now="$(date +%s)"
     wg_prev=""
@@ -330,7 +384,6 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
             log "RECOVERED wg session wg-tsproxy (rx 增长 ${wg_prev_total} -> ${wg_total})"
           fi
         elif (( wg_hs_age >= WG_HANDSHAKE_STALE_SEC )); then
-          WG_SESSION_STALLED=1
           wg_stall_prev="$(read_counter "$WG_STALL_FILE")"
           wg_stall_curr=$((wg_stall_prev + 1))
           write_counter "$WG_STALL_FILE" "$wg_stall_curr"
@@ -338,10 +391,9 @@ if unit_installed "wg-quick@wg-tsproxy.service"; then
           if (( wg_stall_curr >= WG_STALL_THRESHOLD )); then
             if wg_restart_allowed "$wg_now"; then
               log "HEAL restarting wg-quick@wg-tsproxy.service: WG 会话停滞 ${wg_stall_curr} 轮(隧道重连救不回来, 必须重拉底层)"
-              systemctl restart wg-quick@wg-tsproxy.service || true
+              systemctl restart wg-quick@wg-tsproxy.service || logger -t ts-proxy-watchdog "ERR restart wg-quick rc=$?"
               record_restart "$WG_RESTART_FILE" "$wg_now"
               rm -f "$WG_STALL_FILE"
-              WG_SESSION_STALLED=0
             else
               log "WARN skip restart wg-quick@wg-tsproxy.service: ${WG_SKIP_REASON}"
             fi
@@ -361,7 +413,7 @@ fi
 #   「退役标记」段就已经 exit 0 ⇒ **永远走不到这里**。别删那个标记判定。
 if ! systemctl is-active --quiet ts-controlplane-proxy.service; then
   log "ts-controlplane-proxy.service inactive; restarting"
-  systemctl restart ts-controlplane-proxy.service || true
+  systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
 fi
 
 # Format: "<port>:<systemd-unit>"
@@ -383,13 +435,28 @@ for entry in "${TARGETS[@]}"; do
   fail_file="$STATE_DIR/${unit}.fails"
   restart_file="$STATE_DIR/${unit}.restart_epoch"
 
-  code="$(curl -sS --max-time "$TIMEOUT_SEC" --socks5-hostname "127.0.0.1:${port}" -o /dev/null -w '%{http_code}' "$PROBE_URL" 2>/dev/null)" || code=000
+  # ── v4 判据: 端口在听 + e2e 探针(同一次连接尝试同时给出两个事实) ─────────
+  # ⚠ unit active ≠ 端口在听: 2026-12-18 实测三条隧道 unit 全 active,
+  #   而 17891/17892/17893 一个都没在听 ⇒ 「active」是假绿, 必须把端口状态单独报出来。
+  # ⚠ 端口状态**不再单独探测**(曾用 bash /dev/tcp 独立连一次):
+  #   独立探针在端口被丢包或 accept 队列积压时会**阻塞到系统连接超时**
+  #   ⇒ 2026-12-18 实测让 watchdog 整轮挂起 120s(它每分钟跑一次, 不可接受)。
+  # ⇒ 改为复用**同一次 curl SOCKS 探针的退出码**(已被 --max-time 兜住):
+  #     7  = CURLE_COULDNT_CONNECT ⇒ 该端口根本没有监听 ⇒ 端口未监听
+  #     97 = 代理握手失败 / 28 = 超时 / 0 = 成功 ⇒ 连上了 ⇒ 端口在听
+  curl_rc=0
+  code="$(curl -sS --max-time "$TIMEOUT_SEC" --socks5-hostname "127.0.0.1:${port}" -o /dev/null -w '%{http_code}' "$PROBE_URL" 2>/dev/null)" || { curl_rc=$?; code=000; }
   [[ -n "$code" ]] || code=000
+  if (( curl_rc == 7 )); then
+    port_state="NOT-LISTENING"
+  else
+    port_state="LISTENING"
+  fi
 
   if is_healthy_code "$code"; then
     if [[ -f "$fail_file" ]]; then
       rm -f "$fail_file"
-      log "RECOVERED ${unit} (socks5:${port} HTTP ${code})"
+      log "RECOVERED ${unit} (socks5:${port} HTTP ${code}) 端口在听"
     fi
     continue
   fi
@@ -397,12 +464,21 @@ for entry in "${TARGETS[@]}"; do
   prev="$(read_counter "$fail_file")"
   curr=$((prev + 1))
   write_counter "$fail_file" "$curr"
-  log "WARN ${unit} (socks5:${port} HTTP ${code}) consecutive_failures=${curr}/${TUNNEL_FAIL_THRESHOLD}"
+  if [[ "$port_state" == "LISTENING" ]]; then
+    log "WARN ${unit} (socks5:${port} HTTP ${code}) 端口在听但探针失败 ⇒ 疑似半开 SSH 会话; consecutive_failures=${curr}/${TUNNEL_FAIL_THRESHOLD}"
+  else
+    log "WARN ${unit} (socks5:${port} HTTP ${code}) 端口未监听 ⇒ unit active 但服务没起; consecutive_failures=${curr}/${TUNNEL_FAIL_THRESHOLD}"
+  fi
 
-  # ── v2 决策: 三个条件同时满足才重启, 外加同一 unit 的冷却期 ──
+  # ── v4 决策: 四个条件同时满足才重启, 外加同一 unit 的冷却期 ──
+  #   ① 站点出口可达(v4 新增): 出口不可达 ⇒ 重启必然失败 ⇒ 一律不动作。
+  #     ⚠ 这一条是 2026-12-18 事故的直接止血点: 站点无出口时,
+  #       旧判据会每 300s 重启一次三条永远连不上的隧道 = 重启风暴。
   reason=""
   age=""
-  if ! unit_is_active "$unit"; then
+  if [[ "$SITE_EGRESS_OK" != "1" ]]; then
+    reason="站点出口不可达(${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE}), 重启隧道不可能成功(SSH 连不到对端), 不动作"
+  elif ! unit_is_active "$unit"; then
     reason="unit 当前不是 active; 交回 systemd 自己的 Restart=always + RestartSec=30 恢复, watchdog 不叠加重启"
   elif ! age="$(unit_active_seconds "$unit")"; then
     reason="取不到 ActiveEnterTimestamp, 无法证明已 active 满 ${TUNNEL_MIN_ACTIVE_SEC}s; 不重启"
@@ -439,7 +515,7 @@ for entry in "${TARGETS[@]}"; do
   #   · 避免绕过「连续 WG_STALL_THRESHOLD 轮才动手」这条防抖纪律;
   #   · 避免与 systemd 的 Restart=always 叠成新的重启风暴(2026-12-08 的原始教训)。
   #   WG 修好之后, ts-proxy-tunnel-wg-hk.service 由 systemd 自己的 Restart=always 重连。
-  systemctl restart "$unit" || true
+  systemctl restart "$unit" || logger -t ts-proxy-watchdog "ERR restart $unit rc=$?"
   record_restart "$restart_file" "$(date +%s)"
   rm -f "$fail_file"
 done
@@ -466,8 +542,13 @@ else
   log "WARN ts-controlplane-proxy.service (e2e HTTP ${proxy_code}) consecutive_failures=${curr}/${FAIL_THRESHOLD}"
   if (( curr >= FAIL_THRESHOLD )); then
     # ⚠ 同上: 退役机走不到这里(脚本在「退役标记」段已 exit 0)。
-    log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
-    systemctl restart ts-controlplane-proxy.service || true
-    rm -f "$PROXY_FAIL_FILE"
+    # v4: 出口不可达时重启代理也救不回出网能力(上游全断) ⇒ 不动作, 只报事实。
+    if [[ "$SITE_EGRESS_OK" != "1" ]]; then
+      log "WARN skip restart ts-controlplane-proxy.service: 站点出口不可达(${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE}), 代理重启无法恢复出网能力, 不动作"
+    else
+      log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
+      systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
+      rm -f "$PROXY_FAIL_FILE"
+    fi
   fi
 fi

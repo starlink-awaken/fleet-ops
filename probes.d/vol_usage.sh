@@ -28,10 +28,14 @@
 # ⚠ 绝不能用 exit —— 片段按字母序拼进同一段远端 sh(probes.d/derp_tcp.sh 踩过),
 #   exit 会吞掉后面的片段。
 _vol_used_pct() {
-  _vt="${TMPDIR:-/tmp}/.fleet-vol-$$"
+  # ⚠ 竞态修复(2026-12-16): 旧范式用 ${TMPDIR}/.fleet-vol-$$ —— 本函数在循环中
+  #   每卷调用一次, 同一进程 $$ 相同 ⇒ 多次调用共享同一临时文件; 叠加孤儿看门狗
+  #   (sleep 5; kill) 在 PID 复用时会误杀后续调用。改用 mktemp 唯一文件 + 看门狗
+  #   校验文件仍在(正常完成已 rm ⇒ 不误杀), 消除同进程内与跨进程的双重竞态。
+  _vt=$(mktemp "${TMPDIR:-/tmp}/.fleet-vol.XXXXXX" 2>/dev/null) || return 1
   df -Pk "$1" >"$_vt" 2>/dev/null &
   _vp=$!
-  ( sleep 5; kill -TERM "$_vp" 2>/dev/null ) >/dev/null 2>&1 &
+  ( sleep 5; [ -f "$_vt" ] && kill -TERM "$_vp" 2>/dev/null ) >/dev/null 2>&1 &
   _vk=$!
   wait "$_vp" 2>/dev/null
   kill -TERM "$_vk" 2>/dev/null

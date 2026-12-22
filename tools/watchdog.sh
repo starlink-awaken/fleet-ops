@@ -10,6 +10,9 @@
 #   ~/.fleet-ops/push-url        推送 URL,其中 {msg} 会被替换为 URL 编码后的消息
 #
 # 部署示例(crontab -e):  */5 * * * * $HOME/.fleet-ops/watchdog.sh >>$HOME/.fleet-ops/watchdog.log 2>&1
+#
+# 2026-12-21: DERP 906 外部探针复用本看门狗的既有调度，不另建 cron。
+# 2026-12-22: 多 Region 观察器只提供显式开关，默认关闭，避免形成第二套告警链。
 set -eu
 
 BASE="${HOME}/.fleet-ops"
@@ -20,7 +23,18 @@ DEFAULT_TTL=900
 GRACE_NUM=3   # 超时倍数 = GRACE_NUM/2 = 1.5,与 config/heartbeats.toml 的 grace 一致
 REPEAT_AFTER=3600
 
-[ -d "$HB" ] || { echo "$(date -u +%FT%TZ) 无心跳目录 $HB,尚未收到任何心跳"; exit 0; }
+# Fleet Ops 采集器的独立心跳文件。它不在 $HB 目录中,但仍由同一看门狗负责。
+FLEET_HB="${FLEET_HB:-/var/lib/work-agent-fleet-heartbeat/state.json}"
+# DERP 906 外部探针为可选增强面。缺少副本时不影响原有心跳看门狗。
+DERP_OBSERVER="${DERP_OBSERVER:-${BASE}/derp-external-watchdog.py}"
+DERP_STATE="${DERP_STATE:-/var/lib/fleet-ops/derp-external-watchdog.json}"
+DERP_PYTHON="${DERP_PYTHON:-/usr/bin/python3}"
+# 多 Region 观察器是预备接入口。只有明确设置 DERP_MULTI_ENABLE=1 才运行。
+DERP_MULTI_ENABLE="${DERP_MULTI_ENABLE:-0}"
+DERP_MULTI_OBSERVER="${DERP_MULTI_OBSERVER:-${BASE}/derp-multi-external-watchdog.py}"
+DERP_MULTI_STATE="${DERP_MULTI_STATE:-/var/lib/fleet-ops/derp-multi-external-watchdog.json}"
+DERP_MULTI_CONFIG="${DERP_MULTI_CONFIG:-${BASE}/derp_map.toml}"
+
 [ -r "$URLFILE" ] || { echo "$(date -u +%FT%TZ) 缺少 $URLFILE,无法推送" >&2; exit 3; }
 
 now=$(date +%s)
@@ -47,12 +61,22 @@ push() {
   esac
 }
 
-for f in "$HB"/*.json; do
-  [ -e "$f" ] || continue
-  name=$(basename "$f" .json)
+for f in "$HB"/*.json "$FLEET_HB"; do
+  if [ "$f" = "$FLEET_HB" ]; then
+    name=fleet-collect
+  else
+    [ -e "$f" ] || continue
+    name=$(basename "$f" .json)
+    [ "$name" != fleet-collect ] || continue
+  fi
   ttl=$(ttl_for "$name")
-  age=$(( now - $(mtime_of "$f") ))
   limit=$(( ttl * GRACE_NUM / 2 ))
+  if [ "$f" = "$FLEET_HB" ] && { [ ! -f "$f" ] || [ -L "$f" ]; }; then
+    age=$(( limit + 1 ))
+  else
+    seen=$(mtime_of "$f") || seen=0
+    age=$(( now - seen ))
+  fi
   marker="${BASE}/.alerted-${name}"
   if [ "$age" -gt "$limit" ]; then
     last=0
@@ -66,3 +90,28 @@ for f in "$HB"/*.json; do
     echo "$(date -u +%FT%TZ) RECOVER ${name}"
   fi
 done
+
+# 复用既有 5 分钟看门狗调度,从独立故障域验证 DERP 906 的 HTTPS+证书+STUN。
+# 探针失败只记录并交给探针自己的状态/告警逻辑,不阻断原有心跳检查。
+if [ -x "$DERP_OBSERVER" ]; then
+  if ! "$DERP_PYTHON" "$DERP_OBSERVER" \
+      --state "$DERP_STATE" \
+      --push-url "$URLFILE" \
+      >> "${BASE}/derp-external-watchdog.log" 2>&1; then
+    echo "$(date -u +%FT%TZ) DERP906 external probe failed" >> "${BASE}/watchdog.log"
+  fi
+fi
+
+# 多 Region 观察器不改变既有 906 探针，也不自动启用。
+# 启用时必须由部署方同时提供观察器副本、DERP SSOT 和推送地址。
+if [ "$DERP_MULTI_ENABLE" = "1" ]; then
+  if [ ! -x "$DERP_MULTI_OBSERVER" ]; then
+    echo "$(date -u +%FT%TZ) DERP multi-region observer missing: $DERP_MULTI_OBSERVER" >> "${BASE}/watchdog.log"
+  elif ! "$DERP_PYTHON" "$DERP_MULTI_OBSERVER" \
+      --config "$DERP_MULTI_CONFIG" \
+      --state "$DERP_MULTI_STATE" \
+      --push-url "$URLFILE" \
+      >> "${BASE}/derp-multi-external-watchdog.log" 2>&1; then
+    echo "$(date -u +%FT%TZ) DERP multi-region external probe failed" >> "${BASE}/watchdog.log"
+  fi
+fi

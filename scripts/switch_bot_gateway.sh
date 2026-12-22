@@ -40,10 +40,10 @@ echo ""
 echo "[2/7] 检查当前网络配置..."
 CURRENT_CFG=$(ssh "$BOT_NAME" "cat /etc/network/interfaces 2>/dev/null || cat /etc/netplan/*.yaml 2>/dev/null || echo 'UNKNOWN'")
 
-if echo "$CURRENT_CFG" | grep -q "netplan"; then
+if grep -q "netplan" <<<"$CURRENT_CFG"; then
     CONFIG_TYPE="netplan"
     CONFIG_FILE=$(ssh "$BOT_NAME" "ls /etc/netplan/*.yaml | head -1")
-elif echo "$CURRENT_CFG" | grep -q "iface"; then
+elif grep -q "iface" <<<"$CURRENT_CFG"; then
     CONFIG_TYPE="interfaces"
     CONFIG_FILE="/etc/network/interfaces"
 else

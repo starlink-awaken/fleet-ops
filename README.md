@@ -32,6 +32,12 @@
 
 只跑第 2 步：`make test-pytest`。两个模块已改为 hermetic（真仓路径不可达时落到仓内 fixture，fixture 由守卫用例与真仓逐字段对账），故 CI runner 上没有本机绝对路径也能真跑。
 
+### 测试纪律
+
+- **跑全套测试期间不得并发其他重活**（SSH 批量探测、反复跑子集 pytest、curl 压测、编译等）。全套本身约 3 分钟；并发命令会使其耗时翻倍，并把带 `subprocess timeout` 的慢测试（如 `test_ts_proxy_watchdog`）拖到超时，产生"幽灵失败"。本仓真实基线：干净环境 194s / 1609 passed / 0 failed；并发负载下 384s / 1 failed。诊断见 `evidence/WATCHDOG-TIMEOUT-DIAGNOSIS-20261217.md`。
+- **归因不能替代修复**："他轨既有问题""环境竞态""与本次改动无关"可以写进报告，但不能作为收工理由。声称全绿前，必须在零并发的干净环境下重跑全套，拿到 0 failed 的实际输出。
+- **先定位根因再动测试**：若怀疑是超时/竞态，先做受控对照实验（干净基线 vs 故障负载 A/B）证明，不要直接调大 timeout 或跳过用例来凑绿。
+
 ## 设计原则(详见 `docs/ARCHITECTURE.md`)
 
 1. **事实源唯一**:`inventory/hosts.toml` 是唯一清单,ssh 配置 / Ansible 清单 / 看板节点全部生成,禁止手写第二份。
@@ -82,6 +88,17 @@ docs/                       总索引(INDEX.md)、V6.2 架构、物理标签手�
 tests/                      单元测试与 HawkUI 命名测试,含"仓库里没有密钥"守卫
 ```
 
+## 项目治理
+
+本仓库为专有项目（[`LICENSE`](LICENSE)）。仓库级约定集中在这里：
+
+| 想做什么 | 看哪里 |
+|---|---|
+| 贡献与协作规范、测试纪律、提交规范 | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| 仓库级重要变更记录 | [`CHANGELOG.md`](CHANGELOG.md) |
+| 安全边界与密钥约定 | [`SECURITY.md`](SECURITY.md) → [`docs/SECURITY.md`](docs/SECURITY.md) |
+| 编辑器统一格式 | `.editorconfig` |
+
 ## 不入仓的东西
 
 运行时状态(`~/.local/state/fleet-ops/`)和本机私有配置(`~/.config/fleet-ops/`:通道命令、推送地址、本机身份)。见 `docs/SECURITY.md`。
@@ -90,6 +107,11 @@ tests/                      单元测试与 HawkUI 命名测试,含"仓库里没
 
 ```sh
 echo studio-01 > ~/.config/fleet-ops/host        # 本机在清单里的 id
+echo unit-mac-03 > ~/.config/fleet-ops/hub       # 中枢(跑采集/审计的那台); 中枢自己 host=hub
 make test && make check
 make install-swiftbar                             # 菜单栏
 ```
+
+⚠ 2026-12-22 §0.91: `host` 与 `hub` 是**每台机器本地私有**的角色配置, 不入仓(各机不同)。
+缺 `hub` 时 `tools/cycle.sh` 会 fail-closed 直接退出(exit 3), 不会误跑全量采集把别台机器
+写成假 down。中枢 machines: `echo unit-mac-03 > ~/.config/fleet-ops/host` 且 hub 同值。

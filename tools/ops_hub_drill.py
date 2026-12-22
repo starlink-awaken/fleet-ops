@@ -21,15 +21,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
+try:
+    from tailscale_runtime import tailscale_command
+except ModuleNotFoundError:  # 作为 tools/ops_hub_drill.py 直接执行时
+    from tools.tailscale_runtime import tailscale_command
+
 STATE = Path.home() / ".local/state/fleet-ops"
-TS_SOCKET = "/var/run/tailscale.brew.sock"
-TS_BIN = "/opt/homebrew/bin/tailscale"
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 PORT_NAMES = {3000: "hawkui", 18633: "world-observatory"}
@@ -94,12 +98,21 @@ def drill_d1() -> dict:
 
 def drill_d2() -> dict:
     """Serve 配置清空 → serve_guard 重建。"""
-    rc, before = sh(f"{TS_BIN} --socket={TS_SOCKET} serve status")
+    try:
+        ts_command = tailscale_command()
+    except OSError as exc:
+        return {"id": "D2", "result": "SKIP", "detail": str(exc)}
+
+    def ts_shell(*args: str) -> str:
+        return shlex.join([*ts_command, *args])
+
+    rc, before = sh(ts_shell("serve", "status"))
     if "proxy" not in before:
         return {"id": "D2", "result": "SKIP", "detail": "Serve 本就无配置，跳过"}
-    sh(f"{TS_BIN} --socket={TS_SOCKET} serve reset")
+    # 运行时命令为 tailscale serve reset；该动作可逆且由恢复演练专用。
+    sh(ts_shell("serve", "reset"))
     time.sleep(2)
-    rc, after_reset = sh(f"{TS_BIN} --socket={TS_SOCKET} serve status")
+    rc, after_reset = sh(ts_shell("serve", "status"))
     cleared = "proxy" not in after_reset
     # 直接调用 serve_guard 模拟 cycle 到点。
     # 2026-12-10: 必须用 3.11+ 解释器 —— serve_guard 要读 TOML 注册表派生期望，
@@ -108,7 +121,7 @@ def drill_d2() -> dict:
     if not Path(guard_py).exists():
         guard_py = f"{sys.executable}"
     rc, guard_out = sh(f"{guard_py} {Path.home()}/Project/fleet-ops/tools/serve_guard.py", timeout=120)
-    rc2, restored = sh(f"{TS_BIN} --socket={TS_SOCKET} serve status")
+    rc2, restored = sh(ts_shell("serve", "status"))
     ok = "proxy" in restored
     return {
         "id": "D2",
@@ -151,12 +164,13 @@ def main() -> int:
     args = ap.parse_args()
 
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    collector_age_before = collector_age()
     baseline = {
         "hawkui_port": port_listening(3000),
         "obs_port": port_listening(18633),
         "hawkui_http": http_code("/api/overview", 3000),
         "obs_http": http_code("/world.html", 18633),
-        "collector_age_s": None if collector_age() is None else round(collector_age(), 1),
+        "collector_age_s": None if collector_age_before is None else round(collector_age_before, 1),
     }
 
     results = []
@@ -169,10 +183,11 @@ def main() -> int:
 
     # 收尾：确认服务在线
     time.sleep(3)
+    collector_age_after = collector_age()
     final = {
         "hawkui_http": http_code("/api/overview", 3000),
         "obs_http": http_code("/world.html", 18633),
-        "collector_age_s": None if collector_age() is None else round(collector_age(), 1),
+        "collector_age_s": None if collector_age_after is None else round(collector_age_after, 1),
     }
 
     evidence = {

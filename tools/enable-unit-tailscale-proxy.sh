@@ -18,7 +18,7 @@ set -euo pipefail
 #   ⚠ 现场证据(2026-12-10 中枢侧): 在线节点 bot-02 的 drop-in 里**当时就带着**
 #     derp.fshwjw.top / derp-bj2 / derp-bj / derp-light / 120.48.23.127
 #     ⇒⇒ Linux 站点机这条坑**一直没修** ⇒⇒ 本脚本是第一次把 Linux 侧也改正。
-#   ⇒ ⇒ NO_PROXY 只覆盖**本地/局域网/tailnet 地址**与 MagicDNS 域, DERP 一律走代理。
+#   ⇒ ⇒ NO_PROXY 覆盖**本地/局域网/tailnet 地址**、MagicDNS 域与控制面域名, DERP 一律走代理。
 
 PROXY_URL="${1:-http://192.168.77.10:17890}"
 LOCAL_PROXY="${2:-}"
@@ -44,6 +44,9 @@ EOF
 [Service]
 Environment="HTTP_PROXY=${PROXY_URL}"
 Environment="HTTPS_PROXY=${PROXY_URL}"
+# Control-plane goes through the direct-first proxy (proven 2026-12-21):
+# unit LAN NAT drops long-lived direct HTTPS connections after ~2min.
+# The proxy tries direct first (0.5s), falls back to SOCKS if needed.
 Environment="NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
 EOF
 } > "${DROPIN_FILE}.tmp"

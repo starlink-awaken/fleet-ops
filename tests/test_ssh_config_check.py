@@ -9,8 +9,11 @@ ssh 任何一台机 ⇒ ⇒ 而它**不报错** ⇒ ⇒ 只看「ssh -G 有结�
 契约(本文件逐条钉住):
   ① **include-placement**: 生成段 Include 必须排在第一个 `Host` 块之前
      ⇒⇒ 晚于 ⇒⇒ 报 crit(整段静默失效)。
-  ② **alias-inert**: `ssh -G <别名>` 解析出的 hostname **必须等于**生成段声明的 HostName
-     ⇒⇒ 不等 ⇒⇒ 报 crit(端到端判据: 直接问 ssh 自己, 不读文件猜)。
+  ② **alias-inert**: `ssh -G <别名>` 解析出的 hostname **解析成字面名**(= 别名自己)
+     ⇒⇒ 整段没生效 ⇒⇒ 报 crit(端到端判据: 直接问 ssh 自己, 不读文件猜)。
+     ⚠ 2026-12-21 订正: 生成段对同网段别名用 Match host + exec(nc 探测) 做
+     「LAN 优先 / tailnet 回退」⇒⇒ 同一别名声明两个地址; 另有别名声明 MagicDNS 域名
+     ⇒⇒ 解析出的 IP 由 DNS 决定 ⇒⇒ 机器不可判 ⇒⇒ 命中另一候选只记 note, 不报 crit。
   ③ **known-hosts-gap**: 解析到**本机适用**的地址却没在 known_hosts 里 ⇒⇒ 报 warn
      ⇒⇒ 补键须走双向抓键比对(不许 TOFU)⇒⇒ 本工具只**报**不**补**。
   ④ **不适用 ≠ 失败**: 与本机不同网段的 LAN 地址 ⇒⇒ 跨网段不通 ⇒⇒ **不报缺口**,
@@ -129,6 +132,26 @@ class SshConfigCheckTest(unittest.TestCase):
         out = self.check(self.all_ok(), config_text=text)
         self.assertNotIn("alias-inert", [f["kind"] for f in out["findings"]])
 
+    # ── ② 多候选形状(LAN 优先 / tailnet 回退 / MagicDNS)(2026-12-21 补) ──
+    def test_alias_resolving_to_other_declared_candidate_is_not_inert(self):
+        """回退到**另一个地址**(LAN↔tailnet)⇒⇒ 不是失效 ⇒⇒ 不得报 crit。"""
+        text = 'Include /path/generated/ssh_config.fleet\n'
+        out = self.check({'unit-mac-03': '100.93.88.38', 'studio-01': '100.85.78.34',
+                          'studio-lan': '100.85.78.34', 'nas': '192.168.31.180',
+                          'studio': '100.85.78.34', 'studio-ts': '100.85.78.34',
+                          'unit-mini-01': '100.93.88.38',
+                          'home-nas-01': '192.168.31.180'},
+                         config_text=text)
+        self.assertNotIn('alias-inert', [f['kind'] for f in out['findings']])
+        self.assertIn('alias-alt-resolved', [n['kind'] for n in out['notes']])
+
+    def test_alias_resolving_to_itself_is_still_inert(self):
+        """⚠ 反证: 解析成**字面名** ⇒⇒ 整段没生效 ⇒⇒ 必须仍然报 crit。"""
+        text = 'Include /path/generated/ssh_config.fleet\n'
+        out = self.check({'unit-mac-03': '100.93.88.38'}, config_text=text)
+        inert = [f for f in out['findings'] if f['kind'] == 'alias-inert']
+        self.assertTrue(inert, '解析成字面名必须报 alias-inert')
+        self.assertEqual(inert[0]['severity'], 'crit')
     # ── ③ known_hosts 缺口(只对**适用**的地址)─────────────────────────────
     def test_tailnet_address_missing_from_known_hosts_is_a_gap(self):
         """100.93.88.38 在 known_hosts 里 ⇒⇒ studio-01 的 100.85.78.34 没登记 ⇒⇒ 真缺口。"""
@@ -165,6 +188,45 @@ class SshConfigCheckTest(unittest.TestCase):
         out = self.check(self.all_ok(), config_text=text, prober=lambda a: True)
         gaps = [f for f in out["findings"] if f["kind"] == "known-hosts-gap"]
         self.assertIn("nas", gaps[0]["msg"])
+
+    # ── ③bis tailnet 地址的适用性(2026-12-21 订正: 端口也得探)────────────
+    def test_tailnet_address_with_refused_port_is_not_a_gap(self):
+        """tailnet 地址但 22 端口**明确拒绝** ⇒⇒ 该机**没有 ssh 入口**
+        (台账常写「无 ssh 入口」) ⇒⇒ ssh 报 Connection refused 而不是
+        Host key verification failed ⇒⇒ **不是 known_hosts 缺口** ⇒⇒ 假缺口。
+
+        (现场形状: mbp-5-rex / access_name mobile-mac-02 ⇒ 100.67.160.30
+         ⇒ 实测 TCP 22 REFUSED(0.00s) ⇒⇒ tailnet 地址一律判「适用」就是假缺口。)
+        """
+        text = "Include /path/generated/ssh_config.fleet\n"
+
+        def prober(address):
+            return address != "100.85.78.34"   # studio-01 的 tailnet 地址: 明确拒绝
+
+        out = self.check(self.all_ok(), config_text=text, prober=prober)
+        gaps = [f for f in out["findings"] if f["kind"] == "known-hosts-gap"]
+        msg = gaps[0]["msg"] if gaps else ""
+        self.assertNotIn("studio-01", msg, "端口明确拒绝 ⇒⇒ 不是缺口 ⇒⇒ 不该报 gap")
+        na = [n for n in out.get("known_hosts_na", []) if n.get("alias") == "studio-01"]
+        self.assertTrue(na, "端口明确拒绝 ⇒⇒ 应进 known_hosts_na 并写明理由")
+        self.assertIn("无 ssh 入口", na[0]["msg"])
+
+    def test_tailnet_address_with_undecidable_probe_is_still_a_gap(self):
+        """端口探测**不可判**(超时/网络不可达) ⇒⇒ 保守按**适用**处理
+        ⇒⇒ 宁可报一个缺口, 也不要把真缺口藏起来(**读不到 ≠ 没有**)。"""
+        text = "Include /path/generated/ssh_config.fleet\n"
+        out = self.check(self.all_ok(), config_text=text, prober=lambda a: None)
+        gaps = [f for f in out["findings"] if f["kind"] == "known-hosts-gap"]
+        self.assertTrue(gaps, "探测不可判 ⇒⇒ 保守按适用 ⇒⇒ 仍须报缺口")
+        self.assertIn("studio-01", gaps[0]["msg"])
+
+    def test_tailnet_address_with_open_port_is_still_a_gap(self):
+        """tailnet 地址且 22 端口开着 ⇒⇒ 适用 ⇒⇒ 没登记仍是真缺口(不许被新判据吞掉)。"""
+        text = "Include /path/generated/ssh_config.fleet\n"
+        out = self.check(self.all_ok(), config_text=text, prober=lambda a: True)
+        gaps = [f for f in out["findings"] if f["kind"] == "known-hosts-gap"]
+        self.assertTrue(gaps)
+        self.assertIn("studio-01", gaps[0]["msg"])
 
     # ── ⑤ 读不到 ≠ 没有 ──────────────────────────────────────────────────
     def test_missing_config_is_undecidable_not_clean(self):

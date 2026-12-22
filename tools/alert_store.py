@@ -1,4 +1,5 @@
 """Durable alert state and event append under the caller's state lock."""
+from __future__ import annotations
 
 import hashlib
 import json

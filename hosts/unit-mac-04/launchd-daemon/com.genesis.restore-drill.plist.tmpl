@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-04 LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.genesis.restore-drill.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_unit_mac04_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.genesis.restore-drill</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>__HOME__/monitoring/restore_drill_scheduled.sh</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Day</key>
+		<integer>1</integer>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>__HOME__/monitoring/restore-drills/launchd.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/monitoring/restore-drills/launchd.err.log</string>
+</dict>
+</plist>

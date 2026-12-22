@@ -78,24 +78,24 @@ def save_maintenance(d: dict) -> None:
 # 原因：四码合一里 OS hostname 可能与 id/access_name 都不同（MBP 的 hostname 是 mbp，
 # 而注册表 host=infer-01、address=100.68.80.44），只按名字匹配会全部误拒（2026-12-11 实测）。
 def _local_tailnet_ip() -> str | None:
-    ts = "/opt/homebrew/bin/tailscale"
-    if not os.path.exists(ts):
+    # 2026-12-22: 改用 tools/tailscale_runtime.py —— 原来这里硬编码 brew 路径,
+    # 在 MBP(studio-01)/macOS 上路径不同就会直接 return None, 使"本机"判定失效。
+    try:
+        from tailscale_runtime import tailscale_command
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import tailscale_command
+    try:
+        cmd = tailscale_command("ip", "-4")
+    except FileNotFoundError:
         return None
-    for sock in (os.environ.get("TAILSCALE_SOCKET"),
-                 "/var/run/tailscale.brew.sock",
-                 "/var/run/tailscaled.socket",
-                 None):
-        if sock and not os.path.exists(sock):
-            continue
-        cmd = [ts] + ([f"--socket={sock}"] if sock else []) + ["ip", "-4"]
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        except Exception:
-            continue
-        if p.returncode == 0:
-            for line in p.stdout.splitlines():
-                if line.strip().startswith("100."):
-                    return line.strip()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+    if p.returncode == 0:
+        for line in p.stdout.splitlines():
+            if line.strip().startswith("100."):
+                return line.strip()
     return None
 
 

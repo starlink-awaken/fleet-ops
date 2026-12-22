@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.fleetops.doc-backup-run</string>
+	<key>ProgramArguments</key>
+	<array>
+		<!-- 显式用 python3.13：launchd 下 Homebrew python3.15 访问 LAN 会报 No route to host -->
+		<string>/opt/homebrew/bin/python3.13</string>
+		<string>__HOME__/.local/bin/doc-backup</string>
+		<string>run</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:__HOME__/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>LC_ALL</key>
+		<string>en_US.UTF-8</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>35</integer>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>__HOME__/Library/Logs/doc-backup-run.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/doc-backup-run.err.log</string>
+</dict>
+</plist>

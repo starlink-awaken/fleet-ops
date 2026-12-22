@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/opt/homebrew/bin/python3.13
 # /// script
 # requires-python = ">=3.11"
 # ///

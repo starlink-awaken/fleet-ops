@@ -1,0 +1,14 @@
+[Unit]
+Description=net-01 LAN proxy forward (192.168.77.237:7890 -> 127.0.0.1:7890)
+After=network-online.target land-proxy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/net01-lan-forward.py
+Restart=always
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

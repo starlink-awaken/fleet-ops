@@ -51,6 +51,12 @@ class HubCollectLauncher(unittest.TestCase):
             self.assertRegex(step, r"(^|\s)/\S*python",
                              f"中枢 collect 步未使用绝对路径的解释器: {step}")
 
+    def test_tailscale_audit_preserves_nonzero_exit_code(self):
+        """T0 审计失败时日志必须保留原始 rc，不能被 stamp 命令替换成 0。"""
+        self.assertIn("step tailscale_t0_audit /bin/bash tools/audit-tailscaled-health.sh --fleet", self.text)
+        self.assertIn("_ts_audit_rc=$?", self.text)
+        self.assertIn("rc=${_ts_audit_rc}", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

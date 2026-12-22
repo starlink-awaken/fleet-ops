@@ -113,7 +113,7 @@ def main() -> int:
     args = ap.parse_args()
 
     if tomllib is None:
-        print("[FAIL] 需要 tomllib(3.11+) 或 tomli；请用 .venv-obs/bin/python 运行", file=sys.stderr)
+        print("[FAIL] 需要 tomllib(3.11+) 或 tomli；请用 /opt/homebrew/bin/python3.13 运行", file=sys.stderr)
         return 2
     if not CONFIG.exists():
         print(f"[FAIL] 缺少 SLO 配置 {CONFIG}", file=sys.stderr)

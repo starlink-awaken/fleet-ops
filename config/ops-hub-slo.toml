@@ -26,7 +26,7 @@ availability_target = 0.995      # 月度 99.5%，允许停机约 3.6 小时
 latency_p95_target_s = 1.0       # 实测 0.56s，留 78% 余量
 freshness_target_s = 300         # 采集周期 300s，age 超过即视为陈旧
 error_budget_monthly_minutes = 216
-owner = "创造者（授权代理评估：本会话执行者）"
+owner = "创造者"
 
 [slos.world_observatory]
 service = "世界观察台 V0.1 只读驾驶舱"
@@ -37,7 +37,7 @@ availability_target = 0.995
 latency_p95_target_s = 1.0       # 实测 0.20s
 freshness_target_s = 600         # 协作数据同步周期 300s×2 容差
 error_budget_monthly_minutes = 216
-owner = "创造者（授权代理评估：本会话执行者）"
+owner = "创造者"
 note = "候选态部署，非正式采纳；Track-A 原评审 REQUEST_CHANGES 未消除（见 DEC-202614）。"
 
 # ── 采集与自愈 ────────────────────────────────────────────────────────
@@ -49,14 +49,14 @@ cadence_s = 300
 success_rate_target = 0.995
 duration_p95_target_s = 120      # 实测 48s，留 2.5 倍余量
 error_budget_monthly_runs = 13   # 月度约 8640 次，允许失败 13 次
-owner = "创造者（授权代理评估：本会话执行者）"
+owner = "创造者"
 
 [slos.serve_self_heal]
 service = "Tailscale Serve 配置自愈"
 job_name = "serve_guard"
 # 实测：93 ok / 0 fail = 100.0%
 success_rate_target = 0.999
-owner = "创造者（授权代理评估：本会话执行者）"
+owner = "创造者"
 
 [slos.watchdog]
 service = "中枢进程看门狗"
@@ -64,7 +64,21 @@ cadence_s = 60
 # 实测：双服务同时被杀后 24 秒内恢复
 recovery_target_s = 120
 availability_target = 1.0        # cron 每分钟执行，不允许缺周期
-owner = "创造者（授权代理评估：本会话执行者）"
+owner = "创造者"
+
+# ── 责任承接（2026-12-12 创造者签认）─────────────────────────────────
+# 为什么单列：SLO 的 owner 字段只是"谁负责这个对象"；
+# 真正让「SLO 与恢复责任成立」的是**响应承诺**——超时未响应即违约。
+# 依据：grilling Q6 共识，创造者本人承接，时限如下。
+[response_sla]
+owner = "创造者"
+crit_hours = 24          # crit 级告警：24 小时内必须有处置动作或明确豁免
+warn_hours = 72          # warn 级：72 小时
+info = "no_commitment"   # info 级：不承诺响应时限（但须在面板可见）
+# 超时后的升级路径（自动化只在面板标红，不代发消息——发消息属对外动作）
+escalation = "panel_highlight_then_next_session_banner"
+# 判据：告警 firing 时长超过对应阈值且无 service-ctl 审计记录 ⇒ 计一次违约
+measure = "firing_age_vs_service_ctl_audit"
 
 # ── 告警纪律 ──────────────────────────────────────────────────────────
 [alerting]

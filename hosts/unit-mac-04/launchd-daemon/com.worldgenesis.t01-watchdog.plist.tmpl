@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-04 LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.worldgenesis.t01-watchdog.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_unit_mac04_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.worldgenesis.t01-watchdog</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11/bin/python3.11</string>
+		<string>/private/var/tmp/genesis-observability/t01_watchdog.py</string>
+		<string>--stage</string>
+		<string>/private/var/tmp/wg-p03-observation.FORMAL12</string>
+		<string>--start</string>
+		<string>2026-12-12T00:00:00+08:00</string>
+		<string>--end</string>
+		<string>2027-01-11T00:00:00+08:00</string>
+		<string>--interval</string>
+		<string>1800</string>
+		<string>--alert-url</string>
+		<string>http://alerts.starling-lungfish.ts.net/alert</string>
+		<string>--log</string>
+		<string>/private/var/tmp/genesis-observability/t01-watchdog.log</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/private/var/tmp/genesis-observability/t01-watchdog.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>/private/var/tmp/genesis-observability/t01-watchdog.stderr.log</string>
+</dict>
+</plist>

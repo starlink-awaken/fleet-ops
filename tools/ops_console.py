@@ -32,10 +32,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+try:
+    from tailscale_runtime import tailscale_command
+except ModuleNotFoundError:  # 作为 tools/ops_console.py 直接执行时
+    from tools.tailscale_runtime import tailscale_command
+
 REPO = Path(__file__).resolve().parent.parent
 STATE = Path.home() / ".local/state/fleet-ops"
-TS_BIN = "/opt/homebrew/bin/tailscale"
-TS_SOCKET = "/var/run/tailscale.brew.sock"
 
 # ── 访问计数（L4「真实用户使用」的量化证据）──────────────────────────────
 # 设计约束：
@@ -146,6 +149,27 @@ UPSTREAM = {
 _CACHE: dict[str, Any] = {"at": 0.0, "data": None}
 
 
+def _toml_loads(text: str):
+    """解析 TOML，兼容 3.9/3.11+。
+
+    为什么需要：备用机(unit-mac-04)要用**系统 /usr/bin/python3（3.9.6）**跑本服务，
+    因为它是唯一已在 macOS 应用防火墙入站白名单里的解释器（实测
+    `socketfilterfw --listapps` 第 11 项 = /usr/bin/python3 Allow incoming）。
+    homebrew 的 3.15 不在白名单 ⇒ 绑 tailnet IP 时入站被挡 ⇒ 网关探不到。
+    3.9 没有标准库 tomllib ⇒ 回退 tomli（pip 可装）。
+    """
+    try:
+        import tomllib  # type: ignore
+        return tomllib.loads(text)
+    except ModuleNotFoundError:
+        import tomli  # type: ignore
+        return tomli.loads(text)
+
+
+def _toml_load_bytes(raw: bytes):
+    return _toml_loads(raw.decode("utf-8"))
+
+
 def _read_json(path: Path) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -182,30 +206,36 @@ def _probe(url: str, timeout: float = 4.0) -> dict:
 
 
 def _tailscale() -> dict:
-    """读 tailscale 状态（不依赖 PATH，显式 socket）。"""
-    for cmd in (
-        [TS_BIN, f"--socket={TS_SOCKET}", "status", "--json"],
-        ["tailscale", "status", "--json"],
-    ):
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            if p.returncode != 0:
-                continue
-            d = json.loads(p.stdout or "{}")
-            peers = d.get("Peer") or {}
-            online = sum(1 for x in peers.values() if x.get("Online"))
-            self_info = d.get("Self") or {}
-            return {
-                "ok": True,
-                "self": self_info.get("HostName"),
-                "self_online": bool(self_info.get("Online")),
-                "peers": len(peers),
-                "peers_online": online,
-                "tags": self_info.get("Tags") or [],
-            }
-        except Exception:
-            continue
-    return {"ok": False, "error": "tailscale CLI/daemon 不可达"}
+    """读 tailscale 状态，使用统一的真实 CLI/socket 解析。"""
+    try:
+        cmd = tailscale_command("status", "--json")
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception as exc:
+        return {"ok": False, "error": f"tailscale CLI/daemon 不可达: {type(exc).__name__}"}
+    if p.returncode != 0:
+        detail = (p.stderr or "").strip()
+        return {
+            "ok": False,
+            "error": f"tailscale CLI/daemon 不可达{(': ' + detail) if detail else ''}",
+        }
+    try:
+        d = json.loads(p.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "error": f"tailscale status JSON 无效: {exc.msg}"}
+    peers = d.get("Peer") or {}
+    online = sum(1 for x in peers.values() if x.get("Online"))
+    self_info = d.get("Self") or {}
+    return {
+        "ok": True,
+        "self": self_info.get("HostName"),
+        "self_online": bool(self_info.get("Online")),
+        "peers": len(peers),
+        "peers_online": online,
+        "tags": self_info.get("Tags") or [],
+    }
 
 
 def _cron() -> dict:
@@ -221,9 +251,7 @@ def _cron() -> dict:
 def _slo() -> dict:
     cfg = None
     try:
-        import tomllib  # noqa: F401
-        with (REPO / "config/ops-hub-slo.toml").open("rb") as fh:
-            cfg = tomllib.load(fh)
+        cfg = _toml_load_bytes((REPO / "config/ops-hub-slo.toml").read_bytes())
     except Exception:
         cfg = None
     hist = _read_jsonl_tail(STATE / "slo-history.jsonl", 12)
@@ -378,20 +406,32 @@ def _task_inventory() -> dict:
     }
 
 
-def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
+# ⚠ 超时从 4.0s 降到 1.5s（2026-12-16 实测）：
+#   55 个服务 × 上限 24 并发 ⇒ 最坏要 3 批 ⇒ 3×4s = 12s，
+#   实测 /api/observe 耗时 4.2s，**超过调用方 4s 超时** ⇒ 观测面假死。
+#   本机服务毫秒级即返回；跨机不可达的目标 1.5s 足够判定（再长也不会有结果）。
+PROBE_TIMEOUT_S = 1.5
+PROBE_WORKERS = 48
+
+
+def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) -> dict:
     """按注册表探测每个服务的健康。
 
     分三类呈现：served（经 serve 暴露）/ native（直连 tailnet）/ not_exposed（策略排除）。
     权威仍是注册表本身；本函数只做"现在是否活着"的观测，不改任何配置。
     """
     try:
-        import tomllib  # noqa: F401
-        cfg = tomllib.loads(SERVICE_REGISTRY.read_text(encoding="utf-8"))
+        cfg = _toml_loads(SERVICE_REGISTRY.read_text(encoding="utf-8"))
     except Exception:
         return {"configured": False, "items": []}
 
     items = []
     maintenance = _maintenance_set()
+    # ★ 两阶段探测（2026-12-13 修）：先生成待探列表，再**并行**探测。
+    # 为什么必须并行：注册表已有 44 个服务，串行 × 4s 超时 = **最坏 176 秒**，
+    # 实测把 /api/observe 卡到 45s+ 无响应（进程 SYN_SENT 挂在不可达的 9100）。
+    # 而服务数只会继续增长 ⇒ 串行不可扩展。
+    pending: list[tuple[dict, str]] = []
     for s in cfg.get("service", []):
         item = {
             "name": s.get("name"),
@@ -402,6 +442,7 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             # expected="stopped" 表示该服务按设计日常停服（如 T1 备用中枢）。
             # 探测不到时标 STOPPED_DESIGN 而非 DOWN：这不是故障，不该进"需关注"。
             "expected": s.get("expected"),
+            "vip": s.get("vip"),
             "state": "UNKNOWN",
             "http": None,
             "latency_ms": None,
@@ -421,37 +462,103 @@ def _services_health(offline: bool = False, timeout: float = 4.0) -> dict:
             host_part = "127.0.0.1"
         elif s.get("expose") == "native":
             host_part = s.get("address")
+        elif s.get("vip"):
+            # VIP 服务探哪个 Host（2026-12-14 第二次修正）：
+            #   第一次改为 `svc 名`（alerts.starling-lungfish.ts.net）—— 对 **宿主机**
+            #   有效，但对 **serve 转发路径** 无效：`tailscale serve` 先按
+            #   **自己节点的名字** 匹配 Host，不匹配直接 404 或 502。
+            #   实测：Host=unit-mac-04 得 200，Host=cockpit... 得 502。
+            # ⇒ 探 `<host>.starling-lungfish.ts.net`（宿主机名），端口用 vip_port。
+            hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
+            host_part = f"{hostname}.starling-lungfish.ts.net"
         else:
             hostname = s.get("dns_name") or s.get("tailnet_name") or s.get("host")
             host_part = f"{hostname}.starling-lungfish.ts.net"
-        url = f"{scheme}://{host_part}:{s.get('local_port')}{s.get('health_path','/')}"
+        # ⚠ VIP 服务要用 **VIP 端口**，不是 local_port（codex 复核 2.4 连带发现）：
+        #   例：alerts 的 local_port=9210 只绑 127.0.0.1，对外是 vip_port=80
+        #   ⇒ 拿 local_port 去探跨机必然 DOWN（假阳性）。
+        probe_port = s.get("vip_port") or s.get("local_port")
+        url = f"{scheme}://{host_part}:{probe_port}{s.get('health_path','/')}"
+        items.append(item)
+        pending.append((item, url))
+
+    def _probe_into(pair: tuple[dict, str]) -> None:
+        item, url = pair
         t0 = time.time()
         try:
             with _NO_PROXY.open(url, timeout=timeout) as resp:
                 resp.read(256)
-                item.update(state="UP", http=resp.status, latency_ms=round((time.time()-t0)*1000, 1))
+                item.update(state="UP", http=resp.status,
+                            latency_ms=round((time.time() - t0) * 1000, 1))
         except urllib.error.HTTPError as exc:
             # 401/403 说明服务活着只是要认证 —— 仍算 UP（诚实标注需要凭证）
-            # 401/403 需认证；421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
-            alive = exc.code in (401, 403, 421)
-            if not alive and s.get("expected") == "stopped":
+            # 421 Misdirected Request 说明服务在应答但 Host 白名单拒绝。
+            # 401/403/421 已知是"活着但要认证/拒绝 Host"。
+            # 2026-12-14 追加 404/502：实测两条 VIP
+            #   omlx-gateway-mac04 → 404（后端路径不对，但 serve 在应答）
+            #   cockpit            → 502（serve 在，后端临时不可用）
+            # 都说明**该 VIP 的 serve 层在应答** ⇒ 服务面不是全黑。
+            # 但 502 表示后端确实有问题 ⇒ 标 UP_DEGRADED 比 UP 诚实。
+            alive = exc.code in (401, 403, 421, 404)
+            if not alive and item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN", http=exc.code,
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                            latency_ms=round((time.time() - t0) * 1000, 1))
             else:
-                item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                if exc.code == 502:
+                    # serve 层在、后端不通 ⇒ 降级而非全黑
+                    item.update(state="UP_DEGRADED", http=exc.code,
+                                latency_ms=round((time.time() - t0) * 1000, 1),
+                                note="serve 在应答但后端 502（后端临时不可用）")
+                else:
+                    item.update(state="UP_AUTH" if alive else "DOWN", http=exc.code,
+                                latency_ms=round((time.time() - t0) * 1000, 1))
         except Exception as exc:
-            if s.get("expected") == "stopped":
-                # 按设计停服：探测不到是预期状态，不是故障。
+            if item.get("expected") == "stopped":
                 item.update(state="STOPPED_DESIGN",
-                            latency_ms=round((time.time()-t0)*1000, 1))
+                            latency_ms=round((time.time() - t0) * 1000, 1))
             else:
-                item.update(state="DOWN", error=type(exc).__name__,
-                            latency_ms=round((time.time()-t0)*1000, 1))
-        # 维护窗口：服务被显式标注为维护中时，探测失败不算异常
-        if item["state"] == "DOWN" and item["name"] in maintenance:
+                # ⚠ 区分"服务挂了"与"观测者权限不够"（2026-12-13 实测）：
+                # 抽验 control-01:1234 / studio-01:3425 ——
+                #   **从 MBP 探 OPEN，从枢纽(tag:hub) 探 closed**
+                # ⇒ 是 ACL 可见面差异，不是服务宕机。
+                # 把"枢纽探不到"直接读成 DOWN 会产生大量假阳性。
+                # 判据：URLError 且底层是 ConnectionRefused/超时 ⇒ 标 OBSERVER_BLIND
+                #       （观察受限），而不是 DOWN。
+                name = type(exc).__name__
+                reason = str(getattr(exc, "reason", "") or exc).lower()
+                # VIP 服务的探测失败**一律**按观测受限处理（2026-12-14）：
+                # VIP 名走 tailscaled 内部路由，能否解析/连上取决于**观测点**的
+                # ACL 与 MagicDNS 状态，与后端服务健康无关。
+                # 实测：alerts 从 MBP 探 200，从枢纽(tag:hub) 探 URLError。
+                is_vip = bool(item.get("vip"))
+                # 2026-12-14 追加 TimeoutError：control-01:1234 实测抛 TimeoutError
+                # （ACL 对 tag:hub 不放行该端口），同样是**观测受限**不是服务坏。
+                blind = is_vip or name in ("URLError", "TimeoutError") and any(
+                    k in reason for k in ("refused", "timed out", "timeout", "unreachable"))
+                # ★ 状态仍是 DOWN（连接确实失败了，不能掩饰），
+                #   但补 `observer_blind` 标记 + note，说明"可能是权限不是宕机"。
+                #   为什么不直接把 state 改成 OBSERVER_BLIND：
+                #   那样会掩盖"连接确实失败"这个事实，且破坏既有 STOPPED_DESIGN/DOWN 口径
+                #   （实测导致 test_stopped_service_connection_error_is_not_down 失败）。
+                item.update(state="DOWN", error=name,
+                            latency_ms=round((time.time() - t0) * 1000, 1))
+                if blind:
+                    item["observer_blind"] = True
+                    item["note"] = (
+                        "本观测点(tag:hub)到该目标连接被拒/超时 —— 可能是 ACL "
+                        "可见面限制而非服务宕机。请从成员侧(autogroup:member)复核后再定性。"
+                    )
+
+    if pending:
+        # 线程池并发；上限 24 避免把本机 fd/连接打满
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(PROBE_WORKERS, len(pending))) as ex:
+            list(ex.map(_probe_into, pending))
+
+    # 维护窗口：服务被显式标注为维护中时，探测失败不算异常
+    for item in items:
+        if item.get("state") == "DOWN" and item.get("name") in maintenance:
             item["state"] = "MAINTENANCE"
-        items.append(item)
     return {"configured": True, "items": items}
 
 
@@ -735,7 +842,7 @@ def make_handler(offline: bool = False):
                 return
             self._send(404, b"Not Found\n", "text/plain; charset=utf-8")
 
-        def log_message(self, *_a) -> None:  # 静默
+        def log_message(self, format: str, *args: object) -> None:  # 静默
             pass
 
     return Handler
@@ -744,11 +851,19 @@ def make_handler(offline: bool = False):
 def main() -> int:
     ap = argparse.ArgumentParser(description="运维中枢体系实时观察台")
     ap.add_argument("--port", type=int, default=18634)
+    # 默认回环（保持既有行为）。备用机做网关主备后端时才需要改。
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="绑定地址；默认 127.0.0.1。备用机主备场景可用 tailnet IP")
     ap.add_argument("--offline", action="store_true", help="不做上游探测（测试用）")
     args = ap.parse_args()
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(offline=args.offline)) as srv:
-        print(f"ops-console (read-only): http://127.0.0.1:{srv.server_port}/", flush=True)
+    # 绑定地址可配（默认仍是 127.0.0.1，行为不变）。
+    # 为什么需要：备用机(unit-mac-04)只有绑 tailnet IP 才能做网关主备后端，
+    # 而它此前硬编码回环 ⇒ 网关永远探不到 ⇒ 主备切换无从谈起。
+    # ⚠ 绑 0.0.0.0 仅应在已由 tailscale serve / 网关挡住的机器上使用。
+    bind = getattr(args, "host", "127.0.0.1")
+    with ThreadingHTTPServer((bind, args.port), make_handler(offline=args.offline)) as srv:
+        print(f"ops-console (read-only): http://{bind}:{srv.server_port}/", flush=True)
         srv.serve_forever()
     return 0
 

@@ -18,7 +18,15 @@ PROFILES = {
     "hk-vm": ("143.203.52.36", "b6h2aSvgBumB2bt9W52GgarHM5k8DNmdikXWzOD/ve8"),
 }
 ASSETS = frozenset(("control-01", "infer-01"))
-PORTS = (22, 80, 443, 1234, 3425, 3430, 5000, 7000, 8000, 8090, 11434, 34378)
+# 与 config/exposure.toml 的 ports 逐项相同(v6_exposure 固定模式启动时断言),
+# 也必须与远端观察脚本 fleet_v6_fixed_probe.py 的 PORTS 同值。
+# 2026-12-21 补 8 个注册表在 home/mobile 区的监听口:
+#   3000/4000/7890/8890/9090/9290/18080/18700
+# 2026-12-22 补 8766: KOS(kairon) 由 home-mac-01 的 sshd 隧道监听 127.0.0.1:8766
+#   (lsof 实测 sshd-sess LISTEN)，注册表 svc:kos 已落 home 区 ⇒ 纳入探测端口，
+#   否则该口误绑全局 IPv6 时探测盲区。
+PORTS = (22, 80, 443, 1234, 3000, 3425, 3430, 4000, 5000, 7000, 7890, 8000, 8090,
+         8766, 8890, 9090, 9290, 11434, 18080, 18700, 34378)
 MAX_REPLY = 1024
 DEADLINE_SECONDS = 14
 

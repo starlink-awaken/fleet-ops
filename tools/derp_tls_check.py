@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/opt/homebrew/bin/python3.13
 # /// script
 # requires-python = ">=3.11"
 # ///
@@ -46,9 +46,10 @@ from fleetlib import local_host_id, state_dir as default_state_dir
 # HostName=derp.fshwjw.top, DERPPort 8443)——两个 region 身份、一个物理端点。
 # ⇒ ⇒ 两个条目的 host_id 相同(告警按 host 聚合, 见 update_alerts 的说明), 用 label 区分
 #      是哪个 region 的身份。
-# ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位, 现为**倒备**:
-#   它不在本表里(没有 region 指向它 ⇒ 不拨测、不产生端点告警);
-#   它的可用性由 probes.d/derp_tcp.sh 的 derp_bj_fail 哨兵单独盯。
+# ⚠ bd-bj(120.48.23.127, 0.0998 MB/s)已于 2026-12-09 从 901 退位，作为冷备保留，
+#   但不在当前七个现役 Region 的 `config/derp_map.toml` 拨测集合内。Region 903/bwg3、
+#   904/hk-vm、905/tencent-sv、906/tencent-light-01 与 907/aly
+#   是当前纳管的独立端点。Region 908/bj-aly 已因长连接 reset 退役，保留历史回执，不纳入拨测。
 DERP_MAP_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.toml"
 
 
@@ -581,7 +582,10 @@ def main() -> int:
     ap.add_argument("--notify", action="store_true", help="将失败/恢复结果同步到 fleet-ops 告警引擎")
     ap.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
     ap.add_argument("--timeout", type=float, default=5.0, help="单端点探测超时秒数（默认 5.0）")
-    ap.add_argument("--probe-region", type=int, choices=(900, 901), help=argparse.SUPPRESS)
+    # 子进程探测入口必须随唯一端点真源扩展，不能把新增 region 锁死在旧编号上。
+    ap.add_argument("--probe-region", type=int,
+                    choices=tuple(int(ep["region_id"]) for ep in DERP_ENDPOINTS),
+                    help=argparse.SUPPRESS)
     args = ap.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         ap.error("--timeout 必须为有限正数")

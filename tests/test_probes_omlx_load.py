@@ -261,8 +261,15 @@ class RegistrationTests(unittest.TestCase):
 
     def test_alert_checks_are_wired_end_to_end(self):
         """collect.py → hawkui/thresholds.py → hawkui/domains.py 三处都要有。"""
-        import hawkui.domains as domains
-        import hawkui.thresholds as thresholds
+        # ⚠ hawkui 是子项目(有自己的 pyproject.toml), 不在默认 sys.path。独立 venv 的
+        #   pytest 下 REPO 不在 path ⇒ import 失败(2026-12-16 实踩)。局部、可逆地加入,
+        #   用完即弹出, 不污染其它用例。
+        sys.path.insert(0, str(REPO))
+        try:
+            import hawkui.domains as domains
+            import hawkui.thresholds as thresholds
+        finally:
+            sys.path.pop(0)
 
         collect_src = (REPO / "tools" / "collect.py").read_text(encoding="utf-8")
         for check, metric in ALERT_CHECKS.items():

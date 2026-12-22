@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply staged Clash config to net-01 mihomo
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/net01-clash-apply.sh

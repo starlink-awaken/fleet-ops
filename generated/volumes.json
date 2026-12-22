@@ -72,6 +72,26 @@
       "uuid": "BE36F523-A385-4ABD-B469-283AD2AF05A3"
     },
     {
+      "deps": [],
+      "former_mount": null,
+      "host": "infer-01",
+      "host_aliases": [
+        "mbp",
+        "mbp-ts",
+        "macbook-pro-brew",
+        "mbp-master"
+      ],
+      "id": "infer-01-weights",
+      "mount": "/System/Volumes/Data",
+      "note": "2026-12-20 magpie 池治理: 本机 splash 常驻需要 weights 角色可解析, 此前 infer-01 未登记该角色导致 lms-resident 每轮让路",
+      "protocol": "internal",
+      "purpose": "MBP 本机 LM Studio/omlxc 模型权重 (lmstudio-community, mlx-community 等; lms-resident 常驻 splash)",
+      "role": "weights",
+      "size_bytes": 1999000000000,
+      "state": "mounted",
+      "uuid": "A967C413-E7EC-4E4F-B195-577EE3AA8AAB"
+    },
+    {
       "deps": [
         {
           "expect_contains": "{mount}/lmstudio",

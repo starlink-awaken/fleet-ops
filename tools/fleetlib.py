@@ -4,8 +4,15 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # 节点系统 Python 3.9 无 tomllib，回退 tomli
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
 
 REPO = Path(__file__).resolve().parent.parent
 INVENTORY = REPO / "inventory" / "hosts.toml"
@@ -15,17 +22,6 @@ GENERATED = REPO / "generated"
 TIERS = ("T0", "T1", "T2")
 ZONES = ("home", "lab", "cloud", "mobile")
 REACHES = ("tailnet", "lan", "via", "alias")
-# 主机状态枚举。
-#   active        在役
-#   optional      在役但可离线(家人办公机/备件机, 不可达属预期)
-#   proposed      设计中, 尚未纳管
-#   unregistered  未纳管(未经核实 ⇒ 投影里带「待核」)
-#   retired       已退役(2026-12-11 引入): 机器仍是**已核实**的实物, 但创造者已裁决
-#                 「不再纳入运维」⇒ 不进服务扫描/告警面, 也不计入「已纳管」台数。
-#                 ⚠ 与 unregistered 的区别: unregistered = 从未核实过(所以投影要写「待核」);
-#                   retired = 核实过但退役 ⇒ 投影照常显示, 只是不再纳入在役面。
-#   ⚠ 端点侧另有 ENDPOINT_STATUSES(active/planned/retired) —— 那是「端点」的状态,
-#     与这里的「主机」状态是两套枚举, 不要混用。
 STATUSES = ("active", "proposed", "optional", "unregistered", "retired")
 OSES = ("macos", "linux", "windows", "unknown")
 CANONICAL_ROLES = (
@@ -256,7 +252,7 @@ def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
     ⚠⚠⚥ **重点拦住「同名不同物」与「同 UUID 记成两个角色」**:
     ⚠ ① 同一台机上【两个角色指向同一个 mount】⇒ ⇒ 那不是两个角色,是一个卷两个角色(须显式登记)
     ⚠ ② 同一个 uuid 出现在两台机上 ⇒ ⇒ 那不是两台机的盘,是同一块盘(须显式登记 former_host)
-    ⚠ ③ mount 必须在 /Volumes/ 下(⚠ 内置盘不算外置卷)
+    ⚠ ③ 外置卷 mount 必须在 /Volumes/ 下，protocol=internal 允许系统内置卷路径
     ⚠ ④ role + host 必须唯一(⚠ 同一台机一个角色只能有一个挂载点)
     """
     errors: list[str] = []
@@ -288,8 +284,12 @@ def validate_volumes(hosts: list[dict], volumes: list[dict]) -> list[str]:
             seen_role_host.add((hid, role))
 
         mount = vol.get("mount", "")
-        if not mount.startswith("/Volumes/"):
-            errors.append(f"{vid}: mount={mount!r} 不在 /Volumes/ 下(⚠ 内置盘不算外置卷)")
+        protocol = str(vol.get("protocol") or "").lower()
+        valid_mount = mount.startswith("/Volumes/")
+        if protocol == "internal":
+            valid_mount = mount.startswith("/System/Volumes/") or mount == "/"
+        if not valid_mount:
+            errors.append(f"{vid}: mount={mount!r} 与 protocol={protocol or 'UNKNOWN'} 不匹配")
         elif (hid, mount) in seen_mount:
             errors.append(f"{vid}: 同一台机两个角色指向同一个 mount {mount!r}"
                           f"(⚠ 那是一个卷两个角色,须显式登记而不是拆成两条)")
@@ -509,6 +509,8 @@ def swap_residue_assessment(metrics: dict, thr: dict) -> dict:
     cfg = cfg if isinstance(cfg, dict) else {}
     pressure_pct = _num(cfg.get("pressure_pct"))
     min_headroom = _num(cfg.get("min_headroom_mb"))
+    relief_pct = _num(cfg.get("relief_pct"))
+    relief_headroom = _num(cfg.get("relief_min_headroom_mb"))
     seg_alarm = _num(cfg.get("segments_alarm_pct"))
     comp_alarm = _num(cfg.get("compressed_alarm_pct"))
     detail: dict = {
@@ -548,8 +550,15 @@ def swap_residue_assessment(metrics: dict, thr: dict) -> dict:
             sig_missing = True          # 平台适用但读不到 ⇒⇒ 记下来, 后面再决定怎么定性
         elif seg >= seg_alarm or comp >= comp_alarm:
             return {"verdict": "panic_sig", "residue": False, "detail": detail}
-    if free < min_headroom:
+    relief_ok = (
+        relief_pct is not None and relief_headroom is not None
+        and mem < relief_pct and free >= relief_headroom
+    )
+    if relief_ok:
+        detail["relief_applied"] = True
+    if free < min_headroom and not relief_ok:
         # swap 空间真挤 —— 这条比"百分比读不到"更硬 ⇒⇒ 即便百分比缺失也按它定性。
+        # 例外: 满足 main 2026-12-13 低内存压力放宽(relief_pct/relief_min_headroom_mb)时继续走残留判定。
         return {"verdict": "tight", "residue": False, "detail": detail}
     if sig_missing:
         detail["missing_metrics"] = [k for k, v in (("compressor_seg_pct", detail.get("compressor_seg_pct")),

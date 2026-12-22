@@ -81,6 +81,29 @@ local_port = 8000
             self.assertTrue(target.startswith("http://127.0.0.1:"), f":{port} 目标必须绑回环")
             self.assertTrue(target.endswith(f":{port}"), f":{port} 目标端口与监听端口不一致")
 
+    def test_registry_derivation_skips_expected_stopped(self):
+        """expected=stopped 表示登记但不应发布（接管演练预案）—— 不得进入 serve 期望。"""
+        body = """
+[[service]]
+name = "live"
+expose = "serve"
+address = "100.93.88.38"
+local_port = 3000
+
+[[service]]
+name = "standby-drill"
+expose = "serve"
+expected = "stopped"
+address = "100.93.88.38"
+local_port = 3001
+"""
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write_registry(td, body)
+            with mock.patch.object(serve_guard, "SERVICE_REGISTRY", path):
+                mine = serve_guard.expected_from_registry("100.93.88.38")
+        self.assertEqual(mine, {3000: "http://127.0.0.1:3000"},
+                         "expected=stopped 的条目不得被 serve_guard 当作需发布目标")
+
     def test_registry_derivation_is_fail_safe(self):
         """注册表读不到 ⇒ 期望为空 ⇒ 「无期望即 PASS」⇒ 不许抛异常、不许编造期望。"""
         with tempfile.TemporaryDirectory() as td:

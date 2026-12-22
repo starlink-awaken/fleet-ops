@@ -50,6 +50,12 @@ class ExecHostProxyUnitContractTests(unittest.TestCase):
                 f"缺隧道退避 drop-in: {unit}.d/10-backoff.conf",
             )
 
+    def test_install_script_tracks_proxy_python_source(self):
+        content = _read(EXEC_HOST / "install.sh")
+        self.assertIn("tools/ts_controlplane_proxy.py", content)
+        self.assertIn("/usr/local/bin/ts_controlplane_proxy.py", content)
+        self.assertIn("install_one \"$PROXY_SRC\" \"$PROXY_DEST\" 0755", content)
+
     def test_base_proxy_unit_still_carries_the_historical_no_direct_fallback_flag(self):
         """base unit 保留旧参数是历史事实 —— 不许把它当成「已经改过了」。"""
         content = _read(EXEC_HOST / "systemd" / PROXY_UNIT)

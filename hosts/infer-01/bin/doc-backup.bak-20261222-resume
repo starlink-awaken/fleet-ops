@@ -1,0 +1,1724 @@
+#!/usr/bin/env python3
+"""doc-backup —— 通用文档备份服务（配置驱动快照 + 状态面板 + 触发 API）。
+
+能力：
+  doc-backup run [--job NAME]   执行一轮备份（默认全部 job；快照 + 硬链接增量 + 保留策略）
+  doc-backup status [--json]    查看 state.json 里的作业状态
+  doc-backup serve              启动本地 HTTP 服务（默认 127.0.0.1:18500）
+
+配置：~/.config/fleet-ops/doc-backup.toml（可用 DOC_BACKUP_CONFIG 覆盖）
+状态：~/.local/state/doc-backup/state.json（可用 DOC_BACKUP_STATE_DIR 覆盖）
+日志：~/.local/state/doc-backup/run.log
+"""
+from __future__ import annotations
+
+import argparse
+import errno
+import fcntl
+import hmac
+import http.server
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+
+LIB_DIR = Path(__file__).resolve().parent.parent / "lib"
+if str(LIB_DIR) not in sys.path:
+    sys.path.insert(0, str(LIB_DIR))
+
+# 只读模块包：归档 / 模型 / 备份任务 / 系统汇总 / Web 页面
+from doc_backup import archives as archive_mod  # noqa: E402
+from doc_backup import jobs as jobs_mod  # noqa: E402
+from doc_backup import models as models_mod  # noqa: E402
+from doc_backup import system as system_mod  # noqa: E402
+from doc_backup import web as web_mod  # noqa: E402
+from doc_backup.common import ApiError, parse_int  # noqa: E402
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # py<3.11
+    try:
+        import tomli as tomllib  # type: ignore
+    except ModuleNotFoundError:
+        tomllib = None  # type: ignore
+
+DEFAULT_CONFIG = Path("~/.config/fleet-ops/doc-backup.toml").expanduser()
+DEFAULT_STATE_DIR = Path("~/.local/state/doc-backup").expanduser()
+HOME = Path.home()
+
+# 服务自报版本：/api/system service.version、/api/status version、/system 页面与 HTTP Server 头。
+VERSION = "2.0.0"
+
+LOG_TAIL_LINES = 20
+# unit-nas-01 的 UGREEN rsync server 拒绝 argv 路径（invalid path），改用 NAS 本机
+# rsync daemon 作为接收端；模块按 job 名生成，指向 job 的 dest 根目录。
+RSYNC_DAEMON_PORT = 18730
+RSYNC_CLIENT_ALLOW = "100.68.80.44"
+
+
+def rsync_bin() -> str:
+    brew = Path("/opt/homebrew/bin/rsync")
+    return str(brew) if brew.exists() else "rsync"
+
+
+# ── 路径 / 配置 ────────────────────────────────────────────────────────
+
+def config_path(cli_path: str | None = None) -> Path:
+    raw = cli_path or os.environ.get("DOC_BACKUP_CONFIG") or str(DEFAULT_CONFIG)
+    return Path(raw).expanduser()
+
+
+def state_dir_path(override: str | Path | None = None) -> Path:
+    if override is not None:
+        return Path(override).expanduser()
+    return Path(os.environ.get("DOC_BACKUP_STATE_DIR") or DEFAULT_STATE_DIR).expanduser()
+
+
+def load_config(path: str | Path) -> dict:
+    p = Path(path).expanduser()
+    if tomllib is None:
+        raise RuntimeError("Need Python 3.11+ (tomllib) or tomli installed")
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    server = dict(data.get("server") or {})
+    server.setdefault("bind", "127.0.0.1")
+    server.setdefault("port", 18500)
+    server.setdefault("token_file", "~/.config/fleet-ops/doc-backup-token")
+    server.setdefault("max_age_hours", 26)
+    server.setdefault("version", VERSION)
+    jobs = []
+    for raw in data.get("job", []):
+        job = dict(raw)
+        job.setdefault("sources", [])
+        job.setdefault("keep", 7)
+        job.setdefault("min_age_seconds", 0)
+        job.setdefault("excludes", [])
+        job.setdefault("sqlite", [])
+        if not job.get("name") or not job.get("dest") or not job["sources"]:
+            raise ValueError(f"invalid job entry (need name/sources/dest): {raw}")
+        jobs.append(job)
+    cfg = {"server": server, "jobs": jobs, "_path": str(p)}
+    return cfg
+
+
+def get_job(cfg: dict, name: str) -> dict | None:
+    for job in cfg.get("jobs", []):
+        if job.get("name") == name:
+            return job
+    return None
+
+
+# ── 状态 / 锁 ──────────────────────────────────────────────────────────
+
+def state_file(state_dir: Path) -> Path:
+    return state_dir / "state.json"
+
+
+def load_state(state_dir: Path) -> dict:
+    p = state_file(state_dir)
+    if not p.exists():
+        return {"jobs": {}}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"jobs": {}}
+        data.setdefault("jobs", {})
+        data, _ = jobs_mod.normalize_stale_running(data, state_dir)
+        return data
+    except (OSError, ValueError):
+        return {"jobs": {}}
+
+def reconcile_stale_running(state_dir: Path, now: datetime | None = None,
+                            grace_seconds: float | None = None) -> list[str]:
+    """把无锁持有且超过宽限的 running 状态归一化为 interrupted 并写回 state.json。"""
+    p = state_file(state_dir)
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    data.setdefault("jobs", {})
+    data, changed = jobs_mod.normalize_stale_running(
+        data, state_dir, now=now, grace_seconds=grace_seconds)
+    if changed:
+        save_state(state_dir, data)
+    return changed
+
+
+def save_state(state_dir: Path, state: dict) -> None:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    p = state_file(state_dir)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def update_job_state(state_dir: Path, job_name: str, entry: dict) -> None:
+    state = load_state(state_dir)
+    cur = state["jobs"].get(job_name, {})
+    cur.update(entry)
+    state["jobs"][job_name] = cur
+    save_state(state_dir, state)
+
+
+def record_snapshot_state(state_dir: Path, job_name: str, job: dict, result: dict) -> None:
+    """把成功快照元数据追加进 state（Web 仅读 state，不实时 SSH 列举 NAS）。"""
+    snap = result.get("snapshot")
+    if not snap:
+        return
+    _host, base = split_dest(job.get("dest", ""))
+    base_norm = base.rstrip("/")
+    ts = str(snap)
+    entry = {
+        "ts": ts,
+        "path": f"{base_norm}/snapshots/{ts}/",
+        "status": "success" if result.get("status") == "ok" else str(result.get("status") or "unknown"),
+        "retention": int(job.get("keep", 7) or 7),
+        "source": "run",
+        "error": result.get("error"),
+    }
+    state = load_state(state_dir)
+    cur = state["jobs"].get(job_name, {})
+    rows = cur.get("snapshots")
+    if not isinstance(rows, list):
+        rows = []
+    rows = [r for r in rows if isinstance(r, dict) and r.get("path") != entry["path"]]
+    rows.insert(0, entry)
+    rows.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
+    max_rows = min(50, max(10, int(job.get("keep", 7) or 7) * 2))
+    cur["snapshots"] = rows[:max_rows]
+    state["jobs"][job_name] = cur
+    save_state(state_dir, state)
+
+
+def lock_file(state_dir: Path) -> Path:
+    return state_dir / "run.lock"
+
+
+def lock_held(state_dir: Path) -> bool:
+    """是否有备份进程正持有全局锁（只读探测，不留下锁文件也可以）。"""
+    p = lock_file(state_dir)
+    if not p.exists():
+        return False
+    fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                return True
+            raise
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+class RunLock:
+    def __init__(self, state_dir: Path):
+        self.path = lock_file(state_dir)
+        self.fd: int | None = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self.fd = fd
+        return True
+
+    def release(self) -> None:
+        if self.fd is not None:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+
+
+# ── 日志 ───────────────────────────────────────────────────────────────
+
+class RunLogger:
+    def __init__(self, state_dir: Path):
+        state_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path = state_dir / "run.log"
+        self.tail: deque[str] = deque(maxlen=LOG_TAIL_LINES)
+
+    def log(self, msg: str) -> None:
+        line = f"{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} {msg}"
+        self.tail.append(line)
+        try:
+            with self.log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError:
+            pass
+        print(line, flush=True)
+
+
+# ── 快照工具 ───────────────────────────────────────────────────────────
+
+def snapshot_name(when: datetime | None = None) -> str:
+    when = when or datetime.now(timezone.utc)
+    return when.strftime("%Y%m%dT%H%M%SZ")
+
+SNAPSHOT_NAME_RE = re.compile(r"^\d{8}T\d{6}Z$")
+
+def is_valid_snapshot_name(name: str) -> bool:
+    """只接受标准快照名；*.INCOMPLETE-aborted 等标记目录不算有效快照。"""
+    return isinstance(name, str) and bool(SNAPSHOT_NAME_RE.match(name))
+
+
+def source_subdir(source: str, home: Path = HOME) -> str:
+    """把源路径映射为快照内子目录（相对 HOME；不在 HOME 下则用末段名）。"""
+    expanded = Path(os.path.expanduser(source)).resolve()
+    try:
+        rel = expanded.relative_to(home.resolve())
+        return rel.as_posix() or expanded.name
+    except ValueError:
+        return expanded.name
+
+
+def split_dest(dest: str) -> tuple[str | None, str]:
+    if dest.startswith("/"):
+        return None, dest
+    if ":" in dest:
+        host, path = dest.split(":", 1)
+        return host, path
+    raise ValueError(f"dest 需要 host:/abs/path 或 /abs/path 形式: {dest}")
+
+def local_ipv4_interfaces() -> list[tuple[str, str, str]]:
+    """枚举本机 IPv4 接口：返回 (iface, addr, netmask)；macOS 用 ifconfig -a，Linux 回退 ip -4 -o addr。"""
+    try:
+        p = subprocess.run(["ifconfig", "-a"], capture_output=True, text=True,
+                           errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows: list[tuple[str, str, str]] = []
+    iface = ""
+    for line in p.stdout.splitlines():
+        m_if = re.match(r"^([A-Za-z0-9_.-]+):", line)
+        if m_if:
+            iface = m_if.group(1)
+            continue
+        if not line[:1].isspace():
+            continue
+        m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\s+netmask\s+(0x[0-9a-fA-F]+|\d+\.\d+\.\d+\.\d+)", line)
+        if m:
+            rows.append((iface, m.group(1), m.group(2)))
+    if rows or p.returncode == 0:
+        return rows
+    try:
+        q = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True,
+                           errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in q.stdout.splitlines():
+        m = re.match(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", line)
+        if m:
+            rows.append((m.group(1), m.group(2), m.group(3)))
+    return rows
+
+
+def lan_source_candidates(lan_host: str) -> list[str]:
+    """返回本机与 lan_host 同网段的 IPv4 源地址（按网卡优先：en12/2.5G 等 en* 高序号在前）。"""
+    try:
+        host_ip = socket.gethostbyname(lan_host)
+    except OSError:
+        return []
+    try:
+        host_int = int(ipaddress.IPv4Address(host_ip))
+    except ValueError:
+        return []
+    cands: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for iface, addr, mask in local_ipv4_interfaces():
+        try:
+            ip = ipaddress.IPv4Address(addr)
+            mask_int = int(mask, 16) if mask.startswith("0x") else int(ipaddress.IPv4Address(mask))
+        except ValueError:
+            continue
+        if mask_int == 0 or ip.is_loopback or ip.is_link_local or addr in seen:
+            continue
+        if (int(ip) & mask_int) != (host_int & mask_int):
+            continue
+        seen.add(addr)
+        cands.append((iface, addr))
+
+    def _rank(item: tuple[str, str]) -> tuple[int, int, str]:
+        iface, addr = item
+        m_en = re.match(r"^en(\d+)$", iface)
+        if iface == "en12":  # 2.5G USB 网卡优先
+            return (0, 0, addr)
+        if m_en:
+            return (1, -int(m_en.group(1)), addr)
+        return (2, 0, addr)
+
+    cands.sort(key=_rank)
+    return [addr for _iface, addr in cands]
+
+
+def probe_lan_source(lan_host: str, src_ip: str) -> tuple[bool, str]:
+    """绑定本机源地址探测 LAN 主机的 ssh(22) 与 rsync daemon(18730)。
+
+    返回 (是否可用于 LAN 传输, 详情)。22 必须可达；18730 若连接被拒（daemon 尚未按需启动）
+    仍视为可用，由 ensure_rsync_daemon 启动后再绑定源地址校验；其余 18730 错误则改用下一候选。
+    """
+    try:
+        with socket.create_connection((lan_host, 22), timeout=5, source_address=(src_ip, 0)):
+            pass
+    except OSError as exc:
+        return False, str(exc) or exc.__class__.__name__
+    try:
+        with socket.create_connection((lan_host, RSYNC_DAEMON_PORT), timeout=2,
+                                      source_address=(src_ip, 0)):
+            return True, "ssh+rsync"
+    except OSError as exc:
+        if exc.errno == errno.ECONNREFUSED or exc.errno == 61:
+            return True, "ssh（rsync daemon 尚未启动）"
+        return False, f"rsync 探测失败: {exc}"
+
+
+def resolve_job_dest(job: dict, logger: RunLogger | None = None) -> tuple[dict, str]:
+    """解析 job 的有效 dest：按同网段源地址绑定探测 LAN，全部失败才回退 tailscale。"""
+    host, base = split_dest(job["dest"])
+    label = f"tailscale({host})" if host else "local"
+    src_ip: str | None = None
+    lan_dest = job.get("dest_lan")
+    if lan_dest:
+        lan_host, lan_base = split_dest(str(lan_dest))
+        if lan_host:
+            candidates = lan_source_candidates(lan_host)
+            selected: str | None = None
+            unbound_ok = False
+            errs: list[str] = []
+            for src in candidates:
+                last_err = "unknown"
+                for attempt in range(1, 4):
+                    ok, detail = probe_lan_source(lan_host, src)
+                    if ok:
+                        selected = src
+                        break
+                    last_err = detail
+                    if attempt < 3:
+                        time.sleep(1.0)
+                if selected:
+                    break
+                errs.append(f"{src}: {last_err}")
+            if not candidates:
+                # 无法枚举本机接口时保留旧的未绑定探测路径（兼容非 macOS / 接口解析失败）
+                last_err = "unknown"
+                for attempt in range(1, 4):
+                    try:
+                        with socket.create_connection((lan_host, 22), timeout=5):
+                            unbound_ok = True
+                        break
+                    except OSError as exc:
+                        last_err = str(exc) or exc.__class__.__name__
+                        if attempt < 3:
+                            time.sleep(1.0)
+                if not unbound_ok:
+                    errs.append(last_err)
+            if selected or unbound_ok:
+                host, base = lan_host, lan_base
+                src_ip = selected
+                label = f"lan({lan_host})" + (f" src={src_ip}" if src_ip else "")
+            elif logger is not None:
+                logger.log(f"LAN 探测失败（{lan_host}:22）: {'; '.join(errs) or 'unknown'}，回退 tailscale")
+    effective = dict(job)
+    effective["dest"] = f"{host}:{base}" if host else base
+    effective["_src_ip"] = src_ip
+    return effective, label
+
+def local_source_ip(host: str, port: int = RSYNC_DAEMON_PORT) -> str | None:
+    """UDP connect 到 host:port 取本机对该路由的源 IP（不发包）。"""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    except OSError:
+        return None
+    for family, _socktype, _proto, _canon, sockaddr in infos:
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.connect(sockaddr)
+                ip = sock.getsockname()[0]
+                if ip:
+                    return ip
+        except OSError:
+            continue
+    return None
+
+def rsync_hosts_allow(host: str, src_ip: str | None = None) -> list[str]:
+    """rsync daemon 的 hosts allow：选中的 LAN 源 IP / 路由源 IP + 默认 tailnet IP（去重）。"""
+    allowed: list[str] = []
+    for ip in (src_ip, local_source_ip(host, RSYNC_DAEMON_PORT)):
+        if ip and ip not in allowed:
+            allowed.append(ip)
+    if RSYNC_CLIENT_ALLOW not in allowed:
+        allowed.append(RSYNC_CLIENT_ALLOW)
+    for ip in os.environ.get("DOC_BACKUP_RSYNC_EXTRA_ALLOW", "").split():
+        if ip not in allowed:
+            allowed.append(ip)
+    return allowed
+
+
+def _escape_filter_line(path: str) -> str:
+    # rsync filter rules 中空格是字面量，不能写成 "\ "（否则反而匹配不到，
+    # 导致 iCloud dataless 排除全部失效）；只转义通配符和首字符的 #/;。
+    out = path.replace("\\", "\\\\")
+    for ch in ("*", "?", "["):
+        out = out.replace(ch, "\\" + ch)
+    if out.startswith("#") or out.startswith(";"):
+        out = "\\" + out
+    return out
+
+
+DATALESS_FLAG = 0x40000000
+
+
+def stat_is_dataless(st: os.stat_result) -> bool:
+    """macOS iCloud「优化存储」占位文件：UF_DATALESS (0x40000000) 置位。"""
+    return bool(getattr(st, "st_flags", 0) & DATALESS_FLAG)
+
+
+def scan_source_excludes(
+    source: str, min_age_seconds: int, now: float | None = None
+) -> tuple[list[str], int]:
+    """同一趟遍历生成排除清单：最近修改文件 + dataless 占位文件。
+
+    返回 (rsync anchored filter 列表, skipped_dataless 数量)。
+    """
+    src = Path(os.path.expanduser(source))
+    if not src.exists():
+        return [], 0
+    now_ts = time.time() if now is None else now
+    root = str(src)
+    excludes: set[str] = set()
+    dataless_count = 0
+    for dirpath, _dirnames, filenames in os.walk(src):
+        for fname in filenames:
+            fpath = os.path.join(dirpath, fname)
+            try:
+                st = os.lstat(fpath)
+            except OSError:
+                continue
+            rel = os.path.relpath(fpath, root)
+            if stat_is_dataless(st):
+                dataless_count += 1
+                excludes.add("/" + _escape_filter_line(rel.replace(os.sep, "/")))
+            elif min_age_seconds > 0 and (now_ts - st.st_mtime) < min_age_seconds:
+                excludes.add("/" + _escape_filter_line(rel.replace(os.sep, "/")))
+    return sorted(excludes), dataless_count
+
+
+def recent_file_excludes(source: str, min_age_seconds: int, now: float | None = None) -> list[str]:
+    """返回该源内需要排除的文件（最近 min_age_seconds 秒内修改 + dataless）。
+
+    目录不存在时返回空列表。
+    """
+    excludes, _skipped = scan_source_excludes(source, min_age_seconds, now)
+    return excludes
+
+
+def build_exclude_patterns(
+    job: dict, source: str, home: Path = HOME, scanned_excludes: list[str] | None = None
+) -> list[str]:
+    patterns: list[str] = []
+    for pat in job.get("excludes", []) or []:
+        patterns.append(str(pat))
+    if job.get("sqlite"):
+        patterns.append("*.sqlite*")
+    if scanned_excludes is None:
+        patterns.extend(recent_file_excludes(source, int(job.get("min_age_seconds", 0) or 0)))
+    else:
+        patterns.extend(scanned_excludes)
+    return list(dict.fromkeys(patterns))
+
+
+def plan_retention(snapshots: list[str], keep: int) -> tuple[list[str], list[str]]:
+    """给定已有快照名（已排序），返回 (保留, 待删除)；无效/中断标记目录不参与轮换。"""
+    ordered = sorted(name for name in snapshots if is_valid_snapshot_name(name))
+    if keep <= 0:
+        return ordered, []
+    return ordered[-keep:], ordered[:-keep]
+
+
+def run_cmd(cmd: list[str], logger: RunLogger | None = None, timeout: int | None = None) -> subprocess.CompletedProcess:
+    if logger is not None:
+        logger.log("exec: " + " ".join(shlex.quote(c) for c in cmd))
+    return subprocess.run(
+        cmd, capture_output=True, text=True, errors="replace", timeout=timeout
+    )
+
+
+def ssh_exec(host: str, command: str, src_ip: str | None = None) -> tuple[int, str, str]:
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if src_ip:
+        cmd += ["-b", src_ip]
+    cmd += [host, command]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+def ssh_write(host: str, command: str, data: str, src_ip: str | None = None) -> tuple[int, str, str]:
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    if src_ip:
+        cmd += ["-b", src_ip]
+    cmd += [host, command]
+    p = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=120)
+    return p.returncode, p.stdout, p.stderr
+
+
+def ensure_rsync_daemon(host: str, cfg: dict, logger: RunLogger, src_ip: str | None = None) -> None:
+    """确保 host 上的 rsync daemon 运行，且包含 cfg 中所有指向该 host 的 job 模块。"""
+    modules: list[tuple[str, str]] = []
+    for job in cfg.get("jobs", []):
+        jhost, base = split_dest(job["dest"])
+        if jhost == host:
+            modules.append((job["name"], base.rstrip("/")))
+    if not modules:
+        return
+
+    rc, out, err = ssh_exec(host, 'printf %s "$HOME"', src_ip=src_ip)
+    if rc != 0 or not out.strip():
+        raise RuntimeError(f"无法获取 {host} 的 HOME: {(err or out).strip()[:300]}")
+    rhome = out.strip()
+    conf_path = f"{rhome}/.config/doc-backup/rsyncd.conf"
+    pid_path = f"{rhome}/.local/state/doc-backup-rsyncd.pid"
+    log_path = f"{rhome}/.local/state/doc-backup-rsyncd.log"
+    lock_path = f"{rhome}/.local/state/doc-backup-rsyncd.lock"
+    try:
+        addr = socket.gethostbyname(host)
+    except OSError as exc:
+        raise RuntimeError(f"无法解析 {host} 地址: {exc}") from exc
+
+    lines = [
+        f"pid file = {pid_path}",
+        f"port = {RSYNC_DAEMON_PORT}",
+        f"address = {os.environ.get('DOC_BACKUP_RSYNC_BIND', addr)}",
+        "use chroot = no",
+        # 避免 rsync daemon 日志无限增长（曾涨到 324MB）；排查靠客户端 stderr。
+        "log file = /dev/null",
+        f"lock file = {lock_path}",
+        "max connections = 4",
+        "timeout = 1800",
+    ]
+    allowed_hosts = " ".join(rsync_hosts_allow(host, src_ip=src_ip))
+    for name, base in modules:
+        lines.extend([
+            "",
+            f"[{name}]",
+            f"path = {base}",
+            "read only = no",
+            f"hosts allow = {allowed_hosts}",
+        ])
+    conf_text = "\n".join(lines) + "\n"
+
+    probe_cmd = os.environ.get("DOC_BACKUP_RSYNC_PROBE_CMD")
+    def port_open() -> bool:
+        if probe_cmd:
+            rc, _out, _err = ssh_exec(host, probe_cmd, src_ip=src_ip)
+            return rc == 0
+        try:
+            if src_ip:
+                with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1,
+                                              source_address=(src_ip, 0)):
+                    return True
+            else:
+                with socket.create_connection((host, RSYNC_DAEMON_PORT), timeout=1):
+                    return True
+        except OSError:
+            return False
+
+    # 配置相同且 daemon 在跑时不动它（避免频繁重启导致端口竞争）
+    rc, cur_conf, _err = ssh_exec(host, f"cat {shlex.quote(conf_path)} 2>/dev/null || true", src_ip=src_ip)
+    if rc == 0 and cur_conf == conf_text and port_open():
+        logger.log(f"rsync daemon 已在运行: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
+        return
+
+    # 锚定 ^ 以免 pkill -f 匹配到承载本命令的 ssh shell 自身。
+    daemon_pattern = "^/usr/bin/rsync --daemon --config=" + conf_path
+    stop_cmd = (
+        f"mkdir -p {shlex.quote(rhome + '/.config/doc-backup')} "
+        f"{shlex.quote(rhome + '/.local/state')} && "
+        f"pkill -f {shlex.quote(daemon_pattern)} 2>/dev/null || true; "
+        f"if [ -f {shlex.quote(pid_path)} ]; then "
+        f"kill $(cat {shlex.quote(pid_path)}) 2>/dev/null || true; "
+        f"rm -f {shlex.quote(pid_path)}; fi"
+    )
+    rc, out, err = ssh_write(
+        host, stop_cmd + f" && cat > {shlex.quote(conf_path)}", conf_text, src_ip=src_ip)
+    if rc != 0:
+        raise RuntimeError(f"写入 {host} rsyncd 配置失败: {(err or out).strip()[:300]}")
+
+    # 等旧进程退出并释放端口，再启动新 daemon；超时则强制清理残留实例。
+    for _ in range(40):
+        if not port_open():
+            break
+        time.sleep(0.25)
+    else:
+        ssh_exec(host, f"pkill -9 -f {shlex.quote(daemon_pattern)} 2>/dev/null || true", src_ip=src_ip)
+        for _ in range(40):
+            if not port_open():
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} 旧 rsync daemon 未退出")
+
+    rc, out, err = ssh_exec(
+        host,
+        f"nohup /usr/bin/rsync --daemon --config={shlex.quote(conf_path)} "
+        f"</dev/null >/dev/null 2>&1 & echo started", src_ip=src_ip)
+    if rc != 0:
+        raise RuntimeError(f"启动 {host} rsync daemon 失败: rc={rc} {(err or out).strip()[:300]}")
+
+    ready = False
+    for _ in range(40):
+        if port_open():
+            ready = True
+            break
+        time.sleep(0.25)
+    if not ready:
+        raise RuntimeError(f"{host}:{RSYNC_DAEMON_PORT} rsync daemon 未就绪")
+    logger.log(f"rsync daemon 就绪: {host}:{RSYNC_DAEMON_PORT} modules={[m[0] for m in modules]}")
+
+
+def remote_list_snapshots(host: str | None, base: str, src_ip: str | None = None) -> list[str]:
+    if host is None:
+        snaps = Path(base) / "snapshots"
+        if not snaps.is_dir():
+            return []
+        names = sorted(p.name for p in snaps.iterdir() if p.is_dir())
+        return [n for n in names if is_valid_snapshot_name(n)]
+    rc, out, _err = ssh_exec(host, f"ls -1 {shlex.quote(base + '/snapshots')} 2>/dev/null || true",
+                             src_ip=src_ip)
+    if rc != 0:
+        return []
+    return sorted(x.strip() for x in out.splitlines()
+                  if x.strip() and "/" not in x and is_valid_snapshot_name(x.strip()))
+
+
+def remote_mkdir(host: str | None, path: str, src_ip: str | None = None) -> None:
+    if host is None:
+        Path(path).mkdir(parents=True, exist_ok=True)
+        return
+    rc, out, err = ssh_exec(host, f"mkdir -p {shlex.quote(path)}", src_ip=src_ip)
+    if rc != 0:
+        raise RuntimeError(f"ssh mkdir 失败 {path}: {(err or out).strip()[:300]}")
+
+
+def remote_rm_rf(host: str | None, path: str, src_ip: str | None = None) -> None:
+    if host is None:
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    rc, out, err = ssh_exec(host, f"rm -rf {shlex.quote(path)}", src_ip=src_ip)
+    if rc != 0:
+        raise RuntimeError(f"ssh rm 失败 {path}: {(err or out).strip()[:300]}")
+
+
+def remote_update_latest(host: str | None, base: str, ts_name: str,
+                         src_ip: str | None = None) -> None:
+    target = f"snapshots/{ts_name}"
+    if host is None:
+        basep = Path(base)
+        link = basep / "latest"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(target, link)
+        return
+    link = shlex.quote(base + "/latest")
+    cmd = f"ln -sfn {shlex.quote(target)} {link}"
+    rc, out, err = ssh_exec(host, cmd, src_ip=src_ip)
+    if rc != 0:
+        raise RuntimeError(f"ssh latest 失败: {(err or out).strip()[:300]}")
+
+
+def backup_sqlite_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    uri = "file:" + urllib.parse.quote(str(src)) + "?mode=ro"
+    src_conn = sqlite3.connect(uri, uri=True)
+    dst_conn = sqlite3.connect(str(dst))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+
+EDEADLK_MARK = 'read errors mapping "'
+EDEADLK_TAIL = '": Resource deadlock avoided (11)'
+
+def parse_edeadlk_stderr(stderr: str, rc: int) -> list[str] | None:
+    """仅当 rc==23 且所有错误行都是 dataless 竞态 EDEADLK 时返回绝对路径列表。
+
+    stderr 被截断 / 出现其它错误 / 解析不出路径时返回 None（退化为普通失败）。
+    """
+    if rc != 23:
+        return None
+    paths: list[str] = []
+    found = False
+    for raw in stderr.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if EDEADLK_MARK in line:
+            idx = line.find(EDEADLK_MARK) + len(EDEADLK_MARK)
+            if line.endswith(EDEADLK_TAIL):
+                path = line[idx:-len(EDEADLK_TAIL)]
+                if not path.startswith("/"):
+                    return None
+                paths.append(path)
+                found = True
+                continue
+            # 完整的 read errors mapping 行但错误原因不是 EDEADLK ⇒ 普通失败。
+            if '": ' in line[idx:]:
+                return None
+            # 截断行（stderr 截断/断开）忽略，仍可对其它完整行重试。
+            continue
+        if (line.startswith("rsync error: some files/attrs were not transferred")
+                and "(code 23)" in line):
+            continue
+        # rsync 对同一 EDEADLK 失败文件还会输出这一条后续诊断；真正的错误
+        # 仍由上面的 read errors mapping 行给出。其它 ERROR 行一律不重试。
+        if line.startswith("ERROR: ") and line.endswith(" failed verification -- update discarded."):
+            continue
+        if line.startswith("rsync error:") or line.startswith("rsync:"):
+            return None
+        if "error" in line.lower():
+            return None
+        # 其它非空行（截断/换行续片）忽略，不阻断已解析路径的重试。
+    if not found:
+        return None
+    unique: list[str] = []
+    seen: set[str] = set()
+    for p in paths:
+        if p not in seen:
+            seen.add(p)
+            unique.append(p)
+    return unique or None
+
+def append_race_excludes(exclude_file: Path, src: Path, paths: list[str]) -> int:
+    """把 rsync 报告的 dataless 绝对路径转为源相对 anchored 规则并追加到 exclude 文件。"""
+    prefix = str(src).rstrip("/") + "/"
+    existing_text = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+    existing = set(existing_text.splitlines())
+    added: list[str] = []
+    for p in paths:
+        if not p.startswith(prefix):
+            continue
+        rel = p[len(prefix):]
+        if not rel:
+            continue
+        pat = "/" + _escape_filter_line(rel.replace(os.sep, "/"))
+        if pat not in existing:
+            existing.add(pat)
+            added.append(pat)
+    if added:
+        with exclude_file.open("a", encoding="utf-8") as fh:
+            if existing_text and not existing_text.endswith("\n"):
+                fh.write("\n")
+            fh.write("\n".join(added) + "\n")
+    return len(added)
+
+def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: str,
+                 prev_snapshot: str | None, exclude_file: Path, logger: RunLogger,
+                 job_name: str, src_ip: str | None = None) -> tuple[int, int]:
+    if host is None:
+        dest_arg = f"{base}/snapshots/{ts_name}/{subdir}"
+        link_dest = f"{base}/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
+        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--numeric-ids"]
+    else:
+        dest_arg = (f"rsync://{host}:{RSYNC_DAEMON_PORT}/{job_name}/"
+                    f"snapshots/{ts_name}/{subdir}")
+        # daemon 把文件写成 0600 且以模块根为基准解析 link-dest；用 --no-perms
+        # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
+        link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
+        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids"]
+        if src_ip:
+            # 直连 rsync daemon 时绑定 LAN 源地址，避免路由误落默认网关
+            cmd.append(f"--address={src_ip}")
+    if link_dest:
+        cmd.append(f"--link-dest={link_dest}")
+    cmd.append(f"--exclude-from={exclude_file}")
+    cmd.extend([str(src) + "/", dest_arg])
+
+    max_retries = 3
+    retries = 0
+    race_total = 0
+    while True:
+        p = run_cmd(cmd, logger)
+        if p.returncode == 0:
+            if p.stderr.strip():
+                logger.log(f"rsync stderr: {p.stderr.strip()[:500]}")
+            return 0, race_total
+        paths = parse_edeadlk_stderr(p.stderr, p.returncode)
+        if paths is None:
+            logger.log(f"rsync 失败 ({src}): rc={p.returncode} {p.stderr.strip()[:500]}")
+            return p.returncode, race_total
+        if retries >= max_retries:
+            logger.log(f"[{job_name}] rsync 重试 {max_retries} 次后仍失败 ({src}): "
+                       f"rc={p.returncode} {p.stderr.strip()[:500]}")
+            return p.returncode, race_total
+        added = append_race_excludes(exclude_file, src, paths)
+        if added <= 0:
+            logger.log(f"rsync 失败 ({src}): rc={p.returncode} "
+                       f"无法追加 dataless 竞态排除路径 {paths[:3]}")
+            return p.returncode, race_total
+        race_total += added
+        retries += 1
+        logger.log(f"[{job_name}] rsync 遇到 dataless 竞态 {added} 个路径，"
+                   f"已加入排除并重试（第 {retries}/{max_retries} 次）")
+
+
+def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
+    """执行一个 job，返回写入 state 的结果字典（不负责更新 state.json）。"""
+    name = job["name"]
+    started_wall = datetime.now(timezone.utc).isoformat()
+    started = time.time()
+    ts_name = snapshot_name()
+    host, base = split_dest(job["dest"])
+    src_ip = job.get("_src_ip")
+    base_norm = base.rstrip("/")
+    snapshots_root = f"{base_norm}/snapshots"
+    snap_root = f"{snapshots_root}/{ts_name}"
+
+    # 1. 准备快照目录与上一成功快照
+    existing = remote_list_snapshots(host, base_norm, src_ip=src_ip)
+    prev = existing[-1] if existing else None
+    if prev == ts_name:
+        # 同一秒内重跑：等一秒避免时间戳碰撞
+        time.sleep(1)
+        ts_name = snapshot_name()
+        snap_root = f"{snapshots_root}/{ts_name}"
+
+    sources = [Path(os.path.expanduser(s)) for s in job.get("sources", [])]
+    present_sources = [(s, source_subdir(str(s))) for s in sources if s.exists()]
+    missing_sources = [str(s) for s in sources if not s.exists()]
+    for m in missing_sources:
+        logger.log(f"[{name}] 跳过不存在的源: {m}")
+    if not present_sources:
+        raise RuntimeError("没有可备份的源目录")
+
+    remote_mkdir(host, snap_root, src_ip=src_ip)
+    for _src, subdir in present_sources:
+        remote_mkdir(host, f"{snap_root}/{subdir}", src_ip=src_ip)
+
+    sqlite_files = [Path(os.path.expanduser(p)) for p in job.get("sqlite", []) or []]
+    sqlite_present = [p for p in sqlite_files if p.exists()]
+    if sqlite_present:
+        remote_mkdir(host, f"{snap_root}/_sqlite", src_ip=src_ip)
+
+    rc_total = 0
+    skipped_dataless_total = 0
+    skipped_dataless_race_total = 0
+    try:
+        transient_attempts = max(2, int(os.environ.get("DOC_BACKUP_TRANSIENT_ATTEMPTS", "2")))
+    except ValueError:
+        transient_attempts = 2
+    tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
+    try:
+        # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
+        for src, subdir in present_sources:
+            scanned, skipped = scan_source_excludes(
+                str(src), int(job.get("min_age_seconds", 0) or 0))
+            skipped_dataless_total += skipped
+            patterns = build_exclude_patterns(job, str(src), scanned_excludes=scanned)
+            excl = tmp_root / (subdir.replace("/", "_") + ".exclude")
+            excl.write_text("\n".join(patterns) + ("\n" if patterns else ""), encoding="utf-8")
+            logger.log(f"[{name}] 扫描 {src}: skipped_dataless={skipped}")
+            logger.log(f"[{name}] rsync {src} -> {host or ''}{snap_root}/{subdir} "
+                       f"(excludes={len(patterns)}, skipped_dataless={skipped}, prev={prev})")
+            try:
+                update_job_state(state_dir, name, {"skipped_dataless": skipped_dataless_total})
+            except Exception:  # noqa: BLE001
+                pass
+            for attempt in range(transient_attempts):
+                rc, race_added = rsync_source(src, subdir, host, base_norm, ts_name, prev, excl, logger, name,
+                                              src_ip=src_ip)
+                if race_added:
+                    skipped_dataless_race_total += race_added
+                    try:
+                        update_job_state(state_dir, name, {
+                            "skipped_dataless_race": skipped_dataless_race_total})
+                    except Exception:  # noqa: BLE001
+                        pass
+                if rc == 0 or rc not in (10, 12, 30, 35) or attempt == transient_attempts - 1:
+                    break
+                logger.log(f"[{name}] rsync 短暂失败 rc={rc}，重试 {src} "
+                           f"(第 {attempt + 2}/{transient_attempts} 次)")
+                time.sleep(min(3 + attempt * 2, 15))
+            if rc != 0:
+                rc_total = rc
+
+        # 3. SQLite 一致性副本 -> _sqlite/
+        for db in sqlite_present:
+            if not db.exists():
+                continue
+            local_copy = tmp_root / ("sqlite_" + db.name)
+            try:
+                backup_sqlite_file(db, local_copy)
+            except Exception as exc:  # noqa: BLE001
+                logger.log(f"[{name}] sqlite 备份失败 {db}: {exc}")
+                rc_total = rc_total or 1
+                continue
+            rel_sqlite = f"snapshots/{ts_name}/_sqlite/{db.name}"
+            if host:
+                dest_arg = f"rsync://{host}:{RSYNC_DAEMON_PORT}/{name}/{rel_sqlite}"
+                cmd = [rsync_bin(), "-a", "--no-perms", "--numeric-ids"]
+                if src_ip:
+                    cmd.append(f"--address={src_ip}")
+                cmd.extend([str(local_copy), dest_arg])
+            else:
+                dest_arg = f"{base_norm}/{rel_sqlite}"
+                cmd = [rsync_bin(), "-a", "--numeric-ids", str(local_copy), dest_arg]
+            for attempt in range(transient_attempts):
+                p = run_cmd(cmd, logger)
+                if p.returncode == 0:
+                    break
+                if p.returncode not in (10, 12, 30, 35) or attempt == transient_attempts - 1:
+                    logger.log(f"[{name}] sqlite rsync 失败 {db.name}: {p.stderr.strip()[:500]}")
+                    rc_total = p.returncode
+                    break
+                logger.log(f"[{name}] sqlite 短暂失败 rc={p.returncode}，重试 {db.name} "
+                           f"(第 {attempt + 2}/{transient_attempts} 次)")
+                time.sleep(min(3 + attempt * 2, 15))
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+    duration = round(time.time() - started, 2)
+    if rc_total != 0:
+        # 失败：清理不完整的新快照，避免下一次把它当作 link-dest 基线；不更新 latest
+        try:
+            remote_rm_rf(host, snap_root, src_ip=src_ip)
+            logger.log(f"[{name}] 清理失败快照 {ts_name}")
+        except Exception as exc:  # noqa: BLE001
+            logger.log(f"[{name}] 清理失败快照失败 {ts_name}: {exc}")
+        finished_at = datetime.now(timezone.utc).isoformat()
+        return {
+            "started_at": started_wall,
+            "finished_at": finished_at,
+            "last_run": finished_at,
+            "status": "error",
+            "snapshot": None,
+            "duration_s": duration,
+            "exit": rc_total,
+            "error": f"rsync/sqlite exited {rc_total}",
+            "skipped_dataless": skipped_dataless_total,
+            "skipped_dataless_race": skipped_dataless_race_total,
+            "log_tail": list(logger.tail),
+        }
+
+    # 4. 成功：更新 latest 符号链接，清理旧快照
+    remote_update_latest(host, base_norm, ts_name, src_ip=src_ip)
+    all_snaps = remote_list_snapshots(host, base_norm, src_ip=src_ip)
+    keep_n = int(job.get("keep", 7) or 7)
+    kept, to_delete = plan_retention(all_snaps, keep_n)
+    for old in to_delete:
+        try:
+            logger.log(f"[{name}] 删除旧快照 {old}")
+            remote_rm_rf(host, f"{snapshots_root}/{old}", src_ip=src_ip)
+        except Exception as exc:  # noqa: BLE001
+            logger.log(f"[{name}] 删除旧快照失败 {old}: {exc}")
+
+    # 剪枝完成后重新统计实际保留的快照（删除失败/目录残留也能如实反映）
+    remaining = remote_list_snapshots(host, base_norm, src_ip=src_ip)
+    finished_at = datetime.now(timezone.utc).isoformat()
+    return {
+        "started_at": started_wall,
+        "finished_at": finished_at,
+        "last_run": finished_at,
+        "status": "ok",
+        "snapshot": ts_name,
+        "snapshot_count": len(remaining),
+        "duration_s": duration,
+        "exit": 0,
+        "error": None,
+        "skipped_dataless": skipped_dataless_total,
+        "skipped_dataless_race": skipped_dataless_race_total,
+        "log_tail": list(logger.tail),
+    }
+
+
+def cmd_run(cfg: dict, state_dir: Path, job_name: str | None) -> int:
+    jobs = cfg.get("jobs", [])
+    if job_name:
+        job = get_job(cfg, job_name)
+        if job is None:
+            print(f"未知 job: {job_name}", file=sys.stderr)
+            return 2
+        selected = [job]
+    else:
+        selected = list(jobs)
+    if not selected:
+        print("没有配置任何 job", file=sys.stderr)
+        return 2
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    reconcile_stale_running(state_dir)
+    lock = RunLock(state_dir)
+    if not lock.acquire():
+        print("已有备份正在运行（锁被占用）", file=sys.stderr)
+        return 3
+    logger = RunLogger(state_dir)
+    rc = 0
+    daemon_ready: set[str] = set()
+    # 先统一解析每个 job 的有效 dest，保证 daemon 模块、mkdir、rsync、ssh 全部使用同一 host/base
+    effective_jobs: list[dict] = []
+    for job in selected:
+        eff, label = resolve_job_dest(job, logger=logger)
+        eff["_path_label"] = label
+        effective_jobs.append(eff)
+    effective_cfg = dict(cfg)
+    effective_cfg["jobs"] = effective_jobs
+    try:
+        for job in effective_jobs:
+            name = job["name"]
+            started_dt = datetime.now(timezone.utc)
+            started_iso = started_dt.isoformat()
+            update_job_state(state_dir, name, {
+                "last_run": started_iso,
+                "started_at": started_iso,
+                "finished_at": None,
+                "status": "running",
+                "snapshot": None,
+                "duration_s": None,
+                "exit": None,
+                "error": None,
+                "skipped_dataless_race": 0,
+                "log_tail": [],
+            })
+            logger.log(f"[{name}] 开始备份")
+            logger.log(f"[{name}] 传输路径: {job.get('_path_label')}")
+            try:
+                job_host, _job_base = split_dest(job["dest"])
+                if job_host and job_host not in daemon_ready:
+                    ensure_rsync_daemon(job_host, effective_cfg, logger, src_ip=job.get("_src_ip"))
+                    daemon_ready.add(job_host)
+                result = run_job(job, state_dir, logger)
+            except Exception as exc:  # noqa: BLE001
+                logger.log(f"[{name}] 异常: {exc}")
+                finished_dt = datetime.now(timezone.utc)
+                finished_iso = finished_dt.isoformat()
+                result = {
+                    "started_at": started_iso,
+                    "finished_at": finished_iso,
+                    "last_run": finished_iso,
+                    "status": "error",
+                    "snapshot": None,
+                    "duration_s": round((finished_dt - started_dt).total_seconds(), 2),
+                    "exit": 1,
+                    "error": str(exc),
+                    "skipped_dataless_race": 0,
+                    "log_tail": list(logger.tail),
+                }
+            result = dict(result)
+            finished_at = result.get("finished_at") or result.get("last_run") or datetime.now(timezone.utc).isoformat()
+            result["started_at"] = started_iso
+            result["finished_at"] = finished_at
+            result["last_run"] = finished_at
+            update_job_state(state_dir, name, result)
+            record_snapshot_state(state_dir, name, job, result)
+            logger.log(f"[{name}] 完成 status={result['status']} snapshot={result.get('snapshot')} "
+                       f"duration={result.get('duration_s')}s")
+            if result.get("status") != "ok":
+                rc = 1
+    finally:
+        lock.release()
+    return rc
+
+
+def cmd_status(cfg: dict, state_dir: Path, as_json: bool) -> int:
+    state = load_state(state_dir)
+    if as_json:
+        print(json.dumps(state, ensure_ascii=False, indent=2))
+        return 0
+    jobs = state.get("jobs", {})
+    print(f"state: {state_file(state_dir)}")
+    for job in cfg.get("jobs", []):
+        name = job["name"]
+        st = jobs.get(name, {})
+        print(f"- {name}: status={st.get('status', 'never')} last_run={st.get('last_run', '-')} "
+              f"snapshot={st.get('snapshot', '-')} duration={st.get('duration_s', '-')} "
+              f"error={st.get('error')}")
+    return 0
+
+
+# ── HTTP 服务 ──────────────────────────────────────────────────────────
+
+DASHBOARD_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doc-backup · 文档备份</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+         background: #0d1117; color: #e6edf3; }
+  header { padding: 20px 28px; border-bottom: 1px solid #30363d; display: flex;
+           align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 20px; letter-spacing: .5px; }
+  .muted { color: #8b949e; font-size: 12px; }
+  main { padding: 20px 28px; max-width: 1100px; }
+  .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 18px; flex-wrap: wrap; }
+  input { background: #161b22; border: 1px solid #30363d; color: #e6edf3; padding: 8px 10px;
+          border-radius: 6px; font-size: 13px; min-width: 280px; }
+  button { background: #238636; border: 1px solid #2ea043; color: #fff; padding: 8px 14px;
+           border-radius: 6px; font-size: 13px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.secondary { background: #21262d; border-color: #30363d; }
+  table { width: 100%; border-collapse: collapse; background: #161b22;
+          border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #21262d; font-size: 13px;
+           vertical-align: top; }
+  th { color: #8b949e; font-weight: 500; background: #0f141b; }
+  tr:last-child td { border-bottom: none; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; }
+  .ok { background: #1f6feb33; color: #58a6ff; }
+  .error { background: #f8514933; color: #ff7b72; }
+  .running { background: #d2992233; color: #e3b341; }
+  .never { background: #6e768133; color: #8b949e; }
+  pre { margin: 6px 0 0; font-size: 11px; color: #8b949e; white-space: pre-wrap;
+        max-height: 120px; overflow: auto; }
+  #msg { min-height: 18px; font-size: 13px; }
+  a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>doc-backup · 通用文档备份</h1>
+  <span class="muted" id="health">健康检查中…</span>
+  <span class="muted" id="updated"></span>
+</header>
+<main>
+  <div class="bar">
+    <input id="token" type="password" placeholder="触发 token（Bearer）" autocomplete="off">
+    <button class="secondary" id="saveToken">保存 token</button>
+    <button class="secondary" id="refresh">刷新</button>
+    <span id="msg" class="muted"></span>
+  </div>
+  <table>
+    <thead><tr>
+      <th>作业</th><th>状态</th><th>上次时间</th><th>快照</th><th>耗时</th>
+      <th>错误 / 日志尾部</th><th>操作</th>
+    </tr></thead>
+    <tbody id="rows"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody>
+  </table>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenInput = $("token");
+tokenInput.value = localStorage.getItem("docBackupToken") || "";
+$("saveToken").onclick = () => {
+  localStorage.setItem("docBackupToken", tokenInput.value.trim());
+  $("msg").textContent = "token 已保存到本机 localStorage";
+};
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+function pill(cls, text) { return `<span class="pill ${cls}">${esc(text)}</span>`; }
+async function loadStatus() {
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    const d = await r.json();
+    $("health").textContent = d.healthy ? "健康：全部 job 最近成功且在时限内" : "不健康：存在过期或失败的 job";
+    $("updated").textContent = "刷新于 " + new Date().toLocaleTimeString();
+    const rows = [];
+    for (const j of d.jobs) {
+      const st = j.status || "never";
+      const cls = st === "ok" ? "ok" : (st === "error" ? "error" : (st === "running" ? "running" : "never"));
+      const snap = j.snapshot ? esc(j.snapshot) : "-";
+      const cnt = (j.snapshot_count != null) ? ` <span class="muted">(${j.snapshot_count})</span>` : "";
+      const tail = (j.log_tail || []).slice(-8).join("\n");
+      const info = (j.error ? `<div>${esc(j.error)}</div>` : "") +
+                   (tail ? `<pre>${esc(tail)}</pre>` : "");
+      rows.push(`<tr>
+        <td><strong>${esc(j.name)}</strong><div class="muted">${esc(j.age_text || "")}</div></td>
+        <td>${pill(cls, st)}</td>
+        <td>${esc(j.last_run || "-")}</td>
+        <td>${snap}${cnt}</td>
+        <td>${j.duration_s != null ? esc(j.duration_s) + "s" : "-"}</td>
+        <td>${info || '<span class="muted">-</span>'}</td>
+        <td><button data-job="${esc(j.name)}" ${st === "running" || d.running ? "disabled" : ""}>立即备份</button></td>
+      </tr>`);
+    }
+    $("rows").innerHTML = rows.join("");
+    document.querySelectorAll("button[data-job]").forEach((b) => {
+      b.onclick = () => runJob(b.getAttribute("data-job"));
+    });
+  } catch (e) {
+    $("health").textContent = "无法连接服务：" + e;
+  }
+}
+async function runJob(job) {
+  const token = tokenInput.value.trim();
+  if (!token) { $("msg").textContent = "请先填写并保存 token"; return; }
+  $("msg").textContent = `提交 ${job} …`;
+  try {
+    const r = await fetch("/api/v1/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      body: JSON.stringify({ job })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 202) {
+      $("msg").textContent = `已受理：${job}（后台运行中）`;
+      setTimeout(loadStatus, 1200);
+    } else if (r.status === 409) {
+      $("msg").textContent = "已有备份正在运行";
+    } else if (r.status === 401) {
+      $("msg").textContent = "token 错误（401）";
+    } else {
+      $("msg").textContent = `失败（${r.status}）：${JSON.stringify(d)}`;
+    }
+  } catch (e) {
+    $("msg").textContent = "请求失败：" + e;
+  }
+}
+$("refresh").onclick = loadStatus;
+loadStatus();
+setInterval(loadStatus, 10000);
+</script>
+</body>
+</html>
+"""
+
+
+def parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
+
+
+def compute_health(cfg: dict, state: dict, now: datetime | None = None) -> dict:
+    """返回 {"healthy": bool, "failing": [...]} —— 供 /healthz 与 /api/status 共用。"""
+    now = now or datetime.now(timezone.utc)
+    max_age_hours = float(cfg["server"].get("max_age_hours", 26))
+    failing = []
+    jobs_state = state.get("jobs", {})
+    for job in cfg.get("jobs", []):
+        name = job["name"]
+        st = jobs_state.get(name)
+        if not st:
+            failing.append({"job": name, "reason": "never run"})
+            continue
+        status = st.get("status")
+        if status != "ok":
+            failing.append({"job": name, "reason": f"status={status}"})
+            continue
+        dt = parse_iso(st.get("last_run"))
+        if dt is None:
+            failing.append({"job": name, "reason": "invalid last_run"})
+            continue
+        age_h = (now - dt).total_seconds() / 3600.0
+        if age_h > max_age_hours:
+            failing.append({"job": name, "reason": f"stale ({age_h:.1f}h > {max_age_hours:g}h)"})
+    return {"healthy": not failing, "failing": failing}
+
+
+def aggregate_status(cfg: dict, state_dir: Path) -> dict:
+    state = load_state(state_dir)
+    health = compute_health(cfg, state)
+    jobs_out = []
+    now = datetime.now(timezone.utc)
+    jobs_state = state.get("jobs", {})
+    for job in cfg.get("jobs", []):
+        name = job["name"]
+        st = dict(jobs_state.get(name) or {})
+        st.setdefault("status", "never")
+        dt = parse_iso(st.get("last_run"))
+        if dt is not None:
+            age_h = (now - dt).total_seconds() / 3600.0
+            st["age_hours"] = round(age_h, 2)
+            st["age_text"] = f"{age_h:.1f} 小时前" if age_h < 48 else f"{age_h/24:.1f} 天前"
+        st["name"] = name
+        jobs_out.append(st)
+    return {
+        "generated_at": now.isoformat(),
+        "version": cfg.get("server", {}).get("version") or VERSION,
+        "healthy": health["healthy"],
+        "failing": health["failing"],
+        "max_age_hours": float(cfg["server"].get("max_age_hours", 26)),
+        "running": lock_held(state_dir),
+        "jobs": jobs_out,
+    }
+
+
+def read_token(token_file: str | Path) -> str:
+    p = Path(os.path.expanduser(str(token_file)))
+    try:
+        return p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def spawn_run(config_path: str, state_dir: Path, job: str | None = None) -> subprocess.Popen:
+    cmd = [sys.executable, str(Path(__file__).resolve()), "run"]
+    if job:
+        cmd.extend(["--job", job])
+    env = os.environ.copy()
+    env["DOC_BACKUP_CONFIG"] = config_path
+    env["DOC_BACKUP_STATE_DIR"] = str(state_dir)
+    return subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=env,
+        start_new_session=True,
+    )
+
+
+class Runtime:
+    def __init__(self, cfg: dict, state_dir: Path):
+        self.cfg = cfg
+        self.state_dir = state_dir
+        self.config_path = cfg.get("_path") or str(DEFAULT_CONFIG)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = f"doc-backup/{VERSION}"
+    timeout = 60
+
+    @staticmethod
+    def _is_client_disconnect(exc: BaseException) -> bool:
+        return isinstance(exc, (BrokenPipeError, ConnectionResetError, TimeoutError))
+
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+
+    @property
+    def rt(self) -> Runtime:
+        return self.server.runtime  # type: ignore[attr-defined]
+
+    SECURITY_HEADERS = [
+        ("Content-Security-Policy",
+         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+         "script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'"),
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Frame-Options", "DENY"),
+    ]
+
+    def _send_body(self, code: int, body: bytes, content_type: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Request-Id", getattr(self, "request_id", "-"))
+        for key, value in self.SECURITY_HEADERS:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_body(code, body, "application/json; charset=utf-8")
+
+    def _send_html(self, code: int, html: str) -> None:
+        self._send_body(code, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
+        self._send_body(code, text.encode("utf-8"), content_type)
+
+    def _api_error(self, exc: ApiError) -> None:
+        payload = {
+            "ok": False,
+            "error": {
+                "code": getattr(exc, "code", "INTERNAL_ERROR"),
+                "message": getattr(exc, "message", str(exc)),
+                "request_id": getattr(self, "request_id", "-"),
+            },
+        }
+        self._send_json(getattr(exc, "status", 500), payload)
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        sys.stderr.write("[http] %s - %s\n" % (self.address_string(), fmt % args))
+
+    def do_GET(self) -> None:  # noqa: N802
+        self.request_id = secrets.token_hex(16)
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        try:
+            self._dispatch_get(path, params)
+        except ApiError as exc:
+            self._api_error(exc)
+        except Exception as exc:  # noqa: BLE001
+            if self._is_client_disconnect(exc):
+                self.close_connection = True
+                return
+            self.log_message("internal error: %s", exc)
+            if path.startswith("/api/") or path == "/archives/INDEX.md":
+                self._api_error(ApiError("服务内部错误"))
+            else:
+                self._send_html(500, web_mod._shell(
+                    "", "错误",
+                    '<div class="card">' + web_mod._error_block(
+                        "页面渲染失败", "服务内部错误", "INTERNAL_ERROR",
+                        request_id=self.request_id) + "</div>",
+                    web_mod.iso(web_mod.utc_now())))
+
+    def _dispatch_get(self, path: str, params: dict) -> None:
+        if path == "/livez":
+            self._send_json(200, {"ok": True})
+            return
+        if path == "/healthz":
+            state = load_state(self.rt.state_dir)
+            health = compute_health(self.rt.cfg, state)
+            if health["healthy"]:
+                self._send_json(200, {"ok": True})
+            else:
+                self._send_json(503, {"ok": False, "failing": health["failing"],
+                                      "max_age_hours": float(self.rt.cfg["server"].get("max_age_hours", 26))})
+            return
+        if path == "/api/status":
+            payload = aggregate_status(self.rt.cfg, self.rt.state_dir)
+            try:
+                adata = archive_mod.load_archive_index(self.rt.cfg, self.rt.state_dir)
+                idx = adata["index"]
+                payload["archives"] = {
+                    "status": "ok",
+                    "files": idx["entry_count"],
+                    "bytes": idx["total_bytes"],
+                    "freshness": idx["freshness"],
+                    "updated_at": idx["updated_at"],
+                }
+            except ApiError as exc:
+                payload["archives"] = {"status": "unknown", "error": exc.code}
+            try:
+                mdata = models_mod.load_models(self.rt.cfg)
+                ms = mdata["summary"]
+                payload["models"] = {
+                    "status": "ok",
+                    "count": ms["model_count"],
+                    "bytes": ms["total_size_bytes"],
+                    "total_size_display": ms["total_size_display"],
+                    "health_generated_at": ms.get("health_generated_at"),
+                }
+            except ApiError as exc:
+                payload["models"] = {"status": "unknown", "error": exc.code}
+            self._send_json(200, payload)
+            return
+        if path == "/api/jobs":
+            self._send_json(200, jobs_mod.api_jobs(self.rt.cfg, self.rt.state_dir, params))
+            return
+        m = re.fullmatch(r"/api/jobs/([^/]+)/snapshots", path)
+        if m:
+            self._send_json(200, jobs_mod.api_snapshots(self.rt.cfg, self.rt.state_dir, m.group(1), params))
+            return
+        if path == "/api/archives/verify":
+            self._send_json(200, archive_mod.load_archive_verify(self.rt.cfg, self.rt.state_dir))
+            return
+        if path == "/api/archives":
+            self._send_json(200, archive_mod.api_archives(self.rt.cfg, self.rt.state_dir, params))
+            return
+        if path == "/api/models":
+            self._send_json(200, models_mod.api_models(self.rt.cfg, self.rt.state_dir, params))
+            return
+        if path == "/api/system":
+            self._send_json(200, system_mod.build_system(self.rt.cfg, self.rt.state_dir))
+            return
+        if path == "/api/audit":
+            limit = parse_int(params, "limit", 20, minimum=1, maximum=200)
+            self._send_json(200, system_mod.read_audit(self.rt.state_dir, limit))
+            return
+        if path == "/archives/INDEX.md":
+            self._send_text(200, archive_mod.read_archive_markdown(self.rt.cfg, self.rt.state_dir),
+                            "text/markdown; charset=utf-8")
+            return
+        if path in ("/", "/index.html"):
+            self._send_html(200, web_mod.render_dashboard(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/jobs":
+            self._send_html(200, web_mod.render_jobs(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/archives":
+            self._send_html(200, web_mod.render_archives(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/models":
+            self._send_html(200, web_mod.render_models(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        if path == "/system":
+            self._send_html(200, web_mod.render_system(self.rt.cfg, self.rt.state_dir, params, request_id=self.request_id))
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            self._dispatch_post()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_client_disconnect(exc):
+                self.close_connection = True
+                return
+            self.log_message("internal error: %s", exc)
+            try:
+                self._send_json(500, {"error": "internal server error"})
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
+    def _dispatch_post(self) -> None:
+        self.request_id = secrets.token_hex(16)
+        path = self.path.split("?", 1)[0]
+        if path != "/api/v1/run":
+            self._send_json(404, {"error": "not found"})
+            return
+
+        expected = read_token(self.rt.cfg["server"].get("token_file", ""))
+        auth = self.headers.get("Authorization", "")
+        provided = auth[7:].strip() if auth.startswith("Bearer ") else ""
+        if not expected or not provided or not hmac.compare_digest(provided.encode(), expected.encode()):
+            self._send_json(401, {"error": "unauthorized"})
+            return
+
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length > 0 else b""
+        body: dict = {}
+        if raw.strip():
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                system_mod.append_audit(self.rt.state_dir, "-", "invalid_json", self.request_id)
+                self._send_json(400, {"error": "invalid json"})
+                return
+            if not isinstance(body, dict):
+                system_mod.append_audit(self.rt.state_dir, "-", "invalid_body", self.request_id)
+                self._send_json(400, {"error": "body must be a JSON object"})
+                return
+
+        job = body.get("job")
+        if job is not None and not isinstance(job, str):
+            system_mod.append_audit(self.rt.state_dir, "-", "invalid_job", self.request_id)
+            self._send_json(400, {"error": "job must be a string"})
+            return
+        if job is not None and get_job(self.rt.cfg, job) is None:
+            system_mod.append_audit(self.rt.state_dir, job, "unknown_job", self.request_id)
+            self._send_json(404, {"error": f"unknown job: {job}"})
+            return
+
+        reconcile_stale_running(self.rt.state_dir)
+        state = load_state(self.rt.state_dir)
+        if lock_held(self.rt.state_dir) or any(
+            st.get("status") == "running" for st in state.get("jobs", {}).values()
+        ):
+            system_mod.append_audit(self.rt.state_dir, job or "all", "conflict", self.request_id)
+            self._send_json(409, {"error": "backup already running"})
+            return
+
+        spawn_run(self.rt.config_path, self.rt.state_dir, job)
+        system_mod.append_audit(self.rt.state_dir, job or "all", "accepted", self.request_id)
+        self._send_json(202, {"accepted": True, "job": job or "all"})
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.send_response(200)
+        self.end_headers()
+
+
+class DocBackupHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+    def __init__(self, addr, runtime: Runtime):
+        self.runtime = runtime
+        super().__init__(addr, Handler)
+
+
+def make_server(cfg: dict, state_dir: Path, bind: str | None = None,
+                port: int | None = None) -> DocBackupHTTPServer:
+    server_cfg = cfg["server"]
+    host = bind if bind is not None else server_cfg.get("bind", "127.0.0.1")
+    p = int(port if port is not None else server_cfg.get("port", 18500))
+    return DocBackupHTTPServer((host, p), Runtime(cfg, state_dir))
+
+
+def cmd_serve(cfg: dict, state_dir: Path) -> int:
+    normalized = reconcile_stale_running(state_dir)
+    if normalized:
+        print(f"doc-backup: normalized stale running jobs: {', '.join(normalized)}", flush=True)
+    server = make_server(cfg, state_dir)
+    host, port = server.server_address[:2]
+    print(f"doc-backup server listening on http://{host}:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+# ── CLI ────────────────────────────────────────────────────────────────
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="doc-backup", description="通用文档备份服务")
+    ap.add_argument("--config", help="配置文件路径（默认 ~/.config/fleet-ops/doc-backup.toml）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("run", help="执行一轮备份")
+    p_run.add_argument("--job", help="只跑指定 job")
+
+    p_status = sub.add_parser("status", help="查看状态")
+    p_status.add_argument("--json", action="store_true", help="机器可读 JSON")
+
+    sub.add_parser("serve", help="启动 HTTP 面板/API 服务")
+    sub.add_parser("archive-index-refresh", help="从 NAS 拉取归档索引到本地镜像")
+    sub.add_parser("capacity-refresh", help="SSH 到 NAS 刷新容量缓存（请求路径不重扫描）")
+    sub.add_parser("archive-verify", help="SSH 流式校验 NAS 归档 sha256sums.txt，摘要写入本地 archive-verify.json")
+
+    args = ap.parse_args(argv)
+    cfg = load_config(config_path(args.config))
+    state_dir = state_dir_path()
+
+    if args.cmd == "run":
+        return cmd_run(cfg, state_dir, args.job)
+    if args.cmd == "status":
+        return cmd_status(cfg, state_dir, args.json)
+    if args.cmd == "serve":
+        return cmd_serve(cfg, state_dir)
+    if args.cmd == "archive-index-refresh":
+        meta = archive_mod.refresh_archive_index(cfg, state_dir)
+        print(json.dumps(meta, ensure_ascii=False))
+        return 0
+    if args.cmd == "capacity-refresh":
+        payload = system_mod.refresh_capacity(cfg, state_dir)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+    if args.cmd == "archive-verify":
+        payload = archive_mod.verify_archive(cfg, state_dir)
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0 if payload.get("ok_boolean") else 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

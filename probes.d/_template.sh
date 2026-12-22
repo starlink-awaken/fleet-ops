@@ -17,15 +17,20 @@
 #           / nc -w 2 与 timeout 2(derp_tcp.sh) / sudo -n(不会等密码, hw_sensors.sh)
 #       - 纯本地、不会阻塞的调用(stat / id / awk 之类)不在此列; 但 $HOME 落在网络挂载
 #         上的机器上, 连 stat 也可能卡住 —— 残余风险, 已知, 记录在案(见下面"已知残留")。
-#     沿用 probes.d/vol_usage.sh 的 bg+kill 范式:
-#         _vt="${TMPDIR:-/tmp}/.fleet-xxx-$$"
+#     沿用 probes.d/vol_usage.sh 的 bg+kill 范式(2026-12-16 竞态修复后):
+#         # ⚠ 临时文件必须 mktemp 唯一, 不能用 $$: 连续跑多个探针 / 同片段循环多次时
+#         #   PID 会复用, 前一轮的孤儿看门狗(sleep N; kill) 3~5s 后醒来会误杀
+#         #   【已复用该 PID 的】新一轮进程 ⇒ 输出缺失(实测测试偶发失败且随机游走)。
+#         #   看门狗 kill 前必须校验临时文件仍在 —— 任务正常完成已 rm ⇒ 不误杀。
+#         _vt=$(mktemp "${TMPDIR:-/tmp}/.fleet-xxx.XXXXXX" 2>/dev/null) || <读不到分支>
 #         <命令> >"$_vt" 2>/dev/null &
 #         _vp=$!
-#         ( sleep 5; kill -TERM "$_vp" 2>/dev/null ) >/dev/null 2>&1 &
+#         ( sleep 5; [ -f "$_vt" ] && kill -TERM "$_vp" 2>/dev/null ) >/dev/null 2>&1 &
 #         _vk=$!
 #         wait "$_vp" 2>/dev/null
 #         _vrc=$?            # ← 必须先抓住: 后面的 kill 会覆盖 $?
 #         kill -TERM "$_vk" 2>/dev/null
+#         <用 $_vt 的值; 用完 rm -f "$_vt">
 #     超时(被 TERM 杀掉 ⇒ wait 返回 143)⇒ 走"读不到"分支, **整段/整行不输出**,
 #     绝不能拿 0 或 none 冒充"确实没有"。
 #     ⚠ 需要区分"超时"与"命令真的失败"时: 143 = 超时(不输出), 其它非零 = 真失败

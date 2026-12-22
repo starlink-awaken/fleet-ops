@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "host": "unit-mac-04",
+  "user": "xiamingxing",
+  "home": "/Users/xiamingxing",
+  "group": "staff",
+  "template_dir": "hosts/unit-mac-04/launchd-daemon",
+  "state_subdir": ".local/state/fleet-ops/launchd-migration",
+  "daemons": [
+    {
+      "label": "ai.modelfleet.d",
+      "template": "ai.modelfleet.d.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 18690,
+      "http": {
+        "url": "http://127.0.0.1:18690/health",
+        "accept": [
+          200
+        ]
+      },
+      "role": "Model Fleet 服务"
+    },
+    {
+      "label": "com.fleetops.logrotate",
+      "template": "com.fleetops.logrotate.plist.tmpl",
+      "lifecycle": "scheduled",
+      "role": "每日 03:40 日志轮转"
+    },
+    {
+      "label": "com.genesis.bark-bridge",
+      "template": "com.genesis.bark-bridge.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 9098,
+      "http": {
+        "url": "http://127.0.0.1:9098/health",
+        "accept": [
+          200
+        ]
+      },
+      "role": "Genesis 告警 Bark 桥"
+    },
+    {
+      "label": "com.genesis.restore-drill",
+      "template": "com.genesis.restore-drill.plist.tmpl",
+      "lifecycle": "scheduled",
+      "role": "每月 1 日 04:30 恢复演练"
+    },
+    {
+      "label": "com.kos.cycle",
+      "template": "com.kos.cycle.plist.tmpl",
+      "lifecycle": "keepalive",
+      "role": "KOS 周期维护"
+    },
+    {
+      "label": "com.kos.web",
+      "template": "com.kos.web.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 8766,
+      "http": {
+        "url": "http://127.0.0.1:8766/api/v1/health",
+        "accept": [
+          200
+        ]
+      },
+      "role": "KOS Web"
+    },
+    {
+      "label": "com.local.tailnet-forward",
+      "template": "com.local.tailnet-forward.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 9000,
+      "role": "tailnet 9000 透明转发"
+    },
+    {
+      "label": "com.local.work-agent.flash-next",
+      "template": "com.local.work-agent.flash-next.plist.tmpl",
+      "lifecycle": "keepalive",
+      "port": 18186,
+      "role": "flash-next 推理服务"
+    },
+    {
+      "label": "com.worldgenesis.t01-watchdog",
+      "template": "com.worldgenesis.t01-watchdog.plist.tmpl",
+      "lifecycle": "keepalive",
+      "clean_exit_ok": true,
+      "role": "T01 观测 watchdog"
+    }
+  ],
+  "retire_duplicates": [
+    {
+      "label": "sh.brew.tailscale",
+      "conflicts_with": "com.tailscale.tailscaled",
+      "reason": "系统域 com.tailscale.tailscaled 已运行同一 tailscaled 二进制；用户域再起一份会与系统 tailscaled 争抢 state/socket。迁移时退役用户域 plist。"
+    },
+    {
+      "label": "com.omlx.server",
+      "conflicts_with": "com.local.work-agent.studio-omlx-headless",
+      "port": 8000,
+      "reason": "系统域 com.local.work-agent.studio-omlx-headless 已占用 127.0.0.1:8000；com.omlx.server 的 run-server.sh 也绑定 8000，属于同端口重复项，不能迁成第二个 daemon。迁移时退役用户域 plist。"
+    }
+  ],
+  "skip_disabled": [
+    {
+      "label": "com.kos.indexer",
+      "reason": "launchctl print-disabled user/501 明确为 disabled；本次不迁移、不启用。"
+    }
+  ],
+  "expect_absent": [
+    {
+      "label": "com.fleetops.fleet-hub",
+      "template": "com.fleetops.fleet-hub.plist.tmpl",
+      "port": 18637,
+      "reason": "2026-12-18 de-mac 轨：注册表删除本机 fleet-hub-standby 条目（服务主体迁往 fleet-svc-b 100.120.125.119）；本机 /Library/LaunchDaemons/com.fleetops.fleet-hub.plist 已被改名为 .plist.retired-de-mac-20261218，system/com.fleetops.fleet-hub 未注册，18637 无监听。清单不得再把它装回来。"
+    },
+    {
+      "label": "com.fleetops.ops-console",
+      "template": "com.fleetops.ops-console.plist.tmpl",
+      "reason": "2026-12-18 de-mac 轨：注册表删除本机 ops-console-local 条目（服务主体迁往 fleet-svc-a 100.124.26.48）；本机 plist 已被改名为 .plist.retired-de-mac-20261218，system/com.fleetops.ops-console 未注册。清单不得再把它装回来。⚠ 2026-12-22 订正：**旧实例仍退役**（该 label 在系统域与用户域仍须缺席），但本机 18634 由**新角色**占用 —— ops-console 备用实例（label com.fleetops.ops-console-standby，绑 100.106.3.109，cron 监督，见 hosts/unit-mac-04/standby/README.md）⇒ 本条**不再声明 port 18634**：否则监控会把「备用实例在跑」误判成「服务被复活」。"
+    },
+    {
+      "label": "com.fleetops.services-api",
+      "template": "com.fleetops.services-api.plist.tmpl",
+      "port": 18636,
+      "reason": "2026-12-18 de-mac 轨：注册表删除本机 services-api-standby 条目（服务主体迁往 fleet-svc-b 100.120.125.119）；本机 plist 已被改名为 .plist.retired-de-mac-20261218，system/com.fleetops.services-api 未注册，18636 无监听。清单不得再把它装回来。"
+    },
+    {
+      "label": "com.omostation.agora-sse",
+      "template": "com.omostation.agora-sse.plist.tmpl",
+      "reason": "2026-12-18 de-mac 轨在本机退役：本机 plist 已被改名为 .plist.retired-de-mac-20261218，system/com.omostation.agora-sse 未注册、无用户域 plist。清单不得再把它装回来（注册表 agora-sse 条目仍写 unit-mac-04:7431，待 de-mac 轨同步）。"
+    },
+    {
+      "label": "com.omostation.cockpit-dashboard",
+      "template": "com.omostation.cockpit-dashboard.plist.tmpl",
+      "reason": "2026-12-18 de-mac 轨在本机退役：本机 plist 已被改名为 .plist.retired-de-mac-20261218，system/com.omostation.cockpit-dashboard 未注册、无用户域 plist。清单不得再把它装回来（注册表 cockpit 条目仍写 unit-mac-04:8090，待 de-mac 轨同步）。"
+    }
+  ]
+}

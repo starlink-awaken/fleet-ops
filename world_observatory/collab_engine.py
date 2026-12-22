@@ -144,27 +144,35 @@ class MailboxMessage:
 # 观察台是只读前台, 绝不能因单个未同步文件而整体挂起 ⇒ 扫描阶段直接跳过并记录。
 SF_DATALESS = 0x40000000
 
-# 协议对齐前的历史消息形态：2026-12-10 之前写入的协作消息，其协议比当前校验更宽松
-# （缺后加必填字段、字段类型宽松、旧 protocol_version）。这类是真实的协作历史，
-# 不应被判为"坏数据"；归入 legacy 以便与真正的结构错误区分。
-HISTORICAL_SHAPE_CUTOFF = "2026-12-10"  # 本日之前的消息按历史形态处理；当日起必须严格合规
+# 协议演进前的历史消息形态（真实协作历史，非结构性坏数据）：字段类型宽松、
+# 旧 protocol_version、旧类型名、evidence_refs 为对象数组、缺后加必填字段。
+# 这类消息归入 legacy，与真正的坏数据（JSON 解析失败、非法 message_id 等）区分。
+#
+# ⚠ 2026-12-16 订正（不再用 created_at 硬 cutoff）：
+#   原实现设 HISTORICAL_SHAPE_CUTOFF="2026-12-10"，假设对齐日之后消息严格合规。
+#   实测真仓 1160 条消息：12-13/14/15 仍有 80~94% 用宽松形态，12-16 仍有 26% ——
+#   协议对齐（COLLABORATION.md 记 12-05 Grok ACK）是声明性的，实际协作长期用宽松形态，
+#   且"历史消息不重写"（append-only）⇒ 不能用日期把它们判成坏数据。
+#   改为按【错误形态】判断：只要错误全部落在已知的历史宽松形态白名单内，即归入 legacy；
+#   JSON 解析失败(parsed=None)、非法 message_id 等结构性错误仍保留为 invalid。
 HISTORICAL_SHAPE_PREFIXES = (
     "Missing required field:",
     "Unsupported protocol_version:",
-    "Field base_revision must be string",
-    "Field to must be string",
-    "Field from must be string",
+    "Invalid type:",
+    "Field ",                       # Field <x> must be string（to/from/task_id/base_revision/... 宽松类型）
+    "evidence_refs must be an array of strings",
     "reply_to must be string or null",
 )
 
 
 def is_historical_shape(errors: list[str], parsed: object) -> bool:
-    """判断一组校验错误是否属于"协议演进前的历史形态"（而非结构性坏数据）。"""
+    """判断一组校验错误是否属于"协议演进前的历史形态"（而非结构性坏数据）。
+
+    按错误形态判断，不看 created_at：白名单覆盖已知的宽松形态（旧类型/旧协议/字段
+    类型宽松/对象数组 evidence_refs/缺字段）。任何不在白名单的错误（如 JSON parse
+    error、Invalid message_id、Envelope must be a JSON object）⇒ 结构性坏数据，不豁免。
+    """
     if not errors or not isinstance(parsed, dict):
-        return False
-    created = str(parsed.get("created_at") or "")
-    if not created or created >= HISTORICAL_SHAPE_CUTOFF:
-        # 无时间戳或对齐日及以后的消息不享受历史豁免——必须符合当前协议。
         return False
     return all(any(e.startswith(p) for p in HISTORICAL_SHAPE_PREFIXES) for e in errors)
 
@@ -278,8 +286,12 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
     for m in valid_msgs:
         env = m.envelope
         assert env is not None
-        if env.get("type") == "ACK" and env.get("reply_to"):
-            acks_by_reply.setdefault(env["reply_to"], []).append(env)
+        # ⚠ 历史宽松形态里 reply_to 可能是 list/None(同 canonical_agent 的容错缘由)⇒
+        #   只有 string 才能做 dict key; 非 string 的 ACK 跳过精确配对(fail-safe,
+        #   不会因历史消息把整次扫描打崩, 也不会伪造握手证据)。
+        reply_to = env.get("reply_to")
+        if env.get("type") == "ACK" and isinstance(reply_to, str) and reply_to:
+            acks_by_reply.setdefault(reply_to, []).append(env)
 
     handshakes: list[dict[str, Any]] = []
     for m in valid_msgs:
@@ -316,30 +328,32 @@ def scan_mailbox_roots(roots: list[tuple[str, Path]]) -> dict[str, Any]:
             target = canonical_agent(env.get("to") or "")
             matched = [
                 ack
-                for ack in acks_by_reply.get(env["message_id"], [])
-                if canonical_agent(ack["from"]) == target and canonical_agent(ack["to"]) == sender
+                for ack in acks_by_reply.get(env.get("message_id"), [])
+                if canonical_agent(ack.get("from")) == target and canonical_agent(ack.get("to")) == sender
             ]
             if not matched:
+                # ⚠ 历史宽松形态可能缺字段 ⇒ 一律 .get 带默认值, 不直接下标访问。
                 pending_acks.append(
                     {
-                        "message_id": env["message_id"],
-                        "type": env["type"],
-                        "from": env["from"],
-                        "to": env["to"],
-                        "task_id": env["task_id"],
-                        "created_at": env["created_at"],
-                        "summary": env["summary"],
+                        "message_id": env.get("message_id"),
+                        "type": env.get("type"),
+                        "from": env.get("from"),
+                        "to": env.get("to"),
+                        "task_id": env.get("task_id"),
+                        "created_at": env.get("created_at"),
+                        "summary": env.get("summary", ""),
                     }
                 )
 
     # AGY <-> Codex specific summary
+    # ⚠ 历史消息缺字段/created_at 非 string 都可能发生 ⇒ .get + str() 容错排序。
     agy_codex_msgs = [
         m.envelope
         for m in valid_msgs
         if m.envelope
-        and {canonical_agent(m.envelope["from"]), canonical_agent(m.envelope["to"])} == {"agy", "codex"}
+        and {canonical_agent(m.envelope.get("from")), canonical_agent(m.envelope.get("to"))} == {"agy", "codex"}
     ]
-    agy_codex_msgs.sort(key=lambda e: e["created_at"])
+    agy_codex_msgs.sort(key=lambda e: str(e.get("created_at") or ""))
 
     overall_state = "NORMAL"
     if not messages:

@@ -120,5 +120,200 @@ class ControlplaneJudgementTests(unittest.TestCase):
         self.assertIn("IPv6", body, "真因是 IPv6 路径不可达，必须写明")
 
 
+class FleetFallbackTests(unittest.TestCase):
+    """T0 横向审计必须把可验证的旁路纳入探测路径。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = AUDIT.read_text()
+
+    def test_mac04_uses_lan_fallback_through_hv01(self):
+        self.assertIn('unit-mac-04)', self.body)
+        self.assertIn('xiamingxing@192.168.77.204', self.body)
+        self.assertIn('direct LAN', self.body)
+        self.assertIn('collector-guard', self.body)
+        self.assertIn("'sh -s --'", self.body)
+        self.assertIn("exec /bin/bash -s -- --local", self.body)
+
+    def test_exec_host_keeps_lan_fallback(self):
+        self.assertIn('unit-hv-02)', self.body)
+        self.assertIn('root@192.168.77.10', self.body)
+
+    def test_mac04_transport_failure_is_unknown(self):
+        # 两条路径都不可达且命中传输类特征 ⇒ UNKNOWN(2), 不冒充 FAILED
+        self.assertIn('UNKNOWN (Tailscale SSH 与 LAN fallback 均不可达，未判定服务健康)', self.body)
+        self.assertIn('grep -Eqi "$TRANSPORT_ERROR_RE"', self.body)
+        self.assertIn("TRANSPORT_ERROR_RE='operation timed out|connection timed out|timed out|", self.body)
+        self.assertIn("permission denied|authentication|banner exchange|unknown port", self.body)
+
+    def test_nas_is_verified_at_interface_level(self):
+        # NAS 的 Tailscale 在容器内, SSH 账号无 Docker socket 权限 ⇒ 只能验接口层。
+        # ⚠ 口径: 接口 UP + 期望 IP 就算 OK; 直连不通再走 -J unit-hv-01; 两路都不通才 UNKNOWN。
+        self.assertIn('audit result: OK (interface-level; container exec unavailable without Docker socket access)', self.body)
+        self.assertIn('xiamingxing@192.168.77.235', self.body)
+        self.assertIn('-J unit-hv-01', self.body)
+        self.assertIn('audit result: UNKNOWN (NAS direct LAN SSH failed)', self.body)
+
+
+class RosterDerivationTests(unittest.TestCase):
+    """2026-12-22 (§0.89): 名单不再手写 —— 手写 7 个 unit-* 别名与 inventory 的
+    tier=T0/T1 口径对不上（control-01/infra-ops-01 是 T0 却没覆盖，unit-hv-02 /
+    unit-hv-03 / unit-net-01 根本不是 inventory id）。名单必须从 inventory 派生,
+    否则新增 T0 机器漏登记不会在审计里表现为"少一台"。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = AUDIT.read_text()
+
+    def test_roster_is_derived_from_inventory(self):
+        self.assertIn('FLEETOPS_TAILSCALE_T0_NODES:-', self.body)
+        self.assertIn('inventory', self.body)
+        self.assertIn('"hosts.toml"', self.body)
+        self.assertIn('ssh_alias', self.body)
+        self.assertIn('("T0", "T1")', self.body)
+
+    def test_derivation_picks_a_python_with_tomllib(self):
+        # 中枢上 `python3` 是系统 3.9(无 tomllib) ⇒ 必须显式挑 3.11+ 的解释器,
+        # 否则派生失败会静默退化成单节点(unit-mac-03), 整份审计只覆盖一台。
+        self.assertIn("import tomllib", self.body)
+        self.assertIn("/opt/homebrew/bin/python3.13", self.body)
+        self.assertIn("PY", self.body)
+
+    def test_fallback_roster_is_single_node(self):
+        # 派生失败时的兜底必须是明确的单节点, 不能悄悄变成空名单(那会"零覆盖即零告警")
+        self.assertIn("printf 'unit-mac-03'", self.body)
+
+    def test_derivation_survives_std_in_and_no_file(self):
+        # 派生脚本从 stdin 执行 ⇒ 不能用 __file__ 定位仓库根, 否则必然失败
+        self.assertNotIn("pathlib.Path(__file__).resolve().parent.parent", self.body)
+        self.assertIn("FLEETOPS_ROOT", self.body)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class T0RosterCoverageTests(unittest.TestCase):
+    """2026-12-22 §0.91: 名单派生必须覆盖全部 T0。
+
+    上一版只认 ssh_alias, 把 genesis-obs-01(access_name=unit-ops-02) 与
+    infra-net-01(access_name=unit-net-01) 两台 T0 漏掉了 —— 它们从未被审计。
+    """
+
+    SCRIPT = REPO / "tools" / "audit-tailscaled-health.sh"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = cls.SCRIPT.read_text()
+
+    def test_derivation_considers_access_name(self):
+        self.assertIn("h.get(\"access_name\")", self.body)
+
+    def test_derivation_falls_back_to_tailnet_ip_for_t0(self):
+        self.assertIn("h.get(\"tailnet_ip\") or h[\"id\"]", self.body)
+
+    def test_derivation_keeps_t0_even_without_any_entry(self):
+        self.assertIn("if h.get(\"tier\") != \"T0\":", self.body)
+
+    def test_derivation_tries_alias_access_name_id_aliases(self):
+        self.assertIn(
+            'candidates = [h.get("ssh_alias"), h.get("access_name"), h["id"], *h.get("aliases", [])]',
+            self.body,
+        )
+
+    def test_roster_actually_covers_all_active_t0(self):
+        """真跑派生：inventory 里每个 active T0 都必须出现在名单里。"""
+        import os
+
+        py = shutil.which("python3.13") or sys.executable
+        env = {**os.environ, "FLEETOPS_ROOT": str(REPO)}
+        snippet = self.body.split("<<'PYEOF'", 1)[1].split("\nPYEOF", 1)[0].split("\n", 1)[1]
+        out = subprocess.run(
+            [py, "-c", snippet], capture_output=True, text=True, env=env, timeout=60
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        roster = out.stdout.split()
+
+        import tomllib
+
+        data = tomllib.loads((REPO / "inventory" / "hosts.toml").read_text())
+        t0 = [h for h in data["host"] if h.get("tier") == "T0" and h.get("status") == "active"]
+        self.assertGreaterEqual(len(t0), 5, "inventory 的 T0 数量异常，先查清单")
+        for h in t0:
+            expected = h.get("ssh_alias") or h.get("access_name") or h["id"]
+            self.assertIn(
+                expected, roster, f"T0 {h['id']} 未被审计名单覆盖(名单={roster})"
+            )
+
+
+class AuditObservationBlindnessTests(unittest.TestCase):
+    """§0.91: 全部 UNKNOWN 不能让审计 exit 0 —— 那是观测面失效。"""
+
+    SCRIPT = REPO / "tools" / "audit-tailscaled-health.sh"
+
+    def test_fleet_mode_counts_unknown(self):
+        body = self.SCRIPT.read_text()
+        self.assertIn("unknown=$((unknown + 1))", body)
+        self.assertIn('echo "tailscale_t0_audit: 观测面失效', body)
+
+    def test_majority_unknown_forces_nonzero_exit(self):
+        body = self.SCRIPT.read_text()
+        self.assertIn('[ "$unknown" -gt $((total / 2)) ]', body)
+
+
+class AuditDegradedVsDownTests(unittest.TestCase):
+    """§0.91: Online=True 但 Health 非空(单条 DERP 中继故障)是「降级」, 不是宕机。
+
+    事故依据(2026-12-22 hub 实测): 285h-03 / studio-ts / unit-studio 三台 Health 均为
+    "could not connect to the 'Alibaba-Beijing' relay server", 但 Online=True —— 节点在
+    tailnet 里活着, 只是某个 DERP 区域不通。此前 health_count != 0 一律判 FAILED, 把降级
+    和宕机混为一谈 ⇒ 告警噪声。判据收敛: 只有 BackendState != Running 或 Online != True 才 rc=1。
+    """
+
+    SCRIPT = REPO / "tools" / "audit-tailscaled-health.sh"
+
+    def test_health_count_no_longer_forces_failed(self):
+        body = self.SCRIPT.read_text()
+        # 判死(rc=1)那条 elif 只允许看 backend/online, 不许再带 health_count。
+        self.assertIn('elif [ "$backend" != "Running" ] || [ "$online" != "True" ]; then', body)
+        self.assertNotIn('[ "$online" != "True" ] || [ "$health_count" -ne 0 ]; then', body)
+
+    def test_degraded_prints_warning_not_failed(self):
+        body = self.SCRIPT.read_text()
+        self.assertIn("降级告警", body)
+        # 降级分支必须排在判死分支之后(先判死, 再判降级), 且只 printf 不置 local_rc。
+        self.assertIn('elif [ "$health_count" -ne 0 ]; then', body)
+        block = body.split('elif [ "$backend" != "Running" ]', 1)[1].split('printf "  local audit rc', 1)[0]
+        self.assertIn("降级告警", block)
+
+
+class AuditTransientRecheckTests(unittest.TestCase):
+    """§0.90 遗留 / §0.91: 掉线自愈窗口 2–8 分钟, 首次 Online=False 常是瞬态。
+
+    中枢每 300s 跑一次审计, 恰落在自愈窗口里就会把"正在自愈的节点"报成 FAILED ⇒
+    假告警。修复: --fleet 汇总里只对命中瞬态签名(`BackendState=Running` 且
+    `Online=False`)的节点补一次延时复测, 自愈则记 TRANSIENT 不判死; 真宕机
+    (BackendState != Running)与传输类(rc=2)不复核。
+    """
+
+    SCRIPT = REPO / "tools" / "audit-tailscaled-health.sh"
+
+    def test_fleet_rechecks_transient_signature(self):
+        body = self.SCRIPT.read_text()
+        self.assertIn("BackendState      : Running", body)
+        self.assertIn("Online            : False", body)
+        self.assertIn("FLEETOPS_TAILSCALE_RECHECK_SLEEP", body)
+
+    def test_transient_recovered_is_not_counted_as_failed(self):
+        body = self.SCRIPT.read_text()
+        # 复测自愈 ⇒ TRANSIENT + continue, 不进 rc=1。
+        self.assertIn("audit result: TRANSIENT", body)
+        block = body.split("rc2=$?", 1)[1].split("echo \"[$node] audit result: FAILED", 1)[0]
+        self.assertIn("TRANSIENT", block)
+        self.assertIn("continue", block)
+
+    def test_rc2_unknown_still_counts_as_observation_blindness(self):
+        # 复测传输失败不能算健康, 仍进 unknown 计数。
+        body = self.SCRIPT.read_text()
+        self.assertIn('[ "$rc2" -eq 2 ]', body)

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- unit-mac-04 LaunchDaemon template (migrated from ~/Library/LaunchAgents/com.local.tailnet-forward.plist).
+     Placeholders __USER__ and __HOME__ are rendered by scripts/install_unit_mac04_launchd_daemons.py. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.local.tailnet-forward</string>
+	<key>UserName</key>
+	<string>__USER__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/python3</string>
+		<string>__HOME__/Project/fleet-ops/tools/tailnet_forward.py</string>
+		<string>--ports</string>
+		<string>9000</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>__HOME__</string>
+		<key>TAILSCALE_SOCKET</key>
+		<string>/var/run/tailscale.brew.sock</string>
+		<key>PATH</key>
+		<string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>15</integer>
+	<key>StandardOutPath</key>
+	<string>__HOME__/.local/log/tailnet-forward.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/.local/log/tailnet-forward.err.log</string>
+</dict>
+</plist>

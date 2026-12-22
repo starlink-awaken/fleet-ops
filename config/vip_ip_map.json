@@ -1,0 +1,22 @@
+{
+  "svc:alerts": "100.112.245.200",
+  "svc:cockpit": "100.117.62.12",
+  "svc:doc-backup": "100.67.97.56",
+  "svc:fleet-hub": "100.83.79.219",
+  "svc:genesis-alert-sink": "100.93.186.188",
+  "svc:genesis-alertmanager": "100.75.140.191",
+  "svc:genesis-grafana": "100.107.228.14",
+  "svc:genesis-loki": "100.122.55.191",
+  "svc:genesis-metrics-exporter": "100.112.65.67",
+  "svc:genesis-prometheus": "100.96.80.6",
+  "svc:hawkui-fleet": "100.86.43.89",
+  "svc:kos": "100.82.201.214",
+  "svc:lm-studio": "100.86.15.225",
+  "svc:magpie": "100.100.193.96",
+  "svc:model-fleet": "100.90.100.229",
+  "svc:omlx-gateway": "100.89.210.72",
+  "svc:omlx-studio-01": "100.83.24.16",
+  "svc:ops-console": "100.98.134.249",
+  "svc:services-api": "100.85.159.218",
+  "svc:world-observatory": "100.92.47.60"
+}

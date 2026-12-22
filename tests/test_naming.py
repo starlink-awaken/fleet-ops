@@ -23,18 +23,22 @@ MAPPING = {
     'mbp-5-rex': 'mobile-mac-02',
     'embp2014': 'home-mac-02', 'y7000p': 'home-pc-01',
     'lab-gw-01': 'unit-node-05', 'infra-ops-01': 'unit-ops-01',
+    'genesis-obs-01': 'unit-ops-02',   # 2026-12-16: Genesis 观测主实例（Creator e2271 语义核准）
     '285h-01': 'unit-hv-01', '285h-02': 'unit-hv-04', '285h-03': 'unit-hv-03',
     'exec-host-01': 'unit-hv-02', 'vm-code-01': 'unit-vm-01',
     'vm-browser-01': 'unit-vm-02', 'unit-studio-01': 'unit-mac-02',
     'compute-i9-01': 'unit-node-04', 'infra-net-01': 'unit-net-01',
     'unit-node-03': 'unit-node-03',   # 2026-12-10: X99 PVE 纳管（status=proposed, reach=lan）
     'unit-nas-01': 'unit-nas-01',
+    # 2026-12-21: fleet-svc-a/b = 285H-01/03 的 LXC 101（注册表 genesis-blackbox /
+    # doc-backup 的宿主，详见 INCIDENT §5.9 十七）
+    'fleet-svc-a': 'unit-node-06', 'fleet-svc-b': 'unit-node-07',
     'unit-mac-03': 'unit-mac-03',
     'unit-mac-04': 'unit-mac-04',
     **{f'bot-{n:02}': f'unit-bot-{n:02}' for n in range(1, 9)},
     **dict(zip(('tencent-sv', 'hk-vm', 'tencent-sh', 'bj-aly', 'aly', 'bd-bj',
-                'bwg2', 'bwg3'),
-               (f'cloud-vps-{n:02}' for n in range(1, 9)))),  # 2026-12-03: tencent-light-01/cloud-vps-09 随退役移除
+                'bwg2', 'bwg3', 'tencent-light-01'),
+               (f'cloud-vps-{n:02}' for n in range(1, 10)))),
 }
 
 

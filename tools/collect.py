@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/opt/homebrew/bin/python3.13
 # /// script
 # requires-python = ">=3.11"
 # ///
@@ -200,6 +200,10 @@ EXTRA_PROBES = _load_extra_probes()
 # 2026-11-04 扩展: cpu_pct/swap_pct/net 字节/温度。全程 POSIX sh(远端可能是 dash);
 # macOS 分支用绝对路径 —— 本机 PATH 里 ~/.local/bin 的 procs 会遮蔽 top(launchd PATH 同序)。
 PROBE = r"""
+skip_cpu_sample=0
+for probe_arg in "$@"; do
+  if [ "$probe_arg" = "skip_cpu_sample" ]; then skip_cpu_sample=1; fi
+done
 os=$(uname -s)
 echo "os=$os"
 if [ "$os" = Linux ]; then
@@ -238,33 +242,37 @@ else
   fi
   echo "disk_pct=$(df -P /System/Volumes/Data | awk 'NR==2{gsub("%","",$5);print $5}')"
   echo "v6_addr=$(ifconfig | awk '/inet6 [23]/ && /secured/ {print $2; exit}')"
-  # ⚠⚠⚥ 2026-12-11 改(台账 §0.87): CPU% 改用 iostat, top 只作**封顶**兜底。
-  #   事故(2026-12-11 MBP 实测): `/usr/bin/top -l 2 -n 0 -s 1` 要 **40.79s**(连 top -l 1 也一样)
-  #   ⇒⇒ 整段远端脚本只有 **40s 共享预算** ⇒⇒ 预算被 top 吃光 ⇒⇒ **后面的 swap/内存片段
-  #   根本没跑到** ⇒⇒ 采集面把「读不到」折成「没有」⇒⇒ infer-01 的 swap 告警停在**陈旧读数**
-  #   上(实测连续 41 轮 partial_streak, reason=「探针超时(已收 7 项指标, 未跑完)」)。
-  #   ⇒⇒ 而且 top 一直**违反** probes.d/_template.sh 的硬规矩:「任何可能阻塞在 I/O 上的
-  #   外部命令必须封顶」—— top 从来没封顶过。
-  #   iostat 实测 1.01s ⇒⇒ 改用它当主源; 取**最后一行**(第一行是开机均值);
-  #   cpu 三元组(us/sy/id)在末尾 6 列之前 ⇒⇒ 用「倒数第 3 列」定位, 免得磁盘列数随机器变而错位;
-  #   ⚠ 只认数据行(首列是数字)⇒⇒ 表头行不会被当成读数(表头的第 3 倒数列是 "disk8")。
-  _cpu=""
-  if [ -x /usr/sbin/iostat ]; then
-    _cpu=$(/usr/sbin/iostat -c 2 -w 1 2>/dev/null | awk '$1 ~ /^[0-9.]/ && NF >= 6 { n = NF; id = $(n-3) }
-      END { if (id != "") { gsub("%", "", id); if (id+0 >= 0) printf "%.1f", 100-id } }')
+  if [ "$skip_cpu_sample" -eq 1 ]; then
+    echo "cpu_pct="
+  else
+    # ⚠⚠⚥ 2026-12-11 改(台账 §0.92): CPU% 改用 iostat, top 只作**封顶**兜底。
+    #   事故(2026-12-11 MBP 实测): `/usr/bin/top -l 2 -n 0 -s 1` 要 **40.79s**(连 top -l 1 也一样)
+    #   ⇒⇒ 整段远端脚本只有 **40s 共享预算** ⇒⇒ 预算被 top 吃光 ⇒⇒ **后面的 swap/内存片段
+    #   根本没跑到** ⇒⇒ 采集面把「读不到」折成「没有」⇒⇒ infer-01 的 swap 告警停在**陈旧读数**
+    #   上(实测连续 41 轮 partial_streak, reason=「探针超时(已收 7 项指标, 未跑完)」)。
+    #   ⇒⇒ 而且 top 一直**违反** probes.d/_template.sh 的硬规矩:「任何可能阻塞在 I/O 上的
+    #   外部命令必须封顶」—— top 从来没封顶过。
+    #   iostat 实测 1.01s ⇒⇒ 改用它当主源; 取**最后一行**(第一行是开机均值);
+    #   cpu 三元组(us/sy/id)在末尾 6 列之前 ⇒⇒ 用「倒数第 3 列」定位, 免得磁盘列数随机器变而错位;
+    #   ⚠ 只认数据行(首列是数字)⇒⇒ 表头行不会被当成读数(表头的第 3 倒数列是 "disk8")。
+    _cpu=""
+    if [ -x /usr/sbin/iostat ]; then
+      _cpu=$(/usr/sbin/iostat -c 2 -w 1 2>/dev/null | awk '$1 ~ /^[0-9.]/ && NF >= 6 { n = NF; id = $(n-3) }
+        END { if (id != "") { gsub("%", "", id); if (id+0 >= 0) printf "%.1f", 100-id } }')
+    fi
+    if [ -z "$_cpu" ]; then
+      # top 兜底: **必须封顶**(照 probes.d/vol_usage.sh 的 bg+kill 范式)⇒⇒ 不能再吃光预算;
+      # 封顶后仍读不到 ⇒⇒ 整行输出空值 ⇒ 解析侧按「没有该指标」处理(读不到 ≠ 没有)。
+      _ct="${TMPDIR:-/tmp}/.fleet-cpu-$$"
+      ( /usr/bin/top -l 2 -n 0 -s 1 >"$_ct" 2>/dev/null ) & _cp=$!
+      ( sleep 5; kill -TERM "$_cp" 2>/dev/null ) >/dev/null 2>&1 & _ck=$!
+      wait "$_cp" 2>/dev/null
+      kill -TERM "$_ck" 2>/dev/null
+      _cpu=$(awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}' "$_ct" 2>/dev/null)
+      rm -f "$_ct" 2>/dev/null
+    fi
+    echo "cpu_pct=$_cpu"
   fi
-  if [ -z "$_cpu" ]; then
-    # top 兜底: **必须封顶**(照 probes.d/vol_usage.sh 的 bg+kill 范式)⇒⇒ 不能再吃光预算;
-    # 封顶后仍读不到 ⇒⇒ 整行输出空值 ⇒ 解析侧按「没有该指标」处理(读不到 ≠ 没有)。
-    _ct="${TMPDIR:-/tmp}/.fleet-cpu-$$"
-    ( /usr/bin/top -l 2 -n 0 -s 1 >"$_ct" 2>/dev/null ) & _cp=$!
-    ( sleep 5; kill -TERM "$_cp" 2>/dev/null ) >/dev/null 2>&1 & _ck=$!
-    wait "$_cp" 2>/dev/null
-    kill -TERM "$_ck" 2>/dev/null
-    _cpu=$(awk '/^CPU usage/{l=$0} END{n=split(l,f,", "); idle=100; for(i=1;i<=n;i++) if(f[i] ~ /idle/){gsub(/[^0-9.]/,"",f[i]); idle=f[i]+0} printf "%.1f", 100-idle}' "$_ct" 2>/dev/null)
-    rm -f "$_ct" 2>/dev/null
-  fi
-  echo "cpu_pct=$_cpu"
   echo "swap_pct=$(sysctl -n vm.swapusage | awk -F'[= ]+' '{for(i=1;i<=NF;i++){if($i=="used")u=$(i+1); if($i=="total")t=$(i+1)}} END{gsub(/M/,"",u);gsub(/M/,"",t); if(t+0>0) printf "%.1f", 100*u/t; else printf "0.0"}')"
   # 只统计 <Link#> 行,否则每接口多地址行重复计数
   /usr/sbin/netstat -ib | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
@@ -442,7 +450,7 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
     ⚠ 第三条是必需的, 不是冗余: 2026-12-05 unit-mac-04 内核 panic 前 swap 95.4% 而
       RAM 只用了 38%(swap 余量仅 47MB) ⇒ ⇒ 只看 RAM 会把这个**已知真阳性**错判成残留
       ⇒ ⇒ 余量不足 ⇒ ⇒ 一律当真风险。
-    ⚠⚠⚥ 第四条是 2026-12-11 加的(台账 §0.87): panic 日志把崩溃现场写成了两个
+    ⚠⚠⚥ 第四条是 2026-12-11 加的(台账 §0.92): panic 日志把崩溃现场写成了两个
       **可实测的百分比**(compressor segments 100% / compressed pages 21-25%)⇒ ⇒ 判据据此
       锚到崩溃现场。第三条的下限同日从 1024 收到 256(锚点 = 崩溃现场那次的 47MB 余量)
       ⇒ ⇒ 净效果是「判残留」需要的证据**比旧版更多**(多两条硬护栏), 不是更少。
@@ -461,7 +469,7 @@ def _swap_verdict(value, metrics: dict, thr: dict, t: dict) -> tuple[str, str] |
         return None
     crossed = t["crit"] if sev == "crit" else t["warn"]
     # ⚠ 判据本体在 fleetlib.swap_residue_assessment —— 判定侧(这里)与检测侧(drift_check)
-    #   必须**永远同口径** ⇒⇒ 同一条规则只能有一份实现(台账 §0.87)。
+    #   必须**永远同口径** ⇒⇒ 同一条规则只能有一份实现(台账 §0.92)。
     assess = swap_residue_assessment(metrics, thr)
     detail = assess["detail"]
     ctx = []
@@ -946,14 +954,58 @@ def ssh_failure(stderr: str, rc: int) -> tuple[str, str]:
     return reason, endpoint
 
 
+def tailnet_alive(endpoint: str, timeout_s: int = 6) -> bool:
+    """tailnet 判活: `tailscale ping` 通即认为对端可达(与 SSH 无关)。
+
+    ⚠ 只用于「SSH 不通」之后的二级判据。tailscale ping 走 tailnet 控制面/数据面,
+      SSH 走 TCP:22 —— 两者可以一个通一个不通(control-01 的防火墙 stealth 就是).
+      ping 通 ⇒ 机器活着, 只是采集通道被挡 ⇒ 判 noaccess 而非 down。
+    ⚠ 必须用 resolve_tailscale_bin 选真 CLI: Mac 上 `~/.local/bin/tailscale` 可能是
+      自动注入 socket 的 wrapper, 再传 `--socket` 会 rc=2(§0.91 同类坑)。
+    """
+    match = re.search(r"\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", endpoint)
+    if not match:
+        return False
+    try:
+        from tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+    try:
+        cmd = tailscale_command("ping", f"--timeout={timeout_s}s", match.group(0))
+    except FileNotFoundError:
+        return False
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s + 4)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and "pong from" in (r.stdout or "")
+
+
 def warm_tailscale_path(stderr: str) -> None:
-    """用 tailscale ping 把 100.x 的路径从无效打洞切到 DERP，再交给第二次 ssh。"""
+    """用 tailscale ping 把 100.x 的路径从无效打洞切到 DERP，再交给第二次 ssh。
+
+    ⚠ 2026-12-22 修(§0.91): 原来用**裸命令名** `"tailscale"`, 依赖 cron/systemd 的
+      PATH —— 采集器在 `*/5 * * * *` 的 cron 里跑, PATH 通常只有 /usr/bin:/bin,
+      而 tailscale 在 /opt/homebrew/bin ⇒ `FileNotFoundError` 被 except 静默吞掉,
+      **预热从未生效**。改为经 tailscale_runtime.resolve_tailscale_bin() 取绝对路径。
+    ⚠ `--c 1` 是**有效**标志(tailscale 1.106.7 实测 rc=0, 单次即停), 保留。
+    """
     match = re.search(r"\b100\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", stderr)
     if not match:
         return
     try:
+        from tailscale_runtime import resolve_tailscale_bin  # type: ignore[import-not-found]
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import resolve_tailscale_bin  # type: ignore[import-not-found]
+    try:
+        binp = resolve_tailscale_bin()
+    except FileNotFoundError:
+        return
+    if not binp:
+        return
+    try:
         subprocess.run(
-            ["tailscale", "ping", "--timeout", "5s", "--c", "1", match.group(0)],
+            [binp, "ping", "--timeout", "5s", "--c", "1", match.group(0)],
             capture_output=True, text=True, timeout=8,
         )
     except (OSError, subprocess.SubprocessError):
@@ -1068,6 +1120,11 @@ def _partial_probe_result(label: str, stdout: str | bytes | None, t0: float) -> 
 def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     t0 = time.time()
     args = ["v6"] if want_v6 else []
+    if h.get("zone") == "mobile" and h.get("os") == "macos":
+        # A two-sample top invocation hung for >40s on the mobile MBP, turning a
+        # successful SSH connection into a false host-down. Keep liveness probing
+        # independent from this optional metric on mobile macOS nodes.
+        args.append("skip_cpu_sample")
     if h["zone"] == "lab":
         args.append("egress")
     if h["os"] == "windows" or h["status"] == "unregistered":
@@ -1080,6 +1137,7 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     name = None
     warm = None
     dial = None
+    endpoint = ""
     if h["id"] == me:
         cmd, label, attempts = ["sh", "-s", "--", *args], "local", 1
     else:
@@ -1139,7 +1197,17 @@ def probe_host(h: dict, me: str | None, want_v6: bool) -> dict:
     if r.returncode != 0 and "os=" not in r.stdout:
         if name is not None and (dial is not None or warm is not None):
             _lan_trace(name, warm, err)
-        return {"state": classify_failure(err), "reason": f"{label}: {err}"}
+        state = classify_failure(err)
+        reason = f"{label}: {err}"
+        # ⚠ 2026-12-22 §0.91: SSH 不通 ≠ 机器宕机。control-01 的入站 TCP 被 macOS
+        #   应用防火墙 stealth 丢掉(22/80/443/5900 全 closed), 但 tailscale ping
+        #   3/3 通、BackendState=Running ⇒ 判 down 是假告警(实测连续 890 次)。
+        #   只在「传输类失败」时补一次 tailnet 判活: ping 通 ⇒ 对端有响应,
+        #   归入 noaccess(不可达类, 下游已特殊处理), 而不是 down(宕机)。
+        if state == "down" and endpoint and tailnet_alive(endpoint):
+            state = "noaccess"
+            reason = f"{label}: SSH 不通但 tailscale ping 通(机器可达, 采集通道被挡)"
+        return {"state": state, "reason": reason}
     result = {"state": "up", "probe_ms": round((time.time() - t0) * 1000), **parse_probe(r.stdout)}
     if nas_probe:
         result["nas_storage"] = parse_nas_storage(r.stdout)
@@ -2646,6 +2714,21 @@ def main() -> int:
             pass
     probed = [h for h in hosts if h["status"] in ("active", "optional")]
 
+    # ★ 从 probed 里被排除的主机，其历史 reach 告警必须主动 resolve。
+    # 否则它会永远 firing —— 因为检查根本不会再去碰它。
+    # 实测（2026-12-13）：embp2014 改成 status=retired 后不在 probed 里，
+    # 但它此前的 reach 告警仍 firing，而代码里那段 retired 跳过逻辑**根本执行不到**。
+    if a.notify:
+        for h in hosts:
+            if h.get("status") not in ("active", "optional") and h.get("id"):
+                try:
+                    notify.resolve(h["id"], "reach")
+                except Exception as exc:  # noqa: BLE001
+                    # resolve 失败本身不该阻断采集，但**必须留痕**：
+                    # 静默成功会掩盖"告警一直挂着没人清"（本轮踩过同类坑）
+                    print(f"  [warn] resolve {h['id']}/reach 失败: "
+                          f"{type(exc).__name__}", file=sys.stderr)
+
     def _probe(h):
         return probe_collected_host(h, me, hub)
 
@@ -2675,8 +2758,17 @@ def main() -> int:
     # 采集 Tailnet peer 信息(用于拓扑连线)
     tailnet_peers = {}
     try:
-        ts_output = subprocess.run(["tailscale", "status", "--json"],
-                                   capture_output=True, text=True, timeout=5).stdout
+        # ⚠ 2026-12-22 §0.91 同类: 裸 "tailscale" 依赖 cron 的 PATH(通常只 /usr/bin:/bin),
+        #   Mac 上 tailscale 在 /opt/homebrew/bin ⇒ FileNotFoundError 被下面 except 静默吞,
+        #   每轮 tailnet_peers 恒空 ⇒ HawkUI-Fleet 拓扑连线拿不到 Peer(实测 state.json 0 peers)。
+        #   且必须带上 --socket: 中枢 tailscaled 跑在 brew sock, 裸 `tailscale status` 走默认
+        #   socket 会挂到超时。统一用 tailscale_command() 同时解析 bin + socket。
+        try:
+            from tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+        except ModuleNotFoundError:
+            from tools.tailscale_runtime import tailscale_command  # type: ignore[import-not-found]
+        ts_output = subprocess.run(tailscale_command("status", "--json"),
+                                   capture_output=True, text=True, timeout=8).stdout
         if ts_output:
             ts_data = json.loads(ts_output)
             tailnet_peers = ts_data.get("Peer", {})
@@ -2737,6 +2829,20 @@ def main() -> int:
         for h, res in zip(probed, results):
             row = outages.get(res["zone"])
             zone_out = row is not None
+            # ★ off-tailnet 节点不该产生 reach 告警（2026-12-13 实测）：
+            # bwg2 在 inventory 里 status=optional、tailnet_ip=None ⇒ 它根本不在
+            # tailnet 上，永远采不到。但 reach 检查仍无限重试 ⇒ 该告警 firing
+            # **290 小时 / count=2730**，属于"永不 resolve"的噪声。
+            # 判定：既无 tailnet_ip 也无 tailnet_name ⇒ 不是 tailnet 节点 ⇒ 跳过，
+            # 并把历史 reach 告警 resolve 掉（否则它会永远 firing）。
+            if not h.get("tailnet_ip") and not h.get("tailnet_name"):
+                notify.resolve(h["id"], "reach")
+                continue
+            # retired 主机同理：创造者已裁决不再纳入运维（embp2014），
+            # 它的 reach 告警不该持续 firing。
+            if h.get("status") == "retired":
+                notify.resolve(h["id"], "reach")
+                continue
             if res["state"] in ("down", "noaccess"):
                 if threshold_crossed(res["fails"], THRESHOLD_OP, thr["reach"]["confirm"]):
                     sev = reach_severity(h, res["state"], thr)

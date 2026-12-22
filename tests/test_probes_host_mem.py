@@ -318,7 +318,7 @@ class HostMemHangingFindTests(unittest.TestCase):
 
 
 class PanicSignatureProbeTests(unittest.TestCase):
-    """⚠ 2026-12-11(台账 §0.87): panic 现场的两个百分比必须能被现场读数复现。
+    """⚠ 2026-12-11(台账 §0.92): panic 现场的两个百分比必须能被现场读数复现。
 
     2026-12-05 unit-mac-04 内核 panic 日志原文:
       "Compressor Info: 21% of compressed pages limit (OK) and 100% of segments limit (BAD)"

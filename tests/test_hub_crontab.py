@@ -56,7 +56,18 @@ class Manifest(unittest.TestCase):
 
     def test_real_manifest_loads(self):
         entries = hc.load_entries()
-        self.assertEqual(len(entries), 15, "中枢 crontab 的 15 条都必须在清单里")
+        # 条目数是**钉住的快照**, 不是"至少": 清单多一条少一条都意味着有 cron 条目
+        # 没人管或清单凭空多一条。改动清单时必须同步改这里, 并在 commit message 写明
+        # 新增/删除的是哪几条(2026-12-15 由 15 改 19: L4 主备工作线新增
+        # selfcheck / serve-guard / standby-uptime / vip-guard 四条, 旧 15 条全在)。
+        # 2026-12-17 由 19 改 20: 新增 model-fleet 相关条目后清单为 20 条
+        # (清单为准, 实机 crontab 同步核对)。
+        # 2026-12-17 由 20 改 21: 74695d2 新增 backup-bundles 条目(每日 03:17
+        # git bundle 备份+verify), 同时清掉 run-selfcheck / service_inventory --write
+        # 两条重复 ⇒ 净 20→21。清单为准, 实机 crontab 同步核对。
+        # 2026-12-17 再由 21 改回 20: bb0bee5 把 backup-bundles cron 移回本机
+        # (中枢该条目无效), 清单删去该块 ⇒ 净 21→20。清单为准。
+        self.assertEqual(len(entries), 20, "中枢 crontab 的 20 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",
@@ -252,7 +263,7 @@ class NewDeclaredEntries(unittest.TestCase):
 
     # ⚠ 实机形态照抄中枢 crontab(2026-12-11 11:29 实测, 行 52 / 行 54)
     LIVE_SERVICE = ("*/30 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
-                    "/opt/homebrew/bin/python3.13 tools/service_inventory.py --write --max-nodes 8 "
+                    "/opt/homebrew/bin/python3.13 tools/service_inventory.py --write "
                     ">/dev/null 2>&1")
     LIVE_TASK = ("*/10 * * * * cd /Users/xiamingxing/Project/fleet-ops && "
                  "/opt/homebrew/bin/python3.13 tools/task_inventory.py --write "

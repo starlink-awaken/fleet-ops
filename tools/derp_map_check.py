@@ -1,4 +1,4 @@
-#!/usr/bin/env -S uv run --script
+#!/opt/homebrew/bin/python3.13
 # /// script
 # requires-python = ">=3.11"
 # ///
@@ -52,6 +52,9 @@ DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "derp_map.t
 # 类型非法 ⇒ ExpectedConfigError(退出码 2)—— 绝不报成"控制台漂移"(退出码 1):
 # 那种字段会在 compare() 里被当成一次**假漂移**, 把运维引到控制台去改没坏的东西。
 STR_FIELDS = ("code", "name", "hostname", "ipv4", "cert_name", "note")
+# Tailscale 公共 Region 使用低编号，自建 Region 使用 900+。只审计自建编号段，
+# 避免把公共 DERP 的正常存在误报成控制面漂移。
+CUSTOM_REGION_MIN = 900
 
 
 class ExpectedConfigError(Exception):
@@ -117,6 +120,7 @@ def _nodes(effective: dict, region_id: int) -> list[dict]:
 def compare(expected: list[dict], effective: dict) -> list[dict]:
     """期望值 vs 生效值 → 漂移列表[{region_id, field, expected, actual}]。"""
     drift: list[dict] = []
+    expected_ids = {row["region_id"] for row in expected or ()}
     for row in expected or ():
         rid = row["region_id"]
         nodes = _nodes(effective, rid)
@@ -130,6 +134,17 @@ def compare(expected: list[dict], effective: dict) -> list[dict]:
             got = node.get(key, "") or ""
             if want != got:
                 drift.append({"region_id": rid, "field": field, "expected": want, "actual": got})
+    # 只把自建编号段里的额外 Region 视为漂移。公共 DERP 由 Tailscale 控制，
+    # 不属于本仓 derpMap 期望值，也不应被本工具要求逐一登记。
+    effective_regions = (effective or {}).get("Regions") or {}
+    for raw_rid in effective_regions:
+        try:
+            rid = int(raw_rid)
+        except (TypeError, ValueError):
+            continue
+        if rid >= CUSTOM_REGION_MIN and rid not in expected_ids:
+            drift.append({"region_id": rid, "field": "unexpected_region",
+                          "expected": "(不在仓内期望值)", "actual": "(控制面存在)"})
     return drift
 
 

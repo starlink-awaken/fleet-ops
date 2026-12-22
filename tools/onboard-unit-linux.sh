@@ -5,7 +5,7 @@ set -euo pipefail
 # - 对齐四码合一 OS hostname 与 /etc/hosts (127.0.1.1)；
 # - 可选写入 systemd-networkd 静态 IP（默认网关 192.168.77.1，防错配）；
 # - 部署基础守护（chrony、journald 500M、prometheus-node-exporter 仅绑 127.0.0.1:9100）；
-# - 安装/配置 tailscaled + exec-host-01 控制面代理 drop-in（NO_PROXY 含三座自建 DERP）；
+# - 安装/配置 tailscaled + exec-host-01 控制面代理 drop-in（NO_PROXY 只放行本地/LAN/Tailnet；控制面走代理）；
 # - 可选为 2011/2012 Mac mini (HM65/HM77) 开启断电来电自动开机；
 # - 末段输出可直接粘贴到 inventory/hosts.toml 的 [[host]] 片段（含实测序列号/MAC/Tailnet IP）。
 
@@ -16,7 +16,7 @@ GATEWAY="192.168.77.1"
 PROXY_URL="http://192.168.77.10:17890"
 ENABLE_MACMINI_AC=0
 DRY_RUN=0
-NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net,derp.fshwjw.top,derp-bj.fshwjw.top,derp-light.fshwjw.top"
+NO_PROXY_VAL="localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net"
 
 usage() {
   cat <<'EOF'

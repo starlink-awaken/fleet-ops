@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "host": "mini-home-01",
+  "user": "xiamingxing",
+  "home": "/Users/xiamingxing",
+  "group": "staff",
+  "template_dir": "hosts/control-01/launchd-daemon",
+  "state_subdir": ".local/state/fleet-ops/launchd-migration",
+  "daemons": [
+    {
+      "template": "ai.hermes.gateway.plist.tmpl",
+      "label": "ai.hermes.gateway",
+      "lifecycle": "keepalive",
+      "role": "Hermes 网关（多平台消息/邮件接入）"
+    },
+    {
+      "template": "com.agora.daemon.plist.tmpl",
+      "label": "com.agora.daemon",
+      "lifecycle": "keepalive",
+      "role": "Agora 2.0 守护进程（shell wrapper 拉起 uvicorn 7432）"
+    },
+    {
+      "template": "com.cockpit.dashboard.plist.tmpl",
+      "label": "com.cockpit.dashboard",
+      "lifecycle": "keepalive",
+      "http": {
+        "url": "http://127.0.0.1:8090/",
+        "accept": [
+          200
+        ]
+      },
+      "role": "Cockpit dashboard 8090（tailscale serve cockpit 对外入口；监听在 uv 子进程，故只做 HTTP 校验）"
+    },
+    {
+      "template": "com.kems.cockpit-mcp.plist.tmpl",
+      "label": "com.kems.cockpit-mcp",
+      "lifecycle": "keepalive",
+      "port": 7431,
+      "role": "Cockpit KEMS MCP HTTP 服务"
+    },
+    {
+      "template": "com.l4.governance.watch.plist.tmpl",
+      "label": "com.l4.governance.watch",
+      "lifecycle": "keepalive",
+      "clean_exit_ok": true,
+      "role": "L4 治理 WatchPaths 事件触发（成功退出后等待，clean_exit_ok）"
+    },
+    {
+      "template": "com.lifeos.pulse.plist.tmpl",
+      "label": "com.lifeos.pulse",
+      "lifecycle": "keepalive",
+      "port": 31337,
+      "role": "LifeOS Pulse 服务"
+    },
+    {
+      "template": "com.omostation.agent-tick-daemon.plist.tmpl",
+      "label": "com.omostation.agent-tick-daemon",
+      "lifecycle": "keepalive",
+      "role": "OMO Station agent tick 守护进程（模板补 KeepAlive=true）"
+    },
+    {
+      "template": "com.omostation.embed-node.plist.tmpl",
+      "label": "com.omostation.embed-node",
+      "lifecycle": "keepalive",
+      "port": 18700,
+      "role": "OMO embedding 节点（uvicorn）"
+    },
+    {
+      "template": "com.omostation.sunset-redirector.plist.tmpl",
+      "label": "com.omostation.sunset-redirector",
+      "lifecycle": "keepalive",
+      "port": 43910,
+      "role": "Panorama sunset 重定向服务（模板补 KeepAlive=true）"
+    },
+    {
+      "template": "com.omostation.zhixing-dashboard.plist.tmpl",
+      "label": "com.omostation.zhixing-dashboard",
+      "lifecycle": "keepalive",
+      "port": 43191,
+      "role": "Zhixing 面板服务（127.0.0.1:43191）"
+    },
+    {
+      "template": "com.omostation.zhixing-tailnet-proxy.plist.tmpl",
+      "label": "com.omostation.zhixing-tailnet-proxy",
+      "lifecycle": "keepalive",
+      "port": 43191,
+      "role": "Zhixing tailnet 代理（100.64.110.118:43191）"
+    },
+    {
+      "template": "com.worldgenesis.node-exporter.plist.tmpl",
+      "label": "com.worldgenesis.node-exporter",
+      "lifecycle": "keepalive",
+      "port": 9100,
+      "http": {
+        "url": "http://127.0.0.1:9100/metrics",
+        "accept": [
+          200
+        ]
+      },
+      "role": "node_exporter 指标端点"
+    },
+    {
+      "template": "com.l4.mail.daemon.plist.tmpl",
+      "label": "com.l4.mail.daemon",
+      "lifecycle": "scheduled",
+      "role": "L4 邮件守护（StartInterval 1800）"
+    },
+    {
+      "template": "com.l4.resident.scheduler.plist.tmpl",
+      "label": "com.l4.resident.scheduler",
+      "lifecycle": "scheduled",
+      "role": "L4 resident 调度（StartInterval 300）"
+    },
+    {
+      "template": "com.local.mbp-route-beat.plist.tmpl",
+      "label": "com.local.mbp-route-beat",
+      "lifecycle": "scheduled",
+      "role": "MBP 路由心跳（StartInterval 120）"
+    },
+    {
+      "template": "com.omostation.agent-brief-materialize.plist.tmpl",
+      "label": "com.omostation.agent-brief-materialize",
+      "lifecycle": "scheduled",
+      "role": "Panorama agent brief 物化（StartInterval 1800）"
+    },
+    {
+      "template": "com.omostation.morning-brief.plist.tmpl",
+      "label": "com.omostation.morning-brief",
+      "lifecycle": "scheduled",
+      "role": "每日 07:00 晨报生成"
+    },
+    {
+      "template": "com.omostation.omo-health-refresh.plist.tmpl",
+      "label": "com.omostation.omo-health-refresh",
+      "lifecycle": "scheduled",
+      "role": "每小时 :17 OMO 健康刷新（24 条 StartCalendarInterval）"
+    },
+    {
+      "template": "com.omostation.spine-daily-ingress.plist.tmpl",
+      "label": "com.omostation.spine-daily-ingress",
+      "lifecycle": "scheduled",
+      "role": "每日 08:00 spine 日度 ingress"
+    },
+    {
+      "template": "com.omostation.test-archive-purge-7d.plist.tmpl",
+      "label": "com.omostation.test-archive-purge-7d",
+      "lifecycle": "scheduled",
+      "role": "每日 02:07 测试归档 7 天清理"
+    },
+    {
+      "template": "com.omostation.zhixing-projection-fullrefresh.plist.tmpl",
+      "label": "com.omostation.zhixing-projection-fullrefresh",
+      "lifecycle": "scheduled",
+      "role": "Zhixing 投影全量刷新（StartInterval 1800）"
+    },
+    {
+      "template": "com.omostation.zhixing-projection-republisher.plist.tmpl",
+      "label": "com.omostation.zhixing-projection-republisher",
+      "lifecycle": "scheduled",
+      "role": "Zhixing 投影重发布（StartInterval 300）"
+    },
+    {
+      "template": "com.work-agent.mac-role-config-backup.plist.tmpl",
+      "label": "com.work-agent.mac-role-config-backup",
+      "lifecycle": "scheduled",
+      "role": "Mac 角色配置备份（每日 04:05）"
+    },
+    {
+      "template": "com.work-agent.um870-relay-health.plist.tmpl",
+      "label": "com.work-agent.um870-relay-health",
+      "lifecycle": "scheduled",
+      "role": "um870 中继健康采样（StartInterval 300）"
+    }
+  ],
+  "retire_duplicates": [],
+  "retire_obsolete": [
+    {
+      "label": "com.learningevolution.concept-weave.monthly",
+      "reason": "ProgramArguments 为 /usr/bin/true 的空壳（调研 runs=1/退出码 0、无任何产出与日志），无替代服务，退役清理。"
+    }
+  ],
+  "skip_disabled": [],
+  "leave_user_domain": [
+    {
+      "label": "ai.risense.respire.runtime.a663954f73a2dac3e98715ce",
+      "reason": "RsRs/Respire 应用托管运行时，调研时未运行（runs=1/exit=0），是否依赖用户会话/钥匙串未核实；暂留用户域。"
+    },
+    {
+      "label": "com.fleetops.incident-feed-shadow",
+      "reason": "调研时每次调度退出码 1（observer.err 报 m4-office-relay / tailnet AUTHENTICATION_OR_SSH），根因在对端 SSH 认证不在 launchd；迁移不解决根因，先留用户域并单列修复项。"
+    },
+    {
+      "label": "com.fleetops.service-health-pilot",
+      "reason": "调研时每次调度退出码 1（同为 m4-office-relay / tailnet SSH 认证失败），根因不在 launchd；先留用户域并单列修复项。"
+    },
+    {
+      "label": "com.fleetops.sync-fleet-repo",
+      "reason": "调研时退出码 3：同步器主动 BLOCK（本机 HEAD 709c53f 不在 origin/main 祖先链上，需要人工裁决分叉提交）。该作业由仓内 hosts/control-01/launchd/com.fleetops.sync-fleet-repo.plist + scripts/sync_control01.sh 管理，分叉裁决完成前不迁入系统域。"
+    },
+    {
+      "label": "com.local.work-agent.studio-pull-backup-unit-mac-02",
+      "reason": "调研时退出码 1：目标 unit-studio-01（unit-mac-02）当前 SSH 不可达，根因在目标机离线而非 launchd；先留用户域。"
+    },
+    {
+      "label": "com.macpaw.CleanMyMac5.Updater",
+      "reason": "第三方 CleanMyMac 用户会话更新器（调研时未加载），不属迁移范围。"
+    },
+    {
+      "label": "com.work-agent.235h-config-backup",
+      "reason": "调研时退出码 1（runs=4），失败原因不在 launchd；先留用户域并单列修复项。"
+    },
+    {
+      "label": "com.yetone.magpie",
+      "reason": "LimitLoadToSessionType=Aqua 的托盘应用，需登录会话才能显示，保留用户域。"
+    },
+    {
+      "label": "com.local.magpie-webdav",
+      "reason": "数据根 ~/.local/share/magpie-webdav 是指向 /Volumes/Data/magpie-webdav 的断链软链（/Volumes 下无 Data 卷）⇒ 迁移预检会判定 ProgramArguments 路径不存在，且迁移无法修复数据根；服务现状（用户域运行、监听 100.64.110.118:8090、每日 rclone Dir.Mkdir 报错）保持不变，待数据根迁址后单独处理。"
+    },
+    {
+      "label": "com.aetherforge.gateway",
+      "template": "com.aetherforge.gateway.plist.tmpl",
+      "reason": "2026-12-18 迁移后实测：包装脚本 ~/.local/bin/aetherforge-gw-guard 在系统域下读不到登录钥匙串里的 aetherforge-gateway 密钥（日志：[gw-guard] Keychain 中缺 aetherforge-gateway 密钥，拒绝暴露到 tailnet），退出码 1 → launchd 每 60s 重试、4000 端口无人监听（迁移前用户域下 /health 200 正常）。LaunchDaemon 无 GUI 会话 ⇒ 拿不到登录钥匙串 ⇒ 该服务必须留在用户域。（模板保留在同目录，仅作可回溯记录，不再安装）",
+      "require_user_agent": true
+    },
+    {
+      "label": "com.omlxc.daemon",
+      "template": "com.omlxc.daemon.plist.tmpl",
+      "reason": "2026-12-18 迁移后实测：omlxcd 在系统域下解析不了 Keychain 里的 oMLX App 凭据（daemon-error.log 尾部：AdapterFailure: could not resolve oMLX App credential），退出码 1 → 崩溃循环。LaunchDaemon 无 GUI 会话 ⇒ 拿不到登录钥匙串 ⇒ 该服务必须留在用户域。（注：该 daemon 在迁移前已有另一类长期失败——daemon-error.log 自 2026-11-12 起的 6.5 万条 AdapterFailure: oMLX App transport…，属独立缺陷，不在本迁移范围。模板保留在同目录，仅作可回溯记录，不再安装）",
+      "require_user_agent": true
+    }
+  ]
+}

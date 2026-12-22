@@ -45,8 +45,18 @@ MAX_LINES=2000
 # 探针工具是**显式依赖**: 可用环境变量替换 ⇒ ⇒ 一是 fail-closed 的行为可被单测覆盖
 # (把 STATION_PING 指向不存在的路径 ⇒ ⇒ 「工具缺失」这一态就能被测到, 而不是靠
 # 改 PATH 把 mkdir/date 也一起藏掉), 二是现场换探针工具不用改脚本。
-PING_BIN="${STATION_PING:-ping}"
-NC_BIN="${STATION_NC:-nc}"
+# ⚠ cron 的 PATH 很窄（不含 /sbin），而 macOS 的 ping 在 /sbin/ping
+#   ⇒ 只写 `ping` 时 `command -v` 失败 ⇒ icmp 永远记 unavailable
+#   （实测：手工跑 ping 成功，但采集样本里 icmp=unavailable 持续多日）。
+#   ⇒ 优先用绝对路径；仍允许 STATION_PING 覆盖。
+for _cand in /sbin/ping /usr/bin/ping /bin/ping; do
+    [ -x "$_cand" ] && { _default_ping="$_cand"; break; }
+done
+PING_BIN="${STATION_PING:-${_default_ping:-ping}}"
+for _cand in /usr/bin/nc /bin/nc /usr/local/bin/nc; do
+    [ -x "$_cand" ] && { _default_nc="$_cand"; break; }
+done
+NC_BIN="${STATION_NC:-${_default_nc:-nc}}"
 
 if [ "${1:-}" = "--state" ]; then
     [ -f "$STATE_FILE" ] || { echo "no-state"; exit 2; }

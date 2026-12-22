@@ -1,0 +1,12 @@
+[Unit]
+Description=Tailscale DERP relay (Tencent light 906)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/derper -hostname 82.156.154.76 -a :8443 -stun-port 3478 -certmode manual -certdir /etc/derper
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

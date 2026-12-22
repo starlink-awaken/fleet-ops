@@ -22,24 +22,32 @@ case "$(uname -s)" in
     #   绝不能拿 0 冒充"没有模型在跑" —— 那会让面板显示"内存很空", 而机器上其实正满着。
     if [ -f "$_oroot/bin/omlx_loadplan.py" ] && [ -f "$_oroot/conf/models.json" ] \
        && [ -x "$_opy" ]; then
-      _mt="${TMPDIR:-/tmp}/.fleet-omlx-$$"
-      # 封顶范式(照 probes.d/vol_usage.sh): 整段远端脚本只有 40s 共享预算,
+      # ⚠ 竞态修复(2026-12-16): 旧范式用 ${TMPDIR}/.fleet-omlx-$$ + 孤儿看门狗
+      #   (sleep 3; kill -TERM "$_mp")。连续跑多个探针时 PID 会复用 ⇒ 前一轮的
+      #   孤儿看门狗 3s 后醒来, 杀掉【已复用该 PID 的】新一轮 python 进程 ⇒ 输出缺失
+      #   (实测 MachineCeilingKeyTests/RegistrationTests 偶发失败, 且失败测试随机游走)。
+      #   修法: ① mktemp 唯一文件(消除 PID 复用导致的文件冲突)
+      #         ② 看门狗 kill 前校验临时文件仍在(任务正常完成已 rm ⇒ 不误杀新进程)。
+      _mt=$(mktemp "${TMPDIR:-/tmp}/.fleet-omlx.XXXXXX" 2>/dev/null)
+      # 封顶范式(照 probes.d/_template.sh): 整段远端脚本只有 40s 共享预算,
       #   单片段封顶 ≤5s, 这里取 3s。超时 ⇒ 整行不输出(不拿 0 冒充"没占用")。
-      if ! (
-        "$_opy" "$_oroot/bin/omlx_loadplan.py" --models "$_oroot/conf/models.json" \
-                --report >"$_mt" 2>/dev/null &
-        _mp=$!
-        ( sleep 3; kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
-        _mk=$!
-        wait "$_mp" 2>/dev/null
-        _mrc=$?                   # ← 必须先抓住: 后面的 kill 会覆盖 $?
-        kill -TERM "$_mk" 2>/dev/null
-        [ "$_mrc" = 0 ]
-      ) 2>/dev/null; then
-        rm -f "$_mt" 2>/dev/null
-      else
-        cat "$_mt" 2>/dev/null
-        rm -f "$_mt" 2>/dev/null
+      if [ -n "$_mt" ] && [ -f "$_mt" ]; then
+        if ! (
+          "$_opy" "$_oroot/bin/omlx_loadplan.py" --models "$_oroot/conf/models.json" \
+                  --report >"$_mt" 2>/dev/null &
+          _mp=$!
+          ( sleep 3; [ -f "$_mt" ] && kill -TERM "$_mp" 2>/dev/null ) >/dev/null 2>&1 &
+          _mk=$!
+          wait "$_mp" 2>/dev/null
+          _mrc=$?                 # ← 必须先抓住: 后面的 kill 会覆盖 $?
+          kill -TERM "$_mk" 2>/dev/null
+          [ "$_mrc" = 0 ]
+        ) 2>/dev/null; then
+          rm -f "$_mt" 2>/dev/null
+        else
+          cat "$_mt" 2>/dev/null
+          rm -f "$_mt" 2>/dev/null
+        fi
       fi
     fi
     ;;

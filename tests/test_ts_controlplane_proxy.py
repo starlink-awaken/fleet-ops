@@ -90,9 +90,13 @@ class AllowlistAndParseTests(unittest.TestCase):
         self.assertFalse(proxy.is_allowed("sub.evil-controlplane.tailscale.com", 443))
 
     def test_direct_allowlist_accepts_only_exact_derp_domains_and_ports(self):
-        for host in ("derp.fshwjw.top", "derp-bj2.fshwjw.top", "120.48.23.127"):
+        for host in ("derp.fshwjw.top", "derp-bj2.fshwjw.top", "120.48.23.127",
+                     "176.122.177.208", "143.203.52.36", "82.156.154.76"):
             self.assertTrue(proxy.is_allowed(host, 443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
             self.assertTrue(proxy.is_allowed(host, 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
+        self.assertTrue(proxy.is_allowed("43.173.115.36", 9443,
+                                         allow_hosts=proxy.DEFAULT_DIRECT_HOSTS,
+                                         allow_ports=proxy.DEFAULT_DIRECT_PORTS))
         self.assertFalse(proxy.is_allowed("derp.fshwjw.top", 22, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
         self.assertFalse(proxy.is_allowed("evil.fshwjw.top", 8443, allow_hosts=proxy.DEFAULT_DIRECT_HOSTS, allow_ports=proxy.DEFAULT_DIRECT_PORTS))
 
@@ -159,6 +163,80 @@ class ProxyForwardingTests(unittest.IsolatedAsyncioTestCase):
             await proxy_srv.wait_closed()
             socks_srv.close()
             await socks_srv.wait_closed()
+
+    async def test_controlplane_direct_first_keeps_socks_fallback(self):
+        socks_srv, socks_port, seen_socks = await _start_mock_socks5(b"SOCKS:")
+        direct_srv, direct_port = await _start_echo_server(b"DIRECT:")
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", socks_port, 1.0)],
+                allow_hosts={"127.0.0.1"},
+                allow_ports={direct_port},
+                direct_first_hosts={"127.0.0.1"},
+                direct_fallback=True,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(f"CONNECT 127.0.0.1:{direct_port} HTTP/1.1\r\n\r\n".encode())
+            await w.drain()
+            status = await r.readuntil(b"\r\n\r\n")
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"))
+            w.write(b"DIRECT")
+            w.write_eof()
+            await w.drain()
+            self.assertEqual(await r.read(), b"DIRECT:DIRECT")
+            self.assertEqual(seen_socks, [])
+            w.close()
+            await w.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            socks_srv.close()
+            await socks_srv.wait_closed()
+            direct_srv.close()
+            await direct_srv.wait_closed()
+
+        dead_port = _unused_loopback_port()
+        socks_srv2, socks_port2, seen_socks2 = await _start_mock_socks5(b"SOCKS_FALLBACK:")
+        proxy_srv2 = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r,
+                w,
+                upstreams=[("127.0.0.1", socks_port2, 1.0)],
+                allow_hosts={"127.0.0.1"},
+                allow_ports={dead_port},
+                direct_first_hosts={"127.0.0.1"},
+                direct_fallback=True,
+            ),
+            host="127.0.0.1",
+            port=0,
+        )
+        proxy_port2 = proxy_srv2.sockets[0].getsockname()[1]
+        try:
+            r2, w2 = await asyncio.open_connection("127.0.0.1", proxy_port2)
+            w2.write(f"CONNECT 127.0.0.1:{dead_port} HTTP/1.1\r\n\r\n".encode())
+            await w2.drain()
+            status2 = await r2.readuntil(b"\r\n\r\n")
+            self.assertTrue(status2.startswith(b"HTTP/1.1 200"))
+            w2.write(b"FALLBACK")
+            w2.write_eof()
+            await w2.drain()
+            self.assertEqual(await r2.read(), b"SOCKS_FALLBACK:FALLBACK")
+            self.assertEqual(seen_socks2, [("127.0.0.1", dead_port)])
+            w2.close()
+            await w2.wait_closed()
+        finally:
+            proxy_srv2.close()
+            await proxy_srv2.wait_closed()
+            socks_srv2.close()
+            await socks_srv2.wait_closed()
 
     async def test_failover_between_primary_backup_socks5_and_direct_fallback(self):
         dead_port = _unused_loopback_port()

@@ -9,7 +9,24 @@ vantages = ["tencent-sv", "hk-vm"]   # 均实测有 IPv6 出站(2026-11-06 复�
 # 它的 v4 看门狗职责不受影响(watchdog 走 ssh 心跳, 不需要 v6)。
 
 # 要探测的端口:覆盖常见服务和本机栈已知的监听端口
-ports = [22, 80, 443, 1234, 3425, 3430, 5000, 7000, 8000, 8090, 11434, 34378]
+#
+# 2026-12-21 补齐注册表配套项(registry companion):按"注册表里落在本探测 zone
+# (home/mobile)的服务的 local_port"取并集推导,补上此前漏掉的 8 个端口
+# (3000/4000/7890/8890/9090/9290/18080/18700)。
+# 推导口径:config/tailscale-service-registry.toml × inventory/hosts.toml 的 zone 映射
+#   home   = home-mac-01(control-01) / home-pc-01
+#   mobile = mobile-mac-01(infer-01)  ← 这两台正是固定探测的两个资产
+# 这些端口是家侧机器上**注册在册的监听口**:若哪天误绑全局 IPv6,本探测器必须能撞见它,
+# 否则就是探测盲区。lab 区(unit-*/fleet-svc-*)不在 zones 内,其端口不进本表。
+#
+# ⚠ 三方一致:本 ports 必须与 tools/v6_fixed_transport.py 的 PORTS 逐项相同
+#   (v6_exposure 固定模式启动时断言),远端观察脚本
+#   /usr/local/libexec/work-agent-fleet-v6/fleet_v6_fixed_probe.py 的 PORTS 亦须同值
+#   —— 远端那份**不在本仓**(截至 2026-12-21),待同步;未同步前固定模式对这 8 个端口
+#   只会给 unknown(fail-closed,不会假绿,但等于这 8 个口暂时失明)。
+# 2026-12-22 补 8766:KOS(kairon) 由 home-mac-01 的 sshd 隧道监听 127.0.0.1:8766
+#   (lsof 实测 sshd-sess LISTEN),注册表 svc:kos 已落 home 区 ⇒ 纳入探测端口。
+ports = [22, 80, 443, 1234, 3000, 3425, 3430, 4000, 5000, 7000, 7890, 8000, 8090, 8766, 8890, 9090, 9290, 11434, 18080, 18700, 34378]
 
 # 只检查这些 zone 的机器(实验网没有 IPv6;VPS 本身就是公网)
 zones = ["home", "mobile"]

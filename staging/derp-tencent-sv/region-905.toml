@@ -1,0 +1,15 @@
+# 候选，公网安全组放行并通过三项外部验收后再合入 config/derp_map.toml
+[[region]]
+region_id = 905
+code = "tencent-sv"
+name = "Tencent-SV"
+hostname = "43.173.115.36"
+ipv4 = "43.173.115.36"
+cert_name = "sha256-raw:42ca0373e60e39acff8f8f2781c138469115bbdacb75a3f65aa78ac66cfbfcb6"
+host_id = "tencent-sv"
+physical_domain = "host:tencent-sv"
+provider = "Tencent Cloud"
+asn = 132203
+label = "derp-tencent-sv"
+port = 9443
+note = "2026-12-22 只读复核：主机侧 derper active，9443/3478 已加入 firewalld 且正在监听；本机、hk-vm、bwg3 三个外部观测点仍超时，判断为云侧安全组或上游入口阻断。外部 TLS /derp/probe 与 STUN 通过后准入。"

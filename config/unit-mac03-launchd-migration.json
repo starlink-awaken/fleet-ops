@@ -1,0 +1,234 @@
+{
+  "schema": 1,
+  "host": "unit-mac-03",
+  "user": "xiamingxing",
+  "home": "/Users/xiamingxing",
+  "group": "staff",
+  "template_dir": "hosts/unit-mac-03/launchd-daemon",
+  "state_subdir": ".local/state/fleet-ops/launchd-migration",
+  "daemons": [
+    {
+      "template": "ai.hermes.gateway.plist.tmpl",
+      "label": "ai.hermes.gateway",
+      "lifecycle": "keepalive",
+      "role": "Hermes 网关（多平台消息/邮件接入）"
+    },
+    {
+      "template": "com.agora.daemon.plist.tmpl",
+      "label": "com.agora.daemon",
+      "lifecycle": "keepalive",
+      "role": "Agora 2.0 守护进程（shell wrapper 拉起 uvicorn 7432）"
+    },
+    {
+      "template": "com.fleetops.lmstudio-ensure-loop.plist.tmpl",
+      "label": "com.fleetops.lmstudio-ensure-loop",
+      "lifecycle": "keepalive",
+      "role": "LM Studio 保活循环（cron ensure 按 pgrep 跳过运行中进程）"
+    },
+    {
+      "template": "com.kems.cockpit-mcp.plist.tmpl",
+      "label": "com.kems.cockpit-mcp",
+      "lifecycle": "keepalive",
+      "port": 7431,
+      "role": "Cockpit KEMS MCP HTTP 服务"
+    },
+    {
+      "template": "com.l4.governance.watch.plist.tmpl",
+      "label": "com.l4.governance.watch",
+      "lifecycle": "keepalive",
+      "clean_exit_ok": true,
+      "role": "L4 治理 WatchPaths 事件触发（成功退出后等待，clean_exit_ok）"
+    },
+    {
+      "template": "com.lifeos.pulse.plist.tmpl",
+      "label": "com.lifeos.pulse",
+      "lifecycle": "keepalive",
+      "port": 31337,
+      "role": "LifeOS Pulse 服务"
+    },
+    {
+      "template": "com.omlxc.daemon.plist.tmpl",
+      "label": "com.omlxc.daemon",
+      "lifecycle": "keepalive",
+      "role": "omlxc 守护进程"
+    },
+    {
+      "template": "com.omostation.agent-tick-daemon.plist.tmpl",
+      "label": "com.omostation.agent-tick-daemon",
+      "lifecycle": "keepalive",
+      "role": "OMO Station agent tick 守护进程（模板补 KeepAlive=true）"
+    },
+    {
+      "template": "com.omostation.embed-node.plist.tmpl",
+      "label": "com.omostation.embed-node",
+      "lifecycle": "keepalive",
+      "port": 18700,
+      "role": "OMO embedding 节点（uvicorn）"
+    },
+    {
+      "template": "com.omostation.sunset-redirector.plist.tmpl",
+      "label": "com.omostation.sunset-redirector",
+      "lifecycle": "keepalive",
+      "port": 43910,
+      "role": "Panorama sunset 重定向服务（模板补 KeepAlive=true）"
+    },
+    {
+      "template": "com.worldgenesis.node-exporter.plist.tmpl",
+      "label": "com.worldgenesis.node-exporter",
+      "lifecycle": "keepalive",
+      "port": 9100,
+      "http": {
+        "url": "http://127.0.0.1:9100/metrics",
+        "accept": [
+          200
+        ]
+      },
+      "role": "node_exporter 指标端点"
+    },
+    {
+      "template": "com.l4.bet-claim-gc.plist.tmpl",
+      "label": "com.l4.bet-claim-gc",
+      "lifecycle": "scheduled",
+      "role": "每日 BET claim 垃圾回收（StartInterval 86400）"
+    },
+    {
+      "template": "com.l4.mail.daemon.plist.tmpl",
+      "label": "com.l4.mail.daemon",
+      "lifecycle": "scheduled",
+      "role": "L4 邮件守护（StartInterval 1800）"
+    },
+    {
+      "template": "com.l4.resident.decision.plist.tmpl",
+      "label": "com.l4.resident.decision",
+      "lifecycle": "scheduled",
+      "role": "L4 resident decision（StartInterval 120）"
+    },
+    {
+      "template": "com.l4.resident.event-ingest.plist.tmpl",
+      "label": "com.l4.resident.event-ingest",
+      "lifecycle": "scheduled",
+      "role": "L4 resident event ingest（StartInterval 300）"
+    },
+    {
+      "template": "com.l4.resident.execute.plist.tmpl",
+      "label": "com.l4.resident.execute",
+      "lifecycle": "scheduled",
+      "role": "L4 resident execute（StartInterval 120）"
+    },
+    {
+      "template": "com.l4.resident.inbox.plist.tmpl",
+      "label": "com.l4.resident.inbox",
+      "lifecycle": "scheduled",
+      "role": "L4 resident inbox（StartInterval 300）"
+    },
+    {
+      "template": "com.l4.resident.promote.plist.tmpl",
+      "label": "com.l4.resident.promote",
+      "lifecycle": "scheduled",
+      "role": "L4 resident promote（StartInterval 600）"
+    },
+    {
+      "template": "com.l4.resident.signals.plist.tmpl",
+      "label": "com.l4.resident.signals",
+      "lifecycle": "scheduled",
+      "role": "L4 resident signals（StartInterval 300）"
+    },
+    {
+      "template": "com.local.lms-resident.plist.tmpl",
+      "label": "com.local.lms-resident",
+      "lifecycle": "scheduled",
+      "role": "LM Studio 常驻模型轮询（StartInterval 120）"
+    },
+    {
+      "template": "com.omostation.agent-brief-materialize.plist.tmpl",
+      "label": "com.omostation.agent-brief-materialize",
+      "lifecycle": "scheduled",
+      "role": "Panorama agent brief 物化（StartInterval 1800）"
+    },
+    {
+      "template": "com.omostation.morning-brief.plist.tmpl",
+      "label": "com.omostation.morning-brief",
+      "lifecycle": "scheduled",
+      "role": "每日 07:00 晨报生成"
+    },
+    {
+      "template": "com.omostation.omo-health-refresh.plist.tmpl",
+      "label": "com.omostation.omo-health-refresh",
+      "lifecycle": "scheduled",
+      "role": "每小时 :17 OMO 健康刷新（24 条 StartCalendarInterval）"
+    },
+    {
+      "template": "com.omostation.spine-daily-ingress.plist.tmpl",
+      "label": "com.omostation.spine-daily-ingress",
+      "lifecycle": "scheduled",
+      "role": "每日 08:00 spine 日度 ingress"
+    },
+    {
+      "template": "com.omostation.zhixing-projection-republisher.plist.tmpl",
+      "label": "com.omostation.zhixing-projection-republisher",
+      "lifecycle": "scheduled",
+      "role": "Zhixing 投影重发布（StartInterval 300）"
+    },
+    {
+      "template": "com.work-agent.maintenance-receipt-sync.plist.tmpl",
+      "label": "com.work-agent.maintenance-receipt-sync",
+      "lifecycle": "scheduled",
+      "role": "每小时 :47 维护回执同步"
+    }
+  ],
+  "retire_duplicates": [],
+  "retire_obsolete": [
+    {
+      "label": "com.fleetops.lan-sampler",
+      "reason": "程序体 /tmp/lan_sampler.py 已不存在（launchd 上次退出码 2）；hosts/unit-mac-03/bin/ensure-observation-jobs.sh 的 EXCLUDED 明确标为临时调试探针、不进生产；无替代服务，退役清理。"
+    },
+    {
+      "label": "com.fleetops.lan-sampler2",
+      "reason": "程序体 /tmp/lan_sampler2.py 已不存在（launchd 上次退出码 2）；同上，临时调试探针，退役清理。"
+    },
+    {
+      "label": "com.fleetops.lm-drift-pair",
+      "reason": "ensure-observation-jobs.sh 的 JOBS 表明该作业已由 cron 每 5 分钟直接驱动（2026-12-09 从 LaunchAgent 改 cron 驱动），用户域同名 LaunchAgent 仍以 StartInterval 300 加载会重复执行；退役用户域 plist，cron 为唯一驱动。"
+    },
+    {
+      "label": "com.fleetops.lmstudio-resident-guard",
+      "reason": "ensure-observation-jobs.sh 的 JOBS 表明该作业已由 cron 每 5 分钟直接驱动；用户域同名 LaunchAgent 以 StartInterval 300 加载属遗留重复项，退役清理。"
+    },
+    {
+      "label": "com.fleetops.m4-controlplane-parent-observe",
+      "reason": "ensure-observation-jobs.sh 的 JOBS 表明该作业已由 cron 每 5 分钟直接驱动；用户域同名 LaunchAgent（12 条分钟 calendar）属遗留重复项，退役清理。"
+    },
+    {
+      "label": "com.fleetops.m4-model-archive-integrity",
+      "reason": "ensure-observation-jobs.sh 的 JOBS 表明该作业已由 cron 每 4 小时 :23 直接驱动；用户域同名 LaunchAgent 属遗留重复项，退役清理。"
+    }
+  ],
+  "skip_disabled": [
+    {
+      "label": "com.aetherforge.gateway",
+      "reason": "launchctl print-disabled user/501 明确为 disabled，且 launchctl list 无加载；本次不迁移、不启用。"
+    },
+    {
+      "label": "com.fleetops.lmstudio-service",
+      "reason": "launchctl print-disabled user/501 明确为 disabled；cron 的 ensure-observation-jobs.sh com.fleetops.lmstudio-service 会按代理/存活检查用 nohup 拉起，不迁移该 LaunchAgent。"
+    }
+  ],
+  "leave_user_domain": [
+    {
+      "label": "ai.risense.respire.runtime.a663954f73a2dac3e98715ce",
+      "reason": "RsRs/Respire 应用托管运行时，调研时未运行（runs=4/exit=0），是否依赖用户会话/钥匙串未核实；暂留用户域，不迁移。"
+    },
+    {
+      "label": "com.work-agent.respire-db-offhost",
+      "reason": "调研时 runs=6/上次退出码 1：脚本 check_filevault 要求 FileVault On，而本机 fdesetup status = FileVault is Off（BACKUP_FAILED / FILEVAULT_UNVERIFIED）。迁移不改变失败；先保持用户域并把「FileVault 未开导致 offhost 备份失败」作为独立待修问题，避免迁移验收/监控持续 FAIL。"
+    }
+  ],
+  "expect_absent": [
+    {
+      "label": "ai.modelfleet.d",
+      "template": "ai.modelfleet.d.plist.tmpl",
+      "port": 18690,
+      "reason": "2026-12-18 de-mac 轨：注册表 model-fleet 条目迁往 fleet-svc-b 100.120.125.119；本机 ~/Library/LaunchAgents/ai.modelfleet.d.plist 已被改名为 .plist.retired-de-mac-20261218，未加载、18690 无监听、无系统域 plist。清单不得再把它装回来。"
+    }
+  ]
+}

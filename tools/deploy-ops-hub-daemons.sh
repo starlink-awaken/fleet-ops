@@ -16,13 +16,13 @@
 #
 # 环境覆盖:
 #   FLEET_REPO     fleet-ops 仓库根 (默认 ~/Project/fleet-ops)
-#   GENESIS_ROOT   genesis 工作区根 (默认 ~/Documents/@WorldGenesis/world-genesis-v1.0)
+#   GENESIS_ROOT   genesis 工作区根 (默认 ~/Project/world-genesis-v1.0)
 #   TAILSCALE_HOST 该节点的 MagicDNS 名 (默认 unit-mac-03.starling-lungfish.ts.net)
 
 set -euo pipefail
 
 FLEET_REPO="${FLEET_REPO:-$HOME/Project/fleet-ops}"
-GENESIS_ROOT="${GENESIS_ROOT:-$HOME/Documents/@WorldGenesis/world-genesis-v1.0}"
+GENESIS_ROOT="${GENESIS_ROOT:-$HOME/Project/world-genesis-v1.0}"
 TAILSCALE_HOST="${TAILSCALE_HOST:-unit-mac-03.starling-lungfish.ts.net}"
 AGENT_DIR="$HOME/Library/LaunchAgents"
 LOG_DIR="$HOME/.local/state/fleet-ops"

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -75,6 +76,21 @@ EPHEMERAL_MIN_PORT = 40000
 EPHEMERAL_PROCS = {"lm-studio", "llama-server", "python"}
 
 
+def _tcp_probe(addr: str | None, port: int, timeout: float = 3.0) -> bool:
+    """目标地址的端口是否可 TCP 连上（兜底 lsof 因权限看不见的情况）。
+
+    实测 infra-net-01:9443 由 root 的 work-agent nginx 监听，
+    ops 的 lsof 不可见但 curl 得 421（在应答）⇒ 用 lsof 判 MISSING 会误报。
+    """
+    if not addr:
+        return False
+    try:
+        with socket.create_connection((addr, int(port)), timeout=timeout):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def is_noise(svc: dict) -> bool:
     port = svc.get("port") or 0
     proc = svc.get("process") or ""
@@ -96,12 +112,21 @@ def load_toml(path: Path) -> dict:
 
 
 def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
-            user: str | None = None) -> tuple[int, str, str]:
+            user: str | None = None,
+            stdin_data: str | None = None) -> tuple[int, str, str]:
+    """在远端执行命令。stdin_data 非空时作为远端 stdin（用于推送脚本）。"""
     dest = f"{user}@{node}" if user else node
     try:
         p = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout=8", dest, remote_cmd],
+            # LogLevel=ERROR：抑制 "Permanently added ..." 之类，避免污染 stdout JSON
+            # （早前在 ops_selfcheck 踩过同一坑）
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+             "-o", "LogLevel=ERROR", dest, remote_cmd],
+            # errors="replace"：Windows 节点（y7000p）的 ssh 输出是 GBK/CP936，
+            #   默认 UTF-8 严格解码会抛 UnicodeDecodeError ⇒ 整台被判不可达（实测）。
+            #   替换非法字节即可继续解析（JSON 本身是 ASCII/UTF-8）。
             capture_output=True, text=True, timeout=timeout,
+            input=stdin_data, errors="replace",
         )
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
@@ -110,15 +135,47 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
         return 1, "", str(exc)
 
 
-def discover_on(node: str, user: str | None = None) -> dict:
+def discover_on(node: str, user: str | None = None,
+                legacy_py36: bool = False) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
-    remote = (f"mkdir -p ~/Project/fleet-ops/tools 2>/dev/null; "
-              f"if [ ! -f ~/Project/fleet-ops/tools/discover_services.py ]; then "
-              f"mkdir -p ~/Project/fleet-ops/tools; fi; "
-              f"cd ~/Project/fleet-ops 2>/dev/null || exit 9; "
-              f"if [ ! -f tools/discover_services.py ]; then echo MISSING_SCRIPT; exit 9; fi; "
-              f"P=$(command -v python3.13 || command -v python3) && $P tools/discover_services.py --json")
-    rc, out, err = ssh_run(node, remote, user=user)
+    # LC_ALL=C：远端如果是 UTF-8 locale 缺失的 Linux，bash 会往 stderr 打
+    # "setlocale: LC_ALL: cannot change locale" ⇒ 污染错误判定（实测 4 台）。
+    # 形状与 hosts/unit-mac-04/ssh/collector_guard.sh 的允许项**逐字节一致**
+    # （守卫注释：发送方改形状必须同步改那里，否则 04 的服务面再次变瞎）。
+    # 关键点：
+    #   · 脚本推到 $HOME/fleet-discover.py（不是仓库目录）
+    #   · 用 `cat >` 接 stdin，再 exec 执行
+    #   · LC_ALL=C 抑制远端 locale 警告；2>&1 让错误可见
+    # ⚠ 必须与守卫允许项**逐字节一致**（守卫是按完整字符串匹配的）：
+    #   'cat > "$HOME/fleet-discover.py" && P=$(command -v python3.13 || command -v python3 || command -v python) && exec "$P" "$HOME/fleet-discover.py" --json 2>&1'
+    # 所以这里**不能**加 export LC_ALL 前缀或改 2>&1 位置 —— 一旦不一致，
+    # unit-mac-04 的强制命令会直接 deny（实测踩到）。
+    # locale 污染改由本机侧解析容错吸收（见 ssh_run 的 errors="replace"）。
+    remote = (
+        'cat > "$HOME/fleet-discover.py" && '
+        'P=$(command -v python3.13 || command -v python3 || command -v python) && '
+        'exec "$P" "$HOME/fleet-discover.py" --json 2>&1'
+    )
+    # 老解释器兼容（2026-12-15）：aly = CentOS8 / Python 3.6.8，
+    # `from __future__ import annotations` 在 3.6 是 SyntaxError。
+    # 实测去掉该行后 3.6 语法完全兼容（ast.parse feature_version=(3,6) 通过），
+    # 因为脚本注解本就只按字符串求值。**只在推送内容里剔**，
+    # 不改远端命令形状（collector-guard 逐字节匹配，改形状会 deny）。
+    try:
+        _script = DISCOVER.read_text(encoding="utf-8")
+        if legacy_py36:
+            # 完整 3.6 降级：future 行 + 内建泛型注解 + capture_output/text。
+            # 只影响推送内容，不改远端命令形状（collector-guard 逐字节匹配）。
+            try:
+                from py36_compat import downgrade
+                _script = downgrade(_script)
+            except Exception:  # noqa: BLE001
+                import re as _re
+                _script = _re.sub(r"^from __future__ import annotations\n", "",
+                                  _script, flags=_re.M)
+    except OSError:
+        _script = None
+    rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script)
     if rc != 0 or not out.strip().startswith("{"):
         return {"ok": False, "node": node, "error": (err or out).strip()[:160] or f"rc={rc}"}
     try:
@@ -130,25 +187,28 @@ def discover_on(node: str, user: str | None = None) -> dict:
 
 
 def _local_tailnet_ip() -> str | None:
-    """本机 tailnet IPv4（用于把"本机"从 ssh 目标里识别出来）。"""
-    ts = "/opt/homebrew/bin/tailscale"
-    if not os.path.exists(ts):
+    """本机 tailnet IPv4（用于把"本机"从 ssh 目标里识别出来）。
+
+    2026-12-22: 改用 tools/tailscale_runtime.py。原来硬编码
+    `/opt/homebrew/bin/tailscale` + brew socket，在 MBP/其他 macOS 上直接
+    return None，会让"本机"识别失效（与 unit-mac-04 同类双真源问题）。
+    """
+    try:
+        from tailscale_runtime import tailscale_command
+    except ModuleNotFoundError:
+        from tools.tailscale_runtime import tailscale_command
+    try:
+        cmd = tailscale_command("ip", "-4")
+    except FileNotFoundError:
         return None
-    for sock in (os.environ.get("TAILSCALE_SOCKET"),
-                 "/var/run/tailscale.brew.sock",
-                 "/var/run/tailscaled.socket",
-                 None):
-        if sock and not os.path.exists(sock):
-            continue
-        cmd = [ts] + ([f"--socket={sock}"] if sock else []) + ["ip", "-4"]
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        except Exception:
-            continue
-        if p.returncode == 0:
-            for line in p.stdout.splitlines():
-                if line.strip().startswith("100."):
-                    return line.strip()
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+    if p.returncode == 0:
+        for line in p.stdout.splitlines():
+            if line.strip().startswith("100."):
+                return line.strip()
     return None
 
 
@@ -219,6 +279,17 @@ def reconcile(discoveries: list[dict], registry: dict,
                         "note": "不对外；lsof 不可见（可能 TUN/userspace），不判故障",
                     })
                     continue
+                # lsof 不可见 ≠ 没监听：MISSING 前先做一次 TCP 探测兜底
+                _addr = reg.get("address") or reg.get("tailnet_ip")
+                if _tcp_probe(_addr, port):
+                    rows.append({
+                        "node": node, "port": port, "name": reg.get("name"),
+                        "status": "LISTENING_UNSEEN",
+                        "expose": reg.get("expose"),
+                        "expected": expected,
+                        "note": "lsof 不可见但 TCP 可连（可能 root 进程/其他用户）",
+                    })
+                    continue
                 rows.append({
                     "node": node, "port": port, "name": reg.get("name"),
                     "status": "MISSING",
@@ -280,6 +351,13 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
         # 扫描它会持续产生 UNREACHABLE 噪声，掩盖真实缺口。
         if h.get("status") in ("unregistered", "proposed", "retired"):
             continue
+        # ⚠ `collect = "skip"`：显式声明"该机无独立 SSH 入口、不参与扫描"。
+        #   为什么不用 retired：它仍是 active 的生产观测实例，只是管理路径
+        #   是 pct exec 而非 SSH（实测 22 端口 OPEN 但 publickey 被拒）。
+        #   标 retired 会歪曲事实；标 skip 只表达"采不到"。
+        #   否则每次扫描都产生 UNREACHABLE 噪声，掩盖真实缺口（见上条注释同理）。
+        if h.get("collect") == "skip":
+            continue
         cid = h.get("id")
         if not cid:
             continue
@@ -308,6 +386,9 @@ def main() -> int:
     targets = pick_targets(hosts_cfg, registry, args.node)
     if args.max_nodes:
         targets = targets[:args.max_nodes]
+    # cid -> notes（判断老解释器用）
+    _legacy_meta = {x.get("id"): x
+                    for x in (hosts_cfg.get("host") or []) if x.get("id")}
 
     disc = []
     local_ip = _local_tailnet_ip()
@@ -323,7 +404,13 @@ def main() -> int:
             except Exception as exc:
                 disc.append({"ok": False, "node": cid, "error": f"local discover failed: {exc}"})
             continue
-        d = discover_on(target, user=ssh_user)
+        # legacy_py36：按清单 notes 判断是否老解释器（目前只有 aly 是 CentOS8/Py3.6）
+        # 显式字段优先（legacy_python = "3.6"），否则退回 notes 关键词
+        _meta = _legacy_meta.get(cid) or {}
+        _lp = str(_meta.get("legacy_python") or "")
+        _notes = str(_meta.get("notes") or "").lower()
+        _legacy = _lp.startswith("3.6") or "centos" in _notes or "python 3.6" in _notes
+        d = discover_on(target, user=ssh_user, legacy_py36=_legacy)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)
 

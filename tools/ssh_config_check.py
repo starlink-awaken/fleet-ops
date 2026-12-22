@@ -16,14 +16,25 @@
 
   ① **include-placement** —— 生成段 Include 在 `~/.ssh/config` 里是否排在**第一个
      `Host` 块之前** ⇒ ⇒ 不在 ⇒ ⇒ 整段静默失效(直接解释掉 ② 的现象)。
-  ② **alias-inert** —— 逐个别名比对: `ssh -G <别名>` 解析出来的 `hostname`
-     **必须等于**生成段里为它声明的 `HostName` ⇒ ⇒ 不等 ⇒ ⇒ 这一段对这台机是死的。
+  ② **alias-inert** —— 逐个别名比对: `ssh -G <别名>` 解析出来的 `hostname`。
+     **解析成字面名**(= 别名自己) ⇒ ⇒ 整段没生效 ⇒ ⇒ 报 crit。
      ⚠ 这是**端到端**的判据(直接问 ssh 自己), 不是读文件猜的 ⇒ ⇒ 所以
      「Include 位置对但别的因素让它仍失效」也能被抓到。
+     ⚠⚠ **2026-12-21 订正(候选是多值的)**: 生成段对同网段别名用
+     `Match host <别名> exec <nc 探测>` 做「LAN 优先 / tailnet 回退」⇒ ⇒ 同一别名
+     **声明两个地址**; 另有别名声明的是 MagicDNS 域名 ⇒ ⇒ 解析出的 IP 由 DNS 决定
+     ⇒ ⇒ 机器不可判。⇒ ⇒ **只有解析成字面名才算失效**; 命中另一个候选 / 域名类
+     候选 ⇒⇒ 只记 note(alias-alt-resolved), 不报 crit。
+     (旧规则只认单个声明地址 ⇒⇒ 把 LAN 优先/tailnet 回退与 MagicDNS 别名全判成失效
+      ⇒⇒ 67/113 假 crit ⇒⇒ 会把人引去「再修一次」已经正确的配置。)
   ③ **known-hosts-gap** —— 解析到**本机适用**的地址(见下)却没在 known_hosts 里登记
      ⇒ ⇒ 用该别名 ssh 必然 `Host key verification failed`。
      ⚠ **适用性**要分清(否则就是假缺口):
-       · tailnet 地址(100.64.0.0/10)⇒ ⇒ 任何装了 tailscale 的节点都适用 ⇒ ⇒ 缺口是真缺口;
+       · tailnet 地址(100.64.0.0/10)⇒ ⇒ 装了 tailscale 就**能到**这台机
+         ⇒ ⇒ 但**能不能 ssh** 取决于该机有没有 sshd ⇒ ⇒ **同样要探 22 端口**:
+           开着 ⇒ ⇒ 适用(没登记就是真缺口); 明确拒绝 ⇒ ⇒ 该机**没有 ssh 入口**
+           ⇒ ⇒ ssh 报 Connection refused 而**不是** Host key 错误 ⇒ ⇒ **不是缺口**;
+           探测不可判 ⇒ ⇒ 保守按**适用**(宁可报缺口也不漏报);
        · 与本机不同网段的 LAN 地址 ⇒ ⇒ **跨网段不通** ⇒ ⇒ **不适用** ⇒ ⇒ 不是缺口;
        · 同网段的 LAN 地址 ⇒ ⇒ 适用 ⇒ ⇒ 但还得端口真的开着 ⇒ ⇒ 关着 ⇒ ⇒ 不可达 ⇒ ⇒ 不适用。
      ⇒ ⇒ 「不适用 ≠ 失败」: 不适用的项**不报缺口**, 但会在输出里说明理由。
@@ -184,14 +195,36 @@ def local_subnets() -> list[ipaddress.IPv4Network]:
     return nets
 
 
-def default_probe(address: str, port: int = 22) -> bool:
-    """这个地址的 ssh 端口开着吗? 只读探测(TCP connect)。"""
+def default_probe(address: str, port: int = 22) -> bool | None:
+    """这个地址的 ssh 端口开着吗? 只读探测(TCP connect)。**三态**:
+
+    · True  = 端口开着 ⇒ ⇒ 该机有 sshd ⇒ ⇒ 适用;
+    · False = **明确拒绝**(ConnectionRefusedError) ⇒ ⇒ 该机**没有 ssh 入口**
+              ⇒ ⇒ ssh 会报 Connection refused 而**不是** Host key 错误 ⇒ ⇒ 不是缺口;
+    · None  = **不可判**(超时/网络不可达/其他 OSError) ⇒ ⇒ 上层必须按「仍适用」处理
+              ⇒ ⇒ 宁可报一个缺口, 也不要把真缺口藏起来(**读不到 ≠ 没有**)。
+    """
     import socket
     try:
         with socket.create_connection((address, port), timeout=2):
             return True
-    except OSError:
+    except ConnectionRefusedError:
         return False
+    except OSError:
+        return None
+
+
+def _probe(prober, address: str) -> bool | None:
+    """把探针结果规整成三态: True=开着 / False=明确拒绝 / None=不可判(或没有探针)。"""
+    if prober is None:
+        return None
+    try:
+        result = prober(address)
+    except OSError:
+        return None
+    if result is None:
+        return None
+    return bool(result)
 
 
 def applicability(address: str, subnets: list[ipaddress.IPv4Network],
@@ -199,22 +232,39 @@ def applicability(address: str, subnets: list[ipaddress.IPv4Network],
     """这个地址对本机**适用**吗? 返回 (适用, 理由)。
 
     ⚠ 判据分层(每层都可能让人误判, 所以每层都要有理由):
-      ① tailnet(100.64.0.0/10)⇒ ⇒ 任何装了 tailscale 的节点都适用 ⇒ ⇒ 缺口是真缺口;
+      ① tailnet(100.64.0.0/10)⇒ ⇒ 装了 tailscale 就**能到**这台机
+         ⇒ ⇒ 但**能不能 ssh** 取决于该机有没有 sshd ⇒ ⇒ **同样要探 22 端口**:
+           · 开着       ⇒ ⇒ 适用(没登记就是真缺口);
+           · 明确拒绝   ⇒ ⇒ 该机**没有 ssh 入口**(台账常写「无 ssh 入口」)
+                          ⇒ ⇒ ssh 报 Connection refused 而**不是** Host key 错误
+                          ⇒ ⇒ **不是缺口** ⇒ ⇒ 不适用;
+           · 探测不可判 ⇒ ⇒ 保守按**适用**(宁可报缺口也不漏报);
       ② 与本机同网段 ⇒ ⇒ 适用 ⇒ ⇒ 但**端口得真的开着** ⇒ ⇒ 关着 ⇒ ⇒ 不可达 ⇒ ⇒ 不适用;
       ③ 与本机不同网段 ⇒ ⇒ 跨网段不通 ⇒ ⇒ **不适用** ⇒ ⇒ 不是缺口。
+    ⚠ 2026-12-21 订正: ① 之前是「tailnet 一律适用」⇒ ⇒ 把台账明写「无 ssh 入口」的
+       节点也报成 known_hosts 缺口 ⇒ ⇒ **假缺口**。
+       (现场形状: mbp-5-rex / access_name mobile-mac-02 ⇒ 100.67.160.30
+        ⇒ TCP 22 **REFUSED**(0.00s) ⇒⇒ 该机根本没 sshd。)
     """
     try:
         ip = ipaddress.ip_address(address)
     except ValueError:
         return False, "不是 IP(不是地址型别名)"
+    probe = _probe(prober, address)
     if ip in TAILNET:
-        return True, "tailnet 地址 ⇒ 任何装了 tailscale 的节点都适用"
+        if probe is True:
+            return True, "tailnet 地址且 ssh 端口开着 ⇒ 适用"
+        if probe is False:
+            return False, ("tailnet 地址但 ssh 端口**明确拒绝** ⇒ 该机无 ssh 入口 "
+                           "⇒ 不可达 ⇒ 不适用")
+        return True, ("tailnet 地址 ⇒ 适用(端口探测不可判 ⇒ 保守按适用; "
+                      "宁可报缺口也不漏报)")
     if any(ip in net for net in subnets):
-        if prober is None:
-            return True, "与本机同网段 ⇒ 适用"
-        if prober(address):
+        if probe is True:
             return True, "与本机同网段且 ssh 端口开着 ⇒ 适用"
-        return False, "与本机同网段但 ssh 端口不通 ⇒ 不可达 ⇒ 不适用"
+        if probe is False:
+            return False, "与本机同网段但 ssh 端口不通 ⇒ 不可达 ⇒ 不适用"
+        return True, "与本机同网段 ⇒ 适用(端口探测不可判 ⇒ 保守按适用)"
     return False, "与本机不同网段 ⇒ 跨网段不通 ⇒ 不适用"
 
 
@@ -250,19 +300,29 @@ def check(config: Path, fleet: Path, known_hosts: Path, resolver,
             notes.append({"kind": "alias-unresolved", "alias": alias,
                           "msg": f"ssh -G {alias} 读不到解析结果 ⇒ ⇒ 不可判"})
             continue
-        if got != expected:
+        if got == alias:
+            # ssh 把它解析成**字面名** ⇒ ⇒ 整段没生效(真失效)
             inert.append(f"{alias}(解析成 {got}, 生成段声明 {expected})")
             continue
+        if got != expected:
+            # ⚠ 2026-12-21 订正: 生成段对同网段别名用 Match host + exec(nc 探测) 做
+            #   「LAN 优先 / tailnet 回退」⇒ ⇒ 同一别名**声明两个地址**; 另有别名声明的是
+            #   MagicDNS 域名 ⇒ ⇒ 解析出的 IP 由 DNS 决定 ⇒ ⇒ 机器不可判。
+            #   ⇒ ⇒ 解析到**另一个声明候选**或域名背后的 IP 都属正常 ⇒ ⇒ 只记 note, 不报 crit。
+            notes.append({"kind": "alias-alt-resolved", "alias": alias,
+                          "msg": f"解析成 {got}(生成段声明 {expected})⇒⇒ 非字面名 ⇒⇒ 生成段生效了; 命中哪条候选由 ssh 条件块决定 ⇒⇒ 不算失效"})
         # known_hosts 覆盖(只对**适用**的地址)
-        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", expected):
+        # ⚠ 用**实际解析到的**地址(不是声明的第一个)⇒⇒ LAN 优先/回退时才不会查错对象
+        effective = got if re.match(r"^\d+\.\d+\.\d+\.\d+$", got) else expected
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", effective):
             continue
-        if known_hosts_has(known_hosts, expected):
+        if known_hosts_has(known_hosts, effective):
             continue
-        applies, reason = applicability(expected, subnets, prober)
+        applies, reason = applicability(effective, subnets, prober)
         if not applies:
-            n_a.append({"kind": "known-hosts-na", "alias": alias, "address": expected, "msg": reason})
+            n_a.append({"kind": "known-hosts-na", "alias": alias, "address": effective, "msg": reason})
             continue
-        gaps.append(f"{alias}({expected})")
+        gaps.append(f"{alias}({effective})")
 
     if inert:
         findings.append({"kind": "alias-inert", "severity": "crit",
@@ -280,6 +340,7 @@ def check(config: Path, fleet: Path, known_hosts: Path, resolver,
 
     return {"status": "findings" if findings else "clean",
             "findings": findings, "notes": notes,
+            "known_hosts_na": n_a,
             "aliases": len(fleet_map)}
 
 

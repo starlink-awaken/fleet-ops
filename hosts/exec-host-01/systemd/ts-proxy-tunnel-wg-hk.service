@@ -11,13 +11,48 @@ StartLimitIntervalSec=0
 #     避免同类误杀在任一条路径上复发。
 #   ⚠ 放宽不拖慢真故障恢复: 隧道真断时 SSH 进程会因 TCP 层错误自行退出,
 #     systemd 的 Restart=always 立刻重连 —— keepalive 只用于发现「半开连接」。
-Description=SSH SOCKS5 tunnel to hk-vm over WireGuard UDP underlay (RST-immune primary)
-After=network-online.target wg-quick@wg-tsproxy.service
-Wants=wg-quick@wg-tsproxy.service
+#
+# ⚠⚠⚥ 2026-12-21 17:0x 订正(底座迁移: WireGuard UDP → Tailscale):
+#   本单元的**底座**从 WireGuard(wg-tsproxy, 10.200.77.1) 迁到 Tailscale
+#   (cloud-vps-02 的 tailnet IP 100.102.71.17)。SSH/端口/密钥全部不变, 只有
+#   「SSH 连到哪个地址」和「依赖哪个单元」变了。
+#
+#   【为什么必须迁 —— 实测取证链(2026-12-21)】
+#   ① exec-host-01 `wg show`: 对端 143.203.52.36:51820 **0 B received / 732 KiB sent**
+#      ⇒ WireGuard 只发不收, 握手从未完成 ⇒ 17893 的 SOCKS 监听器**从未 bind 成功**
+#      (unit 却报 active = 假绿; watchdog 只看 unit 状态不看端口, 是同一个坑)。
+#   ② hk-vm 侧 `wg show`: 该 peer **latest handshake 停在 4 天前**, 但曾收 621.80 MiB
+#      ⇒ 这条链路**曾经正常**, 是中途断的, 不是从来没通。
+#   ③ hk-vm 抓包(两次, 2026-12-21 17:50 与 17:53): **In** 61.148.245.169:<port>
+#      > 143.203.52.36.51820 且 hk-vm **确实向同一个源地址回了包**;
+#      第一次源端口 31006, 重启 exec-host-01 的 wg-quick 后变成 43950,
+#      hk-vm 的 peer endpoint **跟着自动更新** ⇒ ⇒ **「endpoint 被钉死/陈旧」是错的**
+#      (WireGuard 的 roaming 正常工作), 站点侧仍 0 B 接收。
+#   ④ ⇒ 丢弃点在**站点入站 NAT**: WireGuard 用的是随机临时源端口, 站点网关
+#      (192.168.77.1 OpenWrt 21.02) 的 conntrack 里没有对应映射 ⇒ 回包被丢。
+#      对照: `tailscale netcheck` 明确报 **PortMapping: UPnP, NAT-PMP, PCP**
+#      ⇒ Tailscale 用 **PCP 申请了 41641 的端口映射**, 所以它的流量能进站。
+#   ⑤ ⇒ 结构性结论: 这条 WireGuard 底座在**有端口映射的出口**才能活;
+#      Tailscale 底座自带映射协商 ⇒ 不依赖站点 NAT 的临时端口运气。
+#
+#   【为什么迁移后仍然 RST-immune】
+#   WireGuard UDP 与 Tailscale(直连或 DERP)都是**端到端加密**: 站点出口链路
+#   看不到 TLS SNI ⇒ 中间设备无法按目标名注入 RST ⇒ 这条「primary」的立身之本没丢。
+#   实测: exec-host-01 → cloud-vps-02 `tailscale ping` = pong via 143.203.52.36:41641
+#   in ~166 ms(直连), TCP 22 open, 经该隧道访问控制面 http=302。
+#
+#   ⚠ 命名债(unit 名保留 ts-proxy-tunnel-wg-hk):
+#     watchdog(tools/ts_proxy_watchdog.sh)按 `17893:ts-proxy-tunnel-wg-hk.service`
+#     配对, 库存 generated/ports.json 也按这个名字登记 ⇒ 改名会同时打断两处已生效的
+#     契约(且 watchdog 文件属并发轨道在途改动)。故**保留单元名与端口**, 只换底座,
+#     名称与实际底座的差异以本段注释为准。
+Description=SSH SOCKS5 tunnel to hk-vm over Tailscale underlay (RST-immune primary)
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17893 root@10.200.77.1
+ExecStart=/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o TCPKeepAlive=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -i /etc/tailscale-proxy/id_ed25519 -D 127.0.0.1:17893 root@100.102.71.17
 Restart=always
 RestartSec=1
 

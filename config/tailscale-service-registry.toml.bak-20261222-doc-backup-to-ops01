@@ -1,0 +1,921 @@
+# 运维中枢 · Tailscale 服务注册表
+#
+# 定位：记录"哪些服务通过 Tailnet 暴露、怎么暴露、怎么验活"。
+# 权威分布不变：端口事实仍以 inventory/hosts.toml 为准；本文件只登记"暴露策略"。
+#
+# 分类：
+#   expose = "serve"  该服务只绑回环，需要 `tailscale serve` 才能跨机访问
+#   expose = "native" 该服务已绑 tailnet IP，直接可达，只需登记不 serve
+#   expose = "none"   内部/敏感，不对外暴露（如本地代理端口）
+#
+# 观测栈访问口径（2026-12-17 N1-A 实测钉死）：
+#   genesis-obs 五件套（prometheus/grafana/alertmanager/loki/alert-sink）全部 LISTEN 127.0.0.1，
+#   跨机访问路径 = tailscale serve → MagicDNS svc 名（如 genesis-prometheus.starling-lungfish.ts.net:9090），
+#   12-17 本机实测 VIP 可达（prometheus 401=basic auth 在位、alert-sink 404=路径待核，均非失联）。
+#   以 <tailnet-ip>:<local_port> 直连探测为无效探测（回环绑定+ACL 双重阻断，属本文件头声明的设计态），
+#   验活一律走 VIP+health_path。12-09 applied ACL 快照仅取证时点，现行 grants 以控制台为准。
+#
+# 使用：
+#   python3 tools/apply_tailscale_services.py --check                 # 只比对，不下发（默认行为）
+#   python3 tools/apply_tailscale_services.py --apply                 # 下发 serve 并按 MagicDNS 名实测
+#   python3 tools/apply_tailscale_services.py --check --only <name>   # 单条只读核验
+# 订正（2026-12-17）：原指引 tools/apply-tailscale-service-registry.sh 在本仓库从未存在
+#       （git log --all 对该路径无任何记录），实际工具为 tools/apply_tailscale_services.py。
+#
+# 关联：DEC-20261210-04（L4 评估授权）
+
+schema = 1
+updated_at = "2026-12-21"
+
+# owner 字段（2026-12-19 Creator 授权新增，e3653）：登记服务的具名技术维护者。
+# 允许值 = 具名人员/实体，或 "UNKNOWN"（未取得具名 ACK 时一律 UNKNOWN，不得猜填）。
+# 本字段不改变暴露策略、端口权威或运维动作授权。
+
+# ── 中枢面板（T0，已有 serve）─────────────────────────────────────────
+[[service]]
+
+name = "hawkui-fleet"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 3000
+expose = "serve"
+protocol = "http"
+health_path = "/api/overview"
+tier = "T0"
+vip = "svc:hawkui-fleet"
+vip_port = 80
+note = "多机运维面板；unit-mac-03 是采集中枢，面板与采集同源"
+
+[[service]]
+
+name = "world-observatory"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18633
+expose = "serve"
+protocol = "http"
+health_path = "/world.html"
+tier = "T0"
+vip = "svc:world-observatory"
+vip_port = 80
+note = "只读战略驾驶舱；Host 白名单仅回环 + 自身 MagicDNS 名"
+
+[[service]]
+
+name = "ops-console"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18634
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T0"
+vip = "svc:ops-console"
+vip_port = 80
+note = "体系实时观察台；10 秒刷新、采集异常分类"
+
+[[service]]
+
+name = "services-api"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18636
+expose = "serve"
+protocol = "http"
+health_path = "/v1/healthz"
+tier = "T0"
+vip = "svc:services-api"
+vip_port = 80
+note = """服务管理面（/v1/services /gaps /tasks /alerts /usage /standby）。
+2026-12-12 实测教训：它的 serve 条目曾**静默丢失**，导致网关的 /services
+/v1/usage /v1/standby 全 504，而本机自检仍 200 —— 只有跨机访问才暴露。
+登记进注册表后 serve_guard 会守护这条条目，丢失即重建。"""
+
+
+[[service]]
+
+name = "fleet-hub"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18637
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T0"
+vip = "svc:fleet-hub"
+vip_port = 80
+note = """舰队导航门户（网关根路径 /）。2026-12-12 实测：它的 serve 条目丢失
+时，网关根路径 / 返回 504，而 /services 正常 —— 差异只在 / 走 18637。
+登记后 serve_guard 会守护。"""
+[[service]]
+
+name = "omlx"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+manage = "launchd:com.omlxc.daemon"
+tier = "T1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+
+[[service]]
+
+name = "omlx-smart-gateway"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 18080
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+manage = "launchd:com.user.omlx-smart-gateway"
+tier = "T1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+
+[[service]]
+
+name = "lm-studio"
+owner = "UNKNOWN"
+vip = "svc:lm-studio"
+vip_port = 80
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 1234
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+
+[[service]]
+
+name = "ollama"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 11434
+expose = "native"
+protocol = "http"
+health_path = "/api/tags"
+tier = "T1"
+note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+
+[[service]]
+
+name = "decision-svc"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 8890
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "2026-12-10 实测：:8890 无监听，服务未运行 ⇒ 不 serve"
+
+[[service]]
+
+name = "code-server"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 3000
+expose = "none"
+protocol = "http"
+health_path = "/healthz"
+tier = "T2"
+note = "2026-12-10 实测：MBP 的 :3000 已被本地 HawkUI 实例(PID 82182)占用，code-server 不再监听 ⇒ 不 serve（原登记陈旧）"
+
+[[service]]
+
+name = "omlx-router"
+owner = "UNKNOWN"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 9000
+expose = "native"
+protocol = "http"
+health_path = "/coding/v1/models"
+tier = "T1"
+note = "oMLX 路由; URL 形如 /<模型key>/v1/...; 探活用 /coding/v1/models(catalog 不加载权重)"
+
+# ── 已绑 tailnet，直接可达（只登记，不 serve）────────────────────────
+[[service]]
+
+name = "splash-moe-unit-mac-02"
+owner = "UNKNOWN"
+host = "unit-mac-02"
+address = "100.124.50.75"
+local_port = 8001
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "Splash active-moe；已绑 100.124.50.75"
+
+[[service]]
+
+name = "splash-dense-unit-studio-01"
+owner = "UNKNOWN"
+host = "unit-mac-02"
+address = "100.124.50.75"
+local_port = 8002
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "Splash active-dense；已绑 100.124.50.75"
+
+[[service]]
+
+name = "omlx-studio-01"
+owner = "UNKNOWN"
+vip = "svc:omlx-studio-01"
+vip_port = 80
+host = "unit-mac-01"
+address = "100.85.78.34"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "oMLX；已绑 tailnet"
+
+[[service]]
+
+name = "llm-gateway-infer-01"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 9290
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "LLM Gateway；已绑 tailnet"
+
+[[service]]
+
+name = "aetherforge-infer-01"
+owner = "aetherforge"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 4000
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T1"
+note = "Aetherforge Gateway；已绑 tailnet"
+
+[[service]]
+
+name = "magpie-control-01"
+owner = "UNKNOWN"
+vip = "svc:magpie"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 3425
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "Magpie 网关；已绑 *"
+
+[[service]]
+
+name = "ops-https"
+owner = "UNKNOWN"
+host = "unit-net-01"
+address = "100.127.82.84"
+local_port = 9443
+expose = "native"
+protocol = "https"
+health_path = "/healthz"
+tier = "T0"
+note = "235H 私有运维入口；已绑 *"
+
+[[service]]
+
+name = "pve-web-ui"
+owner = "UNKNOWN"
+host = "unit-hv-02"
+address = "100.100.39.106"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI；已绑 *"
+
+# ── 明确不暴露（安全/内部）──────────────────────────────────────────
+[[service]]
+
+name = "clash-meta-mixed"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 7890
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "本机代理端口；跨机暴露会扩大代理滥用面，不 serve"
+
+[[service]]
+
+name = "clash-meta-api"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 9090
+expose = "none"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "代理控制面；含 secret，不 serve"
+
+[[service]]
+
+name = "omlx-unit-mac-02"
+owner = "UNKNOWN"
+host = "unit-mac-02"
+address = "100.124.50.75"
+local_port = 8000
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T1"
+note = "unit-mac-02 oMLX；实测 401(需认证)；VIP svc:omlx-studio-01=100.83.24.16, 2026-12-11 VIP 化收编孤儿ACL(serve 后端必须指回环——指本机 tailnet IP 自环死锁, 实测)"
+
+# ── Genesis 可观测（2026-12-11 VIP 落地，四步法首个完整闭环）────────
+[[service]]
+
+name = "alerts"
+owner = "UNKNOWN"
+vip = "svc:alerts"
+vip_port = 80
+host = "unit-net-01"
+address = "100.127.82.84"
+local_port = 9210
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T0"
+note = "Genesis 告警网关(OBS-SPEC phase1)；VIP svc:alerts=100.112.245.200, MagicDNS alerts.starling-lungfish.ts.net；mac04 watchdog 单一路出口，隧道已退役；manual nohup"
+
+# ── PVE 集群管理面（2026-12-11 服务审计补登记，实测 8006 全 200）────
+[[service]]
+
+name = "pve-web-ui-hv-01"
+owner = "UNKNOWN"
+host = "unit-hv-01"
+address = "100.101.117.120"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-01)；exec-host-01:8006 先例同款；审计实测 200"
+
+[[service]]
+
+name = "pve-web-ui-hv-02"
+owner = "UNKNOWN"
+host = "unit-hv-04"
+address = "100.110.196.119"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-04)；审计实测 200"
+
+[[service]]
+
+name = "pve-web-ui-hv-03"
+owner = "UNKNOWN"
+host = "unit-hv-03"
+address = "100.115.136.50"
+local_port = 8006
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T1"
+note = "PVE Web UI 集群节点(unit-hv-03)；审计实测 200"
+
+# ── DERP 中继（derper_watchdog.sh 管运行，2026-12-11 审计补登记）────
+[[service]]
+
+name = "derp-tencent-sh"
+owner = "UNKNOWN"
+host = "cloud-vps-03"
+address = "100.84.129.26"
+local_port = 80
+expose = "native"
+protocol = "http"
+health_path = "/derp/probe"
+tier = "T1"
+note = "DERP 中继(上海腾讯云 cloud-vps-03)；实测 /derp/probe 302(derper 标准响应)；8443 监听在但 MBP 实测不通，未登记待 ACL 复核"
+
+[[service]]
+
+name = "derp-bd-bj"
+owner = "UNKNOWN"
+host = "cloud-vps-06"
+address = "100.72.90.8"
+local_port = 8443
+expose = "native"
+protocol = "https"
+health_path = "/derp/probe"
+tier = "T1"
+note = "DERP 中继(北京百度云 cloud-vps-06)；实测 /derp/probe 200；derper_watchdog.sh 管运行"
+
+# ── lab 网关 lb-worker（2026-12-11 审计认脸：/opt/lb-worker/app.py，  ──
+#    bot-01 台账注"mini 经它跳全员"；/health 五台全 200；bot-05 后端死未登）
+[[service]]
+
+name = "lb-worker-bot-01"
+owner = "UNKNOWN"
+host = "unit-bot-01"
+address = "100.99.63.14"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker(/opt/lb-worker)；审计实测 /health 200"
+
+[[service]]
+
+name = "lb-worker-bot-02"
+owner = "UNKNOWN"
+host = "unit-bot-02"
+address = "100.82.35.75"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+
+name = "lb-worker-bot-03"
+owner = "UNKNOWN"
+host = "unit-bot-03"
+address = "100.105.254.65"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+
+name = "lb-worker-bot-04"
+owner = "UNKNOWN"
+host = "unit-bot-04"
+address = "100.107.14.44"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200"
+
+[[service]]
+
+name = "lb-worker-bot-06"
+owner = "UNKNOWN"
+host = "unit-bot-06"
+address = "100.75.196.93"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "lab 网关 worker；审计实测 /health 200；bot-05:8080 后端死(502经宿主反代)未登记，交 lab owner 处置"
+
+# ── 家庭中枢/工作室应用面（2026-12-11 审计续批入册）──────────────────
+# 2026-12-21 订正: aetherforge-openai-proxy-4000 原登记在 home-mac-01, 实测该机
+# 4000 端口超时(无此服务)。网关实际运行在 mobile-mac-01 (见 aetherforge-infer-01,
+# --bind tailnet 直绑 100.68.80.44:4000/9290), 此条退役。
+[[service]]
+
+name = "aetherforge-openai-proxy-9290"
+owner = "aetherforge"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 9290
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "AetherForge OpenAI 兼容代理(omlxc 路由门面)；审计实测 200 {status:ok}；VIP svc:aetherforge=100.83.100.1, aetherforge.starling-lungfish.ts.net, 2026-12-11 VIP 化"
+
+[[service]]
+
+# 2026-12-22 订正：注册表要求 name 唯一，而 2026-12-21 的 aetherforge 订正把
+# home-mac-01 的 4000 条目改名为 9290 ⇒ 与本条（home-mac-01:9290）撞名
+# ⇒ 本条按**宿主**改名消歧（纯改名，不改任何探测结论，也不声称本实例死活）。
+# 同端口 9290 的主实例已随 2026-12-21 订正移到 mobile-mac-01（见上一条）。
+name = "aetherforge-openai-proxy-9290-home-mac01"
+owner = "UNKNOWN"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 9290
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "AetherForge OpenAI 兼容代理第二实例（home-mac-01 侧）；审计实测 200 {status:ok}；未单独 VIP 化(主实例 4000 已有 svc:aetherforge)。2026-12-22 按宿主改名消歧（name 唯一性）"
+
+[[service]]
+
+name = "magpie-studio-01"
+owner = "UNKNOWN"
+host = "unit-mac-01"
+address = "100.85.78.34"
+local_port = 3425
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "Magpie 网关(工作室机)；审计实测 401(明确鉴权响应视为活)；magpie-control-01 同构；主力实例另有 VIP svc:magpie=100.100.193.96(control-01:3425), 2026-12-11"
+
+[[service]]
+
+name = "rclone-home-mac-01"
+owner = "UNKNOWN"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T2"
+note = "rclone Web UI；审计实测 401(视为活)；工具面"
+
+[[service]]
+
+name = "omlx-gateway-mac04"
+owner = "UNKNOWN"
+vip = "svc:omlx-gateway"
+vip_port = 80
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 4000
+expose = "native"
+protocol = "http"
+health_path = "/"
+tier = "T1"
+note = "oMLX 网关(mac04，HTML 面板)；对账工具点名补登；审计实测 200；VIP svc:omlx-gateway=100.89.210.72, 2026-12-11 VIP 化"
+
+# ── dev 实例（不承诺可用性，Q6/A7 声明）─────────────────────────────
+[[service]]
+
+name = "cockpit-infer-01-dev"
+owner = "UNKNOWN"
+host = "mobile-mac-01"
+address = "100.68.80.44"
+local_port = 8090
+expose = "none"
+protocol = "http"
+health_path = "/api/health"
+tier = "T2"
+note = "dev 实例@infer-01(=MBP, mobile-mac-01, 100.68.80.44 实测勘正)；launchd com.omostation.cockpit-dashboard；expose=none 仅本机；DEC-042 A7：dev 性质，probe 不纳管，不承诺可用性"
+
+# ── cockpit 入口层（2026-12-11 goal 批次部署 control-01 + VIP 化）────
+[[service]]
+
+name = "cockpit"
+owner = "UNKNOWN"
+vip = "svc:cockpit"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "serve"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "cockpit L3 入口层（实测 2026-12-22：home-mac-01 serve -> 127.0.0.1:8090，VIP http://cockpit.starling-lungfish.ts.net/ = 200；home-mac-01 本地 /healthz=200）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
+
+# ── Genesis 监控栈（unit-mac-04，2026-12-12 登记）────────────────────────
+# L2 实现：Tailscale Services（svc:VIP）→ 以 expose="serve" 语义登记（单入口、后端绑回环），
+# 额外字段 vip_service 记录 VIP 名。ACL：grants autogroup:admin / 指定 IP。
+[[service]]
+
+name = "genesis-prometheus"
+owner = "UNKNOWN"
+vip = "svc:genesis-prometheus"
+vip_port = 9090
+host = "unit-ops-02"
+address = "100.108.26.53"
+local_port = 9090
+expose = "serve"
+vip_service = "svc:genesis-prometheus"
+protocol = "http"
+health_path = "/-/healthy"
+manage = "systemd:genesis-prometheus.service"
+tier = "T0"
+note = "指标采集/告警规则；VIP via serve --service；basic auth(genesis)；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+
+[[service]]
+
+name = "genesis-grafana"
+owner = "UNKNOWN"
+vip = "svc:genesis-grafana"
+vip_port = 3000
+host = "unit-ops-02"
+address = "100.108.26.53"
+local_port = 3000
+expose = "serve"
+vip_service = "svc:genesis-grafana"
+protocol = "http"
+health_path = "/api/health"
+manage = "systemd:genesis-grafana.service"
+tier = "T0"
+note = "可视化；admin 密码轮换；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+
+[[service]]
+
+name = "genesis-alertmanager"
+owner = "UNKNOWN"
+vip = "svc:genesis-alertmanager"
+vip_port = 9093
+host = "unit-ops-02"
+address = "100.108.26.53"
+local_port = 9093
+expose = "serve"
+vip_service = "svc:genesis-alertmanager"
+protocol = "http"
+health_path = "/-/healthy"
+manage = "systemd:genesis-alertmanager.service"
+tier = "T0"
+note = "告警路由；basic auth；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+
+[[service]]
+
+name = "genesis-loki"
+owner = "UNKNOWN"
+vip = "svc:genesis-loki"
+vip_port = 3100
+host = "unit-ops-02"
+address = "100.108.26.53"
+local_port = 3100
+expose = "serve"
+vip_service = "svc:genesis-loki"
+protocol = "http"
+health_path = "/ready"
+manage = "systemd:genesis-loki.service"
+tier = "T1"
+note = "日志聚合；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+
+[[service]]
+
+name = "genesis-metrics-exporter"
+owner = "UNKNOWN"
+vip = "svc:genesis-metrics-exporter"
+vip_port = 9100
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 9100
+expose = "serve"
+vip_service = "svc:genesis-metrics-exporter"
+protocol = "http"
+health_path = "/metrics"
+manage = "launchd:com.genesis.metrics-exporter"
+tier = "T1"
+note = "节点/launchd 指标；grants 限定具体设备 IP"
+
+[[service]]
+
+name = "genesis-alert-sink"
+owner = "UNKNOWN"
+vip = "svc:genesis-alert-sink"
+vip_port = 9099
+host = "unit-ops-02"
+address = "100.108.26.53"
+local_port = 9099
+expose = "serve"
+vip_service = "svc:genesis-alert-sink"
+protocol = "http"
+health_path = "/"
+manage = "systemd:genesis-alert-sink.service"
+tier = "T1"
+note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+
+[[service]]
+
+name = "genesis-omlx-server"
+owner = "UNKNOWN"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 8000
+expose = "none"
+protocol = "http"
+health_path = "/health"
+manage = "launchd:com.omlx.server"
+tier = "T1"
+note = "第三方 oMLX；模型访问统一走 omlx-gateway(4000)；本机 VIP 已移除(2026-12-12)"
+
+[[service]]
+
+name = "genesis-blackbox"
+owner = "UNKNOWN"
+host = "fleet-svc-a"
+address = "100.124.26.48"
+local_port = 9115
+expose = "none"
+protocol = "http"
+health_path = "/"
+manage = "systemd:genesis-blackbox.service"
+tier = "T2"
+note = "Prometheus 本地探测用（2026-12-22 实测：fleet-svc-a LXC101 运行中，127.0.0.1:9115 LISTEN，systemd active）"
+
+
+
+
+
+[[service]]
+
+name = "agora-sse"
+owner = "UNKNOWN"
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 7431
+expose = "none"
+protocol = "http"
+health_path = "/health"
+manage = "launchd:com.omostation.agora-sse"
+tier = "T2"
+note = "2026-12-12 已改绑 127.0.0.1（AGORA_MCP_BIND_HOST 补丁）；tailnet 不可达；auth permissive 仅本机"
+
+[[service]]
+
+name = "doc-backup"
+owner = "UNKNOWN"
+vip = "svc:doc-backup"
+vip_port = 80
+host = "fleet-svc-b"
+address = "100.120.125.119"
+local_port = 18500
+serve_target = "http://127.0.0.1:18500"
+expose = "serve"
+protocol = "http"
+health_path = "/"   # 2026-12-15 实测：后端 /healthz=503、/health=404，只有 / 是 200
+tier = "T1"
+note = "通用文档备份服务 doc-backup（fleet-ops hosts/infer-01）；service host unit-mac-04 经本机 ssh -R 隧道（127.0.0.1:18500 → infer-01/MBP 100.68.80.44:18500）代理，状态面板 + 触发备份 API【2026-12-17 订正（属主裁定 P2，追加式）】隧道改由 unit-mac-04 侧常驻守护：用户域 LaunchAgent com.fleetops.doc-backup-tunnel 运行 ssh -N -L 127.0.0.1:18500:100.68.80.44:18500（身份 ~/.ssh/id_ed25519_standby，KeepAlive+RunAtLoad）；MBP 侧反向隧道 LaunchAgent（ssh -R）已退役。实测 127.0.0.1:18500=200、VIP http://doc-backup.starling-lungfish.ts.net/=200（3/3）。【2026-12-17 二次订正（属主裁定：改系统 LaunchDaemon）】隧道由用户域 Agent 升级为系统域 LaunchDaemon /Library/LaunchDaemons/com.fleetops.doc-backup-tunnel.plist（UserName=xiamingxing、RunAtLoad+KeepAlive、绝对 UserKnownHostsFile 与 id_ed25519_standby、HOME 显式）⇒ 开机无人登录即自启（mac-04 无自动登录）；用户域 Agent 已退役（plist 改名 .retired-daemon-migration-20261217）。实测：system 域 state=running、18500 监听进程为 ssh、回环 200、VIP 200；KeepAlive 杀进程后 14s 内 pid 22998→23566 自愈且回环 200。【2026-12-17 只读控制台（Phase 1/2，追加式）】doc-backup 新增统一五页（/、/jobs、/archives、/models、/system）与只读 JSON API（/api/jobs、/api/jobs/<job>/snapshots、/api/archives、/api/models、/api/system）；/api/status 追加 archives/models 摘要；/healthz 语义不变；写操作仍仅 POST /api/v1/run（Bearer）。归档索引经 archive-index-refresh 与 LaunchAgent com.fleetops.doc-backup-archive-index（每日 05:10）镜像到 ~/.local/state/doc-backup/；模型数据只读 fleet-ops SSOT 与 evidence/model-fleet/health-*.json。health_path 仍为 /。"
+
+[[service]]
+
+name = "model-fleet"
+owner = "UNKNOWN"
+vip = "svc:model-fleet"
+vip_port = 80
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18690
+expose = "serve"
+protocol = "http"
+health_path = "/health"   # 2026-12-16 实测：/model-fleet/health=404, /health=200
+public_url = "http://unit-mac-03/model-fleet"
+manage = "launchd:ai.modelfleet.d"
+tier = "T2"
+note = "模型舰队管理控制面：SSOT 清单/四层存储/同步/校验/健康。数据源 specs/model-fleet/models-inventory.yaml；代码 tools/model_fleet/fleet.py。2026-12-16 已授权经 tailscale serve HTTP 发布(tailnet only, 路径 /model-fleet, 保留原 18500 serve)。原计划 host=unit-mac-04 因该机无 tailscale 命令改为 unit-mac-03。/health、/inventory 经 tailnet 实测 200；HTTP /verify?node=<跨机> 受 launchd 进程 SSH 上下文限制全 missing，跨机校验请用 CLI fleet.py verify(实测 50OK/2MISMATCH/0MISSING)"
+
+
+# ── 2026-12-17 补登批次（B15 未登记既有服务核对）────────────────────────
+# 授权：创造者 2026-12-17 会话授权「补登 6 组到 fleet-ops 注册表」。
+# 依据：world-genesis genesis-collaboration/evidence/b15-unregistered-verification-20261217/CLOSEOUT.md
+# 订正：B15 第 6 组（home-mac-01 的 llm-gateway:9290 / aetherforge-gateway:4000）经本批核对已由
+#       aetherforge-openai-proxy-9290 / -4000 登记在册，本批不重复登记（避免平行条目）。
+# 口径：expose 按 2026-12-17 实测绑定事实填写（绑 tailnet IP 或 wildcard 即 native），
+#       不用是否健康改写暴露策略；不可达/不可用事实写入 note，处置待属主裁定。
+# 备份：config/tailscale-service-registry.toml.bak-20261217T033809Z
+
+[[service]]
+
+name = "ops-origin-unit-ops-01"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 18080
+expose = "native"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "2026-12-17 复核：三实例均由 systemd 托管（fleet-ops-health.service@100.111.221.105、fleet-ops-health-lan.service@192.168.77.31、work-agent-lan-standby-origin.service@127.0.0.1），/healthz=200。历史 000 根因为 FLEET_PEER 仅放行 100.127.82.84(net-01)；已在 unit-ops-01 本机补丁（fleet-ops-health.py.bak-20261217）支持多 peer 并将 drop-in 设为 FLEET_PEER=100.127.82.84,100.93.88.38(hub)，重启后 hub 探测 200。"
+[[service]]
+
+name = "code-server-unit-mac-02"
+owner = "UNKNOWN"
+host = "unit-mac-02"
+address = "100.124.50.75"
+local_port = 3000
+expose = "native"
+protocol = "http"
+health_path = "/healthz"
+tier = "T2"
+note = "2026-12-17 实测：node(code-server 4.112.0, pid 543) LISTEN 100.124.50.75:3000（不绑回环）；本机 127.0.0.1 与 tailnet 直连均 000（连接不被接受），与 hosts.toml 记载的 A-D30 端口在但 HTTP 0 字节一致，根因未明。仅登记暴露事实，不视为可用服务。"
+
+[[service]]
+
+name = "lm-studio-home-pc-01"
+owner = "UNKNOWN"
+host = "home-pc-01"
+address = "100.64.43.36"
+local_port = 1234
+expose = "native"
+protocol = "http"
+health_path = "/v1/models"
+tier = "T2"
+note = "2026-12-17 实测：Windows 节点 netstat 0.0.0.0:1234 LISTENING；tailnet /v1/models=200、/api/v0/models=200、/=200（0.29s）。wildcard 绑定暴露面注记；台账 status=optional（只读算力节点）。"
+
+[[service]]
+
+name = "ollama-home-mac-01"
+owner = "UNKNOWN"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 11434
+expose = "native"
+protocol = "http"
+health_path = "/api/tags"
+tier = "T2"
+note = "2026-12-17 实测：Ollama.app *:11434 LISTEN；tailnet /api/tags=200。家用模型面 wildcard 绑定，B15 标注需人判是否外暴；本条按实测登记 native，是否收窄暴露面待属主裁定。"
+
+[[service]]
+
+name = "omlx-embed-home-mac-01"
+owner = "UNKNOWN"
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 18700
+expose = "native"
+protocol = "http"
+health_path = "/health"
+tier = "T2"
+note = "2026-12-17 修复后复测：launchd com.omostation.embed-node state=running，python3.1(omlx-embed/embed_node_server.py, pid 93872) *:18700 LISTEN；本机 127.0.0.1:18700 与 tailnet 100.64.110.118:18700 的 GET /health 均 200（ok=true, model=BAAI/bge-small-zh-v1.5, device=mps），POST /embed 200（schema=omlxc.embed-node.v1, 3 向量, dim=512, elapsed_ms≈219），进程在听且功能可用。同日早间记录（/health 与 /embed 空响应）根因为本地缺 BAAI/bge-small-zh-v1.5 权重（HF 缓存仅 bge-small-en-v1.5 且 HF_HUB_OFFLINE=1）；经 hf-mirror.com 用 curl 补齐 9 个缺失文件后 launchctl kickstart 重启恢复，未改代码。遗留：hf_hub_download/snapshot_download 在该机不可用（镜像 308 后 CDN 目标不可达），后续模型更新需走 curl。回执：world-genesis genesis-collaboration/evidence/b15-unregistered-verification-20261217/REGISTRATION-CLOSEOUT-20261217.md §八。"
+
+[[service]]
+
+name = "pbs-api-unit-bot-05"
+owner = "UNKNOWN"
+host = "unit-bot-05"
+address = "100.71.54.25"
+local_port = 8007
+expose = "native"
+protocol = "https"
+health_path = "/"
+tier = "T2"
+note = "2026-12-17 实测：proxmox-backup-server *:8007 LISTEN；http 301 跳转 https，https 根路径=200，/api2/json/version=401（需认证）。备份控制面 wildcard 绑定，建议收窄暴露面，待属主裁定。"
+
+# ── 主备的备用后端（2026-12-17 登记；同日 P3 对齐暴露口径）────────────────
+# 网关 upstream 的 backup 后端（见 tools/gateway_failover.py）。
+# 之前只在 serve 里配了、没登记，导致它们对账时显示 UNREGISTERED。
+# 2026-12-17 实测：三者均绑 tailnet IP（非回环），本机直连可达（18634 /=200、
+# 18636 /v1/services=200、18637 /=200）⇒ 属 expose = "native"（直连可达、不 serve）；
+# 原标 expose = "none" 与事实不符，按属主裁定 P3 对齐。仍不 serve、无 VIP。
+# 备用机上 3001 是 hawkui（2026-12-17 已并入 hawkui-fleet-standby），18636/18637 是 services-api/fleet-hub。
+
+# （2026-12-17 收敛）原 hawkui-standby-3001（unit-mac-04:3001，expose=none，网关
+# upstream hawkui_be 的 backup 后端）已并入 hawkui-fleet-standby（expose=native）——
+# 同一 host:port 只保留一条主张者，避免 reconcile 的 reg_ports 按端口覆盖时口径漂移。
+
+[[service]]
+name = "fleet-ntfy"
+owner = "UNKNOWN"
+host = "unit-ops-01"
+address = "100.111.221.105"
+local_port = 8080
+expose = "native"
+protocol = "http"
+health_path = "/v1/health"
+tier = "T0"
+note = "2026-12-17 登记:ntfy 2.38.4 自托管(B2-P1,告警归档/多设备订阅副路)。发布方 hub→本机原走 ssh(22)隧道,当晚 ACL 加白名单(src=tag:hub/100.68.80.44/手机)后改 8080 直连(push_dual.sh v2)。无 VIP、不 serve;访问控制以 ACL grants 该条为准(改前备份见主仓 evidence/tailscale-acl-backups/acl-20261217T210643)。"
+
+[[service]]
+name = "kos"
+owner = "UNKNOWN"
+vip = "svc:kos"
+vip_port = 80
+host = "unit-mac-04"
+address = "100.106.3.109"
+local_port = 8766
+expose = "serve"
+protocol = "http"
+health_path = "/api/v1/health"
+tier = "T1"
+note = "KOS 知识库 kairon (omostation/projects/knowledge/kairon, SPEC-KOS A4)。2026-12-18 复盘补登记(控制台已有注册、registry 漏账)。迁移评估见 T16。"

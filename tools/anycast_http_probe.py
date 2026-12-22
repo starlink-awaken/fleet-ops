@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -80,7 +81,14 @@ def _tailscale_bin() -> str:
 TAILSCALE_BIN = _tailscale_bin()
 TAILNET_DOMAIN = "starling-lungfish.ts.net"
 ALERT_HOST = "fleet-anycast"
-ALERT_CHECK = "anycast-http-blackhole"
+# 2026-12-23: 告警键按节点隔离。旧版所有节点共用 fleet-anycast/anycast-http-blackhole，
+# 任一节点 resolve 会覆盖另一节点的 firing（尤其 --skip-vip-probe 部署前的假阳性长跑）。
+NODE_TAG = re.sub(r"[^a-z0-9-]", "-", socket.gethostname().split(".")[0].lower()).strip("-")[:40] or "unknown"
+ALERT_CHECK = f"anycast-http-blackhole-{NODE_TAG}"
+PROXY_ALERT_CHECK = f"anycast-proxy-whitelist-broken-{NODE_TAG}"
+REGISTRY_ALERT_CHECK = f"anycast-registry-broken-{NODE_TAG}"
+DRIFT_ALERT_CHECK = f"anycast-policy-drift-{NODE_TAG}"
+ACL_SNAPSHOT_DIR = REPO / "config"
 TIMEOUT = 8.0
 RETRIES = 2  # 首次失败后额外重试次数
 
@@ -186,6 +194,33 @@ def proxy_whitelist_check(proxy_addr: str) -> dict:
         results.append({"target": f"{target}:{tport}", "status": status})
     forbidden = [r for r in results if "403" in r["status"]]
     return {"proxy": proxy_addr, "results": results, "forbidden": forbidden}
+
+
+def latest_acl_snapshot() -> Path | None:
+    """取 config/tailscale-acl-applied-*.json 中 mtime 最新的一份（只读，不持有 API key）。"""
+    snaps = sorted(ACL_SNAPSHOT_DIR.glob("tailscale-acl-applied-*.json"),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    return snaps[0] if snaps else None
+
+
+def policy_drift_check(vips: dict[str, int]) -> dict:
+    """只读对照最新 ACL 快照的 autoApprovers.services 与 registry VIP 清单。
+
+    局限：巡检不持有控制面 API key，故 tag 级匹配须由属主侧核验；本检查抓
+    「registry 有服务但快照 autoApprovers 缺失」这一类漂移（2026-12-23 新增）。
+    """
+    snap = latest_acl_snapshot()
+    if snap is None:
+        return {"snapshot": None, "missing_autoapprovers": []}
+    try:
+        cfg = json.loads(snap.read_text(encoding="utf-8"))
+        approved = (cfg.get("autoApprovers") or {}).get("services") or {}
+    except Exception:  # noqa: BLE001 - 快照损坏不阻断主巡检
+        return {"snapshot": snap.name, "missing_autoapprovers": [], "error": "snapshot-unreadable"}
+    return {
+        "snapshot": snap.name,
+        "missing_autoapprovers": sorted(name for name in vips if name not in approved),
+    }
 
 
 def resolve_vip_ip(name: str) -> str | None:
@@ -366,12 +401,25 @@ def self_heal_local(apply: bool, only: str = "") -> dict:
                 "expected_address": meta["address"],
                 "my_ip": my_ip,
             })
+    # 2026-12-23: serve Proxy 指向本机 tailnet IP 会形成 tailscaled hairpin 超时
+    # （svc:omlx-studio-01 实测），应走 127.0.0.1。
+    hairpin_risks: list[dict] = []
+    if my_ip:
+        for name in sorted(advertised):
+            web = (advertised.get(name) or {}).get("Web") or {}
+            for cfg in web.values():
+                for handler in (cfg.get("Handlers") or {}).values():
+                    proxy = str((handler or {}).get("Proxy") or "")
+                    if proxy.startswith("http") and my_ip in proxy:
+                        hairpin_risks.append({"service": name, "proxy": proxy, "my_ip": my_ip})
+
     plan: dict = {
         "my_ip": my_ip,
         "advertised": sorted(advertised),
         "stale": stale,
         "skipped_unregistered": skipped_unregistered,
         "skipped_protected": skipped_protected,
+        "hairpin_risks": hairpin_risks,
         "applied": [],
         "results": [],
     }
@@ -423,7 +471,7 @@ def main() -> int:
         if not args.check:
             try:
                 notify = _notify_import()
-                notify.send(ALERT_HOST, "anycast-registry-broken", "crit", str(exc))
+                notify.send(ALERT_HOST, REGISTRY_ALERT_CHECK, "crit", str(exc))
             except Exception as nexc:  # noqa: BLE001
                 print(f"[warn] 告警发送失败: {nexc}", file=sys.stderr)
         return 2
@@ -468,19 +516,37 @@ def main() -> int:
                     msg = (f"CONNECT 代理 {args.proxy_check} 对 "
                            f"{', '.join(r['target'] for r in proxy_result['forbidden'])} 返回 403，"
                            f"白名单漂移会让 tailscaled 控制面掉线")
-                    notify.send(ALERT_HOST, "anycast-proxy-whitelist-broken", "crit", msg)
+                    notify.send(ALERT_HOST, PROXY_ALERT_CHECK, "crit", msg)
                 else:
-                    notify.resolve(ALERT_HOST, "anycast-proxy-whitelist-broken")
+                    notify.resolve(ALERT_HOST, PROXY_ALERT_CHECK)
             except Exception as exc:  # noqa: BLE001
                 print(f"[warn] 代理白名单告警发送失败: {exc}", file=sys.stderr)
 
+    hairpin_risks: list[dict] = []
     if args.self_heal_local:
         try:
             plan = self_heal_local(apply=args.apply, only=args.only)
         except (RegistryError, ServeStatusError) as exc:
             print(f"[UNUSABLE] 本机自愈不可用: {exc}", file=sys.stderr)
             return 2
+        hairpin_risks = plan.get("hairpin_risks") or []
         print(json.dumps({"self_heal": plan}, ensure_ascii=False, indent=2))
+
+    # 策略/代理目标漂移：只读 ACL 快照对比 + serve Proxy hairpin 检测（2026-12-23）
+    drift = policy_drift_check(vips)
+    drift_items = list(drift["missing_autoapprovers"]) + [f"hairpin:{r['service']}" for r in hairpin_risks]
+    if drift_items or drift.get("error"):
+        print(json.dumps({"policy_drift": drift, "drift_items": drift_items}, ensure_ascii=False, indent=2))
+    if not args.check:
+        try:
+            notify = _notify_import()
+            if drift_items:
+                notify.send(ALERT_HOST, DRIFT_ALERT_CHECK, "warn",
+                            f"策略/代理漂移: {', '.join(drift_items)}（快照 {drift['snapshot']}）")
+            else:
+                notify.resolve(ALERT_HOST, DRIFT_ALERT_CHECK)
+        except Exception as exc:  # noqa: BLE001 - 告警失败不影响巡检结论
+            print(f"[warn] 策略漂移告警发送失败: {exc}", file=sys.stderr)
 
     if not args.check and not args.skip_vip_probe:
         try:

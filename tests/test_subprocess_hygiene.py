@@ -27,7 +27,6 @@ TESTS = REPO / "tests"
 ALLOWLIST = {
     "test_fanout_watch.py": 1,
     "test_inventory.py": 2,
-    "test_macos_hardening_scripts.py": 4,
     "test_no_secrets.py": 1,
     "test_observation_jobs.py": 1,
     "test_omlx_service_stack.py": 1,

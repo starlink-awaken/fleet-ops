@@ -76,6 +76,10 @@ DEFAULT_DIRECT_HOSTS: frozenset[str] = frozenset({
     "82.156.154.76",
     # tencent-sv 候选备用端点，DERP 使用 9443，8443 保留给 Xray。
     "43.173.115.36",
+    # Alibaba-US 独立故障域(Region 907)，DERP 使用 8443，IP 自签证书指纹固定。
+    "47.253.89.56",
+    # Alibaba-Beijing 独立 DERP 节点(Region 908)，旧 Region 901 已不复用旧 SNI。
+    "39.105.203.11",
     # ⚠ 2026-12-09 清掉两条**死条目**(只减不放):
     #   derp-bj.fshwjw.top  —— bj-aly 的 DERP, 2026-12-03 已停(derper 停 + 证书回收)
     #   derp-light.fshwjw.top —— tencent-light-01 的 DERP, 2026-12-03 退役撤收
@@ -102,6 +106,8 @@ DEFAULT_ALLOW_FLEET_DERP_HOSTS: frozenset[str] = frozenset({
     "176.122.177.208",      # 第四端点(bwg3, IP + sha256-raw 证书)
     "143.203.52.36",        # 第五端点(hk-vm, IP + sha256-raw 证书)
     "43.173.115.36",        # 候选备用(tencent-sv, 9443 + IP sha256-raw 证书)
+    "47.253.89.56",        # Alibaba-US (region 907, 8443 + IP sha256-raw 证书)
+    "39.105.203.11",       # Alibaba-Beijing (region 908, 8443 + IP sha256-raw 证书)
     "82.156.154.76",        # tencent-light (region 906, IP + sha256-raw 证书);
                             # 2026-12-21 重装 Rocky 9.4 后重新纳管为 DERP Region 906。
                             # ⚠ 缺这一条会让 fleet 所有节点把 derp-906 判为

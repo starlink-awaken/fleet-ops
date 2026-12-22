@@ -1,0 +1,69 @@
+# ACL 提案：放行 unit-ops-01 访问观测服务 VIP（2026-12-22）
+
+> 状态：**提案（P）**，未在 Tailscale 管理台应用。控制面写操作须 owner 授权后执行。
+> 依据：`config/tailscale-acl-applied-20261221.json` 与 unit-ops-02(LXC 100) netmap 实测。
+
+## 一、问题（C）
+
+从 `unit-ops-01`（100.111.221.105，tag:ops）探测观测服务 VIP 时，6 个端口全部超时：
+
+| VIP | 端口 | 服务 | unit-ops-01 实测 | MBP 实测 |
+|---|---|---|---|---|
+| 100.96.80.6 | 9090 | genesis-prometheus | TimeoutError | 200/401 |
+| 100.107.228.14 | 3000 | genesis-grafana | TimeoutError | 200 |
+| 100.75.140.191 | 9093 | genesis-alertmanager | TimeoutError | 401 |
+| 100.122.55.191 | 3100 | genesis-loki | TimeoutError | 404 |
+| 100.93.186.188 | 9099 | genesis-alert-sink | TimeoutError | 404 |
+| 100.108.26.53 | 22 | unit-ops-02 节点本身 | **OPEN** | — |
+
+节点本身 TCP 22 通 ⇒ 不是节点离线/链路问题，是**服务 VIP 的 ACL 端口过滤**。
+
+## 二、根因（C）
+
+unit-ops-02 的 netmap `PacketFilterRules[5]` 放行源组访问 5 个观测端口，源 IP 列表含
+`100.106.3.109`(unit-mac-04)、`100.120.125.119`(fleet-svc-b) 等，**不含 `100.111.221.105`(unit-ops-01)**。
+
+对应 ACL 快照 `config/tailscale-acl-applied-20261221.json` 的 5 条 grant（索引 55/56/57/58/60）：
+
+```json
+{"src": ["autogroup:admin", "tag:hub", "host:mbp-node", "host:unit-mac-04-node", "tag:genesis-svc"],
+ "dst": ["svc:genesis-prometheus"], "ip": ["tcp:9090"]}
+```
+
+`unit-ops-01` 的 tags = `['tag:ops']`，不在上述 src 中 ⇒ SYN 被静默丢弃（Operation timed out，无 RST）。
+
+## 三、精确修改（最小权限）
+
+在以下 5 条 grant 的 `src` 数组末尾**追加** `host:unit-ops-01-node`（ACL hosts 已定义该别名 = 100.111.221.105）：
+
+| grant 索引 | dst | ip |
+|---|---|---|
+| 55 | `svc:genesis-prometheus` | `tcp:9090` |
+| 56 | `svc:genesis-grafana` | `tcp:3000` |
+| 57 | `svc:genesis-alertmanager` | `tcp:9093` |
+| 58 | `svc:genesis-loki` | `tcp:3100` |
+| 60 | `svc:genesis-alert-sink` | `tcp:9099` |
+
+不新增 grant、不改 dst/ip、不扩大到整个 tag:ops 组——只放行这一台运维节点。
+
+## 四、验证（应用后）
+
+```bash
+# 从 unit-ops-01（经 LAN 跳板）
+for p in "100.96.80.6 9090" "100.107.228.14 3000" "100.75.140.191 9093" \
+         "100.122.55.191 3100" "100.93.186.188 9099"; do
+  set -- $p; nc -z -W 3 "$1" "$2" && echo "$1:$2 OPEN" || echo "$1:$2 CLOSED"
+done
+```
+
+预期：5/5 OPEN；同时 `anycast_http_probe.py` 在 unit-ops-01 上从 14/20 恢复到 20/20。
+
+## 五、回滚
+
+从上述 5 条 grant 的 `src` 中移除 `host:unit-ops-01-node` 并重新应用即可。
+
+## 六、备注
+
+- 本修改只影响 ACL 策略源清单，**不自动生效**；须 owner 在 Tailscale 管理台应用后才会下发 netmap。
+- 应用后各节点 netmap 刷新可能需要数分钟；若 unit-ops-01 仍不通，核对 `PacketFilterRules[5]` 的 src 是否含 100.111.221.105。
+- 这是 selfcheck 台账 §九「观测受限 36/60」中一条可消除的观测盲区。

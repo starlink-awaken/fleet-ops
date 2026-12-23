@@ -2501,6 +2501,20 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - **提交范围复核**：本节台账提交 `99293ab` 暂存区**正好 1 个文件**（白名单守卫 GUARD_PASS）；
   并发轨道在途的 `tests/test_ts_controlplane_proxy.py`、`tools/ts_controlplane_proxy.py` **未代提交**，仍留在工作树。
 
+#### 十二、中枢 tailnet 间歇抖动导致的一次观测读数转坏（2026-12-23 10:4x，如实登记）
+
+- 现象：一次自检读数变差 —— `verdict=ISSUES`、problems = `VIP 无响应 1 个: svc:alerts`、`VIP 健康 20/21`、
+  `服务观测: 共 60 项 · DOWN 21（其中观测受限 21，真 DOWN 0）`；同一轮 `ssh ops@100.111.221.105` 直接断连
+  （`Operation timed out` → `Broken pipe`）。
+- 定位：**中枢 tailnet 间歇不可达**（既有遗留，承接二十七节 §十），**不是服务回退**：
+  ① 家侧 `tailscale ping 100.111.221.105` 连续 **2 次 timed out / no reply**，ICMP **100% 丢包**；
+  ② 家侧 → `100.124.50.75:8001`（同节点 splash-dense）= **200 / 0.097s** ⇒ **02 侧服务正常**；
+  ③ 家侧 → `100.124.50.75:3000` = **000（12s 超时）** ⇒ 家侧**未获该端口的 ACL 授权**（现仅 `tag:ops`＝中枢放行），
+  **不是泄露**；④ 该轮 21 项 DOWN **全部 `observer_blind`、真 DOWN 0** ⇒ 观测面诚实地记下了「连不上」，没有把它洗成真挂或真活。
+- **紧接着复跑自检即恢复**：`verdict=OK`、problems=[]、`VIP 健康 21/21`、`DOWN 4（受限 4，真 DOWN 0）`。
+- ⇒ **本节修复结论不受影响**（code-server 在该轮之前之后的每一轮读数均为 UP / 200）；
+  ⚠ 但**中枢 tailnet 抖动会周期性制造观测面假象**（本轮表现为 21 项假 DOWN + 1 个假 VIP 无响应）⇒ 登记为既有遗留，本节未处置。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

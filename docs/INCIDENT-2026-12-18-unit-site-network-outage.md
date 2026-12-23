@@ -2667,8 +2667,9 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 
 #### 十二、提交与本地验证
 
-- 提交：`643a573 feat(code-server): node 软链自愈作业与下发器（含 7 条契约测试）`；`441fb48 fix(ops): 探针逐服务超时覆盖，修 doc-backup 被误判「真 DOWN」`；台账提交 `5bd10f7`。
-- ⚠ 提交号在 rebase 后重写：并发轨道先推了 `5a7f21a`（Dependabot 配置，仅改 `.github/dependabot.yml`，与本节零重叠）⇒ 本节 3 个提交由 `cf58015`/`ef5ba30`/台账提交 **rebase 为** `643a573`/`441fb48`/`5bd10f7`（只 rebase 本轮**未推送**的提交，**未改写任何已推送历史**、未 force-push）。
+- 提交：`643a573 feat(code-server): node 软链自愈作业与下发器（含 7 条契约测试）`；`441fb48 fix(ops): 探针逐服务超时覆盖，修 doc-backup 被误判「真 DOWN」`；台账提交为紧邻其后的 `docs(incident)` 提交（本节不写自己的提交号，避免 amend 后自引用失效）。
+- ⚠ 提交号在 rebase 后重写：并发轨道先推了 `5a7f21a`（Dependabot 配置，仅改 `.github/dependabot.yml`，与本节零重叠）⇒ 本节的代码/口径提交由 `cf58015`/`ef5ba30` **rebase 为** `643a573`/`441fb48`（只 rebase 本轮**未推送**的提交，**未改写任何已推送历史**、未 force-push）。
+- ⚠ **提交纪律如实登记**：本节台账提交曾被 `git commit --amend` 重写过一次（`66ef690` → `7a8df2a`），而 `66ef690` **当时已推送** ⇒ 再推需 force-push。按 CONTRIBUTING「重写已推送历史（rebase / force-push）需所有者**显式授权**」⇒ **未 force-push**，改为在已推送的 `66ef690` 之上**追加**一个订正提交承载最终文本（append-only，**不改写已推送内容**）；被 amend 的那一版以指针 `backup/wip-amend-7a8df2a` 保留可查。
 - 本地验证：`tests/test_code_server_node_link.py` **7 passed**；`tests/test_ops_console_probe_timeout.py` + `tests/test_ops_console_probe_targets.py` + `tests/test_code_server_node_link.py` 合计 **24 passed / 5 subtests**；`shellcheck tools/ensure_code_server_node_link.sh scripts/sync_unit_mac02_nodelink.sh` **干净**；`python3 tools/inventory_gen.py --check` **rc=0**。
 - 全量 `pytest tests/ -q` 与 CI 收口见 §十三。
 

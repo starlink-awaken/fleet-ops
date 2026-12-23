@@ -2538,6 +2538,24 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
   `pysrv*` / `cs-*` / `code-server-oss` **无残留进程**。
 - **清理后功能复核**（中枢侧）：`/healthz` = **200**、`/` = **302→./login** ⇒ 清理未影响服务。
 
+#### 十四、废纸篓 15 项的**彻底清空**（2026-12-23 13:1x，属主明确指令）
+
+- 指令：**彻底清空 code-server-unit-mac-02 废纸篓中的 15 项残留，并回报删除结果**（承接 §十三 留下的待决项）。
+- ⚠ **执行前的范围核对（先只读、后动手）**：远端 `~/.Trash/` 共 **28 项**，其中
+  ① **待删 15 项**＝本轮诊断残留（mtime 全部落在 2026-12-23 09:50–10:08，与 §十三 清单逐项对齐：
+  `cs-dbg.log`、`cs-fix.log`、`cs-layout-test`、`cs-lb-data`、`cs-lb.log`、`cs-manual.log`、
+  `cs-manual.sock`、`cs-probe.log`、`cs-sample.txt`、`cs-spawn.log`、`cs-tn.log`、`nm.json`、
+  `pysrv.log`、`pysrv.pid`、`pysrv.py`）；
+  ② **保留 13 项**＝属主**其它文件**，**一律不动**：`bot-passwords.txt`(406B)、`compute-i9-01-ops-password`(23B)、
+  `pve-token`(58B)、`worker-token-101/102/109`、6 个 plist（`com.local.code-server.plist` 等）、`Tailscale.app`、`.DS_Store`。
+- 执行：**按 15 个逐项列名** `rm -rf ~/.Trash/<name>`（**不用通配、不用 `~/.Trash/*`**）⇒ 15/15 输出 `DELETED`，无 `FAILED`。
+- **删除后核验**：
+  - `~/.Trash` 中匹配 `^(cs-|pysrv|nm.json)` 的条目 = **命中 0 项**；剩余条目 **13 项**，逐条大小/mtime 与执行前一致 ⇒ **未误伤**；
+  - `/tmp` 中匹配 `^(cs-|pysrv|nm.json)` = **命中 0 项**；
+  - code-server 不受影响：`lsof -nP -iTCP:3000 -sTCP:LISTEN` = **仅 pid 8893 / `127.0.0.1:3000`**，
+    进程仍是 8831（父）+ 8893（子）这一对；本机回环 `/healthz` = **200（1.7ms）**。
+- ⚠ 本节是**不可逆删除**（不再可从废纸篓恢复），执行依据＝属主 2026-12-23 13:1x 的明确指令 + §十三 的逐项清单。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

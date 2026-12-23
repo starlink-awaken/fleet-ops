@@ -2671,7 +2671,30 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - ⚠ 提交号在 rebase 后重写：并发轨道先推了 `5a7f21a`（Dependabot 配置，仅改 `.github/dependabot.yml`，与本节零重叠）⇒ 本节的代码/口径提交由 `cf58015`/`ef5ba30` **rebase 为** `643a573`/`441fb48`（只 rebase 本轮**未推送**的提交，**未改写任何已推送历史**、未 force-push）。
 - ⚠ **提交纪律如实登记**：本节台账提交曾被 `git commit --amend` 重写过一次（`66ef690` → `7a8df2a`），而 `66ef690` **当时已推送** ⇒ 再推需 force-push。按 CONTRIBUTING「重写已推送历史（rebase / force-push）需所有者**显式授权**」⇒ **未 force-push**，改为在已推送的 `66ef690` 之上**追加**一个订正提交承载最终文本（append-only，**不改写已推送内容**）；被 amend 的那一版以指针 `backup/wip-amend-7a8df2a` 保留可查。
 - 本地验证：`tests/test_code_server_node_link.py` **7 passed**；`tests/test_ops_console_probe_timeout.py` + `tests/test_ops_console_probe_targets.py` + `tests/test_code_server_node_link.py` 合计 **24 passed / 5 subtests**；`shellcheck tools/ensure_code_server_node_link.sh scripts/sync_unit_mac02_nodelink.sh` **干净**；`python3 tools/inventory_gen.py --check` **rc=0**。
-- 全量 `pytest tests/ -q` 与 CI 收口见 §十三。
+#### 十三、CI、全量套件与「幽灵失败」的受控对照（收口，2026-12-23 13:5x–14:0x CST）
+
+- **CI（权威门禁，跑在 `ubuntu-latest`，非本机）**：
+  | run | 提交 | 结果 |
+  |---|---|---|
+  | `51259590114` | `66ef690`（台账 §5.9 二十九） | **success** |
+  | `51259747281` | `33c84d6`（台账订正） | **success** |
+  ⇒ 3 个提交均已在 `origin/main` 祖先链上（`git merge-base --is-ancestor 33c84d6 origin/main` = true）；其后并发轨道推了 Dependabot 的 PR（`56e2ded8`/`2bc94a6b` 等），不影响本节内容。
+- **本地全量 `pytest tests/ -q` 三轮对照**（CONTRIBUTING 要求的「零并发干净环境」）：
+  | 轮次 | 期间并发负载 | 耗时 | 结果 |
+  |---|---|---|---|
+  | 第 1 轮 | **有**（同时 ssh unit-mac-02 做软链挪走实测 + 中枢重启 + scp + 拉观测快照） | 377.51s | 1 failed（`test_watch_tailnet_recovery`，`subprocess.TimeoutExpired` 120s） |
+  | 第 2 轮 | **有**（rebase / push / 台账编辑 / gh 查询 / ps / sample / 300 次 spawn 对照实验） | 381.99s | 1 failed（**另一个**用例 `test_sync_inventory_gate`，同样 120s 超时） |
+  | 第 3 轮（收口） | **零并发**（跑全套期间不执行任何其它命令） | **282.22s** | **2110 passed / 13 skipped / 616 subtests / 0 failed** |
+  ⇒ 两次失败**失败点不固定**（两个不同文件的两条用例）、签名完全相同（`subprocess.run(timeout=120)` 超时）⇒ **不是用例逻辑缺陷**；与本仓既有诊断 `evidence/WATCHDOG-TIMEOUT-DIAGNOSIS-20261217.md` 结论一致：**跑全套时并发施加外部负载 ⇒ 系统级超时幽灵失败**，干净环境零失败（该诊断的对照实验同样给出「带负载 384s/1 failed vs 零并发 194s/0 failed」）。
+  ⇒ 本节改动**不在**任何失败用例的路径上：`git diff d94f776..HEAD --name-only` 仅含本节 §九 的 8 个文件，不含 `watch_tailnet_recovery` / `sync-fleet-inventory` / `ts_proxy_watchdog` 任何文件。
+- **失败残留的取证与定性（本轮新增，不掩盖）**：
+  - 两次失败都在机器上留下了**孤儿子进程**：argv 指向 pytest 造的临时目录假二进制（`/var/folders/.../tmpXXXX/bin/{ssh,curl,logger,systemctl,launchctl,wg,python3}`），`ppid=1`，**etime 最短 2 分钟、最长 7 天**。
+  - `sample` 三个独立孤儿（pid 23814 / 21580 / 44463）各采 800+ 样本，**100% 停在 `_dyld_start`**（动态链接器未完成加载，零进度）。
+  - 机器上同类冻结进程共**数十个**，横跨 7 天以来的多轮测试 ⇒ **机器级、跨轨道、长期存在**的状态，**不是本轮改动造成的**。
+  - ⚠ 由此外推（**H**，未取得内核级证据）：macOS 上进程在 `exec` 完成前被 `SIGKILL` 时信号被延迟到新镜像就绪，而新镜像若卡在 `_dyld_start` 则**既跑不动也杀不掉** ⇒ 这类孤儿不会自然消亡、只能清理。清理属破坏性操作，**待属主批准**（见 §6 遗留登记）。
+  - 受控对照实验（300 次 spawn，未复现挂起）：`/bin/bash -c` 与「临时目录 shebang 脚本」两种形态的 p50 均 2.4–3.2ms、p95 ≤ 3.7ms、**0 次挂起**；仅 C 组出现一次 225.8ms 尖峰 ⇒ 说明触发条件**不是**「shebang 脚本 / `HOME=/tmp/fo-empty-home` / 临时目录」本身，而是低概率的机器级 exec 抖动。
+- **端侧部署一致性终验**：`bash scripts/sync_unit_mac02_nodelink.sh --check` ⇒ **OK 无漂移**（脚本 sha `81b5cf87…`、plist sha `8bd7975d…` 两侧一致；作业加载态 = 1）；软链体检 `state=ok` / `check_rc=0`；作业 `runs = 5`、`last exit code = 0`。
+- **:3000 端到端终验**：端侧回环 `/healthz` = **200（1.3ms）**；中枢 `/healthz` = **200（59.7ms）**、`/` = **302**；监听仍**仅** pid 8893 `127.0.0.1:3000`。
 
 ## 6. 遗留登记
 
@@ -2683,3 +2706,7 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - 本事件**未**由 launchd 迁移批次引起（见 §1 结论 6），两个批次的待执行动作彼此独立。
 - **WG 回程单通已归案（C，2026-12-21 13:1x–13:5x）**：根因 = **站点公网入口对入站连接「静默丢弃」**（从云端 hk-vm 外部视角对三个出口 IP × 22/80/443/17890 做 36 次探测 = 35 次 `Connection timed out`、0 次 open、0 次 refused；**对照组同一条 nc 对云端本机 22 报 `open`、对本机关闭端口报 `Connection refused`** ⇒ 探针正常）⇒ `wg-tsproxy` **结构上不可能建链** ⇒ `ts-proxy-tunnel-wg-hk.service`（17893）的 SOCKS 端口永远 bind 不出来 ⇒ 代理宣称的 "RST-immune primary" **不可用**；**当前全站控制面只由 17892 一条直连 SSH 承载**。✅ 仓内已加只读复检工具 `tools/check-wg-return-path.sh`（两侧同步抓包 + 三态入站探测 + 自检）与 `tests/test_check_wg_return_path.py`（**17 条契约测试全过**）。⚠ **待属主决策（三选一）**：① **推荐**——在 tailnet ACL 放开 `site ↔ cloud-vps-02`（hk-vm），把 17893 的底座从 WireGuard 换成 Tailscale/DERP（**只需站点出站 ⇒ 完全绕开入站不可达**，且保住「无 RST」本意；实测 exec-host-01 的 tailscaled 健康、`cloud-vps-02` 只是**不在站点 netmap 里**）；② 现场收敛站点出口并向运营商申请入站能力（与「网关单一出口」+「5G CPE 欠费 2026-12-23 到期」一起决策）；③ 临时兜底 = 两跳经 home-mac-01（22 端口通，**需加公钥**，不建议常备）。⚠ 丢包的确切层级（运营商 CGNAT / 5G CPE / 网关 DNAT 表）**未取得配置证据（P）**，需现场查网关与 CPE 管理面确认。
 - ✅ **17893 底座已迁到 Tailscale/DERP（2026-12-21 17:0x–17:5x，属主已授权执行）**：上面那个「三选一」的 **① 推荐项已落地** —— tailnet ACL 加了 `{"src":["tag:hv"],"dst":["100.102.71.17"],"ip":["tcp:22"]}`（⚠ ACL 写端点是 **POST** 不是 PUT，body 是完整 ACL 文档；改前 live 是 **77 grants**，改后 78，**仅新增这一条、零丢失**，其余段落逐字节一致），unit 的 SSH 目标从 WireGuard 地址 `10.200.77.1` 改为 tailnet IP `100.102.71.17`，依赖从 `wg-quick@wg-tsproxy` 改为 `tailscaled.service` ⇒ 实测 **17893 恢复 LISTEN**（迁移前从未 bind 成功）、经 17893 访问控制面 **http=302**、watchdog **rc=0 零告警**、`tailscale ping 100.102.71.17` = **pong via 143.203.52.36:41641 ~166 ms**、TCP 22 open。⚠ **同时订正了十三节的两处机理归因**（「hk-vm endpoint 被钉死」是错的 —— WireGuard roaming 正常；真正的丢弃点是**站点入站 NAT 缺端口映射**，而 Tailscale 用 **PCP 申请了映射**才进得来）⇒ 详见 §5.9 十四。
+- ⚠ **机器级「冻结孤儿进程」残留（2026-12-23 14:0x 取证，属主裁定待办，**未动**）**：本机有 **41 个**与 pytest 临时目录相关的进程，其中 **38 个的脚本文件已被删除**（⇒ 可判定为**纯垃圾**：无代码可执行、无监听端口、`ppid=1`、冻结在 `_dyld_start`），etime **最短 2 分钟、最长 7 天**（`sample` 三例各 800+ 样本 100% 停在 `_dyld_start`）；另 **3 个脚本文件仍在**（pid 24366/24368/24369，`com.tailscale.tailscaled.plist` + `bin/curl`，etime 1 天 16 小时）⇒ **可能是他轨在途，一律不动**。
+  - 影响：这类孤儿**不会自然消亡**（macOS 上 `exec` 未完成时 `SIGKILL` 被延迟，新镜像卡在 `_dyld_start` 则既跑不动也杀不掉）⇒ 长期累积；并与 `evidence/WATCHDOG-TIMEOUT-DIAGNOSIS-20261217.md` 记录的「跑全套时 120s 子进程超时幽灵失败」同源（见 §5.9 二十九 §十三 的三轮受控对照）。
+  - **待属主批准的动作**（逐 PID 列出、**不用通配**，本轮**未执行**）：`kill -9` 那 **38 个**脚本文件已删的孤儿（`/var/folders/2s/pr52f6ys76v__sm_q1fkv_n40000gn/T/tmp*/` 下、`watchdog_under_test.sh` / `fakebin/uname` / `bin/{curl,wg,ssh,logger,launchctl,tailscale,systemextensionsctl,python3,systemctl}` 等），**保留**脚本文件仍在的 3 个 ⇒ 清理后建议按该诊断文档的纪律（跑全套时零并发）复跑一次全套做前后对照。
+  - ⚠ 该动作属**破坏性操作**（终止进程）⇒ 按仓库约定与属主偏好，**先列清单待批准**，不自行执行。

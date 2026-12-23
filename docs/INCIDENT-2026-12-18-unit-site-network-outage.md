@@ -2358,6 +2358,129 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
     ⚠ 本次失败的具体 stderr 被收尾管道 `tail -6` 截断 ⇒ **触发原因记 U，不猜**；若再次出现，需带完整输出重跑取证。
 
 
+
+## 5.9 二十八、code-server-unit-mac-02:3000 端侧不响应（A-D30）根因闭合与修复：**绑定形态** ⇒ tailscaled 投递不到本地 socket
+
+#### 一、承接与前置
+
+- 属主指令（2026-12-23 09:48 CST）：**修复 code-server-unit-mac-02:3000 端侧不响应，复跑 ops_selfcheck 并提交台账结果**。
+- 前置状态：§5.9 二十七 已按授权补齐 13 项观测 ACL grant（含 G4 = `host:unit-mac-02-node` → tcp:3000），
+  第八轮自检 verdict=ISSUES，problems 恰好 1 项「**真 DOWN 1 个（非观测受限）: code-server-unit-mac-02**」；
+  该项在 `inventory/hosts.toml` 记为长期缺陷 **A-D30**（「端口在但 HTTP 0 字节 … 根因仍未查明」）。
+- 本节结论：**A-D30 根因已查明并已修复**；真 DOWN 归零；第十轮自检 verdict=**OK**、problems=**[]**。
+
+#### 二、现场事实（全部实测，逐条可复算）
+
+| # | 事实 | 命令 / 出处 | 结果 |
+|---|---|---|---|
+| F1 | 端侧进程在跑 | `ps -Ao pid,ppid,command`（unit-mac-02） | 542 = `node /opt/homebrew/bin/code-server`（ppid 1）；543 = `.../libexec/out/node/entry`（**持有 TCP:3000 LISTEN**，RSS 17MB） |
+| F2 | 事件循环健康、非死锁 | `sample 543 3` | `node::SpinEventLoopInternal → uv_run → uv__io_poll → kevent`（空闲等待） |
+| F3 | 端侧历史：绑 tailnet IP 后重试 4 天才成功 | `~/.local/share/code-server/coder-logs/code-server-stderr.log` | 2026-12-04 06:30 → 12-08 02:00 反复 `error listen EADDRNOTAVAIL: address not available 100.124.50.75:3000`；**12-08 02:00:15 成功**（`HTTP server listening on http://100.124.50.75:3000/`） |
+| F4 | 配置写死 tailnet IP | `~/.config/code-server/config.yaml`（0600） | `bind-addr: 100.124.50.75:3000`（**带 2026-11-08 决策注释**：「LAN全接口→tailnet-only(学splash 8001); 本地访问走 ssh -L 3000:localhost:3000」） |
+| F5 | 端侧自连 tailnet IP = 空回 | `curl -sv http://100.124.50.75:3000/healthz`（端侧本机） | `Connected` → `Empty reply from server`（0 字节） |
+| F6 | 中枢侧同样空回 | 中枢 `curl -sv http://100.124.50.75:3000/healthz` | `Connected` → `Empty reply from server`；Python 直连：connect 0.001s 后 `recv 0 bytes` |
+| F7 | **中枢探测前后，端侧内核 netstat 零新增连接记录** | 端侧 `netstat -an | grep '\.3000 '`（探测前 15 条 / 探测后 15 条，全是 MBP 历史 TIME_WAIT） | **中枢的连接从未进入端侧内核 TCP 栈** |
+| F8 | 同节点同 IP 的其它端口正常 | 中枢 `curl` → `100.124.50.75:8000`（omlx）/ `:8001`（splash-dense） | **401 / 200**，3–5ms |
+| F9 | tailnet 链路健康 | 中枢 `tailscale ping 100.124.50.75` | `pong from unit-mac-02 via 192.168.77.200:64187 in 4ms`（直连，非 DERP） |
+| F10 | ACL **已放行** | 端侧 `tailscale debug netmap` → PacketFilter rule4 | Srcs = `100.111.221.105/32`（中枢）+ `fd7a:…:252b:dd6a/128`；Dsts 含 `100.124.50.75` **ports 3000-3000**（另有 22/8000/8001/8002/11434）⇒ **ACL 无缺口** |
+| F11 | serve 未抢占 3000 | 端侧 `tailscale serve status`（修复前） | 仅 `svc:omlx-studio-01`（TCP 80 → 127.0.0.1:8000） |
+| F12 | **绑定形态差异** | 端侧 `netstat -an | grep LISTEN` | `*.8000` / `*.8001` / `*.8002`（**通配**，⇒ F8 正常） vs `100.124.50.75.3000`（**独占 tailnet IP**，⇒ F6 空回） |
+| F13 | 同款实例绑回环**完全正常** | 端侧新起 `--bind-addr 127.0.0.1:3006 --log trace` | `/healthz` = **HTTP 200**、`/` = **200（76ms）**；日志 `Extension host agent started`、`[WebClientServer] host: 127.0.0.1:3006` ⇒ **代码与 bundle 完好** |
+| F14 | **本机访问自己的 tailnet IP 这条路径本身不通** | 端侧普通 python 服务绑 `0.0.0.0:3008` | `127.0.0.1:3008` = **200（1.4ms）**；`100.124.50.75:3008` = **8s 超时 0 字节**，服务端日志只有那一次请求 ⇒ 端侧本机打自己 tailnet IP **不可作为服务好坏的判据** |
+| F15 | 代码侧无异常 | 本地拉取 `libexec/out/node/*.js` + `routes/vscode.js` | 走 `eval(import(out/server-main.js))` **进程内加载**（不 spawn `bin/code-server-oss`）；`ensureVSCodeLoaded` 失败会 `logError` + `next(error)` ⇒ 但日志**无** `CodeServerRouteWrapper` 错误 ⇒ 请求未进 express 路由层 |
+| F16 | 监管方已存在 | `/Library/LaunchDaemons/com.local.code-server.plist` | Label `com.local.code-server`、KeepAlive+RunAtLoad、ProgramArguments 仅 `/opt/homebrew/bin/code-server`（**读 config.yaml，无硬编码 bind**） |
+
+#### 三、逐条排除（假设 → 证伪依据）
+
+| 假设 | 结论 | 证伪依据 |
+|---|---|---|
+| 实例状态坏 / user-data-dir 损坏 | **排除** | F13：全新 `--user-data-dir` 同款实例绑回环即 200/200 |
+| bundle 缺 `node` 二进制 | **排除（非本因）** | 手工跑 `libexec/lib/vscode/bin/code-server-oss` **成功**（`Server bound to /tmp/cs-manual.sock` + `Extension host agent started`）；且 CLI 走进程内 import，**不依赖**该脚本 |
+| code-server 代码缺陷 / 扩展宿主不启动 | **排除** | F13：绑回环时 VS Code server 正常加载、工作台可进 |
+| 端侧进程没起 / 端口没监听 | **排除** | F1：pid 543 LISTEN 在，且 F3 显示 12-08 起就在服务 |
+| ACL 未放行 | **排除** | F10：端侧 netmap rule4 已含 中枢→:3000 |
+| tailscale serve 抢占 3000 | **排除** | F11 |
+| tailnet 链路 / 节点离线 | **排除** | F8 + F9：同 IP 其它端口 401/200，ping 直连 4ms |
+| **「端侧自连自己 tailnet IP 失败」= 服务坏** | **判据本身无效** | F14：普通服务同样超时 ⇒ **此前所有「本机自连 = 000」的证据都是本地假象**（含 §5.9 二十七 §八 里那条「端侧自连 127.0.0.1:3000/healthz = 000」） |
+
+#### 四、根因（四段证据链闭合）
+
+1. **服务侧代码与 bundle 完好**（F13）⇒ 不是 code-server 的问题；
+2. **ACL 已放行**（F10）⇒ 不是策略问题；
+3. **中枢的连接从未进入端侧内核 TCP 栈**（F7）⇒ 流在 tailscaled 用户态 netstack 握手后即被关闭 ⇒ 表现为「Connected 后 0 字节 / Empty reply」；
+4. **同节点同 IP 上，通配绑定（`*:8000`）可达、独占 tailnet IP 绑定（`100.124.50.75:3000`）不可达**（F8 + F12）⇒ 差异只在**绑定形态**。
+
+⇒ **根因：code-server 以 `bind-addr: 100.124.50.75:3000` 独占绑定 tailnet IP ⇒ tailscaled 的入站投递路径不把它当作可投递到本地 socket 的对象 ⇒ 握手在用户态完成、随即关闭，HTTP 层永远拿不到字节。**
+⇒ 这是 **2026-11-08「tailnet-only」决策的实现方式选错**（意图正确、实现手段与 tailscaled 投递语义冲突），不是新故障，也与 A-D30 的历史记录（12-04 前的 EADDRNOTAVAIL 循环）是**两个不同的问题**。
+
+#### 五、修法与执行（保持 11-08 原始意图，不回退 LAN 暴露）
+
+- **不采用 `0.0.0.0:3000`**：那会重新把 code-server 暴露到整个单位 LAN，**违背 11-08 的明确决策**（config.yaml 注释原文：LAN全接口→tailnet-only）。
+- 采用**仓内既有模式**（unit-mac-04 网关、端侧 `svc:omlx-studio-01` 已在用）：**绑回环 + tailscale serve 代理**。
+
+| # | 写操作 | 对象 | 回滚 |
+|---|---|---|---|
+| W1 | 备份配置 | `~/.config/code-server/config.yaml` → `config.yaml.bak-20261223T0210Z` | — |
+| W2 | `bind-addr` 改为 `127.0.0.1:3000`（附订正注释） | 同上 | W1 备份 |
+| W3 | `tailscale serve --bg --http=3000 http://127.0.0.1:3000` | 端侧 serve 配置 | `tailscale serve --http=3000 off` |
+| W4 | 停旧孤儿实例（pid 542/543） | 端侧 | launchd 自动拉起新实例（实际发生：8831/8893，监听 `127.0.0.1:3000`） |
+| W5 | 补 `ln -sfn /opt/homebrew/opt/node@22/bin/node .../libexec/lib/vscode/node` | brew Cellar 内 | 删除该软链（**brew 重装会覆盖**） |
+| W6 | 注册表 `expose: native → serve` + `serve_target` | 仓内 + 中枢部署目录 | 随提交回退 |
+| W7 | `tools/ops_console.py` 新增**口径⑤** | 仓内 + 中枢部署目录 | 随提交回退 |
+
+- W5 性质说明：brew 打包**缺了 bundle 根的 `node` 二进制** ⇒ `libexec/lib/vscode/bin/code-server-oss` 本应不可执行；CLI 走进程内 import **不依赖**它（故与本根因无关），但该脚本**本应可用** ⇒ 作为打包缺件一并补齐并登记。
+- W2 的直接效果：端侧 `HTTP server listening on http://127.0.0.1:3000/`（`~/Library/Logs/WorkAgent/code-server.log`，2026-12-23T02:10:18Z）。
+
+#### 六、验证证据（修复后）
+
+- **中枢侧**：`curl -H "Host: unit-mac-02.starling-lungfish.ts.net" http://100.124.50.75:3000/healthz` = **HTTP 200** `{"status":"expired","lastHeartbeat":0}`（34ms）；
+  `/` = **302 → ./login**（0.68s，**真实加载了 VS Code server**：端侧 RSS 17MB → 80MB）；`/login` = **200**。
+- **serve 语义登记**：中枢裸 IP（**不带 Host 头**）= **404** ⇒ tailscaled 按 **Host 头**做 vhost 匹配 ⇒ 观测面必须带 FQDN Host 头（已落进仓内口径⑤）。
+- **第十轮 ops_selfcheck**（2026-12-23 10:1x CST，直连 tailnet）：**verdict = OK，problems = []**；
+  INFO：`服务观测: 共 60 项 · DOWN 4（其中观测受限 4，真 DOWN 0）`、`VIP 健康: 21/21 有响应`、`网关 upstream 后端全部可达（8 个）`、`网关受保护路径 /services 可达（50 项）`、`firing=14 crit=4 stale=7 silenced=0`。
+- **观测明细**（`/api/observe`，observed_at 2026-12-23T10:15:19+0800）：分布 **UP 37 + UP_AUTH 11 = 48 有应答 / DOWN 4 / NOT_EXPOSED 8**；
+  `code-server-unit-mac-02` = **state=UP, http=200, latency_ms=6.0, probe_kind=serve-node-ip, probe_target=http://100.124.50.75:3000/healthz`。
+- **剩余 4 项 DOWN 全部 `observer_blind=true`（观测受限，非服务宕机）**：omlx（100.68.80.44:8000）、ollama（100.68.80.44:11434）、pve-web-ui（100.100.39.106:8006）、lm-studio-home-pc-01（100.64.43.36:1234）—— 均为**承接自二十七节 §八**的既有定性，本节未处置。
+
+#### 七、仓内口径同步（本节的代码改动）
+
+- `tools/ops_console.py` 新增**口径⑤**：**远端 serve 且无 vip** 的服务 ⇒ 先按节点 **100.x 字面量**连（绕开中枢 MagicDNS v6 优先与单位网节点 MagicDNS 缺失，承接二十六节结论），**Host 头带节点 FQDN**（tailscaled vhost 匹配必需）；字面量连不上再**回落 FQDN URL**。
+  ⇒ 既有 19 条 serve 条目**全部带 vip**，走的是原 vip 分支 ⇒ **行为不变、零回归面**；code-server 是**第一条**走口径⑤的条目。
+- `config/tailscale-service-registry.toml`：`code-server-unit-mac-02` 的 `expose` 由 `native` 改为 `serve`，新增 `serve_target = "http://127.0.0.1:3000"`；note **追加式**订正（A-D30 根因与修法），**未改写 12-17 原文**。
+- `tests/test_ops_console_probe_targets.py`：11 → **12 条**契约测试（新增「字面量失败回落 FQDN」用例，并把「access_name ≠ MagicDNS 名」用例升级为口径⑤的完整断言）⇒ **12 passed**。
+- lint 基线：`ruff check tools/ops_console.py` 改动前 **22** 项 / 改动后 **21** 项；测试文件 2 → 2 ⇒ **无新增 lint 债务**。
+- 部署：中枢 `/home/ops/Project/fleet-ops`（**非 git 检出目录**，按文件同步）备份 `tools/ops_console.py.bak-20261223T0214Z`、`config/tailscale-service-registry.toml.bak-20261223T0214Z` ⇒ 同步后 sha256 **双向一致**（`28750c891d840e7695890a092ca699dd8d6b122a8fe31061697be11a4e7560b2` / `fc766ed6b6e094de2c692f950a7fdf260c417cf94f6c3125d7633546e5484e54`）⇒ 重启 `fleet-ops-console.service` → **active**，`/api/observe` 200 / 1.6s。
+
+#### 八、暴露面变化评估（如实记账）
+
+- **改前**：3000 端口虽在 ACL 里对 `tag:ops` 放行，但**对所有 tailnet 成员实际都不可达**（F6/F7）⇒ 暴露面名义存在、实际为零。
+- **改后**：`tailscale serve` 只对 **ACL 放行者**生效 ⇒ 中枢（tag:ops）可达；**未授权身份仍连不到**（tailscaled 不在该端口上为其放行）⇒ **未新增外溢**。
+- **LAN 面**：code-server 只听 `127.0.0.1:3000` ⇒ **LAN 不可见**，与 11-08「不暴露 LAN」的意图一致（未回退成 `0.0.0.0`）。
+- ⚠ **端口 3000 的 tailnet 暴露面仍由 §5.9 二十七 的 grant（`tag:ops` → `host:unit-mac-02-node`:3000）决定**，是否长期保持暴露**仍待属主裁定**（承接二十七节 §九）。
+- ⚠ code-server 是**远端 IDE 入口**，本轮修的是「可达性」，**未改动其认证面**（仍是 config.yaml 里的密码认证，600 权限）。
+
+#### 九、本节未做 / 如实登记
+
+- **`tools/vip_health.py` / `tools/anycast_http_probe.py` 的 3xx 口径仍未改**（承接二十七节 §十，仍是待办）。
+- **剩余 4 项 DOWN 未处置**：omlx/ollama 服务未起、lm-studio-home-pc-01 宿主离线、pve-web-ui 路径侧 **U**（承接二十七节 §八，属他轨/待取证）。
+- ⚠ **「本机访问自己的 tailnet IP 失效」（F14）的机理未定位**（macOS + Tailscale hairpin 层）⇒ 记 **U**；但已确认它**不影响跨机可达性**，且它使「端侧自连」这一判据永久失效 ⇒ 以后**不得再用它判服务好坏**。
+- **code-server 仍未纳入 fleet-ops 侧统一监管**：现由端侧 `com.local.code-server` LaunchDaemon（KeepAlive+RunAtLoad）监管；属主待决项「是否纳入 fleet-ops 的 launchd 监管」保持未决（本节只保证现状可持续，不改监管归属）。
+- **端侧诊断临时文件未清**（权限闸拦 `rm -rf`）：`/tmp/cs-*`（probe/dbg/spawn/fix/tn/lb/layout-test、cs-manual.*、cs-sample.txt、pysrv.py、nm.json 等）留在端侧 /tmp，交由系统清理；其中 `pysrv.py` 是本节的对照服务脚本，**对应进程已 pkill**。
+- **brew Cellar 内的 `node` 软链（W5）会随 `brew reinstall code-server` 消失** ⇒ 登记为待复核项。
+- **并发轨道在工作树里那条未提交的注册表 note 改动（omlx 网关）未代提交**，仍留在工作树（中枢现装副本已含该 note，本节同步未造成回退）。
+- **告警面** `crit=4` 与二十七节同源（fleet 检查轨条目：unit-mac-04/fleet:log-rotation-lan、unit-mac-04/fleet:serve-e2e-local、infer-01/swap、control-01/heartbeat:sqlite-backup-mbp）⇒ 与本节改动**无因果关系**。
+
+#### 十、提交与 CI
+
+- 提交范围（本节 4 个文件，按显式路径 `git add` + 暂存区白名单守卫）：
+  `tools/ops_console.py`、`tests/test_ops_console_probe_targets.py`、`config/tailscale-service-registry.toml`、`docs/INCIDENT-2026-12-18-unit-site-network-outage.md`。
+- ⚠ **提交归属的实际情况（如实登记，不掩饰）**：本节 3 个代码/注册表文件（口径⑤ + 新契约测试 + code-server 的 serve 口径）
+  在我暂存之后，被**并发轨道**的提交 `6ba6c7f fix(ops): 收口服务注册与探针口径` **一并扫入**
+  （共享主树下无法阻止另一轨道执行 `git commit` 时带走暂存区内容）⇒ 那次提交里同时含并发轨道自己的 2 条注册表 note 改动与本节的 3 处改动；
+  我原计划「只暂存本节那一个注册表 hunk」已因此不成立。**内容层面无冲突、无覆盖**：本节的 3 处改动与并发轨道的 2 条 note 均完整在 `6ba6c7f` 中。
+  ⇒ **本节台账（本文档）由我单独提交**。
+- CI：以本地实测为准，run 号见下方追加。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

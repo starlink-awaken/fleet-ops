@@ -33,6 +33,12 @@ class VipReconcileTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             mod.remote_serve_cmd({"host": "no-such-host", "vip": "svc:x", "vip_port": 80, "local_port": 1})
 
+    def test_cli_help_lists_quiet(self):
+        import subprocess
+        r = subprocess.run([sys.executable, str(BIN), "--help"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("--quiet", r.stdout)
+
     def test_reconcile_retries_after_timeout(self):
         t = mod.load_targets()[0]
         with mock.patch.object(mod.subprocess, "run", side_effect=[subprocess.TimeoutExpired("ssh", 20), mock.Mock(returncode=0, stdout="", stderr="")]) as run, \

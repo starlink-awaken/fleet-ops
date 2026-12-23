@@ -119,6 +119,7 @@ def main() -> int:
     ap.add_argument("--reconcile", action="store_true", help="仅对传输层失败的服务重下发 serve 并复测")
     ap.add_argument("--only", default="")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--quiet", action="store_true", help="只打印失败项和汇总")
     ap.add_argument("--timeout", type=float, default=6.0)
     args = ap.parse_args()
     targets = load_targets(args.only)
@@ -167,7 +168,7 @@ def main() -> int:
         if not row["ok"]:
             failed = True
         results.append(row)
-        if not args.json:
+        if not args.json and not (args.quiet and row["ok"]):
             status = "OK" if row["ok"] else "DEAD"
             print(f"{status:4} {t['name']:28} {row.get('http') or '000'} {t['url']}" +
                   (f" [{row['action']}]" if row.get('action') != 'none' else ''))

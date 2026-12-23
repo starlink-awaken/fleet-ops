@@ -1,0 +1,35 @@
+"""Unit tests for tailscale_vip_reconcile (read-only; no network/SSH)."""
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "tools" / "tailscale_vip_reconcile.py"
+spec = importlib.util.spec_from_file_location("vip_reconcile", BIN)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class VipReconcileTests(unittest.TestCase):
+    def test_load_targets_19_vips(self):
+        targets = mod.load_targets()
+        self.assertEqual(len(targets), 19)
+        self.assertTrue(all(t["vip"].startswith("svc:") for t in targets))
+        self.assertTrue(all(t["url"].startswith("http://") for t in targets))
+
+    def test_alert_sink_uses_health(self):
+        ts = {t["name"]: t for t in mod.load_targets()}
+        self.assertTrue(ts["genesis-alert-sink"]["url"].endswith(":9099/health"))
+
+    def test_remote_serve_cmd_for_all_hosts(self):
+        for t in mod.load_targets():
+            cmd = mod.remote_serve_cmd(t)
+            self.assertTrue(cmd[:1] == ["ssh"], t["name"])
+            self.assertIn("--service=" + t["vip"], " ".join(cmd))
+
+    def test_remote_serve_cmd_unknown_host(self):
+        with self.assertRaises(RuntimeError):
+            mod.remote_serve_cmd({"host": "no-such-host", "vip": "svc:x", "vip_port": 80, "local_port": 1})
+
+if __name__ == "__main__":
+    unittest.main()

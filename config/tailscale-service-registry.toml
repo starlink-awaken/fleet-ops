@@ -716,10 +716,10 @@ local_port = 9099
 expose = "serve"
 vip_service = "svc:genesis-alert-sink"
 protocol = "http"
-health_path = "/"
+health_path = "/health"
 manage = "systemd:genesis-alert-sink.service"
 tier = "T1"
-note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）"
+note = "告警审计落盘；grants 限定具体设备 IP；2026-12-15 自 unit-mac-04 迁至 genesis-obs-01；2026-12-17 实测 LISTEN 127.0.0.1 正常，跨机走 serve VIP（tailnet IP 直连系回环绑定+ACL 设计性不可达，非故障）；2026-12-23 实测订正：本机与 VIP 的 / 均 404、/health 返回 200 且 body=ok，health_path 由 / 修正为 /health（原 2026-12-17“404 路径待核”已核）。"
 
 [[service]]
 

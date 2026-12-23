@@ -9282,3 +9282,53 @@ pusher 是 `cat | ssh cat > file` 流式落盘，NAS 端 mtime 全变成「推�
 ⇒⇒ ⚠⚠⚥ **中枢的仓同步仍被并发会话的在途文件阻塞**（§0.87 同日复核：中枢仓还停在 `8b54b20`，`git status --short` 11 项脏/未跟踪 ⇒⇒ `git merge --ff-only` 会被「untracked working tree files would be overwritten」拒绝）⇒⇒ ⇒ **本节的判据与探针改动要等中枢同步到含它的 revision 之后才对现网生效** ⇒⇒ 在此之前，live 的 crit 仍会挂着（这是**预期**，不是改动失效）。
 ⇒⇒ ⚠ **中枢侧还有一条现在就能查出来的独立问题**：中枢 `fleet/drift-generated-generated`（warn，首现 2026-12-11 16:51）**不是**本节改动引起的 ⇒⇒ 它的真因是中枢**旧仓**里的半成品契约：中枢本地的 `inventory/hosts.toml` 用了 host 级 `status="retired"`（mbp-5-rex / embp2014），而中枢仓里的 `tools/fleetlib.py` 还没有 `retired` 枚举 ⇒⇒ 本地 `inventory_gen --check` 直接报 `status='retired' 不在 ('active','proposed','optional','unregistered')` ⇒⇒ **origin/main 早已修好（PR #71）**，中枢只是取不到 ⇒⇒ 同步后自愈。
 ⇒⇒ ⚠ **待用户裁决（仍不擅自做）**：中枢仓同步涉及并发会话的在途文件 ⇒⇒ 代它处置会破坏别人的在途工作 ⇒⇒ 只交接不代做；同机上的 `hawkui/direct.py` 面板直读修复（PR #72）同样要等它同步 + 重启 hawkui 才生效。
+
+---
+
+## §0.92 tailscaled-health-watchdog 泛化为通用 T0 组件并铺到 7 台（2026-12-23）
+
+### 背景
+- §0.90 定案: 掉线根因是「控制面 TCP 僵尸连接」（`backoff:14 rto:120000 cwnd:1`，`lastrcv` 800s+ 无数据），Keepalive 只探空闲对端 ⇒ 永不触发。
+- 已给 `tools/ts_controlplane_proxy.py` 加 `TCP_USER_TIMEOUT=180s`，但该修复**只覆盖经代理的连接**；控制面在 NO_PROXY 里 ⇒ 直连路径无保护。
+- 用户裁决（2026-12-23，AskUserQuestion）: **保持直连 + 靠 watchdog**（不改路由、不全局调 `tcp_retries2`）。
+
+### 改动（本地 + 已部署 7 台）
+1. `deploy/net01/tailscaled-health-watchdog.sh`
+   - 原 `EXPECTED_HOST="${TAILSCALED_WATCHDOG_HOST:-unit-net-01}"` ⇒ 在非 unit-net-01 主机上**静默 exit 0**（装了也不干活）。
+   - 改为 `EXPECTED_HOST="${TAILSCALED_WATCHDOG_HOST:-}"`；判定 `if [ -n "$EXPECTED_HOST" ] && [ "$host" != "$EXPECTED_HOST" ]; then exit 0; fi`
+   - ⇒ 默认任意主机名都执行；显式设置时仍钉死单机。
+2. `deploy/net01/tailscaled-health-watchdog.service`
+   - `Description=Recover unit-net-01 tailscaled …` ⇒ `Description=Recover tailscaled when its control-plane state is stale`。
+3. `deploy/net01/install-tailscaled-health-watchdog.sh`
+   - 新增 `--host <hostname>` 参数: 写入 drop-in `/etc/systemd/system/tailscaled-health-watchdog.service.d/10-pin-host.conf`（`Environment=TAILSCALED_WATCHDOG_HOST=<name>`）。
+   - 不传 `--host` 时，若存在旧 pin drop-in 则改名 `.disabled-<STAMP>`（保证可回退）。
+   - 新增 `-h/--help`。
+
+### 测试
+- `tests/test_tailscaled_health_watchdog.py` 新增 3 用例:
+  - `test_runs_on_any_host_when_not_pinned`
+  - `test_pinned_host_mismatch_is_a_noop`
+  - `test_pinned_host_match_still_works`
+  - `_run()` 新增 `pin_host` 参数（`None` 时显式 pop 掉环境变量，避免宿主机残留污染）。
+- 结果: **9 tests OK**；`bash -n` 通过。
+
+### 部署（7 台，均 `enabled` + `active`）
+| 节点 | 部署前 | 部署后 |
+|---|---|---|
+| um870 | 已有（unit-net-01 时代） | enabled/active，未动 |
+| unit-net-01 | 已有 | enabled/active，未动 |
+| 285h-01 | 无 | ✅ 新装 |
+| 285h-02 | 无 | ✅ 新装 |
+| 285h-03 | 无 | ✅ 新装 |
+| infra-ops-01 | 无（仅 ts_proxy_watchdog） | ✅ 新装（需 `sudo -n`） |
+| unit-hv-03 | 无 | ✅ 新装（有旧版本，已备份 `.bak-20261223-031047-tailscaled-watchdog`） |
+
+### 端到端实证（不是「看它 active」就算完）
+用假 `tailscale`（返回 stale）+ 假 `systemctl` 在真机上跑 5 次，阈值 3:
+- `285h-02`、`infra-ops-01`、`285h-03` 均 `restarted=YES restart_calls=1`（第 3 次触发，第 4/5 次被 900s cooldown 挡住）。
+- ⚠ 首次测试脚本有 bug: `$TD` 未 `export` ⇒ marker 落到 `/RESTARTED` ⇒ 误判 `restarted=NO`。已修（`export TD`）并清理 `/RESTARTED`。
+
+### 仍未解决（诚实记录）
+- 控制面直连路径的 TCP 僵尸**没有根治**，只是把「人工发现 → 重启」变成「自动发现 → 重启」，恢复时间从数十分钟压到 ≤3 分钟（3×60s 采样 + 判定）。
+- 真正根治仍需: ① 控制面改走代理（用户已否）；② 全局调 `tcp_retries2`（风险高，未做）；③ 或等 tailscaled 上游支持 per-socket timeout。
+- `unit-mac-01/03/04`、`unit-nas-01` 是 macOS/容器形态，systemd watchdog 不适用 ⇒ 仍无自动恢复。

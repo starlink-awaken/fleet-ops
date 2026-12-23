@@ -1,5 +1,5 @@
 [Unit]
-Description=Recover unit-net-01 tailscaled when its control-plane state is stale
+Description=Recover tailscaled when its control-plane state is stale
 After=tailscaled.service
 Wants=tailscaled.service
 

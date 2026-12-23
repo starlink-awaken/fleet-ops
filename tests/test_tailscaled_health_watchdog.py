@@ -47,7 +47,7 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run(self, status, *, rc=0, threshold=3, cooldown=900):
+    def _run(self, status, *, rc=0, threshold=3, cooldown=900, pin_host=None):
         env = os.environ.copy()
         env.update(
             {
@@ -69,6 +69,10 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
                 "PATH": f"{self.fake}:{env.get('PATH', '')}",
             }
         )
+        if pin_host is None:
+            env.pop("TAILSCALED_WATCHDOG_HOST", None)
+        else:
+            env["TAILSCALED_WATCHDOG_HOST"] = pin_host
         return subprocess.run(
             [str(WATCHDOG)], env=env, text=True, capture_output=True, check=False,
             stdin=subprocess.DEVNULL, timeout=30,
@@ -116,6 +120,24 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
         result = self._run({}, rc=1)
         self.assertEqual(result.returncode, 0)
         self.assertFalse(self.restart_marker.exists())
+
+    def test_runs_on_any_host_when_not_pinned(self):
+        """2026-12-23: 默认不钉主机名 ⇒ 可在任意 T0 节点部署。"""
+        for _ in range(3):
+            self.assertEqual(self._run(self._stale(), pin_host=None).returncode, 0)
+        self.assertTrue(self.restart_marker.exists())
+
+    def test_pinned_host_mismatch_is_a_noop(self):
+        """钉了别的主机名 ⇒ 必须静默退出, 不得重启。"""
+        for _ in range(5):
+            result = self._run(self._stale(), pin_host="some-other-host")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.restart_marker.exists())
+
+    def test_pinned_host_match_still_works(self):
+        for _ in range(3):
+            self.assertEqual(self._run(self._stale(), pin_host="unit-net-01").returncode, 0)
+        self.assertTrue(self.restart_marker.exists())
 
     def test_service_timer_and_installer_policy(self):
         service = SERVICE.read_text()

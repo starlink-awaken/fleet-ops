@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# unit-net-01 tailscaled health watchdog.
+# T0 unit-node tailscaled health watchdog (2026-12-23: 从 unit-net-01 专用改为
+# 任意节点通用; 2026-12-17 首次落地).
 #
 # This is a mitigation for a daemon that remains Running while its control-plane
 # map becomes stale. It only restarts after consecutive stale observations and
 # enforces a long restart cooldown so it cannot create a restart storm.
+#
+# TAILSCALED_WATCHDOG_HOST 留空 = 任意主机名都执行(默认, 便于批量部署);
+# 显式设置时仅在该主机名上执行, 用于需要钉死单机的场景.
 set -u -o pipefail
 
-EXPECTED_HOST="${TAILSCALED_WATCHDOG_HOST:-unit-net-01}"
+EXPECTED_HOST="${TAILSCALED_WATCHDOG_HOST:-}"
 TS_BIN="${TAILSCALE_BIN:-/usr/bin/tailscale}"
 TS_SOCKET="${TAILSCALE_SOCKET:-/var/run/tailscale/tailscaled.sock}"
 SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-/usr/bin/systemctl}"
@@ -25,7 +29,9 @@ if [ "$(id -u)" -ne 0 ] && [ "${TAILSCALED_WATCHDOG_ALLOW_NONROOT:-0}" != "1" ];
 fi
 
 host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)
-[ "$host" = "$EXPECTED_HOST" ] || exit 0
+if [ -n "$EXPECTED_HOST" ] && [ "$host" != "$EXPECTED_HOST" ]; then
+  exit 0
+fi
 [ -x "$TS_BIN" ] || exit 0
 [ -x "$SYSTEMCTL_BIN" ] || exit 0
 [ -x "$PYTHON_BIN" ] || exit 0

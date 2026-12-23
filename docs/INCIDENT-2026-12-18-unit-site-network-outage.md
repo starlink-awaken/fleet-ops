@@ -2481,6 +2481,26 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
   ⇒ **本节台账（本文档）由我单独提交**。
 - CI：以本地实测为准，run 号见下方追加。
 
+#### 十一、CI 与一致性复核（收口，2026-12-23 10:25–10:35 CST）
+
+- **CI**：run `51228145070`（head `99293ab`）= **success**（job: test → success；清单同步检查 / 依赖冒烟 / 单元测试 /
+  pytest 入口 / shellcheck / hawkui 前端健康 **全部通过**）。
+- **本地全量复算**（真实仓，`pytest tests/ -q`）：**2095 passed / 13 skipped / 611 subtests passed**（265.16s）⇒ **零失败**
+  （较二十七节的 2088 passed 增 7 条：本节新增契约测试 1 条 + 并发轨道同期新增用例）。
+- **部署一致性**：中枢 `/home/ops/Project/fleet-ops/tools/ops_console.py` 的 sha256 =
+  `28750c891d840e7695890a092ca699dd8d6b122a8fe31061697be11a4e7560b2` = **提交态同一文件 sha256** ⇒ 线上跑的就是仓内版本；
+  中枢现装 `config/tailscale-service-registry.toml` 与**本节提交态逐行一致**（diff **0 行**）⇒ 观测面读的就是仓内口径。
+- **观测面终态**：修复后连续两轮自检（第十轮 10:1x / 第十一轮 10:2x CST）**verdict 均为 OK、problems 均为 []**；
+  `服务观测: 共 60 项 · DOWN 4（其中观测受限 4，真 DOWN 0）`、`VIP 健康: 21/21 有响应`；
+  `/api/observe` 明细里 `code-server-unit-mac-02` = **UP / http 200 / 6.0ms / probe_kind=serve-node-ip** ⇒ 读数稳定非偶发。
+- **端侧终态**：`lsof -nP -iTCP:3000 -sTCP:LISTEN` = **127.0.0.1:3000**（code-server，pid 8893）；
+  `tailscale serve status` = `http://unit-mac-02:3000 → proxy http://127.0.0.1:3000`；
+  `~/Library/Logs/WorkAgent/code-server.log` 记录 `HTTP server listening on http://127.0.0.1:3000/`（02:10:18Z）+
+  `Extension host agent started.`（10:15:59Z，**VS Code server 确已加载**）。
+- **密钥纪律终检**：本节台账与代码改动内**零**真实形态 token；未打印、未入库任何凭据。
+- **提交范围复核**：本节台账提交 `99293ab` 暂存区**正好 1 个文件**（白名单守卫 GUARD_PASS）；
+  并发轨道在途的 `tests/test_ts_controlplane_proxy.py`、`tools/ts_controlplane_proxy.py` **未代提交**，仍留在工作树。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

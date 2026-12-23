@@ -43,6 +43,11 @@
     <string>__USER__</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- 2026-12-23：把 node 依赖钉到**非 Cellar** 的独立运行时 ⇒ 守卫脚本优先用它，
+         brew reinstall/upgrade/uninstall node@22 都不再影响 code-server 的 node 依赖。
+         该文件由 tools/install_standalone_node.sh 从 nodejs.org 官方包安装并校验 sha256。 -->
+    <key>FLEETOPS_RUNTIME_NODE</key>
+    <string>__HOME__/.local/share/fleet-ops/runtime/node/bin/node</string>
   </dict>
 
   <key>StandardOutPath</key>

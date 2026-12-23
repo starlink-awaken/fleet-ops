@@ -2696,6 +2696,114 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - **端侧部署一致性终验**：`bash scripts/sync_unit_mac02_nodelink.sh --check` ⇒ **OK 无漂移**（脚本 sha `81b5cf87…`、plist sha `8bd7975d…` 两侧一致；作业加载态 = 1）；软链体检 `state=ok` / `check_rc=0`；作业 `runs = 5`、`last exit code = 0`。
 - **:3000 端到端终验**：端侧回环 `/healthz` = **200（1.3ms）**；中枢 `/healthz` = **200（59.7ms）**、`/` = **302**；监听仍**仅** pid 8893 `127.0.0.1:3000`。
 
+## 5.9 三十、code-server 的 node 依赖**迁出 Cellar**（属主授权）+ `brew reinstall` 后 3000 端到端复验
+
+#### 一、指令与授权
+
+- 属主指令（2026-12-23 14:17 CST）：「请授权将 code-server 的 node 依赖迁出 Cellar，并验证 brew reinstall 后 3000 端到端可用」。
+- 承接二十九节：软链自愈机制已在端侧跑起来，但**软链目标仍指向 Cellar 内的 node**（`/opt/homebrew/opt/node@22/bin/node`，物理路径在 `Cellar/node@22/22.23.4_2/` 内）⇒ 那不算「迁出 Cellar」。
+
+#### 二、依赖的真实形状（勘查实测：code-server 4.112.0_1 · node@22 22.23.4_2）
+
+node 依赖其实有**三层**，必须分开说：
+
+| 层 | 位置 | 谁在用 | 会不会被 brew 打断 |
+|---|---|---|---|
+| ① VS Code server 的 node | `<code-server>/libexec/lib/vscode/node` | `libexec/lib/vscode/bin/code-server-oss` 写死 `"$ROOT/node"` | **`brew reinstall code-server` 必丢**（实测已验证） |
+| ② CLI 的解释器 | `/opt/homebrew/bin/code-server`（symlink → Cellar）的 shebang `#!/opt/homebrew/opt/node@22/bin/node` | 启动 code-server 本身 | `brew uninstall node@22` 即断 |
+| ③ 运行中 server 进程的解释器 | 实测 argv：`/opt/homebrew/Cellar/node@22/22.23.4_2/bin/node /opt/homebrew/Cellar/code-server/4.112.0_1/libexec/out/node/entry` | CLI spawn 出来的 VS Code server | 同 ② |
+
+- `libexec/lib/vscode/` 逐项核对：`bin/ extensions/ node/ node_modules/ node_modules.asar npm-shrinkwrap.json out/ package.json product.json resources/` —— **除 `node` 外全是 brew 原件**（mtime 统一为 Oct 26 1985 的可复现时间戳）⇒ 要迁的就是这一个。
+- ⚠ 由此得出本节的关键判断：**只把软链改指另一处仍不够** —— ②③ 两层决定服务进程的解释器仍来自 Cellar；彻底解耦必须让 **CLI 本身跑在非 Cellar 的 node 上**（那时 CLI spawn 出来的 server 也就用同一个 node，因为它是 `process.execPath`）。
+
+#### 三、迁出方案与「真脱离」的判据
+
+- 落点：`~/.local/share/fleet-ops/runtime/node/bin/node`（家目录，**不在** Homebrew 任何目录内）。
+- 来源：**nodejs.org 官方发行包** `v22.23.4`（= 当前 code-server 在用的 node@22 版本，零兼容性风险），sha256 `c9e1dbc748b33ed2d14f42445191ecaf14c56259c7a9a26d0042c49ec2b66428`，与官方 `SHASUMS256.txt` 逐字节一致。
+- **判据（可复算）**：安装物的**物理路径**不得落在任何 `*/Cellar/*` 下，且 `otool -L` 不得出现 `/opt/homebrew/...`。
+  - 官方二进制实测：`CoreFoundation` / `Security` / `libc++` / `libSystem` **仅系统库**，**无 rpath** ⇒ 真脱离 Homebrew。
+  - 安装后实测：物理路径 `~/.local/share/fleet-ops/runtime/node/bin/node`，`otool -L` 同上 ⇒ **脱离成立**。
+- ⇒ 交付 `tools/install_standalone_node.sh`（两条通道：`--from-local` 克隆 / 默认官方包下载 + sha256 校验），并把守卫脚本的目标优先级改为**非 Cellar 优先**。
+
+#### 四、实施过程中踩到的四个真实坑（全部实测钉死，不掩盖）
+
+1. **ssh 会吞掉空参数、后续参数左移**：`ssh host cmd -- A '' B` 会把 argv 用空格拼成远端命令串 ⇒ 空串被吞掉，远端收到 `$1=A $2=B` ⇒ `--from-local` 的值被当成 tarball 传了进去（实测报 sha256 不匹配）。**修法**：空值统一用非空占位符 `-` 表示「无」。
+2. **Homebrew 的 node 克隆体不可用**：把 `Cellar/node@22/.../bin/node` 复制出来直接跑 ⇒ `rc=134 Abort trap`，`dyld: Library not loaded: @rpath/libnode.127.dylib`；且 `otool -L` 显示它还绝对依赖 `/opt/homebrew/opt/{libuv,simdjson,brotli,c-ares,libnghttp2,libnghttp3,sqlite,uvwasi}` **8 个 Homebrew 库** ⇒ 克隆 Homebrew 的 node **并不能脱离 Homebrew**。⇒ 只能用**官方自包含发行包**。
+3. **单位站上行极窄且会卡死**：02 → nodejs.org 实测仅 **165 KB/s**（家侧 2.2 MB/s，差 13 倍）⇒ 50MB 包单次 300s 只到 99%；家侧 scp 过去**卡死在 30 MB**（mtime 停在 14:54）。⇒ 安装器改为**断点续传**（`curl -C -` + 5 次重试 + 900s 超时），实测重跑 **53 秒**下载完成；同步器另加 `--tarball`（家侧备包）与 `--from-local`（端侧克隆）两个离线通道。
+4. **brew 会吞掉 heredoc 脚本的剩余 stdin**：远端 `bash -s <<EOF` 里执行 `brew reinstall` ⇒ brew 把脚本后续行当 stdin 读走 ⇒ **P2–P5 整段没执行**（表现为脚本提前正常退出）。⇒ 远端脚本里调 brew 必须 `< /dev/null`。
+
+#### 五、实测 `brew reinstall code-server`（五阶段取证，2026-12-23 15:00–15:02 CST）
+
+| 阶段 | 观测 | 结论 |
+|---|---|---|
+| P0 前置 | 软链 → `/Users/xiamingxing/.local/share/fleet-ops/runtime/node/bin/node`；Cellar 目录 mtime `Nov 3 11:27:29 2026`；监听 pid **8893**；回环 `/healthz` 200（1.3ms） | 基线 |
+| P1 重装 | `brew reinstall code-server` **1m0.9s**（bottle 命中站侧缓存，无需慢速下载） | Cellar 目录被重建 |
+| P2 前提验证 | Cellar 目录 mtime → **`Dec 23 15:00:59 2026`**；软链 **消失** ⇒ `PREMISE_OK` | **前提成立**：重建确实抹掉了软链 |
+| P2b 未重启时 | 旧进程 8893 仍在服务，回环 `/healthz` 200（1.5ms） | 再次印证「运行中的服务不依赖该软链」 |
+| P3 自愈 | `launchctl kickstart` 后 **8 秒内**软链重建 → `/Users/xiamingxing/.local/share/fleet-ops/runtime/node/bin/node`；独立 node `v22.23.4` 可执行 | **PASS：目标已迁出 Cellar** |
+| P4 受益脚本 | `libexec/lib/vscode/bin/code-server-oss` 可执行并起来：`Server bound to ::1:8000 (IPv6)` + `Extension host agent listening on 8000` | brew 缺件已补回 |
+| P5 重启 | 杀 8893 ⇒ launchd `KeepAlive` **自动重拉** ⇒ 新 pid **68944**（父 68943）；回环 `/healthz` **200（12.3ms）** | 重装后的文件生效，服务自恢复 |
+
+- 自愈日志完整留痕（`~/.local/share/fleet-ops/code-server-nodelink.log`）：
+  ```
+  [2026-12-23T06:34:41Z] WARN ... 仍指向 Cellar 内的 node（/opt/homebrew/Cellar/node@22/22.23.4_2/bin/node）且无可用替代
+  [2026-12-23T06:59:19Z] MIGRATED ... -> /Users/xiamingxing/.local/share/fleet-ops/runtime/node/bin/node（已迁出 Cellar）
+  [2026-12-23T07:01:40Z] FIXED ... -> /Users/xiamingxing/.local/share/fleet-ops/runtime/node/bin/node（自愈完成）
+  ```
+  ⇒ 第 1 行是**新判据生效**（目标在 Cellar 内且当时无替代 ⇒ 明确告警，不装作健康）；第 2 行是**迁移**；第 3 行是**重装后自愈**。
+
+#### 六、中枢侧端到端与观测面复验（重装 + 重启之后）
+
+- 中枢 → `http://unit-mac-02:3000/healthz` = **200（42.9ms）**；`/` = **302**；`/login` = **200**。
+- 观测面：`code-server-unit-mac-02 = UP / 200 / 8.0ms / probe_kind=serve-node-ip`；全表 **真 DOWN 0**（DOWN 项全部 `observer_blind`）。
+- `ops_selfcheck` 口径未变（本节未改任何探针口径）。
+
+#### 七、Scope B（服务解释器也迁出）——**已备好，待属主 root 一步**
+
+- 已完成的仓内准备：`hosts/unit-mac-02/launchd/code-server-launcher.sh`（启动器：用独立 node 跑 CLI，独立 node 缺失则**兜底**回 CLI 自带 shebang，保证服务总能起来）+ `scripts/install_code_server_launcher_daemon.sh`（改 `/Library/LaunchDaemons/com.local.code-server.plist` 的 `ProgramArguments.0`，**带时间戳备份 + plutil -lint + 失败自动回滚 + 改后验活**）。
+- **可行性已实证**（在 02 上实跑，不启服务）：
+  - 独立 node 直接跑 CLI：`4.112.0 d7599ae360900ad55b503e3c840b417a1eae4798 with Code 1.112.0`（rc=0）；
+  - 启动器跑同一命令：输出**逐字相同**（rc=0）；
+  - 对照（brew node@22 跑同一命令）：输出**逐字相同** ⇒ 换解释器不改行为。
+- **为何这一步要 root**：`/Library/LaunchDaemons/` 属 root，且 02 实测 `sudo -n -l` = `(ALL) ALL` **需密码**（仅 `powermetrics` 免密）⇒ agent 无法自行完成。
+- **待属主在 02 上执行的一条命令**（脚本已下发到 `~/.local/bin/install-code-server-launcher-daemon.sh`）：
+  ```bash
+  sudo /Users/xiamingxing/.local/bin/install-code-server-launcher-daemon.sh --apply --home /Users/xiamingxing
+  ```
+  该脚本自带：落盘前试跑启动器（`--version`）→ 备份 plist → 只改 `ProgramArguments.0` → `plutil -lint` → bootout+bootstrap → **验证进程与 `/healthz`** → 任一步失败**自动回滚**。
+
+#### 八、仓内改动清单（本节）
+
+| 文件 | 性质 | 作用 |
+|---|---|---|
+| `tools/install_standalone_node.sh` | 新增（+x） | 独立 node 运行时安装器（官方包 sha256 校验 / `--from-local` 克隆 / 幂等 / 判「是否在 Cellar 内」） |
+| `tools/ensure_code_server_node_link.sh` | 改 | 目标选择：显式覆盖 → **非 Cellar 候选优先** → Cellar 候选；新增 `needs-migration` / `cellared` 两个状态 |
+| `scripts/sync_unit_mac02_nodelink.sh` | 改 | 对账扩到六层（守卫/安装器/plist/启动器/作业/**独立 node**/root 安装器）；新增 `--tarball` 与 `--from-local` 两个离线通道；修 ssh 空参左移 |
+| `scripts/install_code_server_launcher_daemon.sh` | 新增（+x） | Scope B：改系统域守护进程到启动器（备份 + lint + 自动回滚） |
+| `hosts/unit-mac-02/launchd/code-server-launcher.sh` | 新增（+x） | 启动器（独立 node 优先 + 兜底 + 显式 HOME） |
+| `hosts/unit-mac-02/launchd/com.fleetops.code-server-nodelink.plist` | 改 | 注入 `FLEETOPS_RUNTIME_NODE`，让守卫优先用独立运行时 |
+| `tests/test_install_standalone_node.py` | 新增 | 9 条契约（含 `--from-local` 两条） |
+| `tests/test_code_server_node_link.py` | 改 | 7 条 → **11 条**（新增迁移判定 / Cellar 标记 / 优先级 4 条） |
+| `tests/test_code_server_launcher.py` | 新增 | 4 条契约（独立 node / 兜底 / HOME / CLI 缺失） |
+| `.github/workflows/ci.yml` | 改 | shellcheck 固定清单增 3 个新脚本 |
+
+#### 九、暴露面与爆炸半径（如实记账）
+
+- **零新增暴露面**：独立运行时是**文件**（113MB），不监听任何端口；守卫作业仍只是用户域 LaunchAgent，每 600s 做一次路径检查，无网络动作。
+- 磁盘：端侧新增 ~113MB（742Gi 空闲，可忽略）。
+- **迁移不改变服务行为**：CLI 用独立 node 跑与用 brew node 跑，`--version` 输出逐字相同（§七 实测）。
+- 端侧残留清理：重装前家侧传过去的 32MB 半包与 `/tmp/cs-oss-out.txt` 已用 **`/usr/bin/trash`（可恢复）**移入废纸篓；`/tmp/cs-verify-reinstall.sock` 已不存在。
+
+#### 十、本节未做 / 如实登记
+
+- **Scope B 未执行**（等属主 root 一步，§七给了单条命令）⇒ 当前服务进程的解释器**仍是** `Cellar/node@22/22.23.4_2/bin/node`（argv 实测）⇒ 「服务解释器也脱离 Cellar」这一层**尚未完成**，不得写成已完成。
+- 独立运行时目前**只有 `bin/node` 一个二进制**（不装 npm/自带 lib）⇒ 这是有意的最小面；若将来需要 `npm` 需另做。
+- `brew reinstall` 会重写 CLI 的 shebang ⇒ ②③ 两层**只有**在 Scope B 落地后才真正免疫。
+- 独立运行时**不含** `node_modules`/npm ⇒ 不能替代开发用途，仅供 code-server 运行时。
+
+#### 十一、提交与 CI
+
+- 见 §十二。
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

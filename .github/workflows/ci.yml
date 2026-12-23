@@ -49,7 +49,7 @@ jobs:
         # ⚠ 2026-12-21 增补(事件台账 §5.9 十五): 17893 的 Tailscale 底座复检工具
         #   tools/check-tailscale-underlay.sh(bash)⇒⇒ 同样纳入 ⇒⇒ 它是日常值班第一眼
         #   要看的只读诊断器 ⇒⇒ 带着 shellcheck 告警进仓 = 让值班的人先读告警再读故障。
-        run: shellcheck tools/watchdog.sh probes.d/*.sh tools/sync-fleet-repo.sh scripts/sync_control01.sh hosts/unit-mac-01/ssh/splash-ctl.sh tools/check-tailscale-underlay.sh tools/ensure_code_server_node_link.sh scripts/sync_unit_mac02_nodelink.sh
+        run: shellcheck tools/watchdog.sh probes.d/*.sh tools/sync-fleet-repo.sh scripts/sync_control01.sh hosts/unit-mac-01/ssh/splash-ctl.sh tools/check-tailscale-underlay.sh tools/ensure_code_server_node_link.sh scripts/sync_unit_mac02_nodelink.sh tools/install_standalone_node.sh scripts/install_code_server_launcher_daemon.sh hosts/unit-mac-02/launchd/code-server-launcher.sh
       - name: 安装 ripgrep
         # ubuntu-latest 镜像**不含** rg ⇒ 下面 hawkui 前端健康检查里的
         # `if rg -n '^<<<<<<<'` 会因 "rg: command not found" 静默失效

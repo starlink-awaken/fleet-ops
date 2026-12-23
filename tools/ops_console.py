@@ -531,6 +531,8 @@ def _probe_candidates(s: dict, local_aliases: set[str]) -> list[dict]:
     每项 = {"url":..., "host_header":..., "scope": "local"/"remote", "kind": ...}
     scope 决定失败后算「观测受限」还是「真 DOWN」：本机目标连接失败是**服务真挂**，
     跨机目标连接失败才可能是 ACL 可见面问题（见 _probe_into 的 blind 判据）。
+    ⚠ 可选 "timeout"：该服务**逐服务**覆盖的探针超时（注册表 probe_timeout_s），
+      只给已知慢服务放宽（见下方注释）；缺省时用全局 PROBE_TIMEOUT_S。
     """
     scheme = "https" if str(s.get("protocol", "http")).lower() == "https" else "http"
     path = s.get("health_path", "/") or "/"
@@ -542,20 +544,40 @@ def _probe_candidates(s: dict, local_aliases: set[str]) -> list[dict]:
     expose = s.get("expose")
     is_local = bool(host_field) and host_field in local_aliases
 
+    # ⚠ 2026-12-23（口径修复·实测钉死）：按**服务**覆盖探针超时（注册表 probe_timeout_s）。
+    #   为什么需要：doc-backup 的 127.0.0.1:18500 是**跨机 ssh -L 隧道**（unit-ops-01 → MBP），
+    #   实测时延**双峰**：0.15s（对端醒着）↔ 1.16–2.02s（对端刚醒/负载高）；
+    #   而全局 PROBE_TIMEOUT_S = 1.5s ⇒ 慢的那一档**被探针判成超时**。
+    #   本机目标按既有口径「连不上 = 真 DOWN」（scope=local 不标观测受限）
+    #   ⇒ 一次慢响应就报「真 DOWN 1 个：doc-backup」，
+    #   而**同一时刻**的观测明细里它明明是 UP/200 ⇒ 这是**口径错配，不是服务宕机**。
+    #   ⇒ 全局阈值**不动**（抬高会拖慢整轮 /api/observe，并同时放宽所有服务的死判）；
+    #     改由注册表**逐服务**声明 probe_timeout_s，只有已知慢服务才放宽。
+    svc_to = s.get("probe_timeout_s")
+    try:
+        svc_to = float(svc_to) if svc_to is not None else None
+    except (TypeError, ValueError):
+        svc_to = None
+    if not svc_to or svc_to <= 0:
+        svc_to = None
+
+    def _c(url: str, host_header: str, scope: str, kind: str) -> dict:
+        d = {"url": url, "host_header": host_header, "scope": scope, "kind": kind}
+        if svc_to:
+            d["timeout"] = svc_to
+        return d
+
     if expose == "serve" and is_local:
         # serve 只绑回环 ⇒ 本机直接探回环真实端口（vip_port 是对外端口，本机不监听它）
-        return [{"url": f"{scheme}://127.0.0.1:{local_port}{path}",
-                 "host_header": "", "scope": "local", "kind": "local-serve"}]
+        return [_c(f"{scheme}://127.0.0.1:{local_port}{path}", "", "local", "local-serve")]
     if expose == "serve" and vip:
         fqdn = f"{vip.removeprefix('svc:')}.{TAILNET_DOMAIN}"
         ip = _vip_ip(vip)
         if ip:
             # 按 VIP 的 100.x 字面量连（绕开 v6 优先 + 单位网 MagicDNS 缺失），
             # Host 头仍用 VIP 名（tailscaled 按目的地址路由，Host 走给后端 vhost 匹配）
-            return [{"url": f"{scheme}://{ip}:{vip_port}{path}",
-                     "host_header": fqdn, "scope": "remote", "kind": "vip-ip"}]
-        return [{"url": f"{scheme}://{fqdn}:{vip_port}{path}",
-                 "host_header": fqdn, "scope": "remote", "kind": "vip-name"}]
+            return [_c(f"{scheme}://{ip}:{vip_port}{path}", fqdn, "remote", "vip-ip")]
+        return [_c(f"{scheme}://{fqdn}:{vip_port}{path}", fqdn, "remote", "vip-name")]
     if expose == "serve":
         tn = _node_tailnet_name(host_field, address)
         fqdn = f"{tn}.{TAILNET_DOMAIN}"
@@ -565,20 +587,16 @@ def _probe_candidates(s: dict, local_aliases: set[str]) -> list[dict]:
         #   裸 IP 无 Host 头会被 serve 判 404）；字面量连不上再回落 FQDN URL。
         cands: list[dict] = []
         if address:
-            cands.append({"url": f"{scheme}://{address}:{vip_port}{path}",
-                          "host_header": fqdn, "scope": "remote", "kind": "serve-node-ip"})
-        cands.append({"url": f"{scheme}://{fqdn}:{vip_port}{path}",
-                      "host_header": fqdn, "scope": "remote", "kind": "serve-node"})
+            cands.append(_c(f"{scheme}://{address}:{vip_port}{path}",
+                            fqdn, "remote", "serve-node-ip"))
+        cands.append(_c(f"{scheme}://{fqdn}:{vip_port}{path}", fqdn, "remote", "serve-node"))
         return cands
     # native：绑 tailnet IP
     if is_local:
         # 本机 native 可能只绑回环（ops-origin），也可能只绑 tailnet IP（fleet-ntfy）
-        return [{"url": f"{scheme}://127.0.0.1:{local_port}{path}",
-                 "host_header": "", "scope": "local", "kind": "local-native-loopback"},
-                {"url": f"{scheme}://{address}:{local_port}{path}",
-                 "host_header": "", "scope": "local", "kind": "local-native-tailnetip"}]
-    return [{"url": f"{scheme}://{address}:{local_port}{path}",
-             "host_header": "", "scope": "remote", "kind": "native"}]
+        return [_c(f"{scheme}://127.0.0.1:{local_port}{path}", "", "local", "local-native-loopback"),
+                _c(f"{scheme}://{address}:{local_port}{path}", "", "local", "local-native-tailnetip")]
+    return [_c(f"{scheme}://{address}:{local_port}{path}", "", "remote", "native")]
 
 
 def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) -> dict:
@@ -631,12 +649,15 @@ def _services_health(offline: bool = False, timeout: float = PROBE_TIMEOUT_S) ->
         last_exc: Exception | None = None
         for cand in cands:
             url = cand["url"]
+            # ⚠ 2026-12-23：逐服务覆盖的超时优先（注册表 probe_timeout_s），缺省用全局。
+            #   覆盖只放宽**已知慢服务**，不放宽「真挂」的整体判定口径。
+            cand_timeout = cand.get("timeout") or timeout
             try:
                 req = urllib.request.Request(url)
                 if cand.get("host_header"):
                     # Host 头走 VIP 名：tailscaled 按**目的地址**路由，Host 交给后端做 vhost 匹配
                     req.add_header("Host", cand["host_header"])
-                with _NO_PROXY.open(req, timeout=timeout) as resp:
+                with _NO_PROXY.open(req, timeout=cand_timeout) as resp:
                     resp.read(256)
                     item.update(state="UP", http=resp.status,
                                 latency_ms=round((time.time() - t0) * 1000, 1),

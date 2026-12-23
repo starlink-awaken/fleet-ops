@@ -1,8 +1,10 @@
 """Unit tests for tailscale_vip_reconcile (read-only; no network/SSH)."""
 import importlib.util
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "tools" / "tailscale_vip_reconcile.py"
@@ -30,6 +32,15 @@ class VipReconcileTests(unittest.TestCase):
     def test_remote_serve_cmd_unknown_host(self):
         with self.assertRaises(RuntimeError):
             mod.remote_serve_cmd({"host": "no-such-host", "vip": "svc:x", "vip_port": 80, "local_port": 1})
+
+    def test_reconcile_retries_after_timeout(self):
+        t = mod.load_targets()[0]
+        with mock.patch.object(mod.subprocess, "run", side_effect=[subprocess.TimeoutExpired("ssh", 20), mock.Mock(returncode=0, stdout="", stderr="")]) as run, \
+             mock.patch.object(mod.time, "sleep"):
+            ok, msg = mod.reconcile(t)
+        self.assertTrue(ok)
+        self.assertEqual(msg, "re-advertised")
+        self.assertEqual(run.call_count, 2)
 
 if __name__ == "__main__":
     unittest.main()

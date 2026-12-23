@@ -98,15 +98,20 @@ def remote_serve_cmd(target: dict) -> list[str]:
     )
     return ctl["ssh"] + [remote]
 
-def reconcile(target: dict, timeout: int = 20) -> tuple[bool, str]:
-    try:
-        cmd = remote_serve_cmd(target)
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        if p.returncode != 0:
-            return False, f"ssh rc={p.returncode}: {(p.stderr or p.stdout).strip()[:240]}"
-        return True, "re-advertised"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"{type(exc).__name__}: {exc}"
+def reconcile(target: dict, timeout: int = 20, attempts: int = 2) -> tuple[bool, str]:
+    last = "not attempted"
+    for attempt in range(max(1, attempts)):
+        try:
+            cmd = remote_serve_cmd(target)
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            if p.returncode == 0:
+                return True, "re-advertised"
+            last = f"ssh rc={p.returncode}: {(p.stderr or p.stdout).strip()[:240]}"
+        except Exception as exc:  # noqa: BLE001
+            last = f"{type(exc).__name__}: {exc}"
+        if attempt + 1 < max(1, attempts):
+            time.sleep(1.0)
+    return False, last
 
 def main() -> int:
     ap = argparse.ArgumentParser()

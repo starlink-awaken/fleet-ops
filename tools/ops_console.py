@@ -559,8 +559,17 @@ def _probe_candidates(s: dict, local_aliases: set[str]) -> list[dict]:
     if expose == "serve":
         tn = _node_tailnet_name(host_field, address)
         fqdn = f"{tn}.{TAILNET_DOMAIN}"
-        return [{"url": f"{scheme}://{fqdn}:{vip_port}{path}",
-                 "host_header": fqdn, "scope": "remote", "kind": "serve-node"}]
+        # 远端「无 vip」的节点自有 serve（例：code-server-unit-mac-02 的 tailscale serve）：
+        # 与 vip 分支同一理由 —— MagicDNS 名在 Linux(中枢)上 v6 优先、单位网节点可能缺 MagicDNS
+        # ⇒ 优先按 100.x 字面量连（绕开解析），Host 头仍走 FQDN（tailscaled 按 Host 做 vhost 匹配，
+        #   裸 IP 无 Host 头会被 serve 判 404）；字面量连不上再回落 FQDN URL。
+        cands: list[dict] = []
+        if address:
+            cands.append({"url": f"{scheme}://{address}:{vip_port}{path}",
+                          "host_header": fqdn, "scope": "remote", "kind": "serve-node-ip"})
+        cands.append({"url": f"{scheme}://{fqdn}:{vip_port}{path}",
+                      "host_header": fqdn, "scope": "remote", "kind": "serve-node"})
+        return cands
     # native：绑 tailnet IP
     if is_local:
         # 本机 native 可能只绑回环（ops-origin），也可能只绑 tailnet IP（fleet-ntfy）

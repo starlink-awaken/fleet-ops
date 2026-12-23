@@ -9,6 +9,9 @@
   ③ 远端 native → <address>:<local_port>
   ④ 本机 native → 回环优先、tailnet IP 兜底（两种绑定都真实存在：
      ops-origin 只绑回环 / fleet-ntfy 只绑 tailnet IP）
+  ⑤ 远端 serve 无 VIP（节点自有 serve，如 code-server-unit-mac-02）→ 节点 100.x 字面量
+     + 节点 FQDN 的 Host 头（tailscaled 按 Host 做 vhost 匹配：裸 IP 无 Host 头会被判 404），
+     字面量连不上再回落 FQDN URL
 
 外加两条诚实性约束（不许把问题洗掉）：
   · 本机目标连不上 = **真 DOWN**（ACL 管不到自己 ⇒ 不许标「观测受限」）
@@ -173,12 +176,31 @@ class ProbeTargetContractTest(unittest.TestCase):
         self.assertEqual(items["remote-vip"]["state"], "UP")
 
     def test_access_name_is_not_used_as_magicdns_name(self):
-        """② 无 VIP 的 serve 服务也要用真实 tailnet 名（access_name ≠ tailnet_name）。"""
-        _items, calls = self._run(self._ok)
+        """⑤ 无 VIP 的远端 serve：按 100.x 字面量探，Host 头用真实 tailnet 名（access_name ≠ tailnet_name）。"""
+        items, calls = self._run(self._ok)
         urls = [c["url"] for c in calls]
-        self.assertIn("http://genesis-obs-01.starling-lungfish.ts.net:80/healthz", urls)
+        novip = [c for c in calls if "/healthz" in c["url"]]
+        self.assertTrue(novip, "无 vip 的远端 serve 必须被探测")
+        self.assertEqual(novip[0]["url"], "http://100.108.26.53:80/healthz")
+        self.assertEqual(novip[0]["host_header"], "genesis-obs-01.starling-lungfish.ts.net")
         self.assertFalse([u for u in urls if "unit-ops-02.starling-lungfish" in u],
                          "access_name 不是 MagicDNS 名，不得用来拼 URL")
+        self.assertEqual(items["remote-serve-novip"]["state"], "UP")
+
+    def test_remote_serve_falls_back_to_fqdn_when_ip_unreachable(self):
+        """⑤ 字面量连不上时回落 FQDN URL（单位网节点可能缺 MagicDNS / IP 可能不通）。"""
+
+        def _handler(url, _hdr, _n):
+            if url.startswith("http://100.108.26.53:80"):
+                raise urllib.error.URLError("timed out")
+            return _Resp(200)
+
+        items, calls = self._run(_handler)
+        novip = [c for c in calls if "/healthz" in c["url"]]
+        self.assertEqual(len(novip), 2, "字面量失败后必须再试 FQDN 候选")
+        self.assertEqual(novip[0]["url"], "http://100.108.26.53:80/healthz")
+        self.assertEqual(novip[1]["url"], "http://genesis-obs-01.starling-lungfish.ts.net:80/healthz")
+        self.assertEqual(items["remote-serve-novip"]["state"], "UP")
 
     def test_remote_native_probes_address_and_local_port(self):
         """③ 远端 native 服务探 <address>:<local_port>。"""

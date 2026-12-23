@@ -373,7 +373,7 @@ expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T0"
-note = "Genesis 告警网关(OBS-SPEC phase1)；VIP svc:alerts=100.112.245.200, MagicDNS alerts.starling-lungfish.ts.net；mac04 watchdog 单一路出口，隧道已退役；manual nohup"
+note = "Genesis 告警网关(OBS-SPEC phase1)；VIP svc:alerts=100.112.245.200, MagicDNS alerts.starling-lungfish.ts.net；mac04 watchdog 单一路出口，隧道已退役。2026-12-23：net-01 重启后发现 9210 手工 nohup 丢失已恢复；改为 user systemd 常驻（~/.config/systemd/user/alerts-gateway.service，Linger=yes，Restart=always），本地/VIP /healthz=200。"
 
 # ── PVE 集群管理面（2026-12-11 服务审计补登记，实测 8006 全 200）────
 [[service]]
@@ -583,7 +583,7 @@ serve_target = "http://127.0.0.1:4000"
 protocol = "http"
 health_path = "/"
 tier = "T1"
-note = "oMLX 网关(mac04)。2026-12-22 只读核验：VIP http://omlx-gateway.starling-lungfish.ts.net/ 根路径 200（/health 返回 401）；mac-04 本地 127.0.0.1:4000 litellm 进程在跑。mac-04 tailscale CLI 路径缺失（进程存在），serve 归属按 VIP 实测登记为 serve（待现场确认 tailscale app/daemon 形态）。"
+note = "oMLX 网关(mac04)。2026-12-22 只读核验：VIP http://omlx-gateway.starling-lungfish.ts.net/ 根路径 200（/health 返回 401）；本地 127.0.0.1:4000 在跑。mac-04 tailscaled 为 brew 形态（socket=/var/run/tailscale.brew.sock，CLI 需 --socket）；serve status 确认仅广告 svc:omlx-gateway；已清理陈旧 svc:doc-backup/cockpit/kos 广告。残留：本机 com.fleetops.doc-backup-tunnel LaunchDaemon 仍在跑（需 sudo 停，低风险无外部暴露）。"
 
 # ── dev 实例（不承诺可用性，Q6/A7 声明）─────────────────────────────
 [[service]]
@@ -829,11 +829,12 @@ owner = "UNKNOWN"
 host = "unit-mac-02"
 address = "100.124.50.75"
 local_port = 3000
-expose = "native"
+serve_target = "http://127.0.0.1:3000"
+expose = "serve"
 protocol = "http"
 health_path = "/healthz"
 tier = "T2"
-note = "2026-12-17 实测：node(code-server 4.112.0, pid 543) LISTEN 100.124.50.75:3000（不绑回环）；本机 127.0.0.1 与 tailnet 直连均 000（连接不被接受），与 hosts.toml 记载的 A-D30 端口在但 HTTP 0 字节一致，根因未明。仅登记暴露事实，不视为可用服务。"
+note = "2026-12-17 实测：node(code-server 4.112.0, pid 543) LISTEN 100.124.50.75:3000（不绑回环）；本机 127.0.0.1 与 tailnet 直连均 000（连接不被接受），与 hosts.toml 记载的 A-D30 端口在但 HTTP 0 字节一致，根因未明。仅登记暴露事实，不视为可用服务。 ⚠⚠⚥ 2026-12-23 10:10-10:2x 实测订正（追加式，不改上文正文）：A-D30 根因已查明＝**独占绑定 tailnet IP ⇒ tailscaled 投递不到本地 socket**（不是 code-server 代码缺陷）：① 02 侧 netmap PacketFilter rule4 已放行 中枢 100.111.221.105 → 100.124.50.75:3000（ACL 无问题）；② 中枢探测前后 02 内核 netstat **零新增连接记录** ⇒ 流在 tailscaled 用户态 netstack 握手后即被关闭（中枢侧表现为 Empty reply / 0 字节）；③ 同节点同 IP 的 8000/8001/8002 绑 * 通配 ⇒ 中枢访问得 401/200 正常 ⇒ 差异只在绑定形态；④ 本机回环 127.0.0.1:3006 同款实例 /healthz 200、/ 200（76ms）⇒ 代码与 bundle 完好。修法＝code-server 改绑 127.0.0.1:3000 + tailscale serve --bg --http=3000 http://127.0.0.1:3000（保持 2026-11-08『LAN 全接口→tailnet-only、不暴露 LAN』原始意图），expose 由 native 改 serve、serve_target 登记回环真身；实测中枢侧带 Host: unit-mac-02.starling-lungfish.ts.net ⇒ /healthz 200（裸 IP 无 Host 头 ⇒ serve 判 404，属 serve 语义）。服务由 /Library/LaunchDaemons/com.local.code-server.plist（KeepAlive+RunAtLoad，参数仅 /opt/homebrew/bin/code-server）监管，读 ~/.config/code-server/config.yaml。"
 
 [[service]]
 

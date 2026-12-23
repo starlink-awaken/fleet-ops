@@ -1,9 +1,11 @@
 """ts_controlplane_proxy 单元测试: 白名单校验、CONNECT 解析、SOCKS5 转发与故障切换。"""
 import asyncio
+import socket
 import struct
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
@@ -525,6 +527,79 @@ class ProxyForwardingTests(unittest.IsolatedAsyncioTestCase):
                 await writer.wait_closed()
             except Exception:
                 pass
+
+
+class TcpKeepaliveTests(unittest.TestCase):
+    """2026-12-23: 僵尸连接是「有未确认数据在飞」的拥塞态, Keepalive 永不触发。
+
+    实测证据(um870): `cwnd:1 backoff:13 rto:120000 bytes_retrans:18120 bytes_acked:19525
+    lastrcv:821715ms Send-Q:22799` —— 连接在 ESTAB 里挂 13 分钟, 长轮询被拖死。
+    ⇒ 必须加 TCP_USER_TIMEOUT。本组钉住这个契约。
+    """
+
+    class _FakeSock:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, int]] = []
+
+        def setsockopt(self, level: int, opt: int, value: int) -> None:
+            self.calls.append((level, opt, value))
+
+    class _FakeWriter:
+        def __init__(self, sock: "TcpKeepaliveTests._FakeSock") -> None:
+            self._sock = sock
+
+        def get_extra_info(self, name: str) -> object:
+            return self._sock if name == "socket" else None
+
+    def _apply(self) -> list[tuple[int, int, int]]:
+        sock = self._FakeSock()
+        proxy._enable_tcp_keepalive(self._FakeWriter(sock))
+        return sock.calls
+
+    def test_linux_sets_tcp_user_timeout(self):
+        """Linux 必须同时设 SO_KEEPALIVE 与 TCP_USER_TIMEOUT。"""
+        with (
+            mock.patch.object(socket, "TCP_USER_TIMEOUT", 18, create=True),
+            mock.patch.object(socket, "TCP_KEEPIDLE", 4, create=True),
+        ):
+            calls = self._apply()
+        options = {opt: value for _level, opt, value in calls}
+        self.assertEqual(options.get(socket.SO_KEEPALIVE), 1)
+        self.assertEqual(options.get(18), proxy.TCP_USER_TIMEOUT_MS)
+        self.assertEqual(options.get(4), 30)
+
+    def test_user_timeout_value_is_tuned_for_high_rtt_links(self):
+        """180s ≈ 实测 RTT(150–260ms)的 700 倍, 不能短到会误杀慢连接。"""
+        self.assertGreaterEqual(proxy.TCP_USER_TIMEOUT_MS, 180_000)
+        self.assertLessEqual(proxy.TCP_USER_TIMEOUT_MS, 300_000)
+
+    def test_missing_constant_is_skipped_not_fatal(self):
+        """macOS 无 TCP_USER_TIMEOUT / TCP_KEEPIDLE 常量 ⇒ 必须静默跳过且不崩。"""
+        saved = {
+            name: getattr(socket, name, None)
+            for name in ("TCP_USER_TIMEOUT", "TCP_KEEPIDLE")
+        }
+        for name in saved:
+            if hasattr(socket, name):
+                delattr(socket, name)
+        try:
+            calls = self._apply()
+        finally:
+            for name, value in saved.items():
+                if value is not None:
+                    setattr(socket, name, value)
+        options = {opt for _level, opt, _value in calls}
+        self.assertIn(socket.SO_KEEPALIVE, options)
+        self.assertNotIn(18, options)
+
+    def test_none_writer_and_missing_socket_are_safe(self):
+        proxy._enable_tcp_keepalive(None)
+
+        class _NoSock:
+            def get_extra_info(self, name: str) -> object:
+                return None
+
+        proxy._enable_tcp_keepalive(_NoSock())  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

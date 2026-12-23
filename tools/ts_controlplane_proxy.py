@@ -156,6 +156,10 @@ DNS_CACHE_TTL = 300.0
 DNS_CACHE_MAX_ENTRIES = 512
 _DNS_CACHE: dict[str, tuple[str, float]] = {}
 
+# 2026-12-23: 强制断开「有未确认数据在飞」的拥塞死连接(见 _enable_tcp_keepalive 注释)。
+# 取值依据: 实测 RTT 150–260ms, 180s ≈ 700 倍 RTT, 正常慢连接不会被误杀。
+TCP_USER_TIMEOUT_MS = 180_000
+
 def _raise_fd_limit() -> str:
     """把本进程的 **fd 软上限**抬到硬上限(能抬多高抬多高)。
 
@@ -267,7 +271,15 @@ def parse_upstream_spec(spec: str, timeout: float) -> tuple[str, int, float]:
 
 
 def _enable_tcp_keepalive(writer: asyncio.StreamWriter | None) -> None:
-    """在 TCP socket 上开启内核 Keepalive, 防止 CGNAT/直连静默黑洞造成永久 ESTAB 僵尸连接。"""
+    """在 TCP socket 上开启内核 Keepalive 与 TCP_USER_TIMEOUT, 防止永久 ESTAB 僵尸连接。
+
+    ⚠ 2026-12-23: 只开 SO_KEEPALIVE 不够。Keepalive 只探测**空闲**死对端, 而实测到的僵尸连接是
+      「**在传数据但卡死**」的拥塞态: `cwnd:1 backoff:13 rto:120000 bytes_retrans:18120
+      bytes_acked:19525 lastrcv:821715ms Send-Q:22799` —— 有未确认数据在飞, 所以 Keepalive 永远
+      不触发, 连接在 ESTAB 里挂 13+ 分钟, 把调用方的长轮询一起拖死。
+    ⇒ TCP_USER_TIMEOUT 正是为这个场景设计的: 一旦「已发送未确认」超过设定时长就强制断开,
+      与 Keepalive 是否触发无关。默认 180s(≈ 实测 RTT 150–260ms 的 700 倍, 不会误杀慢连接)。
+    """
     if writer is None:
         return
     sock = writer.get_extra_info("socket")
@@ -275,12 +287,20 @@ def _enable_tcp_keepalive(writer: asyncio.StreamWriter | None) -> None:
         return
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        if hasattr(socket, "TCP_KEEPIDLE"):
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30)
-        if hasattr(socket, "TCP_KEEPINTVL"):
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
-        if hasattr(socket, "TCP_KEEPCNT"):
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+        # 这三个常量在 macOS 上存在但 Pyright typeshed 未声明, 统一用 getattr 取。
+        keepidle = getattr(socket, "TCP_KEEPIDLE", None)
+        if keepidle is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, keepidle, 30)
+        keepintvl = getattr(socket, "TCP_KEEPINTVL", None)
+        if keepintvl is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, keepintvl, 10)
+        keepcnt = getattr(socket, "TCP_KEEPCNT", None)
+        if keepcnt is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, keepcnt, 3)
+        # TCP_USER_TIMEOUT 为 Linux 特有 (macOS 无), 缺失时静默跳过, 不影响其他平台。
+        user_timeout = getattr(socket, "TCP_USER_TIMEOUT", None)
+        if user_timeout is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, user_timeout, TCP_USER_TIMEOUT_MS)
     except OSError:
         pass
 

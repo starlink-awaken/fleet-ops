@@ -22,4 +22,4 @@ pytest>=7.4
 # 下限 6.0.1：PyYAML 6.0 在 Python 3.12 上构建失败（Cython 3 报
 # `AttributeError: 'build_ext' object has no attribute 'cython_sources'`），
 # 6.0.1 才修复并提供 3.12 wheel。
-PyYAML>=6.0.1
+PyYAML>=6.0.5

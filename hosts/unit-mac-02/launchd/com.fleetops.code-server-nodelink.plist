@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  unit-mac-02: code-server 的 libexec/lib/vscode/node 软链自愈作业（用户域 LaunchAgent）。
+
+  起因: brew 打包的 code-server 缺 libexec/lib/vscode/node（bin/code-server-oss 写死
+  "$ROOT/node"）; 手工补的软链在 **Cellar 内** ⇒ brew reinstall / upgrade 重建版本目录
+  ⇒ 软链必丢 ⇒ 做成可自愈。
+
+  ⚠ 爆炸半径: 运行中的 code-server **不依赖**该软链（CLI 走 eval(import(out/server-main.js))
+  进程内加载，不 spawn bin/code-server-oss）⇒ 软链缺失不会让 :3000 挂掉;
+  本作业只是保证那个脚本可用。
+
+  周期: StartInterval=600 秒巡检一轮; RunAtLoad 立即跑一次（brew 重装后 10 分钟内自愈）。
+  落点: ~/.local/bin/code-server-nodelink.sh
+  日志: ~/Library/Logs/fleet-ops/code-server-nodelink.out|err（脚本自身另写
+        ~/.local/share/fleet-ops/code-server-nodelink.log）
+  模板占位符 __HOME__ / __USER__ 由 scripts/sync_unit_mac02_nodelink.sh 渲染。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fleetops.code-server-nodelink</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>__HOME__/.local/bin/code-server-nodelink.sh</string>
+    <string>--apply</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StartInterval</key>
+  <integer>600</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>__HOME__</string>
+    <key>USER</key>
+    <string>__USER__</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/code-server-nodelink.out</string>
+
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/fleet-ops/code-server-nodelink.err</string>
+</dict>
+</plist>

@@ -866,7 +866,8 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
         # daemon 把文件写成 0600 且以模块根为基准解析 link-dest；用 --no-perms
         # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
         link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
-        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids"]
+        cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids",
+               "--timeout=300", "--contimeout=30", "--sockopts=SO_KEEPALIVE=1"]
         if src_ip:
             # 直连 rsync daemon 时绑定 LAN 源地址，避免路由误落默认网关
             cmd.append(f"--address={src_ip}")

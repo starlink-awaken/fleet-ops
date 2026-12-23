@@ -2556,6 +2556,122 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
     进程仍是 8831（父）+ 8893（子）这一对；本机回环 `/healthz` = **200（1.7ms）**。
 - ⚠ 本节是**不可逆删除**（不再可从废纸篓恢复），执行依据＝属主 2026-12-23 13:1x 的明确指令 + §十三 的逐项清单。
 
+## 5.9 二十九、code-server 重装后 node 软链**自愈**机制 + 3000 端到端复验；附带定性 doc-backup 那轮「真 DOWN」（**第五处探针口径错配**）
+
+#### 一、承接与指令
+
+- 属主指令（2026-12-23 13:30 CST）：「请修复 code-server 重装后 libexec/lib/vscode/node 软链易丢失问题，并复验 3000 服务可用」。
+- 承接二十八节 §十四之后的**遗留项**：code-server 已按「绑回环 + tailscale serve」修复且 :3000 端到端可用；剩下的遗留是 `libexec/lib/vscode/node` 软链**住在 brew Cellar 内**，`brew reinstall/upgrade` 必丢，只能手工补。
+- 本节同时收口上一轮挂着的**待定性项**：doc-backup 那一轮「真 DOWN 1 个」与观测明细「UP/200」的矛盾。
+
+#### 二、问题的真实形状（实测，不笼统）
+
+- brew 打包的 code-server **缺** `libexec/lib/vscode/node` 这个二进制；而 `libexec/lib/vscode/bin/code-server-oss` 里写死 `"$ROOT/node" "$ROOT/out/server-main.js"` ⇒ 缺 node 时该脚本直接不可执行。
+- 手工补的软链住在 **Cellar 内**：`/opt/homebrew/opt/code-server` 本身是 `Cellar/code-server/<版本>` 的软链 ⇒ 目标路径随版本目录一起被重建 ⇒ `brew reinstall/upgrade` 必丢。
+- 本轮补链指向 `/opt/homebrew/opt/node@22/bin/node` —— brew 的**稳定 opt 路径**（Cellar 版本升级时该路径不变）。
+
+#### 三、爆炸半径（如实登记，附硬证据）
+
+- **运行中的 code-server 不依赖该软链** ⇒ 软链缺失**不会**让 :3000 挂掉；自愈作业的作用是保证 `bin/code-server-oss` 可用。
+- 实测（2026-12-23 13:4x CST，把软链挪走以模拟 brew reinstall）：
+  - code-server 进程 **8831 仍在**（etime 03:32:54）、监听仍 **pid 8893 → `127.0.0.1:3000`**；
+  - 端侧回环 `/healthz` = **200（1.93ms）**；
+  - 佐证：code-server 主进程 argv = `/opt/homebrew/opt/node@22/bin/node /opt/homebrew/bin/code-server` ⇒ **主进程本就由 node@22 启动**，不经 `libexec/lib/vscode/node`；CLI 走 `eval(import(out/server-main.js))` **进程内加载**，不 spawn `bin/code-server-oss`。
+- ⇒ 台账不得把本作业写成「防止 3000 挂掉」；它是**脚本可用性**保障。
+
+#### 四、修法：仓内真源 + 端侧用户域 LaunchAgent 作业
+
+- 仓内 4 件（完整清单见 §九）：
+  - `tools/ensure_code_server_node_link.sh` —— POSIX sh；`--check` 只读体检（健康 exit 0 / 需修 exit 1）、`--apply` 幂等修复（健康则**零写入**）；node 候选顺序＝显式覆盖 `FLEETOPS_NODE_BIN` → code-server 启动脚本 **shebang** → 常见 opt 路径 → PATH 里的 node；**只管理那一个路径** —— 路径存在但**非软链**（发行版自备实体文件）时一律不覆盖（`state=ok-not-symlink`）；日志 `~/.local/share/fleet-ops/code-server-nodelink.log`。
+  - `hosts/unit-mac-02/launchd/com.fleetops.code-server-nodelink.plist` —— **用户域** LaunchAgent，`StartInterval=600` + `RunAtLoad=true`；模板占位符 `__HOME__` / `__USER__` 由下发器渲染。
+  - `scripts/sync_unit_mac02_nodelink.sh` —— 家侧驱动；`--check` 做**三层对账**（脚本 sha / plist sha / 作业加载态），默认 push ＝ 同步 + 装作业 + 立即跑一轮 + 装后校验；**幂等**（内容一致则不写盘、不留 .bak、不 bootout/bootstrap）。
+  - `tests/test_code_server_node_link.py` —— 7 条 hermetic 契约。
+- **为什么放用户域**：unit-mac-02 实测**无免密 sudo**（`NO_PASSWORDLESS_SUDO`）⇒ 系统域路线不可执行；而被管的 Cellar 目录属主就是本用户 ⇒ 用户域作业**不需要 sudo**。
+- 端侧落点与终态：脚本 `~/.local/bin/code-server-nodelink.sh`；plist `~/Library/LaunchAgents/com.fleetops.code-server-nodelink.plist`；作业已 `bootstrap`（`runs = 3`、`last exit code = 0`；外层 `state = not running` 是 StartInterval 作业的正常间歇态，内层 `state = active`）。
+
+#### 五、自愈实证（两条独立路径）
+
+- **路径 A（手动）**：模拟 brew reinstall（`mv` 走软链）→ `--check` 报 `state=needs-repair`、**exit 1** → `--apply` 报 `state=repaired`，软链重建。
+- **路径 B（作业自动）**：再次挪走 → `launchctl kickstart` → **6 秒内**作业自动补回。
+- 日志实证（`~/.local/share/fleet-ops/code-server-nodelink.log`）：
+  ```
+  [2026-12-23T05:34:41Z] NEED_REPAIR /opt/homebrew/opt/code-server/libexec/lib/vscode/node 缺失或指向失效（当前指向=）
+  [2026-12-23T05:34:41Z] FIXED /opt/homebrew/opt/code-server/libexec/lib/vscode/node -> /opt/homebrew/opt/node@22/bin/node（自愈完成）
+  ```
+- ⇒ 「brew 重装后软链必丢」从「一次性手工补」变成**可自愈常态动作**（重装后 ≤10 分钟内自愈）。
+
+#### 六、受益脚本与 3000 端到端复验
+
+- 受益脚本：`libexec/lib/vscode/bin/code-server-oss` 恢复可执行 ⇒ 实跑输出 `Server bound to /tmp/cs-verify.sock` + `Extension host agent listening` + `Extension host agent started`。
+- :3000 端到端：
+  - 端侧回环 `/healthz` = **200（1.6ms）**；
+  - 中枢 `/healthz` = **200（37ms）**、`/` = **302 → ./login**、`/login` = **200**；
+  - 监听仍**仅** pid 8893 `127.0.0.1:3000`（无新增实例）；
+  - 观测面明细：`code-server-unit-mac-02 = UP / 200 / 31.4ms / probe_kind=serve-node-ip`。
+
+#### 七、附带发现：serve 的 Host 头语义（裸 IP = 404，**不是**服务挂）
+
+中枢侧对 3000 的四种访问形态实测（2026-12-23 13:4x）：
+
+| 访问形态 | 结果 |
+|---|---|
+| `http://100.124.50.75:3000/healthz`（裸 IP） | **404**（3/3 次一致） |
+| `http://unit-mac-02:3000/healthz`（MagicDNS） | **200**（7.0ms） |
+| 裸 IP + `Host: unit-mac-02.starling-lungfish.ts.net` | **200**（2.9ms） |
+| 裸 IP + `Host: unit-mac-02` | **200**（3.3ms） |
+
+⇒ 与二十八节口径⑤**同源**：tailscaled 按 **Host 头**做 vhost 匹配 ⇒ 裸 IP 无匹配 Host ⇒ serve 直接 404 ⇒ **裸 IP 404 不构成「服务不可达」的证据**，判定必须带 Host 头或用 MagicDNS 名。
+
+#### 八、doc-backup 那轮「真 DOWN」的定性：**第五处探针口径错配**（不是服务宕机）
+
+- **矛盾从何而来**：不是同一份数据自相矛盾 —— `tools/ops_selfcheck.py` 每次自检都**自己再拉一次** `/api/observe`（`tools/ops_selfcheck.py:655-658`），与家侧那次快照是**两次不同采样**；那一轮恰好落在 doc-backup 的慢档。
+- **根因（实测钉死）**：
+  - doc-backup 的观测目标是 `127.0.0.1:18500`，而它其实是**跨机 ssh -L 隧道**（unit-ops-01 → MBP `100.68.80.44:18500`）⇒ 响应时延**双峰**：实测 **0.147–0.170s**（对端醒着）↔ **1.16–2.02s**（对端刚醒/负载高）；
+  - 全局 `PROBE_TIMEOUT_S = 1.5s` ⇒ **慢的那一档被探针判成超时**；
+  - 本机目标按既有口径「连不上 = **真 DOWN**」（scope=local ⇒ 不标 `observer_blind`）⇒ **一次慢响应就报「真 DOWN 1 个」**；
+  - ⇒ **口径错配，非服务宕机**（同期直探 `local18500=200`、`vip=200` 皆通）。
+- **修法（不改全局阈值）**：注册表**逐服务**声明 `probe_timeout_s`（doc-backup = 6s）；`tools/ops_console.py` 在 `_probe_candidates` 把该值挂到候选上、`_probe_into` 优先采用它。
+  - 为何不动全局：抬高 1.5s 会拖慢整轮 `/api/observe`，并**同时放宽所有服务**的死判 ⇒ 只给**已知慢服务**放宽。
+  - 为何不用 `health_path` 绕过：doc-backup 的 `/healthz` = **503**、`/health` = 404（注册表 2026-12-15 实测记录）⇒ 只有 `/` 是 200。
+- **复验（中枢已下发并重启 `fleet-ops-console.service`，2026-12-23 13:41 CST）**：
+  - `doc-backup = UP / 200 / 1217.8ms / probe_kind=local-serve`（6s 覆盖生效，慢档不再被误判）；
+  - 全表 60 项：**DOWN 6 项且 `observer_blind` 全为 true**（`omlx`、`ollama`、`pve-web-ui`、`derp-tencent-sh`、`derp-bd-bj`、`lm-studio-home-pc-01`）⇒ **真 DOWN 0**；
+  - `ops_selfcheck`：`verdict=OK`、`problems=[]`。
+- **顺带修正**：下发注册表时把中枢那份**旧版** `genesis-alert-sink` 条目一并带正（`health_path` `/` → `/health`；仓内 `ea7a6e4` 早已订正、中枢未同步）⇒ 中枢 `genesis-alert-sink = UP / 200 / 4.6ms / vip-ip`。
+
+#### 九、仓内改动清单（本节）
+
+| 文件 | 性质 | 作用 |
+|---|---|---|
+| `tools/ensure_code_server_node_link.sh` | 新增（+x） | 自愈守卫：`--check` 只读体检 / `--apply` 幂等修复 |
+| `hosts/unit-mac-02/launchd/com.fleetops.code-server-nodelink.plist` | 新增 | 用户域 LaunchAgent（StartInterval=600） |
+| `scripts/sync_unit_mac02_nodelink.sh` | 新增（+x） | 家侧下发器（`--check` 三层对账 / push） |
+| `tests/test_code_server_node_link.py` | 新增 | 7 条 hermetic 契约 |
+| `.github/workflows/ci.yml` | 改 | shellcheck 固定清单增两个新脚本 |
+| `tools/ops_console.py` | 改 | 逐服务探针超时覆盖（`_probe_candidates` / `_probe_into`） |
+| `config/tailscale-service-registry.toml` | 改 | doc-backup 声明 `probe_timeout_s = 6` |
+| `tests/test_ops_console_probe_timeout.py` | 新增 | 5 条 hermetic 契约 |
+
+#### 十、暴露面变化评估（如实记账）
+
+- **零新增暴露面**：自愈作业是**用户域 LaunchAgent**，不监听任何端口；写入面仅 `~/.local/bin`、`~/Library/LaunchAgents`、`~/.local/share/fleet-ops/*.log`；每 600s 只做一次 `brew --prefix` + 一次路径检查，**无网络动作**。
+- 中枢侧只重启了**观测面自身**（`fleet-ops-console.service`，MainPID 548875）—— 不是暴露面变化；旧文件已备份为 `*.bak-20261223T0541Z`（回滚证据）。
+
+#### 十一、本节未做 / 如实登记
+
+- 软链**仍在 Cellar 内** ⇒ `brew reinstall` 必丢、本作业只能**事后补**（≤10 分钟），**无法在重装瞬间免除**；根治需 brew 公式补包，或把 node 放到 Cellar 之外（本节未做，未获授权）。
+- 中枢仓目录留有 2 个 `.bak-20261223T0541Z` 备份文件（回滚证据），**未清理**。
+- `tools/vip_health.py` / `tools/anycast_http_probe.py` 的 **3xx 口径仍未改**（本节只改了 `tools/ops_console.py`）。
+- 端侧 `/tmp` 下**其它**历史残留未逐项核（只核了 `cs-*` / `pysrv*` / `nm.json` 命中 0）。
+- **待属主裁定**（承接）：① 端口 3000 的 tailnet 暴露面是否长期保持（现仅 `tag:ops` ＝ 中枢放行）；② code-server 是否纳入 fleet-ops 侧统一监管（现由端侧 `com.local.code-server` LaunchDaemon 监管）。
+
+#### 十二、提交与本地验证
+
+- 提交：`643a573 feat(code-server): node 软链自愈作业与下发器（含 7 条契约测试）`；`441fb48 fix(ops): 探针逐服务超时覆盖，修 doc-backup 被误判「真 DOWN」`；台账提交 `5bd10f7`。
+- ⚠ 提交号在 rebase 后重写：并发轨道先推了 `5a7f21a`（Dependabot 配置，仅改 `.github/dependabot.yml`，与本节零重叠）⇒ 本节 3 个提交由 `cf58015`/`ef5ba30`/台账提交 **rebase 为** `643a573`/`441fb48`/`5bd10f7`（只 rebase 本轮**未推送**的提交，**未改写任何已推送历史**、未 force-push）。
+- 本地验证：`tests/test_code_server_node_link.py` **7 passed**；`tests/test_ops_console_probe_timeout.py` + `tests/test_ops_console_probe_targets.py` + `tests/test_code_server_node_link.py` 合计 **24 passed / 5 subtests**；`shellcheck tools/ensure_code_server_node_link.sh scripts/sync_unit_mac02_nodelink.sh` **干净**；`python3 tools/inventory_gen.py --check` **rc=0**。
+- 全量 `pytest tests/ -q` 与 CI 收口见 §十三。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

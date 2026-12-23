@@ -2803,7 +2803,16 @@ node 依赖其实有**三层**，必须分开说：
 
 #### 十一、提交与 CI
 
-- 见 §十二。
+- 提交：`f65ccc9 feat(code-server): node 依赖迁出 Cellar（独立运行时 + 守卫迁移判定 + 启动器）`（含本节台账）。
+- **CI**：`51273015015` = **success**（清单同步检查 / 依赖可导入冒烟 / 单元测试 / pytest 入口 / shellcheck / ripgrep / hawkui 前端健康 全绿）。
+- **本地全量**（零并发干净环境，CONTRIBUTING 要求的跑法）：**2141 passed / 13 skipped / 616 subtests / 0 failed（281.97s）**。
+- 本轮相关契约：**29 passed / 5 subtests**（安装器 9 + 守卫 11 + 启动器 4 + 探针超时覆盖 5）。
+- `shellcheck`（3 个新脚本 + 2 个改动脚本）**干净**；`python3 tools/inventory_gen.py --check` **rc=0**。
+- ⚠ **Scope B 待属主在 02 上执行的一条命令**（脚本已下发到 `~/.local/bin/install-code-server-launcher-daemon.sh`，`bash -n` 语法已核）：
+  ```bash
+  sudo /Users/xiamingxing/.local/bin/install-code-server-launcher-daemon.sh --apply --home /Users/xiamingxing
+  ```
+  执行后由本方复验：进程 argv 是否变为独立 node、`:3000` 端到端是否仍 200。
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

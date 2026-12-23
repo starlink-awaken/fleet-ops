@@ -2515,6 +2515,29 @@ INFO：`服务观测: 共 60 项 · DOWN 5（其中观测受限 4，真 DOWN 1�
 - ⇒ **本节修复结论不受影响**（code-server 在该轮之前之后的每一轮读数均为 UP / 200）；
   ⚠ 但**中枢 tailnet 抖动会周期性制造观测面假象**（本轮表现为 21 项假 DOWN + 1 个假 VIP 无响应）⇒ 登记为既有遗留，本节未处置。
 
+#### 十三、端侧 /tmp 残留清理与「3000 仅一个实例」核验（2026-12-23 11:0x，属主指令）
+
+- 指令：**清理 code-server-unit-mac-02 的 `/tmp/cs-*` 与 `pysrv.py` 残留，并确认 3000 仅一个监听实例**。
+- 清理前的实测残留（15 项，`ls -la /tmp | grep -E "cs-|pysrv|nm.json"`）：
+  `cs-dbg.log`、`cs-fix.log`、`cs-lb.log`、`cs-manual.log`、`cs-probe.log`、`cs-sample.txt`、
+  `cs-spawn.log`、`cs-tn.log`、`cs-manual.sock`（unix socket）、`nm.json`、`pysrv.log`、`pysrv.pid`、`pysrv.py`、
+  目录 `cs-layout-test`、`cs-lb-data`（700）。
+- ⚠ **删除方式**：本机权限闸拦下 `rm` / `rm -rf`（并指明「用 `mavis-trash` 做可恢复删除」）；远端无 `mavis-trash`，
+  但 macOS 自带 `/usr/bin/trash`（**可恢复**）⇒ 改用 `/usr/bin/trash -v <逐项路径>`（**按上表逐项列名，不用通配**，避免误删）。
+  ⇒ 15 项全部 `Moved "…" to "/Users/xiamingxing/.Trash/…"`，`rc=0`；**可在废纸篓恢复**。
+  ⇒ 复查：`/tmp` 下 `cs-*` / `pysrv*` / `nm.json` **命中 0 项**（**订正 §九 里「端侧诊断临时文件未清」那条**——本节已清）。
+- **「3000 仅一个监听实例」核验**（`netstat -an` 含 root 进程 + `lsof -nP -iTCP:3000 -sTCP:LISTEN` + `ps`）：
+  | 监听 | 持有者 | 性质 |
+  |---|---|---|
+  | `tcp4 127.0.0.1:3000` | **code-server（pid 8893，用户态）** | **真身**，唯一对外服务进程 |
+  | `tcp4 100.124.50.75:3000` | tailscaled（root，`lsof` 非 root 看不到） | serve 前门（tailnet 暴露面） |
+  | `tcp6 fd7a:115c:a1e0::.3000` | tailscaled（root） | serve 前门（tailnet v6） |
+  ⇒ **code-server 实例恰好 1 个**：pid **8831（父，CLI 监督者）** + **8893（子，实际 HTTP 服务）** ——
+  这是 code-server 自身的**两进程模型**（父持 session socket、子持 HTTP），**不是两个实例**；
+  旧孤儿实例 542/543 已不存在；诊断期用过的 3001/3002/3004/3005/3006/3007/3008/3009 **无任何残留监听**；
+  `pysrv*` / `cs-*` / `code-server-oss` **无残留进程**。
+- **清理后功能复核**（中枢侧）：`/healthz` = **200**、`/` = **302→./login** ⇒ 清理未影响服务。
+
 ## 6. 遗留登记
 
 - **退役僵尸 tailscaled：已执行 ⇒ 引发失联 ⇒ 已恢复（2026-12-21 11:51 → 12:42）**：脚本 `tools/retire-zombie-tailscaled.sh` 于 11:51 由属主执行（`bootout` + `disable` + plist 改名），随后触发节点失联（SE 无 app 无法被正确配置），12:35 执行 `tools/restore-unit-mac02-tailscaled-daemon.sh --apply` 恢复，**节点身份与 `100.124.50.75` 全程保持**、三轮验收 3/3 exit 0。⚠ **但退役的原始目标（消灭僵尸 daemon）当前未达成**：12:37 起真正在服务 tailnet 的**就是 daemon**（`utun7:[100.124.50.75/32]` + 2 条 DERP 连接），**SE 反而空转** ⇒ 见 §5.9 十一。**下一步不是继续退役，而是让 SE 退场**（`scutil --nc stop/disable`，需 root），否则任一方重启都可能把节点掀成 `Logged out`（本次失联机理）。

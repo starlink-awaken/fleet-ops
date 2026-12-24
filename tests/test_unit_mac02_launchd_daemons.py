@@ -320,8 +320,14 @@ class KillPortHoldersContractTest(unittest.TestCase):
         state = PortState(self.manifest, holders=ORPHAN_HOLDERS)
         runner = FakeRunner(_handler(state, self.manifest, self.paths.daemons_dir))
         http_get = lambda url, accept=(200,): (200, "")
+        # 隔离真实系统状态: kill_port_holders 用真实 _pid_alive() 判断是否升级 SIGKILL,
+        # 而这里的 kill 是假的(不真杀)。若本机恰好有同名 pid 存活(如 pid 16252 =
+        # macOS installerauthagent), 就会多记一次 SIGKILL ⇒ "每个孤儿只杀一次"误红。
+        # ⇒ 让 _pid_alive 反映假 kill 的世界: 被假 kill 过的 pid 一律视为已死。
+        alive = lambda pid: pid not in {p for p, _ in state.killed}
         with mock.patch.object(installer.os, "geteuid", return_value=0), \
-                mock.patch.object(installer.os, "chown"):
+                mock.patch.object(installer.os, "chown"), \
+                mock.patch.object(installer, "_pid_alive", side_effect=alive):
             result = installer.apply(
                 self.manifest, REPO, self.paths, runner, verify_wait=0,
                 hostname="unit-mac-02", check_fs=False, http_get=http_get,

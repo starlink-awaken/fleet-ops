@@ -228,3 +228,68 @@
 | 34 | `ab8d285` 注释里的几何「40 层/2 KV 头/head_dim 256」**是 Splash 的，不是 mythos 的** | C | 实测 unit-mac-04 上 mythos 模型 config.json：`num_hidden_layers=32`、`num_key_value_heads=4`、`head_dim=256`、`max_position_embeddings=1048576`、`layer_types` 中仅 8 层为 `full_attention`，其余 24 层为 `linear_attention` |
 | 35 | mythos 真实 1M KV 开销是 **32 GiB**（非注释所称 86 GB） | C | 按实测几何计算：8 个 full_attention 层 × 2(K+V) × 4 KV 头 × 256 head_dim × 2 B(BF16) = 32 KiB/token ⇒ ctx 1048576 ⇒ 32 GiB；权重实测 10 GB |
 | 36 | `lms-autoload` 脚本在本机**未加载**，且全舰队无引用 | C | `launchctl print gui/501/com.local.lms-autoload` ⇒ `Could not find service … 501`；`launchctl list` 无该标签；fleet-ops 全仓 grep 无引用；日志最后活动为 2026-12-02 且主机名是 `xia-y7000p` |
+
+---
+
+## 10. 追加：fleet-ops CI 红灯根因与修复（2026-12-24 16:30–17:50）
+
+> **append-only 纪律**：§9 原文不改写；本节记录 CI 状态的归因与修复。
+
+### 10.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 37 | fleet-ops 的 CI 红灯**始于他人提交 311ff59**（VIP 巡检 quiet 模式），我推的 4 个提交只是延续了红灯 | C | gh run list 历史：从「VIP 巡检支持 quiet 模式减少 cron 日志」起为 failure，其前一个「VIP 重下发 SSH 失败时重试一次」为 success；311ff59 改了 tests/test_tailscale_vip_reconcile.py |
+| 38 | 红灯根因是该文件新增的 subprocess.run **缺 timeout=**，触发仓内「不许挂死整轮 CI」门禁（§0.53） | C | CI 日志：FAIL test_no_unexpected_file_without_timeout ⇒ 断言 test_tailscale_vip_reconcile.py 计数 1 != 空；本地同命令复现 2 failed, 3 passed |
+| 39 | 已修复：补 timeout=30 + stdin=subprocess.DEVNULL（与仓内已加固文件写法一致） | C | 修改后 tests/test_subprocess_hygiene.py ⇒ 5 passed + 29 subtests；tests/test_tailscale_vip_reconcile.py ⇒ 6 passed |
+| 40 | local-ops 仓**没有 CI workflow**（total_count = 0）、**分支无保护规则** | C | gh api actions/workflows ⇒ count 0；gh api branches/main/protection ⇒ Branch not protected (404) ⇒ 推 origin/main 不触发 CI、也不受门禁拦截 |
+| 41 | 此前「远端 main 会从 52 failed 变全绿」的说法**只对 fleet-ops 成立**，对 local-ops 无意义 | C | 上述 workflow 计数为 0 ⇒ local-ops 不存在 CI run 记录 |
+
+
+---
+
+## 11. 追加：全量回归归因与 CI 转绿验证（2026-12-24 18:00–19:00）
+
+> **append-only 纪律**：§10 原文不改写；本节记录全量回归的逐项归因、测试隔离化修复与 CI 转绿验证。
+
+### 11.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 42 | fleet-ops 本地全量回归 = **2 failed / 2156 passed / 8 skipped / 616 subtests**，耗时 421.65 s | C | `uv run --with pytest --with pyyaml --with cryptography python -m pytest tests/ -q --tb=no` |
+| 43 | `test_apply_kills_orphan_holders_then_bootstraps` 的失败是 **pre-existing**，早于我的任何提交 | C | 用 `git archive 311ff59`（我首个提交 25ad5e9 的父提交）导出干净快照到 `/tmp/fleet_pre`，跑同一用例 ⇒ 同样 `FAILED`（3.04 s） |
+| 44 | 该失败的真因是**测试依赖真实系统状态**：installer 用真实 `_pid_alive()` 判断是否升级 SIGKILL，而测试的 `kill` 是假的（只记录不真杀） | C | `scripts/install_launchd_daemons.py` 的 `kill_port_holders` 第 371/374 行调用 `_pid_alive(pid)`；测试 `PortState.kill` 只 append 不真杀 |
+| 45 | 本机 `pid 16252` = macOS `installerauthagent`，**真实存活**（已运行 21:59）⇒ 假 SIGTERM 后仍被判活 ⇒ 追加一次 SIGKILL ⇒ 同 pid 被记两次 | C | `ps -p 16252 -o pid,etime,comm` ⇒ `installerauthagent`；断言实际值 `[16252, 16252, 84606, 84610, 86453]` vs 期望 `[16252, 84606, 84610, 86453]`；另 3 个 pid 在本机均不存在 |
+| 46 | 该用例**在远端 CI 通过**（runner 上无同名 pid）⇒ 远端红灯与它无关 | C | CI run 51544179414 的 `单元测试` 步骤只有 2 个 failed，**均在 `test_subprocess_hygiene`**；`test_unit_mac02_launchd_daemons` 未出现在失败清单 |
+| 47 | `test_tunnel_restart_needs_three_consecutive_failures` 是**负载型 flake**，非确定性失败 | C | 满量回归时 `subprocess.TimeoutExpired: Command [bash, .../watchdog_under_test.sh] timed out after 120 seconds`；工作树内隔离连跑 3 次均 `1 passed in ~1.9 s` |
+| 48 | 已修复隔离性：patch `installer._pid_alive` 使其反映假 kill 的世界（被假 kill 过的 pid 一律视为已死）⇒ 不再受本机同名存活 pid 影响 | C | `pytest tests/test_unit_mac02_launchd_daemons.py` ⇒ **16 passed, 1 skipped**（修复前该文件含 1 failed） |
+| 49 | CI 的**唯一阻塞**是 subprocess 卫生门禁（仓内 §0.53「不许把整轮单测挂死」）；补 timeout 后门禁全绿 | C | CI run 51544179414 的 job 拆解：`清单同步检查=success`、`依赖可导入冒烟=success`、仅 `单元测试=failure`，两条失败断言都指向 `test_subprocess_hygiene`；修复后 `pytest tests/test_subprocess_hygiene.py` ⇒ **5 passed + 29 subtests** |
+
+### 11.2 归因方法（可复算）
+
+1. **基线对照**：用 `git archive <commit> | tar -x -C /tmp/fleet_base` 导出干净快照（只读主树，不动工作树），在快照里跑同一用例。
+   - `/tmp/fleet_base` = `origin/main`(53040a4) ⇒ `unit_mac02` 仍 FAILED，`ts_proxy_watchdog` PASSED。
+   - `/tmp/fleet_pre` = `311ff59`（我首个提交的父提交）⇒ `unit_mac02` FAILED ⇒ **pre-existing 成立**。
+2. **负载对照**：同一用例在工作树内隔离连跑 3 次全部通过 ⇒ 满量回归时的 120 s 超时属**负载型 flake**。
+3. **根因定位**：读 `kill_port_holders` 实现发现它用真实 `_pid_alive()`（`os.kill(pid, 0)`），而测试注入的是假 `kill` ⇒ 假世界与真系统脱节。
+
+### 11.3 本轮改动清单（路径级）
+
+| 文件 | 改动 | 归属 |
+|---|---|---|
+| `tests/test_tailscale_vip_reconcile.py` | `subprocess.run` 补 `timeout=30, stdin=subprocess.DEVNULL` | 我（CI 修复，已暂存） |
+| `tests/test_unit_mac02_launchd_daemons.py` | patch `installer._pid_alive`，隔离真实系统同名 pid | 我（本轮） |
+| `docs/INCIDENT-2026-12-24-stale-bind-address-thrash.md` | 追加 §11 | 我（本轮） |
+
+### 11.4 修复后验证
+
+- `pytest tests/test_subprocess_hygiene.py` ⇒ **5 passed, 29 subtests passed**。
+- `pytest tests/test_tailscale_vip_reconcile.py` ⇒ **6 passed**。
+- `pytest tests/test_unit_mac02_launchd_daemons.py` ⇒ **16 passed, 1 skipped**。
+
+### 11.5 遗留
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| `test_tunnel_restart_needs_three_consecutive_failures` 负载型 flake | U（未量化） | 该用例在满量回归下有 120 s 超时风险，CI 单机跑未复现；建议后续给它单独加超时预算或降轮询密度 |
+| `test_apply_kills_orphan_holders_then_bootstraps` 的 pre-existing 缺陷 | 已修 | 根因是测试注入假 `kill` 但被测代码用真实 `_pid_alive()`；本轮已隔离 |

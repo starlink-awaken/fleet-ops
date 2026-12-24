@@ -35,7 +35,8 @@ class VipReconcileTests(unittest.TestCase):
 
     def test_cli_help_lists_quiet(self):
         import subprocess
-        r = subprocess.run([sys.executable, str(BIN), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(BIN), "--help"], capture_output=True, text=True,
+                           timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0)
         self.assertIn("--quiet", r.stdout)
 

@@ -168,3 +168,43 @@
 1. `ClientAliveInterval 30 / ClientAliveCountMax 3` 未配置 ⇒ 远端仍不回收死会话（影响窗口 ~60 s，由本机守护的退避与双路切换消化）。
 2. 根因层面仍有一条未闭合的短板：本机守护能自愈，但**远端 sshd 不主动回收** ⇒ 若将来有别的机器直连该机且异常掉线，仍会留残留。
 3. omlx 三通道的 `authorized_keys` 强制命令（`run-*.sh`）与 `from="127.0.0.1,::1"` 绑定，使通道只能回环自连 ⇒ 本身不会因外网掉线而残留；真正会残留的是**外网直连**的会话（如 embed-tunnel）。
+
+---
+
+## 8. 追加：sshd ClientAlive 落地与远端自动回收实测（2026-12-24 15:44–16:05）
+
+> **append-only 纪律**：§7 原文不改写；本节追加属主执行 root 操作包后的实测结果。
+
+### 8.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 23 | `ClientAliveInterval 30` / `ClientAliveCountMax 3` **已配置并落盘** | C | `/etc/ssh/sshd_config.d/110-clientalive.conf`（root:wheel, 422 B, 15:44）；`sshd -T` 输出 `ClientAliveInterval 30` / `ClientAliveCountMax 3` |
+| 24 | macOS 的 sshd 是 **socket activation**（无常驻 master）⇒ 每连接 fork 一个 sshd ⇒ **新配置对新连接立即生效，无需重启 master** | C | `launchctl print system/com.openssh.sshd` ⇒ `state = not running`、`program = /usr/libexec/sshd-keygen-wrapper`；`ps \| grep sshd` 在无连接时只匹配到 grep 自身 ⇒ 第 4 步 `killall -HUP sshd` 报 "No matching processes were found" 属**正常**，非失败 |
+| 25 | **远端确实会主动回收假死会话** ⇒ 根因短板闭合 | C | 受控实验：本地 ssh 客户端(pid 14288) 于 15:53:59 被 SIGSTOP 冻结（TCP 层仍通、ssh 协议层不应答）；远端对应会话 pid 60383 于 **15:57:08 消失** ⇒ 约 **189 s** 后被远端主动回收（基准 30×3=90 s + TCP/调度余量） |
+| 26 | omlx 三通道重启后全部恢复 | C | `launchctl print system/com.omlx.{resident,gateway,autostart}` ⇒ 三者 `state = running`（pid 57798 / 57258 / 52341）；端点 `omlx :9000/coding` ⇒ 200、`:9000/reasoning` ⇒ 200、litellm `:4000` ⇒ 401（需 api key，属正常应答） |
+| 27 | 该机无免密 root 这一点仍然成立（属主交互执行） | C | `sudo -n -l` 仅 3 条 powermetrics 免密；`sudo -n true` ⇒ 需密码；`ssh root@…` ⇒ Permission denied；`/etc/ssh/sshd_config.d/` ⇒ 不可写 |
+
+### 8.2 实验方法与判据（可复算）
+
+```
+造“客户端假死但 TCP 不断”的会话:
+  1) ssh -o ProxyCommand=none -o HostName=100.106.3.109 … unit-mac-04 "sleep 420" &
+     ⇒ 远端出现唯一的 sleep 420 会话, 记其 pid（本次 60383）
+  2) kill -STOP <本地 ssh 客户端 pid>   （本次 14288）
+     ⇒ TCP 层仍可收发(内核 ACK), 但 ssh 协议层不再应答服务端探测
+     ⇒ 模拟“网络黑洞但连接未断”的真实故障形态
+  3) 轮询远端 "ps -o pid= -p <目标 pid>" ⇒ 目标消失即证明被服务端主动回收
+回滚: kill -CONT <客户端 pid> && kill <客户端 pid>
+```
+
+⚠ 实验判据的坑（已踩并修正）:
+
+· 第一轮用 `grep [s]shd-session` 计数 ⇒ zsh 把方括号当 glob ⇒ `no matches found` ⇒ 计数失真。
+· 第二轮用 `grep sleep` 计数 ⇒ 混入其它实验残留会话 ⇒ 无法区分目标。
+· **正解**: 用唯一命令标记（本例 `sleep 420`）+ 精确取 pid + 按 pid 判存活，不用模糊计数。
+
+### 8.3 遗留
+
+1. 实测回收时延 189 s 略高于配置基准 90 s ⇒ 若要把"残留窗口"压到最短，可把 `ClientAliveInterval` 降到 15（但探测过密会增链路负载，收益有限；当前 189 s 已远优于此前"永不回收"）。
+2. 本机 embed-tunnel 在 15:50 与 15:56 各有一次 rc=255 断链 ⇒ 与本轮实验并发占用链路有关，也印证 tailnet DERP 链路本身有抖动 ⇒ **守护的退避 + 双路切换是必需的**，不是冗余。

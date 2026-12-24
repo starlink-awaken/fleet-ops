@@ -208,3 +208,23 @@
 
 1. 实测回收时延 189 s 略高于配置基准 90 s ⇒ 若要把"残留窗口"压到最短，可把 `ClientAliveInterval` 降到 15（但探测过密会增链路负载，收益有限；当前 189 s 已远优于此前"永不回收"）。
 2. 本机 embed-tunnel 在 15:50 与 15:56 各有一次 rc=255 断链 ⇒ 与本轮实验并发占用链路有关，也印证 tailnet DERP 链路本身有抖动 ⇒ **守护的退避 + 双路切换是必需的**，不是冗余。
+
+---
+
+## 9. 追加：链路抖动根因（对称 NAT）+ 守护二次修订 + mythos 取值取证（2026-12-24 16:05–16:25）
+
+> **append-only 纪律**：§8 原文不改写；本节追加后续一轮的实测结果。
+
+### 9.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 28 | embed-tunnel 链路抖动的根因是 **unit-mac-04 为对称 NAT** ⇒ tailscale 打洞必然失败 ⇒ 流量必须走 DERP 中继 | C | 两端 netcheck：本机 `MappingVariesByDestIP=false`，unit-mac-04 `=true`；两端 `tailscale ping` 均输出 `direct connection not established`；本机侧 ping 出现 617 ms 尖峰与 `timed out` |
+| 29 | 这不是配置错误而是网络拓扑限制（本机侧不可改） | C | 直连 DERP 20/20 成功、均值 770 ms；LAN 中继 20/20 成功、均值 3596 ms ⇒ 两条路径当前都稳定，历史失败是瞬时 DERP 抖动 |
+| 30 | 旧版守护存在「端口占用探测误判」缺陷 ⇒ 硬撞刚释放的端口 | C | 探测用 ssh，DERP 抖动时返回空串 ⇒ 被判为「未占用」；日志实证 `15:46:52 建立直连 → 15:46:53 立即 rc=255` |
+| 31 | 修订后断链自愈从 **43 s 缩短到 16 s** | C | 受控断链：16:14:08 断链 → 16:14:18 重建(中继路径) → 16:14:24 首次采样即 200；此后 7 次采样连续 200，`runs` 恒为 4 |
+| 32 | unit-mac-04 的 tailscaled 用**自定义 socket** `/var/run/tailscale.brew.sock`，直接跑 `tailscale` CLI 会得到「not running」假象 | C | `ps` ⇒ `--socket=/var/run/tailscale.brew.sock`；默认 socket `/var/run/tailscaled.socket` 不存在 |
+| 33 | **mythos 由 unit-mac-04 的 omlx + MLX 加载，不经 LM Studio** ⇒ `ab8d285` 改的 LM Studio `--context-length` 对 mythos 无效 | C | `hosts/unit-mac-04/omlx/conf/models.json` ⇒ `models.mythos.engine = mlx_vlm`, `port 8184`；omlx 不传 `--max-tokens` 之外的上下文参数；litellm-config 指向 `http://127.0.0.1:9000/mythos/v1` |
+| 34 | `ab8d285` 注释里的几何「40 层/2 KV 头/head_dim 256」**是 Splash 的，不是 mythos 的** | C | 实测 unit-mac-04 上 mythos 模型 config.json：`num_hidden_layers=32`、`num_key_value_heads=4`、`head_dim=256`、`max_position_embeddings=1048576`、`layer_types` 中仅 8 层为 `full_attention`，其余 24 层为 `linear_attention` |
+| 35 | mythos 真实 1M KV 开销是 **32 GiB**（非注释所称 86 GB） | C | 按实测几何计算：8 个 full_attention 层 × 2(K+V) × 4 KV 头 × 256 head_dim × 2 B(BF16) = 32 KiB/token ⇒ ctx 1048576 ⇒ 32 GiB；权重实测 10 GB |
+| 36 | `lms-autoload` 脚本在本机**未加载**，且全舰队无引用 | C | `launchctl print gui/501/com.local.lms-autoload` ⇒ `Could not find service … 501`；`launchctl list` 无该标签；fleet-ops 全仓 grep 无引用；日志最后活动为 2026-12-02 且主机名是 `xia-y7000p` |

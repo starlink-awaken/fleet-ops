@@ -26,13 +26,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import re
+import shutil
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
     "controlplane.tailscale.com",
@@ -707,6 +711,59 @@ async def handle_client(
             active_tasks.discard(current)
 
 
+def _tailscale_ip() -> str:
+    """本机 Tailscale 地址（无 tailscale CLI ⇒ 空串）。"""
+    candidates = [
+        shutil.which("tailscale"),
+        str(Path.home() / ".local/bin/tailscale"),
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ]
+    for candidate in candidates:
+        if not candidate or not os.path.exists(candidate):
+            continue
+        try:
+            result = subprocess.run(
+                [candidate, "ip", "-4"], capture_output=True, text=True, timeout=10
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if lines:
+            return lines[0]
+    return ""
+
+
+def _default_route_ip() -> str:
+    """本机对外地址（默认路由源地址）—— UDP connect 技巧，不真发包。"""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError:
+        return ""
+    try:
+        sock.settimeout(1.0)
+        sock.connect(("1.1.1.1", 80))
+        return str(sock.getsockname()[0])
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+
+
+def resolve_bind_spec(spec: str) -> str:
+    """`auto` ⇒ 本机当前尾网地址（回退默认路由地址）；其它 ⇒ 原样。
+
+    ⚠ 2026-12-24: 写死 `192.168.77.x` ⇒ 本机换网段后绑不上 ⇒
+    launchd KeepAlive 每轮 exit 1 ⇒ 累计失败 7187 次(thrash)⇒ 服务一直没起来。
+    ⇒ 改 `auto`: **每次启动重新解析**(同 local-ops `bin/ollama-server-launch.sh`
+    2026-12-10 的「每轮重解析」修法), 绑失败再解析一次重试。
+    """
+    if spec != "auto":
+        return spec
+    address = _tailscale_ip() or _default_route_ip()
+    if not address:
+        raise RuntimeError("无法解析本机当前地址(auto) ⇒ 请显式给 --bind <IP>")
+    return address
+
 async def run_server(
     binds: Sequence[str],
     port: int,
@@ -729,32 +786,45 @@ async def run_server(
 ) -> list[asyncio.AbstractServer]:
     """在所有指定的显式 IP 上启动 TCP 监听 (绝不允许 0.0.0.0)。"""
     servers: list[asyncio.AbstractServer] = []
-    for addr in binds:
-        if addr.strip() in ("0.0.0.0", "::", "*"):
-            raise ValueError(f"安全限制: 禁止绑定通配地址 {addr!r}")
-        srv = await asyncio.start_server(
-            lambda r, w: handle_client(
-                r,
-                w,
-                upstreams=upstreams,
-                http_upstreams=http_upstreams,
-                allow_hosts=allow_hosts,
-                allow_ports=allow_ports,
-                allow_patterns=allow_patterns,
-                allow_pattern_ports=allow_pattern_ports,
-                fleet_derp_hosts=fleet_derp_hosts,
-                fleet_derp_ports=fleet_derp_ports,
-                cloud_api_hosts=cloud_api_hosts,
-                cloud_api_ports=cloud_api_ports,
-                direct_hosts=direct_hosts,
-                direct_ports=direct_ports,
-                direct_first_hosts=direct_first_hosts,
-                direct_fallback=direct_fallback,
-                active_tasks=active_tasks,
-            ),
-            host=addr,
-            port=port,
-        )
+    for spec in binds:
+        if spec.strip() in ("0.0.0.0", "::", "*"):
+            raise ValueError(f"安全限制: 禁止绑定通配地址 {spec!r}")
+        addr = resolve_bind_spec(spec)
+        for attempt in range(2):
+            try:
+                srv = await asyncio.start_server(
+                    lambda r, w: handle_client(
+                        r,
+                        w,
+                        upstreams=upstreams,
+                        http_upstreams=http_upstreams,
+                        allow_hosts=allow_hosts,
+                        allow_ports=allow_ports,
+                        allow_patterns=allow_patterns,
+                        allow_pattern_ports=allow_pattern_ports,
+                        fleet_derp_hosts=fleet_derp_hosts,
+                        fleet_derp_ports=fleet_derp_ports,
+                        cloud_api_hosts=cloud_api_hosts,
+                        cloud_api_ports=cloud_api_ports,
+                        direct_hosts=direct_hosts,
+                        direct_ports=direct_ports,
+                        direct_first_hosts=direct_first_hosts,
+                        direct_fallback=direct_fallback,
+                        active_tasks=active_tasks,
+                    ),
+                    host=addr,
+                    port=port,
+                )
+                break
+            except OSError as exc:
+                try:
+                    new_addr = resolve_bind_spec(spec) if spec == "auto" else ""
+                except RuntimeError:
+                    new_addr = ""
+                if not new_addr or new_addr == addr or attempt == 1:
+                    raise
+                LOG.warning("绑定 %s 失败(%s) ⇒ 重新解析为 %s 重试", addr, exc, new_addr)
+                addr = new_addr
         servers.append(srv)
         LOG.info("listening on %s:%d (upstreams=%s direct_fallback=%s)", addr, port, upstreams, direct_fallback)
     return servers
@@ -789,7 +859,7 @@ async def shutdown_servers(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--bind", action="append", default=None, help="监听 IP (可多次指定, 默认 192.168.77.10 与 127.0.0.1)")
+    ap.add_argument("--bind", action="append", default=None, help="监听 IP (可多次指定; auto = 本机当前尾网地址, 默认 auto 与 127.0.0.1)")
     ap.add_argument("--port", type=int, default=17890, help="监听端口 (默认 17890)")
     ap.add_argument("--upstream", action="append", default=None, help="SOCKS5 上行 host:port (按顺序容灾, 默认 127.0.0.1:17891, 127.0.0.1:17892)")
     ap.add_argument("--http-upstream", action="append", default=None,
@@ -808,7 +878,7 @@ def main() -> int:
     # ⚠⚠⚥ 抬 fd 上限必须**在**开始收连接**之前**做 ⇒⇒ launchd 给的 256 根本不够用
     LOG.info("fd 软上限: %s", _raise_fd_limit())
 
-    binds = args.bind if args.bind else ["192.168.77.10", "127.0.0.1"]
+    binds = args.bind if args.bind else ["auto", "127.0.0.1"]
     upstream_specs = args.upstream if args.upstream else ["127.0.0.1:17891", "127.0.0.1:17892"]
     upstreams = [
         parse_upstream_spec(spec, 3.5 if idx == 0 else 4.5)

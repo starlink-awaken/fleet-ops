@@ -1,0 +1,124 @@
+# 旧网段地址写死导致两个常驻代理无限 thrash（2026-12-24 14:0x–14:4x）
+
+> 结论标记沿用仓库纪律：**C**=Confirmed（实测证实）/ **P**=Proposed / **H**=Hypothesis / **U**=Unknown。
+> 关联：2026-12-18 断网事件记录 §1 第 11 条同样点名这两个代理绑 `192.168.77.2` —— 本次是它的**后续**。
+
+## 0. 事件
+
+2026-12-24 下午例行巡检发现本机三个 launchd 常驻任务在**无限重启**（thrash），两个出网代理**实际一直没起来**：
+
+- `com.fleetops.lan-proxy-share`（把本机 Clash 共享给实验网，供 u02/u04 出网）：`runs = 7205`，`last exit code = 1`；
+- `com.fleetops.ts-controlplane-proxy`（单位实验网控制面 HTTP CONNECT 代理）：`runs = 7187`，`last exit code = 1`；
+- `com.kos.embed-tunnel`（把本机 eg2:8710 反向隧道到 unit-mac-04）：`runs = 2719`，`last exit code = 255`。
+
+## 1. 结论摘要
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 1 | 两个代理失败的根因是 **`--bind` 写死了本机早已不用的旧网段地址 `192.168.77.2`** | C | 两个日志同一错误 `OSError: [Errno 49] Can't assign requested address`；`ifconfig` 现址为 `192.168.31.53` / `192.168.31.202`（LAN）+ `100.68.80.44`（tailnet），**无 192.168.77.x** |
+| 2 | 本机默认路由源地址（对外地址）是 `192.168.31.202`，尾网地址是 `100.68.80.44` | C | UDP connect 技巧取 `getsockname()[0]` = 192.168.31.202；`tailscale ip -4` = 100.68.80.44 |
+| 3 | 2026-12-18 那次整站断网是**地址迁移的起点**：实验网 192.168.77.0/24 的网关不再转发，本机地址也随之迁出该网段 | P | 12-18 事件记录 §1 第 3/5 条：实验网网关与单位网关均不通；本机现址已不在 192.168.77.0/24 |
+| 4 | `com.kos.embed-tunnel` 的根因**不是**端口被本机占用，而是**远端 unit-mac-04 上有一条孤儿 sshd 会话占着 8710**（本地对端早已死） | C | 远端 `lsof -iTCP:8710 -sTCP:LISTEN` → `sshd-sess 23566`（ELAPSED 41:05）；本地 `pgrep -fl 'ssh -N -R 8710'` 已无对应进程 |
+| 5 | 清掉远端孤儿后隧道**立即自愈**，agent 不需要禁用 | C | `kill 23566` 后本机 agent 立刻拉起（`runs 2740`、`state = running`）；远端 8710 由新的 `sshd-sess 36185` 持有；功能实测：unit-mac-04 → `http://127.0.0.1:8710` 返回 **http=404**（= eg2 正常应答） |
+| 6 | 此前「隧道与本机 eg2 抢 8710」的判断**是错的**（隧道是 `-R`，监听在**远端**） | C | plist 实参 `ssh -N -R 8710:127.0.0.1:8710`；远端占用者不是 eg2 |
+| 7 | 另外三个「疑似僵尸」的 launchd 其实**都正常** | C | `com.omostation.cockpit-dashboard`：`state = running`、日志持续 200 OK；`ai.risense.respire.runtime.494086b6a…`：`runs = 1`、exit 0、`KeepAlive{SuccessfulExit:false}` ⇒ 跑一次就停属正常；`com.local.codex-skills-sync`：`runs = 4`、exit 0、无调度字段 |
+
+## 2. 根因链
+
+```
+本机地址迁出实验网 192.168.77.0/24
+   └─▶ 两个代理的 --bind 写死 192.168.77.2 ⇒ bind 报 Errno 49
+          └─▶ launchd KeepAlive 每轮 exit 1 ⇒ thrash（7205 / 7187 次）
+                 └─▶ 代理从未真正起来 ⇒ 实验网侧节点借不到出口 / 控制面代理不通
+
+远端 unit-mac-04 上留着一条孤儿 sshd 会话（本地对端已死）占 8710
+   └─▶ 本机隧道每轮 ssh 报 "remote port forwarding failed for listen port 8710" ⇒ exit 255
+          └─▶ thrash 2719 次；隧道实际不通（远端 curl 8710 返回 http=000）
+```
+
+## 3. 修复
+
+| 项 | 做法 |
+|---|---|
+| 代理 bind 地址 | 两个脚本新增 `--bind auto`：**每次启动重新解析**本机当前地址（尾网地址优先，回退默认路由地址），绑失败再解析一次重试 —— 同 local-ops `bin/ollama-server-launch.sh` 2026-12-10 的「每轮重解析」修法 |
+| `lan_proxy_share.py` 白名单 | 原白名单写死 `192.168.77.0/24` ⇒ 改为**跟随绑定地址所在 /24**（+ 127.0.0.0/8，可用 `--allow-cidr` 钉死） |
+| `lan_proxy_share.py` 收编入库 | 此前只存在于 `~/.local/bin`（丢失即断链路）⇒ 收编到 `tools/lan_proxy_share.py` 并部署 —— 同 ollama 启动器的教训 |
+| 两个 plist | `--bind 192.168.77.2` ⇒ `--bind auto` |
+| embed-tunnel | 清掉 unit-mac-04 上的孤儿 sshd 会话（本地对端已死的残留），让 agent 自己重新接管 |
+
+## 4. 修复后验证
+
+| 项 | 结果 |
+|---|---|
+| `com.fleetops.lan-proxy-share` | `state = running`、`runs = 1`、监听 `192.168.31.202:7890`；出口实测 `curl -x http://192.168.31.202:7890 https://www.gstatic.com/generate_204` → **http=204** |
+| `com.fleetops.ts-controlplane-proxy` | `state = running`、`runs = 1`、监听 `100.68.80.44:17890` + `127.0.0.1:17890`；白名单域名实测 → **http=302**，日志 `[ALLOW] peer=127.0.0.1 target=controlplane.tailscale.com:443 via=direct` |
+| `com.kos.embed-tunnel` | `state = running`、功能实测远端 → 本机 eg2 **http=404**（eg2 正常应答） |
+| thrash | 三个 agent 的 `runs` 在观察窗口内不再增长 |
+
+## 5. 遗留
+
+1. `tools/ts_controlplane_proxy.py` 的 SOCKS5 上行在 plist 里被钉成 `127.0.0.1:1`（黑洞）⇒ 目前只能靠 direct 降级；真正的上游端口（17891/17892）是否应恢复，待查。
+2. 其它主机若也把 bind 写成 `192.168.77.x`，同款 thrash 会复现 ⇒ 待全舰队扫一遍（`grep -rn "192.168.77" ~/Library/LaunchAgents`）。
+3. 本机地址迁移本身（实验网 → 192.168.31.x / tailnet 100.68.80.44）属网络侧变更，未在本仓留档。
+
+
+
+---
+
+## 6. 追加：embed-tunnel 的根因改判与根治（2026-12-24 14:45–15:02）
+
+> **append-only 纪律**：以上 §1 第 4/5/6 条与 §3 末行、§5 第 2 条为当时结论，**原文不改写**；
+> 本节以实测证据对其**追加订正**，冲突处以本节为准。
+
+### 6.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 8 | §1 第 4 条「根因是远端孤儿 sshd 会话占 8710」**不成立** —— 那条孤儿是**症状**不是根因；清掉后隧道确实恢复，但随后又复发 | C | 清孤儿后 runs 继续从 2740 涨到 2755；日志继续追加 remote port forwarding failed |
+| 9 | embed-tunnel 的真实根因是 **launchd 的 10 秒硬重试与远端端口释放窗口撞车**，叠加 **ssh 链路走慢且不稳的 LAN 中继** | C | ① 中继路径握手 3.4–4.8 s/次 vs tailnet 直连 0.5–1.3 s/次（各 8/8 成功）；② 旧 plist ThrottleInterval=10；③ 断链实测远端 8710 释放耗时 **约 60 s**（14:58:05 = 3 sockets → 14:59:00 = 0） |
+| 10 | 「远端不回收死会话」会**放大**占位窗口，但不是主因 | C | 远端 /etc/ssh/sshd_config 的 ClientAliveInterval 被注释（=0）；实测有 3 条 12-21 起的 root sshd-session 残留 3 天 5 小时；但受控实验下释放仅需 ~60 s，且新会话 11 s 后即可接管 |
+| 11 | 旧版「抢端口」错误的另一半是**握手超时**：Connection timed out during banner exchange 是日志里最高频的一类错误 | C | 全量日志 70505 行：banner exchange **27488** 次、remote port forwarding failed 9521 次、Broken pipe 5392 次 |
+| 12 | 新守护（进程内自管重连 + 指数退避 + tailnet 直连）**断链 17 s 内端到端自愈**，且 runs 恒为 1 | C | 15:00:28 杀内层 ssh → 15:00:29 远端 http=000 → 15:00:45 远端 http=**200**；期间 runs = 1 未变 |
+| 13 | §5 第 2 条的全舰队扫描**已完成：本机无同款残留** | C | 扫 ~/Library/LaunchAgents/*.plist 的 ProgramArguments 字面 IP ⇒ **0 命中**；disabled/com.localbrain.preseed-http.plist 含 192.168.77.2 但**未加载**（launchctl print ⇒ 501 not found） |
+| 14 | §5 第 1 条的 SOCKS5 上行归属已查清：17891/17892/17893 属于**单位站点那台机**（192.168.77.10），本机本就没有该上行 ⇒ 127.0.0.1:1 + direct 降级是本机唯一正确解 | C | nc -z 192.168.77.10 22 ⇒ 本机不可达该网段；本机无任何 ts-proxy-tunnel 单元/监听；fleet-ops generated/INVENTORY.md §89 记载三条隧道部署在单位站点代理宿主 |
+
+### 6.2 根因链（订正版）
+
+```
+旧版：launchd 直拉 ssh -N -R 8710，KeepAlive + ThrottleInterval=10
+  │
+  ├─ ssh 走 ~/.ssh/config 的 ProxyCommand=ssh-lan-relay（经 unit-hv-04/03 两跳中继）
+  │    └─▶ 单次握手 3.4–4.8 s，链路易抖动
+  │          └─▶ banner exchange 超时 ⇒ exit 255
+  │
+  └─ 断链后远端 8710 释放需 ~60 s（sshd 不回收死会话会再拉长）
+       └─▶ launchd 每 10 s 无条件重启 ⇒ 必然在释放窗口内硬抢
+              └─▶ "remote port forwarding failed" ⇒ exit 255 ⇒ 再重启 ⇒ 正反馈风暴
+                     └─▶ runs 涨到 2755、日志 70505 行、单次风暴 9k+ 次端口错误
+```
+
+### 6.3 修复
+
+| 项 | 做法 |
+|---|---|
+| 链路 | 改走 **tailnet 直连**（-o ProxyCommand=none + 显式 HostName/HostKeyAlias/身份），绕开慢且不稳的 LAN 中继；中继逻辑保留在 ssh-lan-relay 内作兜底 |
+| 重连 | 新守护脚本 local-ops/bin/kos-embed-tunnel **进程内自管重连 + 指数退避**（5→10→20→40 s，上限 60 s），不再依赖 launchd 的 10 s 硬重试 |
+| 抢端口 | 每次尝试前先探测远端 8710 是否被**别的**会话占着，是则**等它释放**（最多 60 s），不硬抢 |
+| 自检 | 每轮断开后探测远端 curl 127.0.0.1:8710/v1/models，区分「旧会话仍在服务」与「需要重建」 |
+| plist | com.kos.embed-tunnel.plist 改为直接跑守护脚本，ThrottleInterval 10 → 30；旧版已备份为 com.kos.embed-tunnel.plist.bak-20261224T145900 |
+| 收编 | 守护脚本入 local-ops/bin/（不再裸放 ~/Library/LaunchAgents），避免「只在 ~/.local/bin、丢失即断链路」的老坑（同 lan_proxy_share.py 的教训） |
+
+### 6.4 修复后验证
+
+| 项 | 结果 |
+|---|---|
+| 作业状态 | state = running、runs = 1、last exit code = (never exited)、pid = 74854（守护进程常驻） |
+| 端到端 | 本机 http://127.0.0.1:8710/v1/models → **200**；远端 unit-mac-04 同样 → **200**（响应体含 embeddinggemma-2） |
+| 断链自愈 | 15:00:28 杀内层 ssh → 15:00:29 远端 000 → **15:00:45 远端 200**（17 s）；全程 runs 保持 1 |
+| 日志 | 守护自身日志仅 4 行（启动 / 建立 / 断开 / 重建），旧版 70505 行的错误洪水不再增长 |
+
+### 6.5 遗留（订正）
+
+1. §5 第 1 条**已澄清**：本机无 SOCKS5 上行实体，127.0.0.1:1 + direct 降级**是本机正确解**，无需恢复 17891/17892（那属于单位站点那台机）。
+2. 远端 unit-mac-04 的 sshd_config 未设 ClientAliveInterval（死会话不回收，已积 3 条 3 天残留）⇒ **需该机属主/root 权限**才能改，本轮未动（不在授权范围）。
+3. 远端 3 条 12-21 起的 root 僵尸会话未清理（需 root）⇒ 它们不是 8710 的持有者（持有者是本机会话），但会占用 sshd 连接槽位。

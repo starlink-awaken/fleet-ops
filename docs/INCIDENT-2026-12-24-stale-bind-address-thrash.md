@@ -506,3 +506,15 @@ unit-nas-01 的 rsync daemon 走 tailnet **DERP 中继**（对称 NAT，见 §9�
 | `docs/INCIDENT-2026-12-24-stale-bind-address-thrash.md` | 本节 §13 |
 
 ⚠ 本仓工作树另有**他人未提交改动 16 项**（`config/logs.toml`、`hawkui/web/*`、`deploy/net01/tailscaled-health-watchdog.sh`、`tools/rotate_logs.py`、`tests/test_rotate_logs.py` 等）⇒ 提交一律走 pathspec 隔离，**不代他人提交**。
+
+### 13.8 订正 §13.1/§13.2：盘点口径是**时点相关**的（2026-12-24 19:0x 复测）
+
+§13.1 的「恰好 5 个」是 **18:05–18:40** 之间的实测值。到 19:0x 用**同一条命令**复测，非零集合变成 **6 个**：
+
+| 新增 | runs / last exit | 现象 | 定性 |
+|---|---|---|---|
+| `com.local.maintenance` | runs=24 / exit 1 | 每 15 分钟一次的日历作业（`StartCalendarInterval{Minute:15}`），跑 `~/.local/bin/schedulers/local-maintenance.sh`；任一 step 失败即 exit 1 | **真失败**（非 thrash）：失败 step = `magpie-refresh`（rc=1，dur 3 s），根因见 local-ops 台账 附录 M |
+
+**为什么 18:40 前它不在集合里**：它的 `magpie-refresh` step 只在 `HOUR ∈ {00,06,12,18}` 跑；18:15 启动的那一轮直到 **18:41:59** 才跑完并失败 ⇒ 在此之前 `last exit code` 还是上一轮的 0。
+
+⇒ **口径修正**：「5 个僵尸 LaunchAgent」这个台账数字**不能当稳态口径**用；正确口径是「**任一时点**上非 Apple 且 `last exit code` 非零的 agent」，数量随时间变化。§13.2 那 5 项各自的定性**不变**（都已处置），第 6 项按上表定性记录并已把根因写进 local-ops 台账附录 M。

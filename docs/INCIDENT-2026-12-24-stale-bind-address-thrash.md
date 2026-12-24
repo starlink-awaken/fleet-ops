@@ -293,3 +293,69 @@
 |---|---|---|
 | `test_tunnel_restart_needs_three_consecutive_failures` 负载型 flake | U（未量化） | 该用例在满量回归下有 120 s 超时风险，CI 单机跑未复现；建议后续给它单独加超时预算或降轮询密度 |
 | `test_apply_kills_orphan_holders_then_bootstraps` 的 pre-existing 缺陷 | 已修 | 根因是测试注入假 `kill` 但被测代码用真实 `_pid_alive()`；本轮已隔离 |
+
+
+---
+
+## 12. 追加：负载型 flake 抓到现场与内核 exec 路径定位（2026-12-24 18:30–19:05）
+
+> **append-only 纪律**：§11 及其原文不改写；本节记录 §11.5 那个「负载型 flake」的现场取证与加固。
+
+### 12.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 50 | §11.5 记为 U 的「负载型 flake」本轮**抓到现场**，卡点定位到内核 exec 路径 | C | 抓到 3 组卡死进程树（见 12.2），并用 `sample` 取到栈 |
+| 51 | 卡住的是 `#!/usr/bin/env bash` 假脚本的 **`env` 进程**，停在 `_dyld_start` ⇒ exec 根本没完成 | C | `sample 38594` ⇒ 栈只有 `_dyld_start`；`lsof -p 38594` ⇒ `txt = /usr/bin/env`（仍是 env 镜像，没换成 bash） |
+| 52 | 父 bash 卡在 **命令替换管道**：`command_substitute → read_comsub → zread → read()` | C | `sample 38592` ⇒ `zread` → `read (libsystem_kernel)`；`lsof` ⇒ fd 3 = PIPE（命令替换的读端） |
+| 53 | 卡死的孤儿进程**可存活 25 分钟以上且不被回收** | C | `ps` ⇒ 38592/38593/38594 存活 16:44；84135/84136 存活 25:49；假 logger 19006 存活 7:39、66229 存活 28:51 |
+| 54 | **失败点随轮次漂移**：连续 5 轮回归里失败的测试文件各不相同 | C | r1 = ts_proxy_watchdog + unit_mac02；r2/r3 = ts_proxy_watchdog；r4 = station_gateway_observer + watch_tailnet_recovery；r5 = retire_zombie_tailscaled |
+| 55 | 同一用例**隔离跑恒为 1.3–2.0 s**（3/3 通过） | C | 连跑 3 次：`1 passed in 2.05s / 1.35s / 1.33s` |
+| 56 | 并发高负载下的 A/B：旧代码 r4 = **2 failed / 2156 passed / 501.57 s**；加固后 r5 = **1 failed / 2157 passed / 391.25 s** | C | 两轮同时跑在同一台机器上，负载相当 |
+| 57 | **CI（专用 runner、无并发负载）全步骤 success** | C | run 51563021220：`清单同步检查` / `依赖可导入冒烟` / `单元测试` / `单元测试（pytest 入口）` / `shellcheck` / `安装 ripgrep` / `hawkui 前端健康` 全部 success |
+| 58 | 加固：假二进制 shebang 由 `#!/usr/bin/env bash` 改**绝对 `#!/bin/bash`**（每次调用少一次 `env` + PATH 查找的 exec）；测试的 `subprocess.run` 补 `stdin=subprocess.DEVNULL`（对齐仓内 §0.53 已加固写法） | C | `tests/test_ts_proxy_watchdog.py`；改后该文件 `46 passed, 5 subtests passed in 34.78s` |
+| 59 | **内核层面的根因（为何 `env` 的 exec 会停）仍为 U** | U | 需 root 级 `dtruss`/`fs_usage` 才能定案；本机无免密 sudo（unit-mac-04 侧同样无免密） |
+
+### 12.2 现场证据链
+
+抓到的进程树（run 1 遗留，存活 16 分钟仍未退出）：
+
+```
+38592 (ppid=1) bash watchdog_under_test.sh            ← 父: 卡在 read() 读命令替换管道
+ └─ 38593      bash watchdog_under_test.sh            ← 命令替换的子 shell
+     ├─ 38594 /usr/bin/env bash .../bin/wg show ...   ← 卡在 _dyld_start (exec 未完成)
+     └─ 38595 awk NR>1 {print; exit}                  ← 管道的另一端
+```
+
+同一时刻还发现**假 logger** 也卡住（pid 19006 / 66229），命令行同为 `/usr/bin/env bash .../bin/logger` ⇒ 卡的是 `env` 这一层，与被调脚本的具体内容无关。
+
+`lsof` 证据（38594）：`fd 0 = /dev/null`（**stdin 无罪**）、`fd 1 = PIPE`（写往 awk）、`txt = /usr/bin/env`（**镜像没换成 bash ⇒ exec 未完成**）。
+
+### 12.3 失败点漂移统计（5 轮全量回归）
+
+| 轮次 | 并发负载 | 失败项 | 结果 |
+|---|---|---|---|
+| r1 | shipper 排空中 | `test_ts_proxy_watchdog::test_tunnel_restart_needs_three_consecutive_failures` + `test_unit_mac02_launchd_daemons::…kills_orphan_holders…` | 2 failed / 2156 passed / 421.65 s |
+| r2 | shipper 排空中 | `test_ts_proxy_watchdog::test_curl_failure_reports_code_000_not_concatenated_code` | 1 failed / 2157 passed / 420.83 s |
+| r3 | shipper 排空中 | 同 r2 | 1 failed / 2157 passed / 407.70 s（durations 里只有它 120 s，其余 ≤15.34 s） |
+| r4 | 与 r5 并发 | `test_station_gateway_observer::…ping_failure_is_fail_not_ok` + `test_watch_tailnet_recovery::…streak_not_met…` | 2 failed / 2156 passed / 501.57 s |
+| r5（加固后） | 与 r4 并发 | `test_retire_zombie_tailscaled::test_apply_without_root_is_refused` | **1 failed / 2157 passed / 391.25 s** |
+
+⇒ 失败文件每轮都换，且**没有一个文件是我改过的** ⇒ 与单个用例的逻辑无关，是**机器高负载下 shell 子进程在内核 exec 路径整体停滞**。
+
+### 12.4 加固内容
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 假二进制 shebang（5 个：`systemctl`/`curl`/`date`/`wg`/`logger`） | `#!/usr/bin/env bash` ⇒ 每次调用 = `env` + PATH 查找 + `exec bash` | `#!/bin/bash` ⇒ 内核直接 exec 绝对路径，少一次进程创建与一次 PATH 遍历 |
+| 测试的 `subprocess.run` | 未断 stdin | 补 `stdin=subprocess.DEVNULL`（与仓内 §0.53 已加固文件一致；§0.53 事故原文就是「子进程继承父进程 stdin ⇒ 永久阻塞」） |
+
+改后该文件单独跑：`46 passed, 5 subtests passed in 34.78s`。
+
+### 12.5 残留风险
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| 内核 exec 停滞的根因 | **U** | 需 root 级 `dtruss`/`fs_usage`；本机与 unit-mac-04 均无免密 sudo |
+| **生产版 watchdog 的同一暴露面** | **U** | `tools/ts_proxy_watchdog.sh` 自身 shebang 也是 `#!/usr/bin/env bash`（且有合同测试 `test_ts_proxy_watchdog.py::…startswith("#!/usr/bin/env bash")` 锁定）⇒ 同一机制在真正跑它的主机上同样可能发生；该脚本**不在** unit-mac-04、也不在本机运行 ⇒ 实际部署主机本轮无权限访问，未取证 |
+| 本机全量回归的稳定性 | 已改善但未根治 | 负载来自并发跑多轮回归 + 198 MB 日志排空；CI 专用 runner 无此负载 ⇒ 远端全绿 |

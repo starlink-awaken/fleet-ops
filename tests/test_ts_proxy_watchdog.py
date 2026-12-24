@@ -28,7 +28,7 @@ WATCHDOG = Path(__file__).resolve().parent.parent / "tools" / "ts_proxy_watchdog
 STATE_DIR_LITERAL = 'STATE_DIR="/run/ts-proxy-watchdog"'
 
 # 假 systemctl: 只实现 watchdog 用到的子命令, 调用全部记进 ${FAKE_LOG}
-FAKE_SYSTEMCTL = """#!/usr/bin/env bash
+FAKE_SYSTEMCTL = """#!/bin/bash
 echo "systemctl $*" >> "${FAKE_LOG}"
 unit_arg=""
 for a in "$@"; do
@@ -76,7 +76,7 @@ exit 0
 """
 
 # 假 curl: 按端口返回 http_code; 退出码可模拟 curl 失败
-FAKE_CURL = """#!/usr/bin/env bash
+FAKE_CURL = """#!/bin/bash
 is_proxy=0
 port=""
 prev=""
@@ -124,7 +124,7 @@ exit "$rc"
 # 假 date: 补上 GNU 的 `-d "<YYYY-MM-DD HH:MM:SS>" +%s`(watchdog 用它换算 active 时长)
 # ⚠ FAKE_NOW 允许测试注入"当前时间"(epoch 秒) —— WG 停滞判定的观测窗口(>=180s)
 #   需要跨轮推进才能被确定性地驱动。`-d` 分支不受影响(它只用于换算 systemd 时间戳)。
-FAKE_DATE = """#!/usr/bin/env bash
+FAKE_DATE = """#!/bin/bash
 if [ "${1:-}" = "-d" ]; then
   ts="$2"
   if /bin/date -j -f "%Y-%m-%d %H:%M:%S" "$ts" "+%s" >/dev/null 2>&1; then
@@ -145,7 +145,7 @@ exec /bin/date "$@"
 #   FAKE_WG_PEER_LINE  -> dump 的 peer 行
 # ⚠ peer 行格式: <pubkey> <preshared> <endpoint> <allowed-ips> <latest-handshake> <rx> <tx> <keepalive>
 #   watchdog 取 $5=handshake(epoch 秒) $6=rx(接收字节) $7=tx(发送字节)
-FAKE_WG = """#!/usr/bin/env bash
+FAKE_WG = """#!/bin/bash
 if [ "${FAKE_WG_FAIL:-0}" = "1" ]; then exit 1; fi
 if [ "${1:-}" != "show" ]; then exit 0; fi
 if [ "${3:-}" != "dump" ]; then exit 0; fi
@@ -157,7 +157,7 @@ printf '%s\\n' "${FAKE_WG_PEER_LINE:-PEERKEY=none 10.200.77.1 10.200.77.1/32 0 0
 
 # 假 logger: watchdog 每条日志都会调 logger。macOS 的 logger 走系统日志, 机器负载高时
 # 会阻塞, 把测试拖成超时; 这里换成空实现, 让测试不依赖宿主机 syslog。
-FAKE_LOGGER = """#!/usr/bin/env bash
+FAKE_LOGGER = """#!/bin/bash
 exit 0
 """
 
@@ -305,10 +305,13 @@ class _FakeWatchdogEnv(unittest.TestCase):
         script = self.root / "watchdog_under_test.sh"
         script.write_text(src, encoding="utf-8")
         script.chmod(0o755)
+        # ⚠ stdin=subprocess.DEVNULL: 与仓内 §0.53 已加固写法一致 —— 子进程继承父进程
+        #   stdin 是本仓 §0.53 记录过的整轮挂死成因(脚本某条路径去读 stdin ⇒ 永久阻塞)。
         result = subprocess.run(
             ["bash", str(script)],
             capture_output=True,
             text=True,
+            stdin=subprocess.DEVNULL,
             env=env,
             timeout=120,
         )

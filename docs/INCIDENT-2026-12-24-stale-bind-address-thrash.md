@@ -122,3 +122,49 @@
 1. §5 第 1 条**已澄清**：本机无 SOCKS5 上行实体，127.0.0.1:1 + direct 降级**是本机正确解**，无需恢复 17891/17892（那属于单位站点那台机）。
 2. 远端 unit-mac-04 的 sshd_config 未设 ClientAliveInterval（死会话不回收，已积 3 条 3 天残留）⇒ **需该机属主/root 权限**才能改，本轮未动（不在授权范围）。
 3. 远端 3 条 12-21 起的 root 僵尸会话未清理（需 root）⇒ 它们不是 8710 的持有者（持有者是本机会话），但会占用 sshd 连接槽位。
+
+---
+
+## 7. 追加：sshd ClientAlive 配置 + 「3 条僵尸会话」判定订正（2026-12-24 15:20–15:40）
+
+> **append-only 纪律**：§6 原文不改写；本节追加后续一轮的实测结果与订正，冲突处以本节为准。
+
+### 7.1 结论摘要（追加）
+
+| # | 结论 | 标记 | 判据 |
+|---|---|---|---|
+| 15 | **§6.1 第 10 条与 §6.5 第 3 条所称的「3 条 3 天僵尸会话」是误判** —— 它们不是僵尸，而是 unit-mac-04 上 **omlx 的三条保活通道**，正在承载活服务 | C | 实测：三条为 `[::1]:22 → [::1]:49170/49171/49172` **回环**连接，客户端是 unit-mac-04 本机的 `ssh localhost`（pid 300/306/307），执行 `run-resident.sh` / `run-gateway.sh` / `run-autostart.sh`；服务端子进程为 litellm 网关(pid 530, RSS 279 MB) / omlx-autostart(pid 533) / run-resident.sh(pid 532) |
+| 16 | 这三条通道由 `/Library/LaunchDaemons/com.omlx.{resident,gateway,autostart}.plist` 以 `KeepAlive{SuccessfulExit:false}` + `ThrottleInterval=30` + `UserName=xiamingxing` 托管 | C | `plutil -p /Library/LaunchDaemons/com.omlx.gateway.plist`；`launchctl print system/com.omlx.gateway` ⇒ `state = running`, `pid = 306`（即 ssh 客户端本身） |
+| 17 | 该机**无免密 root**：sudo 需密码、root SSH 被拒、`/etc/ssh/sshd_config.d/` 不可写 | C | `sudo -n -l` ⇒ 仅 3 条 powermetrics 免密；`sudo -n true` ⇒ `a password is required`；`ssh root@…` ⇒ `Permission denied`；`test -w /etc/ssh/sshd_config.d/` ⇒ `DIR_NOT_WRITABLE` |
+| 18 | 「刷新这 3 条通道」**无需 root**：ssh 客户端进程属 xiamingxing 且是 launchd 托管的程序 ⇒ 杀客户端即由 launchd 自动拉起 | C | `pkill -f "ssh -i …/id_ed25519_omlx-"` ⇒ 旧 pid 300/306/307 消失，新 pid 52111/52341/52342 出现；三个守护 `state = running` 且 pid 与新客户端一致 |
+| 19 | 通道刷新后 omlx 服务全部恢复健康 | C | litellm `:4000/v1/models` ⇒ 401（需 api key，属正常应答）；omlx `:9000/coding/v1/models` ⇒ **200**；`:9000/reasoning/v1/models` ⇒ **200** |
+| 20 | 3 天旧会话已被清空：旧 pid 515/516/521/527/528/529 全部消失 | C | 刷新后 `ps | grep sshd-session` 只剩 22 分钟内的本机巡检会话 + 新建的 omlx 通道会话 |
+| 21 | 通道刷新对 embed-tunnel **无影响** | C | 刷新前后 `ssh pid=32294` 未变、`runs=3` 未变、`remote_8710=200` |
+| 22 | `ClientAliveInterval` **尚未配置**（需属主本人在目标机终端执行 root 操作包） | U | 实测 `/etc/ssh/sshd_config.d/110-clientalive.conf` ⇒ `No such file or directory`；`sshd -T` 以普通用户 ⇒ `no hostkeys available -- exiting`（需 root 才能读） |
+
+### 7.2 处置动作（实测）
+
+| 项 | 做法 | 结果 |
+|---|---|---|
+| 备份 | unit-mac-04 上 `~/backup/omlx-refresh-20261224/{omlx-daemons.tgz,omlx-scripts.tgz}` | 已生成 |
+| 刷新通道 | `pkill -f "ssh -i …/id_ed25519_omlx-"`（客户端属 xiamingxing，是 launchd 托管程序） | launchd 自动拉起新 pid 52111/52341/52342；三个守护 `state = running` |
+| 业务恢复验证 | litellm `:4000` ⇒ 401（需 key，正常）；omlx `:9000/coding` ⇒ 200；`:9000/reasoning` ⇒ 200 | 通过 |
+| 旧会话清理 | 旧 pid 515/516/521/527/528/529 消失 | 通过 |
+| embed-tunnel | 未受影响：ssh pid 32294 不变、runs=3 不变、remote_8710=200 | 通过 |
+| sshd ClientAlive | **未执行** —— 需 root | 待属主执行 |
+
+### 7.3 交付物与待办
+
+| 项 | 位置 |
+|---|---|
+| root 操作包（sshd ClientAlive + omlx 重启） | `local-ops/tools/unit-mac-04-root-ops.sh` |
+| 配置生效验证脚本 | `local-ops/tools/unit-mac-04-verify.sh` |
+
+**待属主执行的一条命令**：`bash /Users/xiamingxing/local-ops/tools/unit-mac-04-root-ops.sh`
+（本机交互输入该机 sudo 密码；脚本内含备份、`sshd -t` 语法校验、HUP 重载、效果核对、omlx 重启与回滚说明。）
+
+### 7.4 遗留
+
+1. `ClientAliveInterval 30 / ClientAliveCountMax 3` 未配置 ⇒ 远端仍不回收死会话（影响窗口 ~60 s，由本机守护的退避与双路切换消化）。
+2. 根因层面仍有一条未闭合的短板：本机守护能自愈，但**远端 sshd 不主动回收** ⇒ 若将来有别的机器直连该机且异常掉线，仍会留残留。
+3. omlx 三通道的 `authorized_keys` 强制命令（`run-*.sh`）与 `from="127.0.0.1,::1"` 绑定，使通道只能回环自连 ⇒ 本身不会因外网掉线而残留；真正会残留的是**外网直连**的会话（如 embed-tunnel）。

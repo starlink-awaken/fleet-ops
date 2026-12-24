@@ -33,6 +33,18 @@ TAILSCALE = "/opt/homebrew/bin/tailscale"
 # 部分机器（brew 版）用自定义 socket，此时 CLI 默认路径连不上 daemon。
 TAILSCALE_SOCKET = os.environ.get("TAILSCALE_SOCKET", "")
 
+# ⚠ 探测参数（2026-12-24 加固，根因见 fleet-ops 事故台账 §13）：
+#   旧实现把"CLI 探测失败"与"tailnet IPv4 真的消失"混为一谈 ⇒ tailscale CLI
+#   一次 5 s 超时就被判成"地址消失" ⇒ rc=1 退出 ⇒ launchd 15 s 后重启 ⇒
+#   端口转发反复中断（实测 12 小时内 4 轮 bind → 退出 → 重启）。
+#   ⇒ 探测超时放宽到 10 s + 内部重试；判定改为三态 + 去抖。
+RESOLVE_TIMEOUT = int(os.environ.get("TAILNET_FORWARD_RESOLVE_TIMEOUT", "10"))
+RESOLVE_RETRY = max(1, int(os.environ.get("TAILNET_FORWARD_RESOLVE_RETRY", "2")))
+# 连续几次确认"地址消失"才退出（每次间隔 30 s）⇒ 默认 90 s 持续消失才让 launchd 重启
+MISS_TOLERANCE = max(1, int(os.environ.get("TAILNET_FORWARD_MISS_TOLERANCE", "3")))
+# 连续几次"探测失败(unknown)"后按消失处理（默认 10 次 = 5 分钟）⇒ daemon 真死时仍能自愈
+UNKNOWN_TOLERANCE = max(1, int(os.environ.get("TAILNET_FORWARD_UNKNOWN_TOLERANCE", "10")))
+
 
 def _tailscale_cmd() -> list[str]:
     cmd = [TAILSCALE]
@@ -41,19 +53,46 @@ def _tailscale_cmd() -> list[str]:
     return cmd
 
 
-def resolve_tailnet_ipv4() -> str | None:
-    try:
-        out = subprocess.run(
-            _tailscale_cmd() + ["ip", "-4"], capture_output=True, text=True, timeout=5
-        )
+def resolve_tailnet_ipv4() -> tuple[str, str | None]:
+    """探测 tailnet IPv4，返回 (状态, 地址)。
+
+    状态三态化（2026-12-24）：
+      "ok"      —— daemon 正常应答且给出 100.x 地址
+      "gone"    —— daemon 正常应答但**没有** 100.x 地址（真·地址消失）
+      "unknown" —— CLI 超时/非 0 退出（**只是探测失败，不等于地址消失**）
+    """
+    for _ in range(RESOLVE_RETRY):
+        try:
+            out = subprocess.run(
+                _tailscale_cmd() + ["ip", "-4"], capture_output=True, text=True,
+                timeout=RESOLVE_TIMEOUT,
+            )
+        except Exception:
+            time.sleep(1)
+            continue
         if out.returncode == 0:
             for line in out.stdout.splitlines():
                 line = line.strip()
                 if line.startswith("100."):
-                    return line
-    except Exception:
-        pass
-    return None
+                    return "ok", line
+            return "gone", None
+        time.sleep(1)
+    return "unknown", None
+
+
+def liveness_verdict(miss: int, unknown: int) -> str:
+    """存活判定（纯函数，便于合同测试）。
+
+    返回: "continue" | "gone" | "unknown_timeout"
+      - miss    = 连续确认"地址消失"的次数
+      - unknown = 连续"探测失败"的次数
+    ⚠ 探测失败**不等于**地址消失 ⇒ 未知状态只在连续失败够多次后才升级为退出。
+    """
+    if miss >= MISS_TOLERANCE:
+        return "gone"
+    if unknown >= UNKNOWN_TOLERANCE:
+        return "unknown_timeout"
+    return "continue"
 
 
 def pipe(src: socket.socket, dst: socket.socket) -> None:
@@ -113,11 +152,13 @@ def main() -> int:
 
     # tailscaled 可能尚未就绪：等待其分配 IPv4 地址
     for attempt in range(60):
-        if not bind_ip:
-            bind_ip = resolve_tailnet_ipv4()
         if bind_ip:
             break
-        print(f"[forward] tailnet IPv4 尚未就绪，等待重试 ({attempt + 1}/60)", flush=True)
+        status, ip = resolve_tailnet_ipv4()
+        if status == "ok" and ip:
+            bind_ip = ip
+            break
+        print(f"[forward] tailnet IPv4 尚未就绪({status})，等待重试 ({attempt + 1}/60)", flush=True)
         time.sleep(5)
 
     if not bind_ip:
@@ -132,9 +173,26 @@ def main() -> int:
     # ⚠ 退出码必须是**非 0**：LaunchAgent 配的是 KeepAlive{SuccessfulExit:false}
     #   （只在失败时重启）。2026-12-11 实测：return 0 导致 tailscaled 重启后
     #   转发器再也没被拉起，9000 只剩 127.0.0.1 监听、tailnet 侧 000。
+    miss = 0
+    unknown = 0
     while True:
         time.sleep(30)
-        if not resolve_tailnet_ipv4():
+        status, _ip = resolve_tailnet_ipv4()
+        if status == "ok":
+            miss = 0
+            unknown = 0
+            continue
+        if status == "unknown":
+            unknown += 1
+            print(f"[forward] tailnet IPv4 探测失败(≠消失) {unknown}/{UNKNOWN_TOLERANCE}，继续服务", flush=True)
+        else:
+            miss += 1
+            print(f"[forward] tailnet IPv4 确认消失 ({miss}/{MISS_TOLERANCE})", flush=True)
+        verdict = liveness_verdict(miss, unknown)
+        if verdict == "unknown_timeout":
+            print("[forward] 探测长期失败，判定地址已不可用，退出等待重启", flush=True)
+            return 1
+        if verdict == "gone":
             print("[forward] tailnet IPv4 消失，退出等待重启（rc=1 触发 launchd）", flush=True)
             return 1
 

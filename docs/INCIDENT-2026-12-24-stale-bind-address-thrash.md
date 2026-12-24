@@ -359,3 +359,150 @@
 | 内核 exec 停滞的根因 | **U** | 需 root 级 `dtruss`/`fs_usage`；本机与 unit-mac-04 均无免密 sudo |
 | **生产版 watchdog 的同一暴露面** | **U** | `tools/ts_proxy_watchdog.sh` 自身 shebang 也是 `#!/usr/bin/env bash`（且有合同测试 `test_ts_proxy_watchdog.py::…startswith("#!/usr/bin/env bash")` 锁定）⇒ 同一机制在真正跑它的主机上同样可能发生；该脚本**不在** unit-mac-04、也不在本机运行 ⇒ 实际部署主机本轮无权限访问，未取证 |
 | 本机全量回归的稳定性 | 已改善但未根治 | 负载来自并发跑多轮回归 + 198 MB 日志排空；CI 专用 runner 无此负载 ⇒ 远端全绿 |
+
+---
+
+## 13. 追加：遗留逐项收口 —— 5 个失败 LaunchAgent 定性 + tailnet 转发探测定性化 + doc-backup 中继耐受（2026-12-24 18:05–19:0x）
+
+> **append-only 纪律**：§1–§12 及其原文不改写；本节记录「台账里剩下的待决遗留」逐项取证与处置的结果。
+> 标记沿用本仓纪律：**C**=Confirmed / **P**=Proposed / **H**=Hypothesis / **U**=Unknown。
+
+### 13.1 盘点口径（「5 个僵尸 LaunchAgent」到底指哪 5 个）
+
+台账此前只写「5 个僵尸 LaunchAgent 的处置方式（移 `disabled/` 还是修根因）」，**没有写明具体所指**。本轮按**可复现的证据口径**重新定义并盘点：
+
+> 口径 = **非 Apple 且 `last exit code` 非零** 的 launchd agent。
+
+```bash
+for a in $(launchctl list 2>/dev/null | awk 'NR>1{print $3}' | grep -E '^(com\.|ai\.|local\.|localbrain\.|pro\.)'); do
+  printf '%-52s ' "$a"
+  launchctl print gui/$(id -u)/$a 2>/dev/null | grep -E '^	(state =|runs =|last exit code)' | tr -d '\t' | tr '\n' ' '; echo
+done
+```
+
+实测命中**恰好 5 个** ⇒ 与台账口径吻合，无需猜。
+
+### 13.2 逐项定性（2 真问题 / 1 从属 / 1 健康 / 1 探测器正常）
+
+| # | agent | runs / last exit | 现象 | 定性 | 本轮处置 |
+|---|---|---|---|---|---|
+| 1 | `com.genesis.service-drift-check` | runs=1 / exit 1 | 07:00 日历作业，跑完即退 | **探测器正常工作**（exit 1 = 「报出了漂移」，见 §13.2.1） | **不动** |
+| 2 | `com.local.tailnet-forward` | 修前持续增长 / exit 1 | 绑 tailnet IPv4 转发 4 个端口，反复退出→重启 | **真 churn**：探测误判（§13.3） | **修根因** |
+| 3 | `com.user.ssh-tunnel-unit-mac-03-lms` | runs=10 / exit 255 | ssh 隧道 | **健康**：pid 46005 已连续运行 12 h+、11234 LISTEN、端到端 `via_tunnel=200`；exit 255 是早前 tailnet 瞬时抖动 | **不动** |
+| 4 | `com.fleetops.doc-backup-run` | runs=1 / exit 3 | 04:35 日历作业 | **从属失败**：exit 3 =「已有备份正在运行（锁被占用）」，被 #5 长期占锁拖累 | #5 退役后自动消解 |
+| 5 | `com.fleetops.doc-backup-resume-20261223` | runs=30 / exit 1 | 一次性补传作业，`KeepAlive{SuccessfulExit:false}` ⇒ 失败即无限重启 | **真 thrash**：每轮 ~663 s 且长期独占全局锁 | **退役**（§13.5） |
+
+#### 13.2.1 drift 探测器的 exit=1 是「报出了问题」，不是「探测器坏了」
+
+- **语义证据**（`~/monitoring/service_drift_check.py`）：L327–331 —— 检出漂移打印 `DRIFT: {n}` 并 `return 1`，无漂移打印 `DRIFT: 0 → OK` 并 `return 0`；L175 另有 `return 2`（探测本身出错）。⇒ **exit 1 = 报出了漂移**。
+- **实测**：手工跑 `bash ~/monitoring/service_drift_daily.sh` ⇒ **rc=1**，输出与今日 07:00 那次一致（`~/monitoring/drift/drift-20261224-070005-39485.log`）。
+- **形态**：`StartCalendarInterval{Hour:7, Minute:0}` ⇒ `runs=1`、`state = not running` 是日历作业的**正常形态**，不构成 thrash。
+- ⇒ **不粗暴禁用**。若禁用它，恰好会**关掉漂移探测器**，与治理目标相反。
+
+#### 13.2.2 drift 6 项的分级（本轮只做判定与记录，**不改他机绑定**）
+
+| # | 漂移项 | 归属 | 本轮处置 |
+|---|---|---|---|
+| 1 | `L3 mismatch: ops-console host=unit-ops-01 expected=fleet-svc-a` | 登记口径（`OPS_CONSOLE_CANONICAL_HOST='fleet-svc-a'`） | 记录，等属主裁定 |
+| 2 | `launchd missing: com.fleetops.ops-console` | 远端 unit-mac-04 | 记录，**不改他机** |
+| 3 | `launchd missing(local): com.genesis.command-board-sync` | 本机（连 plist 都不存在） | 记录 |
+| 4 | `port metrics-exporter:9100 bind=['100.106.3.109','127.0.0.1']`（期望 loopback） | unit-mac-04 | **U**：是否既定意图需属主/属地确认 |
+| 5 | `port ops-console:18634 bind=['100.106.3.109']`（期望 loopback） | unit-mac-04 | 同上 |
+| 6 | `cockpit address=100.64.110.118`（= home-mac-01，期望 100.106.3.109） | 口径 | 记录 |
+
+### 13.3 F1：`tools/tailnet_forward.py` 探测三态化 + 去抖（修 §13.2 #2 的 thrash 根因）
+
+**原理**
+
+旧实现里 `resolve_tailnet_ipv4()` 返回 `None` 混着**两种完全不同的含义**：「地址真的没了」与「CLI 探测失败（5 s 超时 / 异常被 `except` 吞掉）」；而 main 里是 `if not resolve_tailnet_ipv4(): return 1` ⇒ **一次探测超时就等于判定「地址消失」** ⇒ `rc=1` ⇒ launchd（`KeepAlive{SuccessfulExit:false}`）15 s 后重启 ⇒ 4 个转发端口反复中断（修前实测 12 小时内 4 轮 bind → 退出 → 重启）。
+
+**反证（证明是误判而非真故障）**：`for i in $(seq 1 20); do tailscale ip -4; done` ⇒ **20/20 OK**，连续 10 次耗时合计 **1.1 s** ⇒ CLI 本身很稳，旧码是把**偶发失败**当成了**地址消失**。
+
+**改动**（`tools/tailnet_forward.py`，+55/−13）
+
+| # | 改动 | 参数（可用环境变量覆盖） |
+|---|---|---|
+| 1 | `resolve_tailnet_ipv4()` 改为返回 **三态** `(状态, 地址)`：`ok`（daemon 正常应答且给出 100.x）/ `gone`（daemon 正常应答但没有 100.x）/ `unknown`（CLI 超时或非 0 退出） | — |
+| 2 | 探测超时 5 s → **10 s**，且内部**重试 2 次**（每次间隔 1 s） | `TAILNET_FORWARD_RESOLVE_TIMEOUT` / `TAILNET_FORWARD_RESOLVE_RETRY` |
+| 3 | 新增**纯函数** `liveness_verdict(miss, unknown)`：连续确认消失 `miss` ≥ **3** ⇒ `gone`；连续探测失败 `unknown` ≥ **10** ⇒ `unknown_timeout`；否则 `continue` | `TAILNET_FORWARD_MISS_TOLERANCE` / `TAILNET_FORWARD_UNKNOWN_TOLERANCE` |
+| 4 | main 循环按状态**分别计数**：`ok` 清零；`unknown` 只加 unknown 计数（**不算消失**）；只有 `gone` / `unknown_timeout` 才 `return 1` | 轮询间隔仍为 30 s |
+| 5 | 启动等待阶段（60 × 5 s）同样走三态，不再把「没解析到」直接当失败 | — |
+
+**为什么这么修**：**不降低检测灵敏度** —— 真消失仍会在 3 次确认（≈90 s）后退出并由 launchd 自愈；daemon 真死则 10 次探测失败（≈5 min）后升级为退出。只是把「探测失败」从「地址消失」里**摘出来**。
+
+**测试**：新增 `tests/test_tailnet_forward.py`，**11 条合同测试**（三态解析、`miss` 2/3 与 `unknown` 9/10 的阈值边界、`unknown` 不得被当成 `gone`、`ok` 后计数清零、退出码必须非 0 等）⇒ `11 passed`。
+
+**运行态验证**（修复后实测）
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.local.tailnet-forward && sleep 8
+launchctl print gui/$(id -u)/com.local.tailnet-forward | grep -E '^	(state =|runs =)'
+tail -6 ~/.local/log/tailnet-forward.log
+for p in 8000 1234 11434 18080; do nc -z -G 3 100.68.80.44 $p; done
+```
+
+| 判据 | 实测 |
+|---|---|
+| 重启计数 | ≥75 s（≥2 个 30 s 解析周期）观察窗内 `runs` **恒为 5**，不再增长 |
+| 日志 | 尾部为 `bind=100.68.80.44 ports=[8000, 1234, 11434, 18080] -> 127.0.0.1 同端口`，**无新的「消失」日志** |
+| 功能 | 4 个转发端口在 tailnet 侧 `nc -z` 全部 **succeeded**（8000 / 1234 / 11434 / 18080） |
+
+### 13.4 F2：`hosts/infer-01/bin/doc-backup` 对中继拥塞更耐受（修 §13.5 的失败放大器）
+
+**原理**
+
+unit-nas-01 的 rsync daemon 走 tailnet **DERP 中继**（对称 NAT，见 §9）。中继拥塞时 TCP 握手迟迟完不成 ⇒ rsync 报 `code 35 timeout waiting for daemon connection` ⇒ **整趟 11–22 分钟的传输作废**。
+
+**时间关联证据**：2026-12-24 18:23:27–18:24:04 的 code 35 失败窗口，与本机用**同一条 DERP(tencent-light) 中继**压 198 MB 日志排流的窗口重合 ⇒ 属**连带损伤**，不是持久故障（旁证：握手实测 8/8 OK、2–3 s/次）。
+
+**第二个短板**：短暂失败只重试 **2** 次、退避只有 3/5/7/9 s —— 对拥塞中的中继明显不够。
+
+**改动**（`hosts/infer-01/bin/doc-backup`，+13/−5）
+
+| 项 | 改前 | 改后 | 理由 |
+|---|---|---|---|
+| `--contimeout` | 30 | **90** | 握手窗口放宽 ⇒ 不再因一次握手迟成就丢掉整趟传输 |
+| `transient_attempts` 默认 | 2 | **4** | `DOC_BACKUP_TRANSIENT_ATTEMPTS` 仍可覆盖 |
+| 退避（rsync 与 sqlite **两处**） | `min(3 + 2a, 15)` → 3/5/7/9 s | `min(10 + 10a, 60)` → **10/20/30/40 s** | 拥塞中继需要更长的让路时间 |
+
+**部署**：仓内文件与运行副本 `~/.local/bin/doc-backup` 的 **sha256 完全一致** = `6e59e7385a9ecc95330bf9ab85de72a95908f9b7735235affd175ad578e3b5ef`；部署前已留备份 `~/.local/bin/doc-backup.bak-20261224T183955`。
+
+**验证**：新一轮运行的 rsync 实参实测已是 `--contimeout=90`（`pgrep -fl 'rsync -a --partial'` 实测，见 §13.5）。
+
+### 13.5 F3：一次性 resume 作业退役（消除「占锁 ⇒ 正规作业 exit 3」的从属失败）
+
+**故障链**
+
+`com.fleetops.doc-backup-resume-20261223` 的 plist 用 `KeepAlive{SuccessfulExit:false}` ⇒ **每次失败 launchd 15 s 后重启**，runs 一路涨到 **30**，每轮 ~663 s；期间它长期独占全局锁 `~/.local/state/doc-backup/run.lock`（`fcntl.flock`）⇒ 04:35 的正规作业 `com.fleetops.doc-backup-run` 撞上锁 ⇒ **exit 3「已有备份正在运行（锁被占用）」**（提示语见 `hosts/infer-01/bin/doc-backup` L1114）。
+
+**处置与实测（按顺序，每步都可回退）**
+
+1. `launchctl disable gui/$(id -u)/com.fleetops.doc-backup-resume-20261223` ⇒ **失败后不再无限重启**（实测 `launchctl print-disabled gui/$(id -u)` ⇒ `"com.fleetops.doc-backup-resume-20261223" => disabled`），且**不打断当时正在跑的传输**（实测 disable 前后该 job 仍 `state = running`）。
+2. `launchctl bootout gui/$(id -u)/com.fleetops.doc-backup-resume-20261223` ⇒ rc=0，doc-backup 与 rsync 子进程全部停止；随后 plist 移入 `~/Library/LaunchAgents/disabled/com.fleetops.doc-backup-resume-20261223.plist`（**文件保留**，随时可移回）。
+   退役后实测：`launchctl print` ⇒ `Could not find service "com.fleetops.doc-backup-resume-20261223" in domain for user gui: 501`；`launchctl list` 中已无该 label；`launchctl print-disabled` 中 disable 标记**仍在** ⇒ **即使把 plist 移回也不会自动拉起**（要恢复需 `launchctl enable`）。
+3. **锁验证**（与 `doc-backup` 同款 `fcntl.flock` 非阻塞探测）：退役后 `~/.local/state/doc-backup/run.lock` **可获取** ⇒ 确认无备份进程占锁（= 04:35 那轮 exit 3 的直接成因已消除）。
+4. **正规作业接管**：`launchctl kickstart -k gui/$(id -u)/com.fleetops.doc-backup-run` ⇒ rc=0；25 s 后实测 `state = running`、`runs = 2`、`pid = 95608`，且**全局锁已被该作业持有** ⇒ 成功越过 exit 3 分支；本次运行日志中「锁被占用」出现 **0 次**（`~/Library/Logs/doc-backup-run.err.log` 里累计的 2 条属历史运行记录）。NAS 侧已创建新快照目录 `documents/snapshots/20261224T105353Z`。
+
+⚠ **遗留（待属主确认，本轮不删）**：被中断的那次传输在 NAS 侧留下 `documents/snapshots/20261222T065850Z`（103 MB 不完整目录）。按 `plan_retention`（按 ts 排序保留最新 `keep=7` 个，且该目录名是**合法** ts ⇒ 参与轮换）它当前落在「最新 7 个」之内 ⇒ **不会**被下一次成功运行的 retention 自动清掉，会长期占用约 103 MB。删除属不可逆操作 ⇒ 需属主点头。另注：下一次**成功**运行的 retention 会顺带删掉最老的两个快照（含 2026-12-16 那份 38 GB 全量快照）—— 这是工具既定行为，本轮不改。
+
+### 13.6 本节仍为 U / 不动的项
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| 内核 exec 路径整体停滞的根因 | **U** | 需 root 级 `dtruss`/`fs_usage`；本机与 unit-mac-04 均无免密 sudo |
+| 生产版 `tools/ts_proxy_watchdog.sh` 的同一暴露面 | **U** | 其 shebang 仍是 `#!/usr/bin/env bash`（合同测试锁定）；实际部署主机本轮无权限访问 |
+| drift 6 项中 2 项端口绑定（§13.2.2 #4/#5） | **U** | 是否为舰队既定意图需属主/属地确认 ⇒ 本轮**不改他机绑定** |
+| fleet-ops 仓内 13 个 worktree（多在 `~/orca/workspaces/`） | **不动** | 属他人 Orca 工作区资产，非本轮遗留 |
+| `omlxPromptCacheMaxSizeGiB=auto` | **U** | 取值语义未验证且会被 app 回写 |
+| `modelLoadingGuardrails.alwaysAllowLoadAnyway=true` | **保留** | 改 false 会堵死加载路径（256k 需 ~42 GB ≫ 4 GB 阈值） |
+
+### 13.7 本节改动的文件清单（随本节同一提交入库）
+
+| 文件 | 改动 |
+|---|---|
+| `tools/tailnet_forward.py` | 探测三态化 + 去抖 + 纯函数 `liveness_verdict`（+55/−13） |
+| `tests/test_tailnet_forward.py` | **新增** 11 条合同测试 |
+| `hosts/infer-01/bin/doc-backup` | `--contimeout` 90 / 重试 4 次 / 退避 10–40 s（+13/−5） |
+| `docs/INCIDENT-2026-12-24-stale-bind-address-thrash.md` | 本节 §13 |
+
+⚠ 本仓工作树另有**他人未提交改动 16 项**（`config/logs.toml`、`hawkui/web/*`、`deploy/net01/tailscaled-health-watchdog.sh`、`tools/rotate_logs.py`、`tests/test_rotate_logs.py` 等）⇒ 提交一律走 pathspec 隔离，**不代他人提交**。

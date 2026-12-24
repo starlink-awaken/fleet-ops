@@ -866,8 +866,13 @@ def rsync_source(src: Path, subdir: str, host: str | None, base: str, ts_name: s
         # daemon 把文件写成 0600 且以模块根为基准解析 link-dest；用 --no-perms
         # 忽略权限差异（否则无法硬链接），link-dest 必须是模块相对路径且带前导 /。
         link_dest = f"/snapshots/{prev_snapshot}/{subdir}" if prev_snapshot else None
+        # ⚠ --contimeout=90（2026-12-24 由 30 上调）: 直连 rsync daemon 走 tailnet,
+        #   而 unit-nas-01 在 DERP 中继上; 中继拥塞时 TCP 握手迟迟完不成 ⇒ rsync 报
+        #   "timeout waiting for daemon connection (code 35)" ⇒ **整趟 11 分钟的传输作废**
+        #   (实测 2026-12-24 18:23, 当时本机正压满同一条中继)。
+        #   ⇒ 握手窗口放宽到 90 s, 并配合下面的短暂失败重试次数一起收口。
         cmd = [rsync_bin(), "-a", "--partial", "--partial-dir=.rsync-partial", "--no-perms", "--numeric-ids",
-               "--timeout=300", "--contimeout=30", "--sockopts=SO_KEEPALIVE=1"]
+               "--timeout=300", "--contimeout=90", "--sockopts=SO_KEEPALIVE=1"]
         if src_ip:
             # 直连 rsync daemon 时绑定 LAN 源地址，避免路由误落默认网关
             cmd.append(f"--address={src_ip}")
@@ -958,9 +963,11 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
     skipped_dataless_total = 0
     skipped_dataless_race_total = 0
     try:
-        transient_attempts = max(2, int(os.environ.get("DOC_BACKUP_TRANSIENT_ATTEMPTS", "2")))
+        # ⚠ 默认 4 次（2026-12-24 由 2 上调）: 中继拥塞造成的传输类失败(rc 10/12/23/30/35)
+        #   重来一趟要 11 分钟, 只给 1 次重试太脆; 仍可用环境变量覆盖。
+        transient_attempts = max(2, int(os.environ.get("DOC_BACKUP_TRANSIENT_ATTEMPTS", "4")))
     except ValueError:
-        transient_attempts = 2
+        transient_attempts = 4
     tmp_root = Path(tempfile.mkdtemp(prefix="doc-backup-"))
     try:
         # 2. 每个 source 分别 rsync（同一趟遍历生成最近修改 + dataless 排除清单）
@@ -992,7 +999,8 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                     break
                 logger.log(f"[{name}] rsync 短暂失败 rc={rc}，重试 {src} "
                            f"(第 {attempt + 2}/{transient_attempts} 次)")
-                time.sleep(min(3 + attempt * 2, 15))
+                # ⚠ 退避放宽（2026-12-24）: 3/5/7/9 s 对拥塞中继不够, 改 10/20/30/40 s。
+                time.sleep(min(10 + attempt * 10, 60))
             if rc != 0:
                 rc_total = rc
 
@@ -1027,7 +1035,7 @@ def run_job(job: dict, state_dir: Path, logger: RunLogger) -> dict:
                     break
                 logger.log(f"[{name}] sqlite 短暂失败 rc={p.returncode}，重试 {db.name} "
                            f"(第 {attempt + 2}/{transient_attempts} 次)")
-                time.sleep(min(3 + attempt * 2, 15))
+                time.sleep(min(10 + attempt * 10, 60))
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
 

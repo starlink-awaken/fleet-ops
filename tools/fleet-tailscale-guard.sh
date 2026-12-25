@@ -8,6 +8,9 @@
 # 覆盖：MBP + 四台 Mac
 set -uo pipefail
 
+CHANGE_LOG="$HOME/Project/fleet-ops/tools/fleet-change-log.sh"
+chlog() { [ -x "$CHANGE_LOG" ] && "$CHANGE_LOG" record "$@" >/dev/null 2>&1 || true; }
+
 LOG="$HOME/.local/state/fleet-ops/tailscale-guard.jsonl"
 mkdir -p "$(dirname "$LOG")"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -86,6 +89,7 @@ REMOTE
   case "$r" in
     *RECOVERED*)
       emit "$name" "\"node\":\"$name\",\"status\":\"recovered\",\"channel\":\"$ch\",\"action\":\"launchctl-kickstart\""
+    chlog tailscale-guard recover "tailscaled 自动恢复" "$name via $ch"
       return 1 ;;
   esac
   emit "$name" "\"node\":\"$name\",\"status\":\"failed\",\"channel\":\"$ch\""

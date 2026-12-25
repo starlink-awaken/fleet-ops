@@ -69,6 +69,7 @@ heal_node() {
       "ssh -o BatchMode=yes -o ConnectTimeout=8 $user@$ip 'nohup /usr/bin/prometheus-node-exporter --web.listen-address=0.0.0.0:9100 >/var/log/node_exporter.log 2>&1 & sleep 2; curl -s -m 5 http://127.0.0.1:9100/metrics | head -1'" 2>&1)
     if echo "$out" | grep -q "^# HELP"; then
       emit "$name" "\"status\":\"restarted_via_jump\",\"jump\":\"$jump\""
+      chlog net-heal restart_via_jump "node_exporter 经跳板重启" "$name via $jump"
       return 0
     fi
   done

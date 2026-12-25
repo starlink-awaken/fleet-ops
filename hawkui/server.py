@@ -989,6 +989,26 @@ async def h_ops_alertmanager(request):
     })
 
 
+async def h_ops_changes(request):
+    """最近变更台账（人工变更 + 守护自动操作）"""
+    import time as _t
+    ledger = Path.home() / ".local/state/fleet-ops/change-log.jsonl"
+    rows = []
+    if ledger.exists():
+        for line in ledger.read_text(errors="replace").strip().splitlines()[-50:]:
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                pass
+    # 倒序（最新在前）
+    rows.reverse()
+    return web.json_response({
+        "ts": _t.time(),
+        "total": len(rows),
+        "recent": rows[:10],
+    })
+
+
 async def h_history(request):
     host = request.query.get("host", "")
     hours = min(float(request.query.get("hours", 12)), 48)
@@ -1280,6 +1300,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/api/ops-firing", h_ops_firing)
     app.router.add_get("/api/ops-health", h_ops_health)
     app.router.add_get("/api/ops-alertmanager", h_ops_alertmanager)
+    app.router.add_get("/api/ops-changes", h_ops_changes)
     app.router.add_get("/api/history", h_history)
     app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)

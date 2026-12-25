@@ -1544,3 +1544,13 @@ body {
   .center-grid { grid-template-columns: repeat(2, 1fr); }
   .center-links { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* 变更台账 */
+.ct-time { font-family: var(--font-mono, monospace); font-size: var(--fs-12); color: var(--ink-3); white-space: nowrap; }
+.ct-comp { font-family: var(--font-mono, monospace); font-size: var(--fs-12); }
+.ct-act { display: inline-block; padding: 1px var(--s2); border-radius: var(--r-chip); font-size: var(--fs-11); background: var(--surface-3); }
+.ct-act.create { background: rgba(34,197,94,.12); color: #16a34a; }
+.ct-act.update, .ct-act.production_hardening { background: rgba(59,130,246,.12); color: #2563eb; }
+.ct-act.restart, .ct-act.recover, .ct-act.restart_via_jump { background: rgba(245,158,11,.12); color: #d97706; }
+.ct-act.rollback { background: rgba(239,68,68,.12); color: #dc2626; }
+.ct-reason { color: var(--ink-2); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

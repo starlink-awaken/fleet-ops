@@ -760,6 +760,24 @@
       </div>
     </section>
 
+    <!-- 最近变更 -->
+    <section v-if="center.changes && center.changes.recent.length" class="center-section" aria-label="最近变更">
+      <div class="section-head"><h2>最近变更 <span class="ct-count">{{ center.changes.total }}</span></h2></div>
+      <div class="center-table-wrap">
+        <table class="center-table">
+          <thead><tr><th>时间</th><th>组件</th><th>动作</th><th>原因</th></tr></thead>
+          <tbody>
+            <tr v-for="c in center.changes.recent.slice(0, 8)" :key="c.id">
+              <td class="ct-time">{{ fmtChangeTs(c.ts) }}</td>
+              <td class="ct-comp">{{ c.component }}</td>
+              <td><span class="ct-act" :class="c.action">{{ c.action }}</span></td>
+              <td class="ct-reason">{{ c.reason }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- 快速入口 -->
     <section class="center-section" aria-label="快速入口">
       <div class="section-head"><h2>快速入口</h2></div>

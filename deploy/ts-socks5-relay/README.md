@@ -1,0 +1,52 @@
+# 控制面 SOCKS5 经云 VPS 中转（ts-socks5-relay）
+
+## 目的与适用边界
+
+`unit-ops-01`、`unit-net-01`、`genesis-obs-01` 三台办公 Linux 宿主的 tailscaled（1.106.6）通过 SOCKS5 经云 VPS（`cloud-vps-01`，公网 IP `43.173.115.36`）访问 Tailscale 控制面与 DERP TCP 回退，避免控制面地图长轮询挂起导致 Admin `connectedToControl` 间歇掉线、VIP 被误标 `offline`。
+
+背景实测（2026-12-25）：
+- 办公网关（`192.168.77.1`，出口 `61.148.245.169`）每 ~90–150s 重置外部长期 TCP 流。直连时 Linux `tailscaled` 地图流挂起 2 分钟无 keepalive 触发 `mapresponse-timeout`。
+- HTTP 代理（`HTTP_PROXY` / `HTTPS_PROXY`）在 Linux 1.106.6 上触发 `controlhttp` `proxyconnect` 的 `dnscache: unexpected hostname ... doesn't match expected "controlplane.tailscale.com"` 解析器错配。
+- 改用 `ALL_PROXY=socks5://...`（SOCKS5 拨号不经 HTTP `proxyconnect` 代码路径）后规避该 bug。隧道被网关掐断时 OpenSSH 立即退出、systemd 5s 内重拉，tailscaled 地图流收到明确 EOF 在秒级完成重连，实测多节点持续 `connectedToControl=True`、`Health=[]`。
+
+## 文件与线上路径对应
+
+| 仓内文件 | 线上路径（机器） | 说明 |
+|---|---|---|
+| `ts-relay-tunnel.service` | `unit-ops-01:/etc/systemd/system/ts-relay-tunnel.service` | 开机自启的 SSH `-D` SOCKS5 隧道；同时监听 `127.0.0.1:11080` 和 LAN `192.168.77.31:11080` |
+| `unit-ops-01.30-socks5-control.conf` | `unit-ops-01:/etc/systemd/system/tailscaled.service.d/30-socks5-control.conf` | `ops-01` 走本机回环 `127.0.0.1:11080`，并 `After=ts-relay-tunnel.service` 防启动竞争 |
+| `unit-net-01.30-socks5-control.conf` | `unit-net-01:/etc/systemd/system/tailscaled.service.d/30-socks5-control.conf` | `net-01` 经办公 LAN 连 `ops-01` 的 `192.168.77.31:11080` |
+| `genesis-obs-01.30-socks5-control.conf` | `genesis-obs-01:/etc/systemd/system/tailscaled.service.d/30-socks5-control.conf` | `obs-01` 经办公 LAN 连 `ops-01` 的 `192.168.77.31:11080` |
+
+## 前置依赖（密钥与账号不入库）
+
+1. **云 VPS `43.173.115.36`**：
+   - 专用用户 `tsrelay`（登录 shell `/usr/sbin/nologin`）；
+   - `~tsrelay/.ssh/authorized_keys` 内对应公钥行以 `restrict,port-forwarding` 开头（仅允许 TCP 端口转发，禁 shell/pty/exec），注释 `ts-relay-ops01`。
+2. **`unit-ops-01` root 专用密钥**：`/root/.ssh/id_ed25519_ts_relay`（仅存在该机 root 家目录，权限 600；对应公钥注释 `ts-relay-ops01`），`/root/.ssh/known_hosts` 含 VPS `43.173.115.36` 的 `ed25519` 主机公钥。
+3. **MTU 黑洞缓解（三台 Linux 均已持久化）**：`/etc/sysctl.d/99-tailscale-pmtu.conf` 内容为 `net.ipv4.tcp_mtu_probing=1`。
+4. **网络可达**：`net-01` 与 `obs-01` 通过 LAN 访问 `192.168.77.31:11080`（LAN 流量不走 Tailnet ACL，且三台 tailscaled 的 `NO_PROXY` 均不含 `controlplane.tailscale.com` 但含内网/CGNAT 网段；SOCKS5 目标是控制面域名，代理本身在 LAN 上直连可达）。
+
+## 安装与回滚
+
+> 操作 `ops-01` / `net-01` / `obs-01` 的 tailscaled 时，建议经 LAN 跳板（如 `ssh -J xiamingxing@100.124.50.75 ops@192.168.77.31`）登录，避免重启 tailscaled 断开自身的 Tailnet SSH 会话。
+
+```bash
+# 安装到 ops-01（以 ops-01 本机执行示例）：
+sudo cp ts-relay-tunnel.service /etc/systemd/system/ts-relay-tunnel.service
+sudo cp unit-ops-01.30-socks5-control.conf /etc/systemd/system/tailscaled.service.d/30-socks5-control.conf
+sudo systemctl daemon-reload
+sudo systemctl enable --now ts-relay-tunnel.service
+sudo systemctl restart tailscaled
+
+# 单独回滚某台 tailscaled 的代理配置（恢复纯直连）：
+sudo rm -f /etc/systemd/system/tailscaled.service.d/30-socks5-control.conf
+sudo systemctl daemon-reload
+sudo systemctl restart tailscaled
+
+# 彻底停用隧道与 VPS 账号授权：
+# 1) ops-01 上执行：
+sudo systemctl disable --now ts-relay-tunnel.service
+# 2) 云 VPS 上执行（锁定转发账号，不影响其他服务）：
+sudo usermod -L tsrelay
+```

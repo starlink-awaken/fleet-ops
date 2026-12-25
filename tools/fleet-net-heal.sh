@@ -48,7 +48,7 @@ heal_node() {
   # 2) 经本机 SSH 检查并重启（本机对全部节点有免密）
   #    pgrep -x 精确匹配进程名，避免 ssh 自身命令行里含 node_exporter 字样而误判
   if ssh -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new "$user@$ip" \
-      'pgrep -x node_exporter >/dev/null 2>&1 || pgrep -x prometheus-node-exporter >/dev/null 2>&1' 2>/dev/null; then
+      'pgrep -x node_exporter >/dev/null 2>&1 || pgrep -f /prometheus-node-exporter >/dev/null 2>&1 || pgrep -x prometheus-node >/dev/null 2>&1' 2>/dev/null; then
     # 进程在但 9100 不可达：网络路径抖动，不动作（记录 waiting_network）
     emit "$name" '"status":"waiting_network"'
     return 0

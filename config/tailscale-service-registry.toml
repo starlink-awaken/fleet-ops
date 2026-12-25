@@ -140,9 +140,9 @@ local_port = 8000
 expose = "native"
 protocol = "http"
 health_path = "/v1/models"
-manage = "launchd:com.omlxc.daemon"
+manage = "UNKNOWN（2026-12-25 核实：无 com.omlxc.daemon 作业、无 omlx 二进制）"
 tier = "T1"
-note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+note = "2026-12-25 核实：本机无 omlx 二进制与守护作业，仅 com.local.tailnet-forward 绑了 8000 端口但转发目标不存在 ⇒ 服务实际未运行。manage 原声明 launchd:com.omlxc.daemon 与事实不符，已订正。"
 
 [[service]]
 
@@ -836,7 +836,7 @@ owner = "UNKNOWN"
 host = "unit-ops-01"
 address = "100.111.221.105"
 local_port = 18080
-expose = "native"
+expose = "none"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"

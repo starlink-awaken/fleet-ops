@@ -39,6 +39,7 @@ MAPPING = {
     **dict(zip(('tencent-sv', 'hk-vm', 'tencent-sh', 'bj-aly', 'aly', 'bd-bj',
                 'bwg2', 'bwg3', 'tencent-light-01'),
                (f'cloud-vps-{n:02}' for n in range(1, 10)))),
+    'bwg4': 'cloud-vps-10',
 }
 
 

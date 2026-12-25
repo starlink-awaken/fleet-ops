@@ -45,12 +45,12 @@
 │      ⇒ bd-bj 退为**倒备**(8443 仍 OPEN, 改指它是分钟级控制台动作)          │
 │ ② Clash 代理: SSOT(dotfiles 仓) → mini build → WebDAV :8090 → 各机 pull │
 │    DNS 防污染: 6053 双国外DoH(#智能路由 detour) + policy cn/apple→223    │
-│ ③ 直连 ssh: bwg2 v6 主路(2607:...) + MBP 经 ProxyJump mini + sv 跳板备份 │
+│ ③ 直连 ssh: bwg3/bwg4 公网直连 + MBP 经 ProxyJump mini + sv 跳板备份  │
 └──────────────────────────────────────────────────────────────────────────┘
         │
 ┌─ 服务层 ────────────────────────────────────────────────────────────────┐
 │ 代理节点池: tencent-sv Reality(主力) / bwg3 CN2 GIA(AI/住宅) /           │
-│   bwg2(v6+relay 备份) / hk-vm Reality / aly(DERP 907 + Xray) / bj-aly(DERP 908) / parked ×4 │
+│   bwg4(2T/月 VMess, 住宅IP/AGY 主通道) / hk-vm Reality / aly(DERP 907 + Xray) / bj-aly(DERP 908) / parked ×3 │
 │ DERP 中继 现役×8(900/901/903/904/905/906/907/908) · 外部心跳看门狗 sv/bd-bj · bd-bj 既有看门狗已接入 906 探针 │
 └──────────────────────────────────────────────────────────────────────────┘
         │
@@ -102,7 +102,7 @@
 |---|---|---|---|
 | Tailscale | 跨域互联平面(9+1 节点): hub 采集、WebDAV、跨网 ssh、TS 服务 | DERP 自建中继现役 8 Region、7 个独立物理宿主故障域；900/901 共用 tencent-sh，900/901/905/906 属 Tencent Cloud，900/901/906 共享 AS45090，905 为 ASN 132203；907/908 属 Alibaba Cloud、共享 AS45102；另有 bd-bj 倒备 | 公网翻墙(明确不用 TS 出国) |
 | Clash | 对外代理(20 节点/11 组) + 本地 DNS(6053 防污染) | SSOT 在 dotfiles 仓 → mini build → WebDAV 8090 分发; 智能路由 URLTest 自动择优 | 内网/tailnet 流量(NO_PROXY 放行 *.ts.net) |
-| 直连 ssh | VPS 运维通道: bwg2=v6 主路(v4 全墙) + ProxyJump mini(单位 v6 黑洞) + tencent-sv 跳板(家宽被墙时) | bwg2 v6 2607:8700:5501:b294::2; KiwiVM 每月 23 重置(drift_check 哨兵) | — |
+| 直连 ssh | VPS 运维通道: bwg3/bwg4 公网直连 + ProxyJump mini(单位 v6 黑洞) + tencent-sv 跳板(家宽被墙时); 原 bwg2 已退役 | bwg4 67.216.223.199:22(固定观察者); bwg4 KiwiVM 月重置日待补(bwg3=每月 2 日) | — |
 
 **NO_PROXY 关键规则**(踩坑史): `*.tailscale.com` 必须走代理(controlplane 被墙=次日僵死); 自建 `derp.fshwjw.top` 留直连; `derp-bj` 走 Clash CONNECT 隧道恰好绕开 DPI 干扰——此分工是正解, 勿"顺手统一"。
 ⚠ 订正(2026-12-09，按 2026-12-22 现状补充): 901 切到 derp.fshwjw.top 之后, **两条自建 DERP 域名都直连**; 另: 单位侧代理(exec-host-01 控制面代理)的白名单当前只放行控制面域名 + **7 个现役拨号主机（对应 8 个 Region）**, 公共 `derpNN.tailscale.com` 一律 403 ⇒ ⇒ 自建中继全挂时单位节点**回落不到公共 DERP**(数据面会断, 见台账 §0.27 §八)。
@@ -115,12 +115,12 @@
 | 接入方式 | 台数 | 机器 |
 |---|---|---|
 | tailnet (100.x) | 9 | control-01(mini/hub) · studio-01 · infer-01(MBP) · embp2014(opt) · y7000p(opt) · bot-01 · unit-studio-01 · compute-i9-01 · lab-gw-01(proposed) |
-| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900/901 同机) · tencent-light-01(DERP 906+自监控，bd-bj 既有看门狗外部探针) · bj-aly(DERP 908，旧 901 配置不复用) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗+906 外部探针) · bwg2(v6 主路) · bwg3(CN2 AI) · hk-vm(Reality) · aly(DERP 907 + Xray) |
+| 纯公网 VPS | 9 | tencent-sv(Reality 主力+跳板+看门狗+v6点) · tencent-sh(DERP 900/901 同机) · tencent-light-01(DERP 906+自监控，bd-bj 既有看门狗外部探针) · bj-aly(DERP 908，旧 901 配置不复用) · bd-bj(DERP **倒备** derp-bj2+跳板冷备+看门狗+906 外部探针) · bwg3(CN2 AI) · bwg4(2T/月 VMess, 住宅IP/AGY 主通道) · hk-vm(Reality) · aly(DERP 907 + Xray) |
 | LAN-only | 1 | nas(.180, 不可达≠不存在) |
 | via bot-01 跳板 | 11 | bot-02..08 · exec-host-01 · um870 · vm-code-01 · vm-browser-01 (全部 wol_mac 登记) |
 
 ### 3.2 v4/v6 能力
-- **v6 出站可用**: tencent-sv · hk-vm (exposure.toml vantages 双探测点) · bwg2(v6=主路, v4 全墙) · 家里 mini/studio(联通 /64)
+- **v6 出站可用**: tencent-sv · hk-vm (exposure.toml vantages 双探测点) · bwg4(2607:8700:5500:6eb5::2/64, 已持久化, 上游 NDP/路由待 KiwiVM 面板启用) · 家里 mini/studio(联通 /64)
 - **无 v6**: light(errno 113) · bj-aly · 实验网全体(随身 WiFi 不下发)
 - **v6 入站**: 路由器默认全拒绝("只出不进", ADR-0004); 唯一暴露事件 infer-01:3425(pf 挡板已备, RUNBOOK #5)
 - **运营商黑洞**: 单位电信 v6→HE 段黑洞(MBP 无法直连 bwg2 v6, 须 ProxyJump mini 经家宽绕)
@@ -162,8 +162,8 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 | MBP→mini | **derp(fshwjw.top) 中继**(跨运营商打洞失败) | WebDAV 62ms |
 | MBP→unit-mac-04 | **derp(bjc=901) 中继**,非直连 | ⚠ 订正(12-09): 901 已改指 derp.fshwjw.top ⇒ 出口从 0.078 提到 **0.452 MB/s**(4.5×); 旧的 0.078 是撞 bd-bj 0.8 Mbps 上限的值(12-05 实测)。另：2026-12-22 doc-backup（svc:doc-backup）已从 fleet-svc-b 迁至 unit-ops-01（systemd tunnel+serve，VIP 200），不再依赖 unit-mac-04 tunnel。 |
 | MBP→国际(智能路由) | 腾讯硅谷 Reality | 1464ms(单位出口拥堵); 家宽对照仅单点 894ms |
-| MBP→AI 服务 | 池-搬瓦工-AI→bwg3 CN2 GIA | 1627-1813ms |
-| MBP→bwg2 | v6 经 ProxyJump mini(单位电信 v6 黑洞) | probe 2367ms |
+| MBP→AI 服务 | 池-搬瓦工-AI→bwg3/bwg4 CN2 GIA; Google/AGY 10 规则直指 池-搬瓦工4 | 1627-1813ms(bwg3 基线); bwg4 实测链 搬瓦工4-VMess-直连→池-搬瓦工4 |
+| MBP→bwg4 | 公网直连 67.216.223.199:22(固定观察者); 443 Xray VMess | `collect.py --only bwg4` up=1 down=0; AGY API HTTP 200 |
 | MBP→10.x 业务段 | en11→192.168.17.254→10.216→10.117 | 5ms(服务顺序修正后) |
 
 ## 6. 故障场景推演 — 爆炸半径矩阵
@@ -179,7 +179,7 @@ collect 5min(reach/egress/v6_egress/derp_tcp×2/dns_poison/f2b/sshbrute/pwauth) 
 | 7 | 随身 WiFi 挂 | 实验网 11 台全断(bot-02..08/um870/vm-*) | **无**(lab-gw-01 proposed 未部署) | reach ✓(但出口质量无监控) |
 | 8 | 服务顺序再错(en10 抢默认路由) | 10.x 业务段死路(11-09 案复发) | **无探针, 靠人肉发现** | ✗ §7 黄⑧ |
 | 9 | DNS 再污染 | 敏感域假 IP(google→Twitter IP 案) | lint 门禁防配置回退+哨兵 5min | dns_poison_fail ✓ |
-| 10 | KiwiVM 月重置(23/2号) | bwg2/bwg3 HostKey 全变→ssh 拒连 | 重种 known_hosts SOP | drift_check 重置哨兵 ✓ |
+| 10 | KiwiVM 月重置(2号; bwg4 待补) | bwg3/bwg4 HostKey 全变→ssh 拒连 | 重种 known_hosts SOP | drift_check 重置哨兵 ✓ |
 | 11 | ~~light 退役~~ | ✅ 2026-12-03 撤收证据保留；✅ 2026-12-21 重装后重新纳管为 DERP 906，三项外部验收通过 | inventory / derp_map / 控制面回读 ✓ | calendar ✓ |
 | 12 | tailnet key 泄露 | 9 节点全暴露(ssh/端口面) | ACL 收紧; SECURITY 面 | — |
 

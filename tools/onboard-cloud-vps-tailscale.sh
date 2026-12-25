@@ -19,7 +19,7 @@ set -uo pipefail
 #   tencent-sv -> cloud-vps-01   hk-vm   -> cloud-vps-02
 #   tencent-sh -> cloud-vps-03   bj-aly  -> cloud-vps-04
 #   aly        -> cloud-vps-05   bd-bj   -> cloud-vps-06
-#   bwg2       -> cloud-vps-07   bwg3    -> cloud-vps-08
+#   bwg2       -> cloud-vps-07   bwg3    -> cloud-vps-08   bwg4 -> cloud-vps-10
 #
 # ⚠ 每个主机接入后须在 Tailscale 控制台核对实际分配到的 IP 与 tag,
 #   再回填 inventory/hosts.toml 的 tailnet_name / tailnet_ip / reach=tailnet。
@@ -43,9 +43,10 @@ declare -A HOSTNAME_MAP=(
   [bd-bj]="cloud-vps-06"
   [bwg2]="cloud-vps-07"
   [bwg3]="cloud-vps-08"
+  [bwg4]="cloud-vps-10"
 )
 
-ALL_HOSTS=(tencent-sv hk-vm tencent-sh bj-aly aly bd-bj bwg2 bwg3)
+ALL_HOSTS=(tencent-sv hk-vm tencent-sh bj-aly aly bd-bj bwg2 bwg3 bwg4)
 
 usage() {
   cat <<'EOF'

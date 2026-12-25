@@ -686,7 +686,7 @@ status = "active"
 reach = "alias"
 lan_ip = "67.216.223.199"
 ssh_alias = "bwg4"
-notes = "2026-12-25 新购搬瓦工 VPS(AlmaLinux 9.7, 38G/5%), 2T/月流量; 复刻 bwg3 的 Xray VMess+WS+自签TLS@443(共用 BWG_VMESS_UUID 占位, path /v2ray, SNI vps2.fshwjw.top), ClashX SSOT 节点 搬瓦工4-VMess-直连 + 池-搬瓦工4(住宅IP/流媒体按需池) + 高速-搬瓦工4(不做默认/不进自动选路); Google AI/Antigravity(AGY) 10 条规则已切至 池-搬瓦工4。已加固: 公钥登录仅限/禁密码、firewalld(放行 ssh+443)、fail2ban(ignoreip 自方出口)、vnstat、systemd xray.service; 已接入 Fleet Ops 采集器(alias 通道, collect --only bwg4 = up)。IPv6 2607:8700:5500:6eb5::2/64 + 默认路由经 ::1 已持久化, 但上游 NDP 网关无响应(USER-ACTION: KiwiVM 面板启用/确认 IPv6 上游路由)。tailscaled 1.106.6 已安装启用, BackendState=NeedsLogin, 待 owner 打开登录链接完成入网。"
+notes = "2026-12-25 新购搬瓦工 VPS(AlmaLinux 9.7, 38G/5%), 2T/月流量; 复刻 bwg3 的 Xray VMess+WS+自签TLS@443(共用 BWG_VMESS_UUID 占位, path /v2ray, SNI vps2.fshwjw.top), ClashX SSOT 节点 搬瓦工4-VMess-直连 + 池-搬瓦工4(住宅IP/流媒体按需池) + 高速-搬瓦工4(不做默认/不进自动选路); Google AI/Antigravity(AGY) 10 条规则已切至 池-搬瓦工4。已加固: 公钥登录仅限/禁密码、firewalld(放行 ssh+443)、fail2ban(ignoreip 自方出口)、vnstat、systemd xray.service; 已接入 Fleet Ops 固定观察者(fleet-vps-observer 强制命令只读探针 + 中枢专用密钥/profile + collect.py VPS_OBSERVER_TARGETS 钉死指纹 wjPInXnv…, preflight 0 提示)。IPv6 2607:8700:5500:6eb5::2/64 + 默认路由经 ::1 已持久化, 但上游 NDP 网关无响应(USER-ACTION: KiwiVM 面板启用/确认 IPv6 上游路由)。tailscaled 1.106.6 已安装启用, BackendState=NeedsLogin, 待 owner 打开登录链接完成入网。"
 
 # ---- 2026-11-04 清单对齐(运维面板规划落地): 新登记 5 台, 先 unregistered 待可达性升级后转 active ----
 [[host]]

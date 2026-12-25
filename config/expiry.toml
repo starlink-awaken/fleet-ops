@@ -4,18 +4,17 @@
 # 改本文件无需任何生成步骤——daily_report 每次运行直接读取。
 
 [[event]]
-id = "bwg2-monthly-reset"
-type = "monthly"
-day = 23
-title = "bwg2 KiwiVM 月重置"
-action = "重置后重种 known_hosts + 同步 ssh config(drift_check 会提示)"
-
-[[event]]
 id = "bwg3-monthly-reset"
 type = "monthly"
 day = 2
 title = "bwg3 KiwiVM 月重置"
-action = "同 bwg2(重种 known_hosts + 同步 config); 注: KiwiVM 面板凭据名与实体映射(BWG1/BWG2 VEID)待 W0 核实"
+action = "重置后重种 known_hosts + 同步 ssh config(drift_check 会提示); 注: KiwiVM 面板凭据名与实体映射(BWG1/BWG2 VEID)待 W0 核实"
+
+[[event]]
+id = "bwg4-monthly-reset"
+type = "note"
+title = "bwg4(KiwiVM 2T/月) 月重置日待补"
+note = "2026-12-25 新购搬瓦工4(67.216.223.199 / cloud-vps-10)已纳管; KiwiVM 凭据名/VEID/月重置日待 owner 面板核实, 补齐后改 type=monthly 并加 day(届时重种 known_hosts + 同步 ssh config)。原 bwg2 节点已退役, 月度事件移除。"
 
 [[event]]
 id = "tencent-light-expiry"

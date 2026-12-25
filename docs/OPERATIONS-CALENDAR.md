@@ -13,8 +13,7 @@
 
 | 时点 | 事项 | 动作 |
 |---|---|---|
-| 每月 2 日 | bwg3 KiwiVM 月重置 | 同 bwg2（重种 known_hosts + 同步 ssh config，drift_check 会提示）；⚠ KiwiVM 面板凭据名与实体映射（BWG1/BWG2 VEID）待 W0 核实 |
-| 每月 23 日 | bwg2 KiwiVM 月重置 | 重置后重种 known_hosts + 同步 ssh config（drift_check 会提示） |
+| 每月 2 日 | bwg3 KiwiVM 月重置 | 重置后重种 known_hosts + 同步 ssh config（drift_check 会提示）；⚠ KiwiVM 面板凭据名与实体映射（BWG1/BWG2 VEID）待 W0 核实 |
 
 ## 一次性到期
 

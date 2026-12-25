@@ -72,6 +72,9 @@ VPS_OBSERVER_TARGETS = {
     'bd-bj': ('120.48.23.127', 22, 'REWAR6gT086gfLzU7z5KQFzKLYOU4zaY2xzG9OAH8/s'),
     'bj-aly': ('39.105.203.11', 22, 'APi5GAMh809xpW70RscACGPBOcNVJ/QHpz1495wxW64'),
     'bwg3': ('176.122.177.208', 22, 'KopJ/liL/5MEYO0a8NulJ19y1xr7Of0mpz+A1ufti5A'),
+    # bwg4(2026-12-25 纳管): 固定观察者直连公网 IP + 钉死 MBP known_hosts ED25519 指纹,
+    # observer 账号 fleet-vps-observer 强制命令仅允许 fleet-vps-probe-v1(只读)。
+    'bwg4': ('67.216.223.199', 22, 'wjPInXnvabdPYtV6LojX9ijiYqd7DYvs/4Vc+8GR9ls'),
     # bwg2(2026-12-10 加, 台账 §0.43): 它此前**不在**这张表里 ⇒ ⇒ 采集器按通用 alias
     # 通道走 192.168.77.1 系的 IPv6/代理路径 ⇒ ⇒ 自 12-01 起连续失败 1335 次。
     # 补进表 ⇒ ⇒ 改走**直连公网 IP + 钉死指纹**的固定观察者路径(地址取自清单的 lan_ip,

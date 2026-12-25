@@ -457,6 +457,7 @@ createApp({
   const center = ref({});
   const centerLoading = ref(false);
   const centerHealth = ref({});
+  const centerBackup = ref({});
   const firingDetail = ref([]);
   const centerTs = ref(0);
   const centerAge = computed(() => {
@@ -478,13 +479,14 @@ createApp({
   async function loadCenter() {
     centerLoading.value = true;
     try {
-      const [c, h, f, ch] = await Promise.all([
+      const [c, h, f, ch, b] = await Promise.all([
         fetch("/api/ops-center", { cache: "no-store" }).then(r => r.json()),
         fetch("/api/ops-health", { cache: "no-store" }).then(r => r.json()),
         fetch("/api/ops-firing", { cache: "no-store" }).then(r => r.json()),
         fetch("/api/ops-changes", { cache: "no-store" }).then(r => r.json()).catch(() => ({})),
+        fetch("/api/ops-backup", { cache: "no-store" }).then(r => r.json()).catch(() => ({})),
       ]);
-      center.value = { ...c, changes: ch };
+      center.value = { ...c, changes: ch, centerBackup: b };
       centerHealth.value = h?.deps || {};
       firingDetail.value = f?.firing || [];
       centerTs.value = c?.ts || Math.round(Date.now() / 1000);
@@ -2015,7 +2017,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, center, centerLoading, centerHealth, firingDetail, centerAge, guardBadCount, loadCenter, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, center, centerBackup, centerLoading, centerHealth, firingDetail, centerAge, guardBadCount, loadCenter, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,

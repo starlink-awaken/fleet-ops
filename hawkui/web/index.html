@@ -778,6 +778,16 @@
       </div>
     </section>
 
+    <!-- 中枢主备状态 -->
+    <section class="center-section" aria-label="中枢主备" v-if="center.centerBackup">
+      <div class="section-head"><h2>中枢主备</h2></div>
+      <div class="center-chips">
+        <span class="ct-chip ok">{{ center.centerBackup.primary.label }}：{{ center.centerBackup.primary.status }}</span>
+        <span class="ct-chip {{ center.centerBackup.backup.ok ? 'ok' : 'down' }}">{{ center.centerBackup.backup.label }}：{{ center.centerBackup.backup.status }}</span>
+      </div>
+      <div class="center-note">{{ center.centerBackup.note }}</div>
+    </section>
+
     <!-- 快速入口 -->
     <section class="center-section" aria-label="快速入口">
       <div class="section-head"><h2>快速入口</h2></div>

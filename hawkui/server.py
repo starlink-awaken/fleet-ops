@@ -1009,6 +1009,34 @@ async def h_ops_changes(request):
     })
 
 
+async def h_ops_backup(request):
+    """中枢主备状态：MBP（主）+ obs-01（备）"""
+    import time as _t
+    import asyncio
+    loop = asyncio.get_event_loop()
+
+    def check(url):
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(url, timeout=5) as r:
+                return r.status
+        except Exception:
+            return None
+
+    mbp_ops, obs_ops = await asyncio.gather(
+        loop.run_in_executor(None, check, "http://127.0.0.1:3000/api/ops-center"),
+        loop.run_in_executor(None, check, "http://100.108.26.53:3010/api/ops-center"),
+    )
+
+    return web.json_response({
+        "ts": _t.time(),
+        "primary": {"label": "MBP 中枢", "status": "正常" if mbp_ops == 200 else "异常", "ok": mbp_ops == 200},
+        "backup": {"label": "obs-01 观测中枢", "status": "正常" if obs_ops == 200 else "异常", "ok": obs_ops == 200},
+        "note": "MBP 负责舰队全景采集；obs-01 负责观测栈自监控。主备互为冷备。",
+    })
+
+
 async def h_history(request):
     host = request.query.get("host", "")
     hours = min(float(request.query.get("hours", 12)), 48)
@@ -1301,6 +1329,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app.router.add_get("/api/ops-health", h_ops_health)
     app.router.add_get("/api/ops-alertmanager", h_ops_alertmanager)
     app.router.add_get("/api/ops-changes", h_ops_changes)
+    app.router.add_get("/api/ops-backup", h_ops_backup)
     app.router.add_get("/api/history", h_history)
     app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)

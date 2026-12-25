@@ -195,6 +195,14 @@ body {
   color: var(--ink); background: var(--surface-3);
   border-color: var(--border-2); font-weight: 600;
 }
+.tabs a.tabs-ext {
+  display: inline-flex; align-items: center;
+  background: none; border: 1px solid var(--border-1); color: var(--ink-3);
+  font-size: var(--fs-13); font-family: inherit; text-decoration: none;
+  padding: 6px var(--s4); border-radius: var(--r-ctl); cursor: pointer;
+  transition: background .14s, color .14s;
+}
+.tabs a.tabs-ext:hover { color: var(--ink); background: var(--surface-2); }
 
 .conn { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-12); color: var(--ink-3); flex-shrink: 0; }
 .conn .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }

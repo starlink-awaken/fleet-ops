@@ -41,6 +41,8 @@
       <button :class="{active: tab==='topology'}" @click="tab='topology'" role="tab">拓扑</button>
       <button :class="{active: tab==='domains'}" @click="tab='domains'" role="tab">观察</button>
       <button :class="{active: tab==='admin'}" @click="tab='admin'" role="tab">管理</button>
+      <a class="tabs-ext" href="http://127.0.0.1:3300/d/fleet-overview/fleet-overview" target="_blank" rel="noopener" title="Grafana 深度分析（CPU/内存/磁盘/告警）">图表 ↗</a>
+      <a class="tabs-ext" href="http://127.0.0.1:3300/d/fleet-logs/fleet-logs" target="_blank" rel="noopener" title="Grafana 日志查询（Loki 实时日志/错误监控）">日志 ↗</a>
     </nav>
 
     <div class="conn">

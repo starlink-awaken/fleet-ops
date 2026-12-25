@@ -1,0 +1,84 @@
+bash: warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8): No such file or directory
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: genesis-default
+  group_by:
+  - alertname
+  - team
+  group_wait: 5s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+  # Watchdog 死信开关: 快重复, 只走默认
+  - matchers:
+    - alertname = "Watchdog"
+    receiver: genesis-default
+    # 死信心跳：4h 一次足够证明链路存活，避免 288 条/天淹没真实告警
+    repeat_interval: 4h
+  # P0/critical: 双通道 + 快重复
+  - matchers:
+    - severity = "critical"
+    receiver: genesis-critical
+    group_wait: 0s
+    repeat_interval: 30m
+  # P1/warning: 单通道 + 中重复
+  - matchers:
+    - severity = "warning"
+    receiver: genesis-warning
+    repeat_interval: 2h
+  # P2/info: 默认通道 + 慢重复
+  - matchers:
+    - severity = "info"
+    receiver: genesis-default
+    repeat_interval: 12h
+  - matchers:
+    - team = "governance"
+    receiver: genesis-governance
+
+# 抑制: critical 触发时抑制同实例的 warning
+inhibit_rules:
+- source_matchers:
+    - severity = "critical"
+  target_matchers:
+    - severity = "warning"
+  equal:
+    - instance
+# 抑制: 节点 down 时抑制该实例的衍生告警
+- source_matchers:
+    - alertname = "FleetTargetDown"
+  equal:
+    - instance
+# 抑制: 节点 scrap 超慢时，抑制同实例的 FleetTargetDown（慢 != 挂）
+- source_matchers:
+    - alertname = "NodeScrapeSlow"
+  target_matchers:
+    - alertname = "FleetTargetDown"
+  equal:
+    - instance
+# 抑制: 维护期内，所有告警降级
+- source_matchers:
+    - alertname = "MaintenanceMode"
+  equal:
+    - instance
+
+receivers:
+- name: genesis-default
+  webhook_configs:
+  - url: http://127.0.0.1:9099/alerts
+    send_resolved: true
+- name: genesis-critical
+  webhook_configs:
+  - url: http://127.0.0.1:9099/alerts
+    send_resolved: true
+  - url: http://unit-mac-04.starling-lungfish.ts.net:9098/alerts
+    send_resolved: true
+- name: genesis-warning
+  webhook_configs:
+  - url: http://127.0.0.1:9099/alerts
+    send_resolved: true
+- name: genesis-governance
+  webhook_configs:
+  - url: http://127.0.0.1:9099/alerts
+    send_resolved: true

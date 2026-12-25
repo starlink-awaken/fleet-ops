@@ -18,6 +18,20 @@
   --border-strong: #D4D4D0;
   --grid-line: rgba(23, 42, 68, .08);   /* 表格/网格的分隔线 */
 
+  /* GES ?embed=1 沉浸模式隐藏重复品牌与连接状态栏 */
+}
+
+html[data-ges-embed="true"] .topbar .brand,
+html[data-ges-embed="true"] .topbar .conn {
+  display: none;
+}
+html[data-ges-embed="true"] .topbar {
+  padding-top: 8px;
+  padding-bottom: 6px;
+}
+
+:root {
+
   /* 文字 */
   --ink: #1A1C1E;
   --ink-2: #6B6B7B;

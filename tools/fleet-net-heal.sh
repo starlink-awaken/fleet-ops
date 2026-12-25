@@ -10,6 +10,7 @@
 set -u
 LOG_DIR="$HOME/.local/state/fleet-ops"
 EVIDENCE="$LOG_DIR/net-heal.jsonl"
+LAST_FAILED_FILE="$LOG_DIR/.net-heal-last-failed"
 ALERT_URL="http://100.75.140.191:9093/api/v2/alerts"
 CRED_U_FILE="$HOME/.config/genesis/prometheus-am.username"
 CRED_P_FILE="$HOME/.config/genesis/prometheus-am.password"
@@ -86,6 +87,28 @@ RESULT="up=$((${#NODES[@]} - ${#FAILED[@]}))/down=${#FAILED[@]}"
 emit "_summary" "\"status\":\"$RESULT\""
 
 # 不可达节点发 P2 告警（若凭据在且失败非空）
+# 先 resolve 上一轮的失败节点（本轮已恢复的）
+if [ -f "$LAST_FAILED_FILE" ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
+  LAST=$(cat "$LAST_FAILED_FILE" 2>/dev/null || echo "")
+  if [ -n "$LAST" ]; then
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    USER_C=$(cat "$CRED_U_FILE"); PASS_C=$(cat "$CRED_P_FILE")
+    AUTH=$(printf '%s:%s' "$USER_C" "$PASS_C" | base64)
+    for node in $LAST; do
+      # 只 resolve 本轮不再失败的
+      still_failed=0
+      for f in "${FAILED[@]}"; do [ "$f" = "$node" ] && still_failed=1; done
+      if [ $still_failed -eq 0 ]; then
+        payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"startsAt":"%s","endsAt":"%s"}]' \
+          "$node" "$node" "$now" "$now")
+        curl -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+          -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
+          emit "_resolve" "\"status\":\"resolved\",\"node\":\"$node\""
+      fi
+    done
+  fi
+fi
+
 if [ ${#FAILED[@]} -gt 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   end=$(date -u -v+30M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ)
@@ -97,5 +120,8 @@ if [ ${#FAILED[@]} -gt 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; th
     -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
     emit "_alert" "\"status\":\"sent\",\"failed\":\"${FAILED[*]}\""
 fi
+
+# 记录本轮失败列表（供下轮 resolve）
+printf '%s\n' "${FAILED[*]}" > "$LAST_FAILED_FILE" 2>/dev/null || true
 
 exit 0

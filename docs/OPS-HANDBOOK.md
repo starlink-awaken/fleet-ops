@@ -1,0 +1,229 @@
+# Fleet 运维体系手册
+
+**版本**: 2026-12-25  
+**维护者**: opencode 会话 agent  
+**状态**: 生产运行中
+
+## 一、体系架构
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     访问层（tailnet）                         │
+│  HawkUI:3000（统一入口）  Grafana:3300（深度分析）            │
+└─────────────────────────────────────────────────────────────┘
+                              │
+┌─────────────────────────────────────────────────────────────┐
+│                     采集层                                    │
+│  Prometheus(9091) ──┬── node-exporter(9100) × 24 节点        │
+│                     ├── grafana(3300) 自监控                  │
+│                     └── service-probe(9200) × 60 服务         │
+│  Loki(3100) ──── 12 个 job 的日志                             │
+└─────────────────────────────────────────────────────────────┘
+                              │
+┌─────────────────────────────────────────────────────────────┐
+│                     告警层                                    │
+│  Prometheus 12 规则 ──┐                                       │
+│  Grafana 9 规则 ──────┴── Alertmanager(P0-P3) ── svc:alerts  │
+└─────────────────────────────────────────────────────────────┘
+                              │
+┌─────────────────────────────────────────────────────────────┐
+│                     自愈层（7 个守护）                         │
+│  net-heal(5min)         node_exporter 僵死                    │
+│  tailscale-guard(5min)  tailscaled 掉线（LAN 通道）            │
+│  guard-watchdog(10min)  守护自身健康                          │
+│  task-audit(30min)      crontab/systemd/LaunchAgent 巡检      │
+│  service-probe(60s)     服务存活探测                          │
+│  grafana-backup(每日)   DB + 配置 + 异机                      │
+│  tailscaled-boot-check  开机自检（4 Mac）                     │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## 二、组件清单
+
+### 2.1 守护（LaunchAgent）
+
+| Label | 周期 | 职责 | 脚本 |
+|---|---|---|---|
+| `com.local.fleet-net-heal` | 5 min | node_exporter 僵死重启 | `fleet-ops/tools/fleet-net-heal.sh` |
+| `com.local.fleet-tailscale-guard` | 5 min | tailscaled 掉线恢复 | `fleet-ops/tools/fleet-tailscale-guard.sh` |
+| `com.local.fleet-guard-watchdog` | 10 min | 守护自身健康 | `fleet-ops/tools/fleet-guard-watchdog.sh` |
+| `com.local.fleet-task-audit` | 30 min | 任务面巡检 + 注册表校验 | `fleet-ops/tools/fleet-task-audit.sh` |
+| `com.local.fleet-service-probe` | 5 min（自检） | 服务存活探测 | `fleet-ops/tools/fleet-service-probe.sh` |
+| `com.genesis.grafana-backup` | 每日 04:30 | Grafana 备份 + 异机 | `~/.local/bin/grafana-backup.sh` |
+| `com.fleetops.tailscaled-boot-check` | 开机（4 Mac） | tailscaled 自检 | `/Library/Application Support/fleet-ops/` |
+
+### 2.2 Grafana 配置
+
+| 文件 | 内容 |
+|---|---|
+| `provisioning/datasources/datasources.yaml` | Prometheus + Loki |
+| `provisioning/dashboards/providers.yaml` | 3 个目录的 provider |
+| `provisioning/dashboards/fleet-overview/*.json` | 5 个仪表盘 |
+| `provisioning/dashboards/fleet-logs/*.json` | 日志仪表盘 |
+| `provisioning/dashboards/fleet-detail/*.json` | 节点详情 |
+| `provisioning/alerting/contact-points.yaml` | webhook → alert-sink |
+| `provisioning/alerting/policies.yaml` | 分级路由 |
+| `provisioning/alerting/rules.yaml` | 5 条（已暂停，避免与 Prometheus 重复） |
+| `provisioning/alerting/service-rules.yaml` | 4 条服务健康告警 |
+
+### 2.3 Prometheus 规则
+
+| 文件 | 条数 | 内容 |
+|---|---|---|
+| `fleet-node-exporter.rules.yml` | 8 | 节点基础（CPU/内存/磁盘/网络/重启/失联/抓取率/Prometheus 自身） |
+| `fleet-deep-coverage.rules.yml` | 4 | 深度（inode/OOM/负载/证书） |
+
+## 三、告警体系
+
+### 3.1 分级路由
+
+| 级别 | 通道 | 重复间隔 |
+|---|---|---|
+| critical | `genesis-critical`（双通道） | 30 min |
+| warning | `genesis-warning` | 2 h |
+| info | `genesis-default` | 12 h |
+
+### 3.2 抑制规则
+
+1. `critical` 触发 → 抑制同实例 `warning`
+2. `FleetTargetDown` 触发 → 抑制同实例 `warning`
+
+### 3.3 风暴防护
+
+- `group_by: [alertname, team]` — 同组聚合
+- `group_wait: 0s`（critical）/ `5s`（其他）
+- `group_interval: 1m`
+
+## 四、服务覆盖
+
+| 项 | 值 |
+|---|---|
+| 注册服务 | 60 |
+| expose=none（不探测） | 8 |
+| 有效探测 | 49 |
+| 可达 | 42（86%） |
+| 不可达 | 7（节点离线 5 + 本体不存在 1 + 未启 1） |
+
+**探测器**：`fleet_service_probe.py`（VIP 优先、并发 20、三次探测）
+
+## 五、备份
+
+| 项 | 值 |
+|---|---|
+| 本地 | `~/.local/state/grafana-backup/` |
+| 异机 | NAS `/volume1/backups/office/grafana-offsite/` |
+| 周期 | 每日 04:30 |
+| 保留 | 30 天 |
+| 方式 | `sqlite3 .backup` + `cat over ssh`（NAS 不支持 scp/tar） |
+| 验证 | `PRAGMA integrity_check` = ok |
+
+## 六、访问方式
+
+| 用途 | 地址 | 凭据 |
+|---|---|---|
+| 统一面板 | `http://127.0.0.1:3000` | 无需登录 |
+| Grafana（本机） | `http://127.0.0.1:3300` | admin + `~/.config/genesis/grafana-admin.txt` |
+| Grafana（全网） | `http://mobile-mac-01.starling-lungfish.ts.net:3300` | 同上 |
+| Grafana（HTTPS） | `https://mobile-mac-01.starling-lungfish.ts.net:3343` | 同上 |
+| Prometheus | `http://127.0.0.1:9091` | 无 |
+| Alertmanager | `http://genesis-alertmanager.starling-lungfish.ts.net:9093` | `~/.config/genesis/prometheus-am.*` |
+
+## 七、常用运维命令
+
+```bash
+# 查看守护状态
+launchctl list | grep fleet-
+
+# 手动跑自愈
+~/Project/fleet-ops/tools/fleet-net-heal.sh
+~/Project/fleet-ops/tools/fleet-tailscale-guard.sh
+
+# 服务覆盖分类
+python3 ~/Project/fleet-ops/tools/classify_services.py
+
+# 注册表一致性校验
+~/Project/fleet-ops/tools/check-registry-drift.sh
+
+# 手动备份 Grafana
+~/.local/bin/grafana-backup.sh
+
+# 查看告警
+curl -s http://127.0.0.1:9091/api/v1/alerts | python3 -m json.tool
+
+# 重启 Grafana
+brew services restart grafana
+
+# 重载 Prometheus
+pkill -HUP -f "prometheus.*prometheus.yml"
+```
+
+## 八、故障排查手册
+
+### 8.1 tailscaled 掉线
+
+**症状**：`tailscale status` 显示 `offline, tx N rx 0`
+
+**原因**：launchd 未加载作业（plist 存在但没 bootstrap）
+
+**恢复**：
+```bash
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.tailscale.tailscaled.plist
+sudo launchctl kickstart -k system/com.tailscale.tailscaled
+```
+
+**自动恢复**：`tailscale-guard`（每 5 分钟，走 LAN）
+
+### 8.2 node_exporter 僵死
+
+**症状**：`9100` 不可达但节点在线
+
+**恢复**：`net-heal` 自动拉起
+
+**注意**：Linux 上 `pgrep -x prometheus-node-exporter` 不匹配（comm 截断 15 字符），需用 `pgrep -f`
+
+### 8.3 Grafana 起不来
+
+**常见原因**：
+1. `unified_alerting.state_history` 默认后端是外部 Loki → 需 `enabled = false`
+2. 数据源引用不存在的 UID → 检查 `alertmanagerUid`
+3. provisioning dashboard 不能 API 改目录 → 用多 provider
+
+### 8.4 服务不可达
+
+**排查顺序**：
+1. 节点 22 通？→ 不通 = 节点离线
+2. 端口在听？→ `lsof -iTCP:PORT -sTCP:LISTEN`
+3. 绑定地址？→ `127.0.0.1` 表示只回环
+4. ACL 放行？→ 查 grants
+5. 转发链？→ `tailnet_forward` 目标是否运行
+
+## 九、扩展方式
+
+### 9.1 新增节点
+
+1. 装 node_exporter
+2. 加入 `prometheus-fleet/file_sd/node-fleet.json`
+3. 加入 `fleet-net-heal.sh` 的 NODES
+4. 加入 `fleet-tailscale-guard.sh` 的 NODES（若是 Mac）
+
+### 9.2 新增告警
+
+Prometheus 侧：`~/monitoring/prometheus-fleet/rules/*.rules.yml`（通配符自动加载）
+
+Grafana 侧：`/opt/homebrew/etc/grafana/provisioning/alerting/*.yaml`
+
+### 9.3 新增服务监控
+
+注册表加条目 → `service-probe` 自动探测（`expose != none` 才探测）
+
+## 十、设计原则
+
+| 原则 | 说明 |
+|---|---|
+| **只读探测** | 自愈只做「拉起进程」，不改配置、不改防火墙 |
+| **最小权限** | sudoers 只授权 3 条 launchctl 命令 |
+| **LAN 优先** | 恢复通道不依赖 tailnet（否则 tailnet 断时无法自愈） |
+| **三级判据** | SSH → node_exporter → tailscale ping，避免误判 |
+| **诚实声明** | 注册表 `expose` 必须与实际绑定一致 |
+| **备份验证** | 不只看文件存在，要做 `integrity_check` |
+| **告警可解析** | 401/403 视为正常（auth 在位），只认 000/5xx |

@@ -21,11 +21,14 @@
 #   2. world-observatory 后端校验 Host 头白名单，Host 为裸 IP 会返回 421；正确 Host 为
 #      world-observatory.starling-lungfish.ts.net（curl 访问默认 80 端口不要手拼 ":80"）。
 #   3. 控制面稳定性与 serve 写入纪律（2026-12-25 终版实测）：
-#      - unit-net-01、unit-ops-01 在办公网关路径下控制面地图长连接每 ~90-120s 被掐（PollNetMap EOF/超时）；
-#        Linux 1.106.6 走代理 192.168.77.10:17890 又触发 controlhttp proxyconnect dnscache 解析器错配，
-#        故代理 drop-in 试验已回滚，保持纯直连（Environment 为空），仅持久化 net.ipv4.tcp_mtu_probing=1
-#        （/etc/sysctl.d/99-tailscale-pmtu.conf）。直连下 VIP 业务转发 21/21 正常，但 Admin 的
-#        connectedToControl 徽标仍可能间歇闪烁（外部链路约束，非服务进程故障）。
+#      - 办公网关（192.168.77.1）每 ~90-150s 重置外部长期 TCP 流（含控制面/DERP/SSH），Linux 直连时
+#        PollNetMap 挂起超时掉 connectedToControl；走 HTTP 代理又触发 controlhttp proxyconnect dnscache bug。
+#        终版采用 SOCKS5 经云 VPS 中转：ops-01 常驻 ts-relay-tunnel.service（systemd 自启，root 专用密钥
+#        /root/.ssh/id_ed25519_ts_relay，ssh -D 到 VPS 43.173.115.36 受限用户 tsrelay），监听 127.0.0.1:11080
+#        与 LAN 192.168.77.31:11080。unit-ops-01、unit-net-01、genesis-obs-01 的 tailscaled drop-in
+#        30-socks5-control.conf 设 ALL_PROXY=socks5://127.0.0.1:11080（ops-01）或 socks5://192.168.77.31:11080
+#        （net-01/obs-01）+ TS_DISABLE_NOISE_PQ_HTTPS=1。浸泡实测三节点长时间 connectedToControl=True。
+#        回滚：删除各机 30-socks5-control.conf 后 daemon-reload 并重启 tailscaled。另保留 tcp_mtu_probing=1。
 #      - tailscale_vip_reconcile.py 已加「后端本地端口未监听时拒绝重下发 serve」护栏与 mobile-mac-01 映射。
 #      - unit-mac-03 不是上述 6 个运维 VIP（fleet-hub 等）的合法宿主，其 serve 须保持为空，
 #        多余人工批准已撤销，不要在 mac-03 上手工下发 serve 或重新审批。

@@ -653,6 +653,23 @@
       "zone": "cloud"
     },
     {
+      "access_name": "cloud-vps-10",
+      "aliases": [],
+      "display_name": "云端 VPS 10",
+      "id": "bwg4",
+      "lan_ip": "67.216.223.199",
+      "node_types": [
+        "network"
+      ],
+      "os": "linux",
+      "reach": "alias",
+      "role": "vps",
+      "ssh_alias": "bwg4",
+      "status": "active",
+      "tier": "T2",
+      "zone": "cloud"
+    },
+    {
       "access_name": "unit-mac-02",
       "aliases": [
         "unit-studio",

@@ -489,6 +489,20 @@
       "zone": "cloud"
     },
     {
+      "access_name": "cloud-vps-10",
+      "aliases": [],
+      "display_name": "云端 VPS 10",
+      "id": "bwg4",
+      "legacy_profile_alias": "bwg4",
+      "os": "linux",
+      "ssh_access_state": "legacy-alias",
+      "ssh_alias": "bwg4",
+      "ssh_eligible": true,
+      "ssh_target": "bwg4",
+      "status": "active",
+      "zone": "cloud"
+    },
+    {
       "access_name": "unit-mac-02",
       "aliases": [
         "unit-studio",

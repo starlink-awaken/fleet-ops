@@ -607,6 +607,7 @@ Host tencent-light-01 cloud-vps-09
 # cloud-vps-06: 未生成 SSH 新入口；沿用本机 bd-bj，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-07: 未生成 SSH 新入口；沿用本机 bwg2，需逐机展开原 SSH 配置后迁移。
 # cloud-vps-08: 未生成 SSH 新入口；沿用本机 bwg3，需逐机展开原 SSH 配置后迁移。
+# cloud-vps-10: 未生成 SSH 新入口；沿用本机 bwg4，需逐机展开原 SSH 配置后迁移。
 Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519

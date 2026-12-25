@@ -102,6 +102,8 @@ def evaluate_host(name: str, meta: dict, raw: dict | None, error: str) -> dict:
     exp = meta["expected_all_proxy"]
     if exp not in env:
         problems.append(f"ALL_PROXY mismatch (expect {exp})")
+    if "fshwjw.top" not in env or "82.156.154.76" not in env:
+        problems.append("NO_PROXY missing self-built DERP direct exclusion (fshwjw.top / 82.156.154.76)")
     try:
         st = json.loads(raw.get("tailscale_status_json") or "{}")
         backend = st.get("BackendState")

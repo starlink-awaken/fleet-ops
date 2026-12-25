@@ -8,6 +8,7 @@
 - 办公网关（`192.168.77.1`，出口 `61.148.245.169`）每 ~90–150s 重置外部长期 TCP 流。直连时 Linux `tailscaled` 地图流挂起 2 分钟无 keepalive 触发 `mapresponse-timeout`。
 - HTTP 代理（`HTTP_PROXY` / `HTTPS_PROXY`）在 Linux 1.106.6 上触发 `controlhttp` `proxyconnect` 的 `dnscache: unexpected hostname ... doesn't match expected "controlplane.tailscale.com"` 解析器错配。
 - 改用 `ALL_PROXY=socks5://...`（SOCKS5 拨号不经 HTTP `proxyconnect` 代码路径）后规避该 bug。隧道被网关掐断时 OpenSSH 立即退出、systemd 5s 内重拉，tailscaled 地图流收到明确 EOF 在秒级完成重连，实测多节点持续 `connectedToControl=True`、`Health=[]`。
+- **关键约束：DERP 必须直连、不能进 VPS SOCKS5 隧道**。`NO_PROXY` 里必须包含 `config/derp_map.toml` 全部自建 DERP IPv4 及 `fshwjw.top`（仅控制面走 SOCKS5）。若 DERP TCP 也走 SOCKS5，绕行云 VPS（`ops-01` 到 VPS RTT ~335ms）会把 DERP 延迟拉到 0.8–3 秒并拖慢 `ops-01` 上的 `doc-backup` SSH 隧道至 3–10s；排除 DERP 后实测 DERP 直连 19–20ms、`tailscale ping` 29–45ms、`doc-backup` 后端 `110–160ms`。看护脚本 `ts_socks5_tunnel_check.py` 会把该 `NO_PROXY` 缺失判为异常。
 
 ## 文件与线上路径对应
 

@@ -14,7 +14,7 @@ import ts_socks5_tunnel_check as chk  # noqa: E402
 def healthy_raw(meta):
     out = {
         "ts_active": "active",
-        "ts_env": f"Environment=HTTP_PROXY= HTTPS_PROXY= ALL_PROXY={meta['expected_all_proxy']}",
+        "ts_env": f"Environment=HTTP_PROXY= HTTPS_PROXY= ALL_PROXY={meta['expected_all_proxy']} NO_PROXY=localhost,100.64.0.0/10,fshwjw.top,82.156.154.76",
         "tailscale_status_json": json.dumps({"BackendState": "Running", "Health": []}),
         "ss_listen": "LISTEN 0 128 127.0.0.1:11080 0.0.0.0:*\nLISTEN 0 128 192.168.77.31:11080 0.0.0.0:*",
         "socks5_http_rc": 0,
@@ -64,6 +64,14 @@ class TsSocks5CheckTests(unittest.TestCase):
         r2 = chk.evaluate_host("unit-net-01", meta, bad2, "")
         self.assertFalse(r2["ok"])
         self.assertTrue(any("Health=" in p for p in r2["problems"]))
+
+    def test_evaluate_flags_derp_routed_into_socks5(self):
+        meta = chk.HOSTS["unit-net-01"]
+        bad = healthy_raw(meta)
+        bad["ts_env"] = f"Environment=ALL_PROXY={meta['expected_all_proxy']} NO_PROXY=localhost,100.64.0.0/10"
+        r = chk.evaluate_host("unit-net-01", meta, bad, "")
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("DERP" in p for p in r["problems"]))
 
     def test_evaluate_flags_relay_down_and_ssh_failure(self):
         meta = chk.HOSTS["unit-ops-01"]

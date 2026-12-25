@@ -188,6 +188,18 @@ PY
 
   local path
   path=$(component_paths "$comp")
+
+  # 回滚前先验证备份可恢复性
+  echo ""
+  echo "🔍 回滚前验证备份可恢复性..."
+  if [ -x "$HOME/Project/fleet-ops/tools/fleet-backup-verify.sh" ]; then
+    if "$HOME/Project/fleet-ops/tools/fleet-backup-verify.sh" >/dev/null 2>&1; then
+      echo "  ✅ 备份可恢复性验证通过"
+    else
+      echo "  ⚠️  备份验证有失败项，回滚可能受影响（继续执行）"
+    fi
+  fi
+
   if [ -n "$detail" ] && [ -e "$detail" ]; then
     cp -R "$detail"/* "$(dirname "$path")/" 2>/dev/null || cp "$detail" "$path"
     echo "✅ 已从快照恢复: $detail"

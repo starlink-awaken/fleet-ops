@@ -1,11 +1,11 @@
 #!/bin/bash
-# fleet-tailscale-guard.sh — 全网 tailscaled 守护（LAN 优先 + 自动恢复）
+# fleet-tailscale-guard.sh — 全网 tailscaled 守护（LAN 优先 + 自动恢复 + 自动发现）
 #
 # 设计要点：
 #   1. tailnet 断了自己也要能恢复 → 恢复通道必须走 LAN（经跳板），不能依赖 tailnet
-#   2. 检测：LAN SSH → node_exporter → tailscale ping（三级）
-#   3. 恢复：免密 sudoers（launchctl bootstrap + kickstart），双标签兼容
-# 覆盖：MBP + 四台 Mac
+#   2. 自动发现：从 `tailslate status --json` 读取所有在线 peer，无需手动维护 NODES 数组
+#   3. 检测：LAN SSH → node_exporter → tailscale ping（三级）
+#   4. 恢复：免密 sudoers（launchctl bootstrap + kickstart），双标签兼容
 set -uo pipefail
 
 CHANGE_LOG="$HOME/Project/fleet-ops/tools/fleet-change-log.sh"
@@ -17,14 +17,55 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 emit() { echo "{\"ts\":\"$(ts)\",$2}" >> "$LOG"; }
 KEY="$HOME/.ssh/id_ed25519"
 JUMP="xiamingxing@100.124.50.75"
+SELF_HOST=$(hostname -s 2>/dev/null || hostname)
 
-# 节点表：name|tailnet_ip|lan_ip|jump(可空)
-NODES=(
-  "unit-mac-02|100.124.50.75|192.168.77.200|"
-  "unit-mac-01|100.85.78.34|192.168.77.202|xiamingxing@100.124.50.75"
-  "unit-mac-03|100.93.88.38|192.168.77.203|xiamingxing@100.124.50.75"
-  "unit-mac-04|100.106.3.109|192.168.77.204|xiamingxing@100.124.50.75"
-)
+# 排除不需要守护的节点名（前缀匹配）
+EXCLUDE_PREFIXES=("derp-" "omlx-" "genesis-" "studio-" "vm-" "control-" "bot-" "infra-" "exec-" "unit-studio-" "unit-nas-" "mobile-mac-01")
+
+is_excluded() {
+  local name="$1"
+  for prefix in "${EXCLUDE_PREFIXES[@]}"; do
+    [[ "$name" == "$prefix"* ]] && return 0
+  done
+  return 1
+}
+
+# 自动发现所有在线 tailnet peer（排除 MBP 本身和不需要守护的前缀）
+discover_nodes() {
+  local peers
+  peers=$(tailscale status --json 2>/dev/null | python3 -c "
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    for peer in d.get('Peer', {}).values():
+        dns = peer.get('DNSName', '').rstrip('.')
+        name = dns.split('.')[0] if dns else ''
+        if name and name != '$SELF_HOST':
+            print(name)
+except Exception:
+    pass
+" 2>/dev/null)
+  for name in $peers; do
+    is_excluded "$name" || echo "$name"
+  done | sort -u
+}
+
+# 获取节点的 tailscale IP（用于 fallback 直连）
+get_tnet_ip() {
+  local name="$1"
+  tailscale status --json 2>/dev/null | python3 -c "
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    for peer in d.get('Peer', {}).values():
+        dns = peer.get('DNSName', '').rstrip('.')
+        if dns.split('.')[0] == '$name':
+            ips = peer.get('TailscaleIPs', [])
+            print(ips[0] if ips else '')
+except Exception:
+    pass
+" 2>/dev/null
+}
 
 # 尝试两种通道 SSH，成功返回 0
 try_ssh() {
@@ -117,12 +158,16 @@ else
   fi
 fi
 
-# ---- 四台 Mac ----
-for entry in "${NODES[@]}"; do
-  IFS='|' read -r name tnet lan jump <<< "$entry"
-  check_node "$name" "$tnet" "$lan" "$jump"
+# ---- 自动发现的节点 ----
+count=1  # MBP 已算 1 个
+for name in $(discover_nodes); do
+  tnet=$(get_tnet_ip "$name")
+  # 优先用 LAN IP（从 tailslate status 的 LocalAddr 推断，此处简化：用 tnet 做直连，LAN 需跳板）
+  # 对于未知 LAN IP 的节点，先尝试 tnet 直连，失败后试跳板
+  check_node "$name" "$tnet" "" "$JUMP"
+  count=$((count+1))
 done
 
-echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":5}" >> "$LOG"
-echo "tailscale-guard: 5 节点检查完成"
+echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":$count}" >> "$LOG"
+echo "tailscale-guard: $count 节点检查完成"
 exit 0

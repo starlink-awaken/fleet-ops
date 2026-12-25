@@ -227,3 +227,87 @@ Grafana 侧：`/opt/homebrew/etc/grafana/provisioning/alerting/*.yaml`
 | **诚实声明** | 注册表 `expose` 必须与实际绑定一致 |
 | **备份验证** | 不只看文件存在，要做 `integrity_check` |
 | **告警可解析** | 401/403 视为正常（auth 在位），只认 000/5xx |
+
+## 十一、备份验证与中枢切换（2026-12-25 新增）
+
+### 11.1 备份可恢复性验证
+
+**脚本**：`fleet-ops/tools/fleet-backup-verify.sh`  
+**周期**：每日 05:40（`com.genesis.backup-verify`）  
+**验证项目**：
+
+| 项目 | 验证内容 | 通过标准 |
+|---|---|---|
+| Prometheus TSDB | tar.gz 解压，检查 `chunks/000001` 和 `meta.json` | block 可解析 |
+| Grafana ini | `configparser` 解析，检查 `server`/`security` section | 无异常 |
+| Grafana provisioning | 检查子目录 ≥3，yaml ≥3 | 目录完整 |
+| 变更快照 | 检查组件数 ≥3，快照数 ≥1 | 目录完整 |
+| 变更台账 | JSONL 逐行解析，行数一致 | 全部可解析 |
+
+**退出码**：0 = 全部可恢复，1 = 有失败。
+
+### 11.2 变更管理
+
+**脚本**：`fleet-ops/tools/fleet-change-log.sh`  
+**五个子命令**：
+
+| 命令 | 作用 |
+|---|---|
+| `record <comp> <action> <reason> [detail]` | 记录变更到 JSONL 台账 |
+| `snapshot <comp>` | 为组件建配置快照（回滚点） |
+| `list [--component X]` | 查看变更历史 |
+| `diff <comp>` | 与最近快照对比 |
+| `rollback <id>` | 回滚到指定变更（回滚前自动验证备份可恢复性） |
+
+**配置快照自动运行**：`fleet-config-snapshot.sh`（每日 05:20，6 组件，保留 14 天）  
+**配置同步到 obs-01**：`fleet-config-sync.sh`（每日 05:30，MBP → obs-01 冷备）
+
+### 11.3 中枢切换（MBP ↔ obs-01）
+
+**主**：MBP:3000（HawkUI，舰队全景，27 targets）  
+**备**：obs-01:3010（HawkUI，观测栈自监控，只读）
+
+| 场景 | 操作 |
+|---|---|
+| MBP 在线 | 访问 `http://127.0.0.1:3000`（舰队全景） |
+| MBP 离线 | 访问 `http://100.108.26.53:3010`（obs-01 观测中枢） |
+| 数据源 | obs-01 读自身 Prometheus 9090（观测栈），不抓舰队节点 |
+
+**切换触发**：MBP `tailscale ping` 不通，或 `http://127.0.0.1:3000` 返回非 200。
+
+### 11.4 故障处理
+
+#### 11.4.1 Alertmanager 挂了
+
+**症状**：`/api/v2/status` 返回 502，无告警投递  
+**恢复**：
+```bash
+# obs-01 上
+systemctl restart genesis-alertmanager
+# 验证
+curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/api/v2/status
+```
+
+#### 11.4.2 Prometheus 抓取超时（scrape > 5s）
+
+**症状**：`NodeScrapeSlow` firing  
+**处理**：检查该节点负载与网络；若节点物理离线，不处理（已知）。
+
+#### 11.4.3 服务不可达
+
+**排查顺序**：
+1. 节点 22 通？→ 不通 = 节点离线
+2. 端口在听？→ `lsof -iTCP:PORT -sTCP:LISTEN`
+3. 绑定地址？→ `127.0.0.1` 表示只回环
+4. ACL 放行？→ 查 grants
+5. 转发链？→ `tailnet_forward` 目标是否运行
+
+## 十二、变更记录（摘自变更台账）
+
+| 时间 | 组件 | 动作 | 原因 |
+|---|---|---|---|
+| 2026-12-25 | prometheus | 联邦 obs-01 | 单一查询入口 |
+| 2026-12-25 | alertmanager | 抑制规则扩展 | 跨组件抑制 |
+| 2026-12-25 | grafana | 中枢主备 | obs-01:3010 只读终端 |
+| 2026-12-25 | backup-verify | 新增脚本 | 备份可恢复性验证 |
+| 2026-12-25 | change-log | 新增脚本 | 变更管理台账 |

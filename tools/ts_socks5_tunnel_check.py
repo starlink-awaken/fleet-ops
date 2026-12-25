@@ -148,6 +148,44 @@ def check_one(name: str, meta: dict, jump: str, timeout: int) -> dict:
         return evaluate_host(name, meta, None, f"{type(exc).__name__}: {exc}")
 
 
+def load_prev_failures(state_file: str) -> dict[str, int]:
+    if not state_file:
+        return {}
+    try:
+        prev = json.loads(Path(state_file).read_text(encoding="utf-8"))
+        return {
+            r["host"]: int(r.get("consecutive_failures", 0) or 0)
+            for r in prev.get("results", []) if isinstance(r, dict) and "host" in r
+        }
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def notify_results(results: list[dict], prev_failures: dict[str, int], alert_after: int) -> list[str]:
+    """经统一告警入口 notify.py 发告警/恢复（复用其去重冷却）。返回通知层错误信息列表。"""
+    notify_py = REPO / "tools" / "notify.py"
+    errors: list[str] = []
+    for r in results:
+        host = r["host"]
+        c = r.get("consecutive_failures", 0)
+        prev_c = prev_failures.get(host, 0)
+        if not r["ok"] and c >= alert_after:
+            msg = f"控制面 SOCKS5 链路异常（连续 {c} 次巡检失败）：" + "；".join(r["problems"])[:400]
+            cmd = [sys.executable, str(notify_py), "send", "--host", host,
+                   "--check", "ts-socks5:relay", "--severity", "warn", "--msg", msg]
+        elif r["ok"] and prev_c > 0:
+            cmd = [sys.executable, str(notify_py), "resolve", "--host", host, "--check", "ts-socks5:relay"]
+        else:
+            continue
+        try:
+            rc = subprocess.run(cmd, capture_output=True, text=True, timeout=20).returncode
+            if rc != 0:
+                errors.append(f"notify rc={rc} for {host}")
+        except Exception as exc:
+            errors.append(f"notify {type(exc).__name__} for {host}: {exc}")
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="只读巡检控制面 SOCKS5 中转链路与相关 tailscaled（不改任何配置）")
     ap.add_argument("--jump", default="xiamingxing@100.124.50.75", help="LAN SSH 跳板（空串禁用）")
@@ -157,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quiet", action="store_true", help="全部正常时不输出（失败仍输出）")
     ap.add_argument("--state-file", default="", help="可选：将报告 JSON 原子写入指定本地状态文件")
     ap.add_argument("--no-lock", action="store_true", help="不加文件锁（默认加锁防重叠）")
+    ap.add_argument("--notify", action="store_true", help="异常经 notify.py 发 warn 告警并在恢复时发 resolve（默认关闭）")
+    ap.add_argument("--alert-after", type=int, default=2, help="--notify 模式下连续多少次失败才告警（默认 2）")
     args = ap.parse_args(argv)
 
     lock_fh = None
@@ -174,8 +214,13 @@ def main(argv: list[str] | None = None) -> int:
         items = [(n, m) for n, m in HOSTS.items() if not args.only or args.only in n]
         with ThreadPoolExecutor(max_workers=max(1, len(items))) as ex:
             results = list(ex.map(lambda kv: check_one(kv[0], kv[1], args.jump, args.timeout), items))
+        prev_failures = load_prev_failures(args.state_file)
+        for r in results:
+            r["consecutive_failures"] = 0 if r["ok"] else prev_failures.get(r["host"], 0) + 1
         ok = all(r["ok"] for r in results)
         report = {"ts": time.time(), "ok": ok, "results": results}
+        if args.notify:
+            report["notify_errors"] = notify_results(results, prev_failures, max(1, args.alert_after))
         if args.state_file:
             sf = Path(args.state_file)
             sf.parent.mkdir(parents=True, exist_ok=True)

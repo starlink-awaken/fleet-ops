@@ -33,7 +33,10 @@
 `tools/ts_socks5_tunnel_check.py` 对三台依赖节点的 tailscaled 状态、`ALL_PROXY` 生效值、SOCKS5 端到端 `200` 以及 `ops-01` 隧道 systemd 状态/监听端口做只读检查（单测断言远端脚本无任何重启/写入命令），并行执行且带文件锁防重叠。
 
 - 手动执行：`python3 tools/ts_socks5_tunnel_check.py`（`--json` 输出 JSON）。
-- 定时巡检（已在操作机 `mobile-mac-01` crontab 部署 `*/5` 分钟，`--quiet` 模式）：健康时零输出；异常时追加写入 `~/.local/log/schedulers/ts-socks5-check.log`，最新报告写 `~/.local/state/fleet-ops/ts-socks5-check-latest.json`。只记录告警，不自动重启或修改任何配置。
+- 定时巡检（已在操作机 `mobile-mac-01` crontab 部署 `*/5` 分钟，`--quiet --notify` 模式）：
+  - 本地留痕：健康时零输出；异常时追加写入 `~/.local/log/schedulers/ts-socks5-check.log`，最新报告与每台连续失败计数写 `~/.local/state/fleet-ops/ts-socks5-check-latest.json`。
+  - 告警推送（`--notify`，默认关闭、仅 cron 开启）：**连续 2 次失败**才通过 `tools/notify.py send` 发 `warn`（`--check ts-socks5:relay`，复用 `notify.py` 自带去重冷却），过滤隧道秒级重连抖动；从失败恢复健康后自动发 `notify.py resolve` 清除告警，未曾失败的健康节点不调用 `notify.py`。
+  - 安全边界：不自动重启服务、不修改任何远端配置；`notify.py` 自身调用失败只写入报告 `notify_errors`，不改变检查退出码。
 
 ## 安装与回滚
 

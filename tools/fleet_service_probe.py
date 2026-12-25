@@ -122,6 +122,9 @@ def refresh():
     results = {}
 
     def work(svc):
+        # expose=none：注册表声明不对网络开放，不纳入存活探测
+        if svc.get('expose') == 'none':
+            return None
         try:
             r = probe_service(svc)
             if r is None:
@@ -156,7 +159,7 @@ def render_metrics():
     with CACHE_LOCK:
         items = list(CACHE.items())
     for name, (up, dur, svc) in items:
-        labels = f'service="{name}",host="{svc.get("host","")}",port="{svc.get("local_port") or ""}"'
+        labels = f'svc_name="{name}",svc_host="{svc.get("host","")}",svc_port="{svc.get("local_port") or ""}"'
         lines.append(f'fleet_service_up{{{labels}}} {up}')
         lines.append(f'fleet_service_probe_duration_seconds{{{labels}}} {dur:.3f}')
     lines.append(f'# HELP fleet_service_count 已探测服务数')

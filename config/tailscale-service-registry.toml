@@ -140,7 +140,7 @@ local_port = 8000
 expose = "native"
 protocol = "http"
 health_path = "/v1/models"
-manage = "UNKNOWN（2026-12-25 核实：无 com.omlxc.daemon 作业、无 omlx 二进制）"
+manage = "none:unmanaged"
 tier = "T1"
 note = "2026-12-25 核实：本机无 omlx 二进制与守护作业，仅 com.local.tailnet-forward 绑了 8000 端口但转发目标不存在 ⇒ 服务实际未运行。manage 原声明 launchd:com.omlxc.daemon 与事实不符，已订正。"
 

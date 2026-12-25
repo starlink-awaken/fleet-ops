@@ -20,8 +20,8 @@ site LAN 上实测 unit-ops-01（192.168.77.31）：
   1. 六条 T0 服务的唯一登记归属是 unit-ops-01（地址/端口/暴露口径齐全）；
   2. unit-mac-04 上的旧 standby 别名（ops-console-local / services-api-standby /
      fleet-hub-standby）**不得复活**（2026-12-21 已按幽灵条目删除）；
-  3. unit-mac-04 仍标 expose=none 的条目只应是回环绑定的那两个口（8000 / 7431）——
-     3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出。
+  3. unit-mac-04 仍标 expose=none 的条目对应后端端口为 8000 / 7431 / 9000——
+     3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出；9000（omlx-router）2026-12-25 实测后端绑 127.0.0.1。
 """
 from __future__ import annotations
 
@@ -85,15 +85,16 @@ class ServiceMigrationRegistryTest(unittest.TestCase):
             self.assertTrue(owner.strip())
 
     def test_unit_mac04_none_entries_are_loopback_only(self):
-        """unit-mac-04 上仍标 none 的条目只应是回环绑定：8000 / 7431。
+        """unit-mac-04 上仍标 none 的条目对应后端端口为 8000 / 7431 / 9000。
 
-        3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出 unit-mac-04，
+        3000（hawkui-fleet）与 9115（genesis-blackbox）已迁出 unit-mac-04；
+        2026-12-25 实测 omlx-router（9000）后端仅绑 127.0.0.1:9000，由 2604324 订正为 none。
         集合变了必须按实测绑定重新核对 expose 口径，而不是照抄旧集合。
         """
         sm = [s for s in tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]
               if s.get("host") == "unit-mac-04" and s.get("expose") == "none"]
         ports = {s["local_port"] for s in sm}
-        self.assertEqual(ports, {8000, 7431},
+        self.assertEqual(ports, {8000, 7431, 9000},
                          "unit-mac-04 的 none 条目集合变了：请按实测绑定重新核对 expose 口径")
 
 
@@ -122,7 +123,10 @@ class NativeApplyNeverServesTest(unittest.TestCase):
         return rc, calls, buf.getvalue()
 
     def test_native_apply_issues_no_serve_bg(self):
-        name = "ops-origin-unit-ops-01"      # 注册表里现存的 native 条目（中枢本机，18080）
+        # ops-origin-unit-ops-01 已于 2026-12-25 订正为 expose=none；动态选取现存 native 条目验证同一契约
+        entries = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["service"]
+        name = next((s["name"] for s in entries if s.get("expose") == "native"), None)
+        self.assertIsNotNone(name, "注册表至少应存在一条 expose=native 条目供契约测试")
         rc, calls, out = self._run_apply(name)
         self.assertEqual(rc, 0, f"{name} --apply 应成功返回 0")
         self.assertEqual([c for c in calls if "serve --bg" in c], [],

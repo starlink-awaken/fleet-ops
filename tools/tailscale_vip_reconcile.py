@@ -73,10 +73,17 @@ def load_targets(only: str = "") -> list[dict]:
         path = s.get("health_path", "/")
         proto = s.get("protocol") or "http"
         url = f"{proto}://{label}.starling-lungfish.ts.net:{port}{path}"
+        svc_to = s.get("probe_timeout_s")
+        try:
+            svc_to = float(svc_to) if svc_to is not None else None
+        except (TypeError, ValueError):
+            svc_to = None
+        if not svc_to or svc_to <= 0:
+            svc_to = None
         out.append({
             "name": s["name"], "host": s.get("host"), "vip": vip,
             "vip_port": port, "local_port": s.get("local_port"),
-            "url": url,
+            "url": url, "probe_timeout_s": svc_to,
         })
     return out
 
@@ -169,13 +176,14 @@ def main() -> int:
     results = []
     failed = False
     for t in targets:
-        code, err = probe(t["url"], args.timeout)
+        to = t.get("probe_timeout_s") or args.timeout
+        code, err = probe(t["url"], to)
         # 先重试，避免 tailnet 瞬时抖动造成假死告警/误重下发
         for _ in range(2):
             if code is not None:
                 break
             time.sleep(1.0)
-            code, err = probe(t["url"], args.timeout)
+            code, err = probe(t["url"], to)
         row = {"name": t["name"], "host": t["host"], "url": t["url"], "http": code, "error": err, "action": "none"}
         if code is None:
             row["ok"] = False
@@ -186,7 +194,7 @@ def main() -> int:
                     time.sleep(1.0)
                     code2 = None
                     for _ in range(3):
-                        code2, err2 = probe(t["url"], args.timeout)
+                        code2, err2 = probe(t["url"], to)
                         if code2 is not None:
                             break
                         time.sleep(1.0)

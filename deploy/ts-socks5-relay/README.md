@@ -27,6 +27,13 @@
 3. **MTU 黑洞缓解（三台 Linux 均已持久化）**：`/etc/sysctl.d/99-tailscale-pmtu.conf` 内容为 `net.ipv4.tcp_mtu_probing=1`。
 4. **网络可达**：`net-01` 与 `obs-01` 通过 LAN 访问 `192.168.77.31:11080`（LAN 流量不走 Tailnet ACL，且三台 tailscaled 的 `NO_PROXY` 均不含 `controlplane.tailscale.com` 但含内网/CGNAT 网段；SOCKS5 目标是控制面域名，代理本身在 LAN 上直连可达）。
 
+## 只读巡检
+
+`tools/ts_socks5_tunnel_check.py` 对三台依赖节点的 tailscaled 状态、`ALL_PROXY` 生效值、SOCKS5 端到端 `200` 以及 `ops-01` 隧道 systemd 状态/监听端口做只读检查（单测断言远端脚本无任何重启/写入命令），并行执行且带文件锁防重叠。
+
+- 手动执行：`python3 tools/ts_socks5_tunnel_check.py`（`--json` 输出 JSON）。
+- 定时巡检（已在操作机 `mobile-mac-01` crontab 部署 `*/5` 分钟，`--quiet` 模式）：健康时零输出；异常时追加写入 `~/.local/log/schedulers/ts-socks5-check.log`，最新报告写 `~/.local/state/fleet-ops/ts-socks5-check-latest.json`。只记录告警，不自动重启或修改任何配置。
+
 ## 安装与回滚
 
 > 操作 `ops-01` / `net-01` / `obs-01` 的 tailscaled 时，建议经 LAN 跳板（如 `ssh -J xiamingxing@100.124.50.75 ops@192.168.77.31`）登录，避免重启 tailscaled 断开自身的 Tailnet SSH 会话。

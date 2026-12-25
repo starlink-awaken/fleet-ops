@@ -155,6 +155,26 @@ class AnycastProbeTest(unittest.TestCase):
         req = fake_opener.open.call_args.args[0]
         self.assertEqual(req.headers.get("Host"), "world-observatory.starling-lungfish.ts.net")
 
+    def test_probe_http_uses_timeout_override_and_default(self):
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value = MagicMock(status=200)
+        fake_opener = MagicMock()
+        fake_opener.open.return_value = fake_resp
+        with patch.object(probe.urllib.request, "build_opener", return_value=fake_opener):
+            probe.probe_http("http://100.1.1.1/x", timeout=20.0)
+            self.assertEqual(fake_opener.open.call_args.kwargs["timeout"], 20.0)
+            probe.probe_http("http://100.1.1.1/x")
+            self.assertEqual(fake_opener.open.call_args.kwargs["timeout"], probe.TIMEOUT)
+
+    def test_expected_probe_timeouts_from_registry(self):
+        fake_reg = {"service": [
+            {"vip": "svc:doc-backup", "probe_timeout_s": 20},
+            {"vip": "svc:fast", "probe_timeout_s": "abc"},
+            {"vip": "svc:zero", "probe_timeout_s": 0},
+        ]}
+        with patch.object(probe, "_load_registry", return_value=fake_reg):
+            self.assertEqual(probe.expected_probe_timeouts(), {"svc:doc-backup": 20.0})
+
     def test_policy_drift_missing_autoapprover(self):
         self._write_fixtures(approved={"svc:alpha": ["tag:ops"]})
         drift = probe.policy_drift_check({"svc:alpha": 80, "svc:beta": 9090})

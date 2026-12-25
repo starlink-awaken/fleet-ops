@@ -67,5 +67,25 @@ class VipReconcileTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("backend-down", msg)
 
+    def test_probe_timeout_s_only_set_for_declared_services(self):
+        ts = {t["name"]: t for t in mod.load_targets()}
+        self.assertEqual(ts["doc-backup"]["probe_timeout_s"], 20.0)
+        self.assertIsNone(ts["hawkui-fleet"]["probe_timeout_s"])
+
+    def test_main_uses_per_service_probe_timeout(self):
+        import tempfile
+        fake = {"name": "doc-backup", "host": "unit-ops-01", "vip": "svc:doc-backup",
+                "vip_port": 80, "local_port": 18500, "url": "http://doc-backup.example/",
+                "probe_timeout_s": 20.0}
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(mod, "STATE_DIR", Path(d)), \
+             mock.patch.object(mod, "load_targets", return_value=[fake]), \
+             mock.patch.object(sys, "argv", ["tailscale_vip_reconcile.py", "--quiet"]), \
+             mock.patch.object(mod, "probe", return_value=(200, "")) as p:
+            rc = mod.main()
+        self.assertEqual(rc, 0)
+        self.assertTrue(p.called)
+        self.assertEqual(p.call_args.args[1], 20.0)
+
 if __name__ == "__main__":
     unittest.main()

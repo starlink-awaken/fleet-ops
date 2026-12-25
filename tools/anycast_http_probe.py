@@ -130,6 +130,17 @@ def expected_vips() -> dict[str, int]:
     return out
 
 
+def expected_health_paths() -> dict[str, str]:
+    """从 registry 读 {vip: health_path}，供 HTTP 探测使用真实健康路径而非根路径。"""
+    out: dict[str, str] = {}
+    for s in _load_registry().get("service", []):
+        name = s.get("vip")
+        if not name or s.get("expected") == "stopped":
+            continue
+        out[name] = str(s.get("health_path") or "/")
+    return out
+
+
 def expected_services() -> dict[str, dict]:
     """从 registry 读 {svc:name -> {host, address, port}}，供本机自愈比对。"""
     out: dict[str, dict] = {}
@@ -247,13 +258,18 @@ def resolve_vip_ip(name: str) -> str | None:
     return None
 
 
-def probe_http(url: str) -> tuple[bool, int | str]:
-    """返回 (alive, http_code_or_error)。任何 HTTP 状态=alive，000/超时=dead。"""
+def probe_http(url: str, host_header: str = "") -> tuple[bool, int | str]:
+    """返回 (alive, http_code_or_error)。任何 HTTP 状态=alive，000/超时=dead。
+
+    通过裸 VIP IP 探测时须传 host_header（FQDN），否则校验 Host 的后端
+    （如 world-observatory --allow-host）会返回 421。
+    """
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers={"Host": host_header} if host_header else {})
     last: int | str = "unreachable"
     for attempt in range(RETRIES + 1):
         try:
-            with opener.open(url, timeout=TIMEOUT) as resp:
+            with opener.open(req, timeout=TIMEOUT) as resp:
                 return True, resp.status
         except urllib.error.HTTPError as exc:
             # 401/403/404/421/302 都说明服务在应答 ⇒ alive
@@ -483,13 +499,18 @@ def main() -> int:
 
     results = []
     dead: list[str] = []
+    health_paths = expected_health_paths()
     for name, port in sorted(vips.items()):
         ip = resolve_vip_ip(name)
+        fqdn = f"{name.removeprefix('svc:')}.{TAILNET_DOMAIN}"
+        hp = health_paths.get(name, "/")
         if not ip:
             alive, code = False, "dns-fail"
+        elif port == 443:
+            alive, code = probe_http(f"https://{fqdn}{hp}")
         else:
-            scheme = "https" if port == 443 else "http"
-            alive, code = probe_http(f"{scheme}://{ip}:{port}/")
+            host_header = fqdn if port == 80 else f"{fqdn}:{port}"
+            alive, code = probe_http(f"http://{ip}:{port}{hp}", host_header=host_header)
         pf = pong_from(ip) if (ip and (args.verbose or not alive)) else ""
         results.append({
             "name": name, "ip": ip, "port": port,

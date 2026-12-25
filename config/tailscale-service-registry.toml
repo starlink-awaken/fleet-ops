@@ -20,16 +20,14 @@
 #      访问 URL 必须形如 http://<svc域名>:<vip_port><health_path>。
 #   2. world-observatory 后端校验 Host 头白名单，Host 为裸 IP 会返回 421；正确 Host 为
 #      world-observatory.starling-lungfish.ts.net（curl 访问默认 80 端口不要手拼 ":80"）。
-#   3. tailscaled 配置纯 IP 形式的 HTTP_PROXY=192.168.77.10:17890 会触发控制面 dnscache
-#      主机名校验失败（unexpected hostname）且使 DERP 中继走代理被周期性掐断。
-#      已去代理直连：unit-net-01、unit-ops-01、unit-bot-01/05/06（备份在各自 /var/backups/ 下，
-#      由 fix-tailscale-direct.sh 部署，支持 --rollback）。tailscale_vip_reconcile.py 已加
-#      「后端本地端口未监听时拒绝重下发 serve」护栏，防止应用宕机时误写代理配置。
-#      补充：去代理只消除 dnscache bug，不解决单位公网出口（61.148.245.169）每 ~95 秒批量重置
-#      自建 DERP（tencent-light 82.156.154.76:8443）TCP 会话的外部链路约束（抓包确认 RST 与正常包
-#      同为 TTL=251，来自出口路径）。该抖动主要影响控制面 connectedToControl 徽标与本地 Health，
-#      VIP 业务转发实测仍 21/21 通；watchdog 阈值已调保守（threshold=30, cooldown=3600s）避免
-#      反复重启 tailscaled 打断自愈中的转发。
+#   3. 控制面稳定性与 serve 写入纪律（2026-12-25 终版实测）：
+#      - unit-net-01、unit-ops-01 直连控制面每 ~120s 地图长轮询超时（叠加网关 TCP MTU 黑洞）。
+#        最终方案：systemd drop-in 30-control-proxy.conf 走代理 192.168.77.10:17890 并设
+#        TS_DISABLE_NOISE_PQ_HTTPS=1（规避 1.106.6 pq-https 代理解析器错配）+ 持久 sysctl
+#        net.ipv4.tcp_mtu_probing=1（/etc/sysctl.d/99-tailscale-pmtu.conf），浸泡实测控制面在线稳定。
+#      - tailscale_vip_reconcile.py 已加「后端本地端口未监听时拒绝重下发 serve」护栏与 mobile-mac-01 映射。
+#      - unit-mac-03 不是上述 6 个运维 VIP（fleet-hub 等）的合法宿主，其 serve 须保持为空，
+#        多余人工批准已撤销，不要在 mac-03 上手工下发 serve 或重新审批。
 #
 # 使用：
 #   python3 tools/apply_tailscale_services.py --check                 # 只比对，不下发（默认行为）

@@ -134,6 +134,27 @@ class AnycastProbeTest(unittest.TestCase):
         self.assertEqual(plan["hairpin_risks"],
                          [{"service": "svc:alpha", "proxy": "http://100.1.1.1:8000", "my_ip": "100.1.1.1"}])
 
+    def test_expected_health_paths_from_registry(self):
+        (self.root / "registry.toml").write_text(
+            REGISTRY_TEXT + '\n[[service]]\nvip = "svc:gamma"\nvip_port = 80\nhost = "host-a"\nhealth_path = "/healthz"\n'
+            + '\n[[service]]\nvip = "svc:stopped"\nexpected = "stopped"\nhealth_path = "/dead"\n',
+            encoding="utf-8")
+        self.assertEqual(probe.expected_health_paths(),
+                         {"svc:alpha": "/", "svc:beta": "/", "svc:gamma": "/healthz"})
+
+    def test_probe_http_passes_explicit_host_header(self):
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value = MagicMock(status=200)
+        fake_opener = MagicMock()
+        fake_opener.open.return_value = fake_resp
+        with patch.object(probe.urllib.request, "build_opener", return_value=fake_opener):
+            alive, code = probe.probe_http("http://100.92.47.60:80/world.html",
+                                           host_header="world-observatory.starling-lungfish.ts.net")
+        self.assertTrue(alive)
+        self.assertEqual(code, 200)
+        req = fake_opener.open.call_args.args[0]
+        self.assertEqual(req.headers.get("Host"), "world-observatory.starling-lungfish.ts.net")
+
     def test_policy_drift_missing_autoapprover(self):
         self._write_fixtures(approved={"svc:alpha": ["tag:ops"]})
         drift = probe.policy_drift_check({"svc:alpha": 80, "svc:beta": 9090})

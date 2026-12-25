@@ -35,6 +35,10 @@ HOST_CTL = {
         "ssh": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "home-mac-01"],
         "ts": ["/Users/xiamingxing/.local/bin/tailscale"],
     },
+    "mobile-mac-01": {
+        "ssh": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "mobile-mac-01"],
+        "ts": ["/Users/xiamingxing/.local/bin/tailscale"],
+    },
     "unit-ops-01": {
         "ssh": ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "unit-ops-01"],
         "ts": ["sudo", "-n", "/usr/bin/tailscale"],
@@ -98,7 +102,37 @@ def remote_serve_cmd(target: dict) -> list[str]:
     )
     return ctl["ssh"] + [remote]
 
+def backend_ready(target: dict, timeout: int = 10) -> tuple[bool, str]:
+    """重下发 serve 前核验目标宿主本地后端端口是否在监听。
+
+    后端进程未监听时重发 serve 无意义，只会掩盖应用层故障并覆写配置。
+    返回 (ok, detail)。
+    """
+    ctl = HOST_CTL.get(target["host"])
+    if not ctl:
+        return False, f"no SSH controller mapping for host {target['host']}"
+    port = int(target["local_port"])
+    remote_py = (
+        "import socket,sys\n"
+        "s=socket.socket();s.settimeout(4)\n"
+        f"sys.exit(0 if s.connect_ex(('127.0.0.1',{port}))==0 else 1)\n"
+    )
+    cmd = ctl["ssh"] + ["python3", "-c", shlex.quote(remote_py)]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"backend-check exception: {type(exc).__name__}: {exc}"
+    if p.returncode == 0:
+        return True, "backend-listening"
+    if p.returncode == 1:
+        return False, f"backend-down: 127.0.0.1:{port} not listening"
+    return False, f"backend-check-ssh-failed rc={p.returncode}: {(p.stderr or p.stdout).strip()[:160]}"
+
+
 def reconcile(target: dict, timeout: int = 20, attempts: int = 2) -> tuple[bool, str]:
+    ok_b, msg_b = backend_ready(target)
+    if not ok_b:
+        return False, f"skip-serve-readvertise: {msg_b}"
     last = "not attempted"
     for attempt in range(max(1, attempts)):
         try:

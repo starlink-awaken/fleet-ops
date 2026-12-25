@@ -42,12 +42,30 @@ class VipReconcileTests(unittest.TestCase):
 
     def test_reconcile_retries_after_timeout(self):
         t = mod.load_targets()[0]
-        with mock.patch.object(mod.subprocess, "run", side_effect=[subprocess.TimeoutExpired("ssh", 20), mock.Mock(returncode=0, stdout="", stderr="")]) as run, \
+        with mock.patch.object(mod, "backend_ready", return_value=(True, "backend-listening")), \
+             mock.patch.object(mod.subprocess, "run", side_effect=[subprocess.TimeoutExpired("ssh", 20), mock.Mock(returncode=0, stdout="", stderr="")]) as run, \
              mock.patch.object(mod.time, "sleep"):
             ok, msg = mod.reconcile(t)
         self.assertTrue(ok)
         self.assertEqual(msg, "re-advertised")
         self.assertEqual(run.call_count, 2)
+
+    def test_reconcile_skips_serve_when_backend_down(self):
+        t = mod.load_targets()[0]
+        with mock.patch.object(mod, "backend_ready", return_value=(False, "backend-down: port closed")) as br, \
+             mock.patch.object(mod.subprocess, "run") as run:
+            ok, msg = mod.reconcile(t)
+        self.assertFalse(ok)
+        self.assertIn("skip-serve-readvertise", msg)
+        self.assertTrue(br.called)
+        run.assert_not_called()
+
+    def test_backend_ready_returns_false_on_closed_port(self):
+        t = mod.load_targets()[0]
+        with mock.patch.object(mod.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="")):
+            ok, msg = mod.backend_ready(t)
+        self.assertFalse(ok)
+        self.assertIn("backend-down", msg)
 
 if __name__ == "__main__":
     unittest.main()

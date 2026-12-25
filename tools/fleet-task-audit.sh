@@ -61,4 +61,14 @@ echo "MBP 异常 LaunchAgent: $(echo "$agents_failed" | tr ',' '\n' | grep -vc '
 echo "--- 非苹果异常明细 ---"
 grep '"node":"mbp"' "$OUT" | grep -o '"failed_launchagents":"[^"]*"' | tr ',' '\n' | grep -v 'com.apple\|"failed\|"$' || true
 grep '"type":"linux"' "$OUT" | grep -v '"failed_services":"(none)"' || echo "(Linux 全部正常)"
+
+# ---- 注册表一致性校验（P3）----
+if [ -x "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" ]; then
+  if "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" >/dev/null 2>&1; then
+    echo "注册表一致性: ✅ 一致" >> "$OUT"
+  else
+    echo "注册表一致性: ⚠️ 存在不一致（详见 check-registry-drift.sh 输出）" >> "$OUT"
+  fi
+fi
+
 exit 0

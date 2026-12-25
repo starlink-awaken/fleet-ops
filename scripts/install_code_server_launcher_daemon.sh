@@ -3,9 +3,11 @@
 # 经 code-server-launcher.sh 启动（⇒ 服务解释器用**非 Cellar** 的独立 node 运行时）。
 #
 # ⚠ 需要 root：/Library/LaunchDaemons/ 属 root ⇒ 属主须在本机执行一次。
-#   用法（**必须带 --home**，sudo 会把 HOME 变成 /var/root）:
-#     sudo scripts/install_code_server_launcher_daemon.sh --check --home /Users/xiamingxing
-#     sudo scripts/install_code_server_launcher_daemon.sh --apply --home /Users/xiamingxing
+#   用法:
+#     scripts/install_code_server_launcher_daemon.sh --check     # 只读体检（**不需要 root**）
+#     sudo scripts/install_code_server_launcher_daemon.sh --apply # 落地（需要 root）
+#   ⚠ 家目录**不用再传**：脚本从守护进程 plist 的 UserName 自动推出（sudo 会把 $HOME
+#     变成 /var/root，不能靠 $HOME）; 需要覆盖时用 --home <目录>。
 #
 # 安全设计（fail-closed）:
 #   1) 先**验证**启动器与独立 node 都可用（试跑 launcher --version），再动 plist;
@@ -28,37 +30,50 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$HOME_DIR" ]] || { echo "必须给 --home <用户家目录>（sudo 下 HOME 不可信）" >&2; exit 2; }
-[[ "$(id -u)" == "0" ]] || { echo "需要 root（改 /Library/LaunchDaemons）" >&2; exit 3; }
+# ⚠ PLIST/LABEL 可注入 ⇒ 契约测试能 hermetic 跑（不必真改系统域）。
+PLIST="${FLEETOPS_CS_DAEMON_PLIST:-/Library/LaunchDaemons/com.local.code-server.plist}"
+LABEL="${FLEETOPS_CS_DAEMON_LABEL:-com.local.code-server}"
+CLI_BIN="${FLEETOPS_CODE_SERVER_BIN:-/opt/homebrew/bin/code-server}"
 
-PLIST=/Library/LaunchDaemons/com.local.code-server.plist
-LABEL=com.local.code-server
+[[ -f "$PLIST" ]] || { echo "ERROR 找不到 $PLIST" >&2; exit 4; }
+
+# 家目录: 优先 --home；否则从 plist 的 UserName 推（/Users/<name>）。
+if [[ -z "$HOME_DIR" ]]; then
+  _u="$(/usr/libexec/PlistBuddy -c "Print :UserName" "$PLIST" 2>/dev/null || true)"
+  if [[ -n "$_u" && -d "/Users/${_u}" ]]; then
+    HOME_DIR="/Users/${_u}"
+    echo "家目录自动推导: ${HOME_DIR}（来自 plist 的 UserName=${_u}）"
+  fi
+fi
+[[ -n "$HOME_DIR" && -d "$HOME_DIR" ]] || { echo "无法确定家目录（可显式给 --home）" >&2; exit 2; }
+
 LAUNCHER="${HOME_DIR}/.local/bin/code-server-launcher.sh"
 RUNTIME_NODE="${HOME_DIR}/.local/share/fleet-ops/runtime/node/bin/node"
-CLI_BIN=/opt/homebrew/bin/code-server
 
 echo "== 当前状态 =="
-echo "  plist:   ${PLIST}"
-echo "  launcher: ${LAUNCHER}"
+echo "  plist:     ${PLIST}"
+echo "  launcher:  ${LAUNCHER}"
 echo "  独立 node: ${RUNTIME_NODE}"
-[[ -f "$PLIST" ]] || { echo "ERROR 找不到 plist" >&2; exit 4; }
 echo "  当前 ProgramArguments: $(/usr/libexec/PlistBuddy -c "Print :ProgramArguments" "$PLIST" 2>/dev/null | tr "\n" " ")"
-
 if [[ -x "$RUNTIME_NODE" ]]; then
   echo "  独立 node 版本: $("$RUNTIME_NODE" --version 2>/dev/null || echo 读取失败)"
 else
   echo "  ⚠ 独立 node 尚未安装（launcher 会退回 CLI 自带解释器）"
 fi
 
-if [[ "$MODE" == check ]]; then
-  cur_arg="$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$PLIST" 2>/dev/null || true)"
+cur_arg="$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$PLIST" 2>/dev/null || true)"
 if [[ "$cur_arg" == *code-server-launcher* ]]; then
-    echo "OK 已切到 launcher"
-    exit 0
-  fi
-  echo "DRIFT 仍指向 CLI 本体（解释器在 Cellar 内）"
+  echo "OK 已切到 launcher"
+  if [[ "$MODE" == apply ]]; then exit 0; fi
+  exit 0
+fi
+
+if [[ "$MODE" == check ]]; then
+  echo "DRIFT 仍指向 CLI 本体（解释器在 Cellar 内）⇒ 需 sudo 执行 --apply"
   exit 1
 fi
+
+[[ "$(id -u)" == "0" ]] || { echo "需要 root（改 /Library/LaunchDaemons）" >&2; exit 3; }
 
 echo "== 落盘前验证 =="
 [[ -x "$LAUNCHER" ]] || { echo "ERROR 启动器不可执行: ${LAUNCHER}" >&2; exit 5; }
@@ -69,6 +84,10 @@ if [[ -x "$RUNTIME_NODE" ]]; then
 else
   echo "  ⚠ 无独立 node，launcher 将退回 CLI 自带解释器（仍可启动）"
 fi
+
+echo "== 将要改动 =="
+echo "  $PLIST 的 ProgramArguments.0: ${cur_arg}  ⇒  ${LAUNCHER}"
+echo "  （其余字段逐字节不动；改前自动备份；失败自动回滚）"
 
 TS=$(date -u +%Y%m%dT%H%MZ)
 BAK="${PLIST}.bak-${TS}"

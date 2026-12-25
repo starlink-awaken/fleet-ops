@@ -97,3 +97,23 @@ paths = ["~/Library/Logs/fleet-ops/*.log", "~/Library/Logs/WorkAgent/*.log",
 host = "unit-studio-01"
 paths = ["~/Library/Logs/WorkAgent/*.log", "~/Library/Logs/fleet-ops/*.log",
          "~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl"]
+
+# ── omostation / KOS 日志（infer-01 = mobile-mac-01；2026-12-23 补）──────────
+# 起因：omostation-agora-sse.log 涨到 315MB 无任何轮转声明（用户级无 sudo，
+# 不能用 /etc/newsyslog.d）。原为一次性手工 copytruncate，现并入本权威配置，
+# 由 com.fleetops.logrotate（每日 03:40）统一处理，删除重复的独立轮转代理。
+# 这些文件由 launchd 的 StandardOutPath 长期持有 fd ⇒ copytruncate 安全。
+# max_mb 单独设 50：sse 日志写入速率高（实测 315MB/数小时），5MB 阈值会每天轮转数十次。
+[[log]]
+host = "infer-01"
+paths = ["~/.omostation/logs/*.log"]
+max_mb = 50
+keep = 3
+note = "omostation 全量服务日志（含 agora-sse 315MB 事故对象）"
+
+[[log]]
+host = "infer-01"
+paths = ["~/Workspace/data/kos/logs/*.log", "~/Workspace/data/kos/logs/*.err"]
+max_mb = 50
+keep = 3
+note = "KOS indexer/web 日志"

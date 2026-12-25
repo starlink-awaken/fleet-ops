@@ -45,6 +45,23 @@ class RotateTests(unittest.TestCase):
         got = [p.name for p in rotate_logs.targets(entries, "me")]
         self.assertEqual(got, ["x.log"])
 
+    def test_target_specs_honors_per_entry_limits(self):
+        (self.d / "large.log").write_text("x" * 2048)
+        entries = [
+            {"host": "me", "paths": [f"{self.d}/*.log"], "max_mb": 50, "keep": 7},
+            {"host": "me", "paths": [f"{self.d}/*.log"], "max_mb": 1, "keep": 2},
+        ]
+        specs = rotate_logs.target_specs(entries, "me", {"max_mb": 5, "keep": 3})
+        self.assertEqual([(p.name, limit, keep) for p, limit, keep in specs], [
+            ("large.log", 50 * 1024 * 1024, 7),
+            ("large.log", 1024 * 1024, 2),
+        ])
+
+    def test_target_specs_rejects_invalid_keep(self):
+        entries = [{"host": "me", "paths": [f"{self.d}/*.log"], "keep": 0}]
+        with self.assertRaises(ValueError):
+            rotate_logs.target_specs(entries, "me")
+
 
 if __name__ == "__main__":
     unittest.main()

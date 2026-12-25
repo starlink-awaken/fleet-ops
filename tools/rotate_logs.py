@@ -100,17 +100,25 @@ def prune_targets(entries: list[dict], me: str | None, *, now: float | None = No
     return out
 
 
-def targets(entries: list[dict], me: str | None) -> list[Path]:
-    out: list[Path] = []
+def target_specs(entries: list[dict], me: str | None, defaults: dict | None = None) -> list[tuple[Path, int, int]]:
+    defaults = defaults or {}
+    out: list[tuple[Path, int, int]] = []
     for e in entries:
         if e.get("host") != me or "prune_after_days" in e:
             continue
+        max_bytes = int(float(e.get("max_mb", defaults.get("max_mb", 5))) * 1024 * 1024)
+        keep = int(e.get("keep", defaults.get("keep", 3)))
+        if keep < 1:
+            raise ValueError(f"invalid keep for {e.get('host')}: {keep}")
         for pattern in e["paths"]:
             for f in sorted(glob.glob(os.path.expanduser(pattern))):
-                # 已经是轮转产物的不再处理
                 if not f.endswith(".gz") and ".gz." not in f and os.path.isfile(f):
-                    out.append(Path(f))
+                    out.append((Path(f), max_bytes, keep))
     return out
+
+
+def targets(entries: list[dict], me: str | None) -> list[Path]:
+    return [path for path, _, _ in target_specs(entries, me)]
 
 
 def main() -> int:
@@ -126,12 +134,12 @@ def main() -> int:
         return 2
     t0 = time.time()
     rotated = pruned = freed = 0
-    for f in targets(cfg["log"], me):
+    for f, entry_max_bytes, entry_keep in target_specs(cfg["log"], me, d):
         size = f.stat().st_size
-        if size <= max_bytes:
+        if size <= entry_max_bytes:
             continue
         print(f"{'将轮转' if a.dry_run else '轮转'} {f} ({size / 1024 / 1024:.1f}MB)")
-        if not a.dry_run and rotate(f, max_bytes, keep):
+        if not a.dry_run and rotate(f, entry_max_bytes, entry_keep):
             rotated += 1
     for f, size in prune_targets(cfg["log"], me):
         print(f"{'将清理' if a.dry_run else '清理'} {f} ({size / 1024 / 1024:.1f}MB)")

@@ -1,26 +1,27 @@
+/* Premium Light Design System - World Genesis */
 :root {
-  --bg: #0b0f17;
-  --surface: #121826;
-  --surface-2: #182133;
-  --border: #26324a;
-  --text: #e6edf7;
-  --muted: #94a3b8;
-  --accent: #38bdf8;
-  --normal-bg: rgba(16, 185, 129, 0.14);
-  --normal-fg: #34d399;
-  --anomaly-bg: rgba(245, 158, 11, 0.16);
-  --anomaly-fg: #fbbf24;
-  --stale-bg: rgba(234, 179, 8, 0.16);
-  --stale-fg: #facc15;
-  --empty-bg: rgba(148, 163, 184, 0.14);
-  --empty-fg: #cbd5e1;
-  --missing-bg: rgba(244, 63, 94, 0.16);
-  --missing-fg: #fb7185;
-  --error-bg: rgba(239, 68, 68, 0.2);
-  --error-fg: #f87171;
-  --unknown-bg: rgba(139, 92, 246, 0.18);
-  --unknown-fg: #c4b5fd;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bg: #FAFAF7;
+  --surface: #FFFFFF;
+  --surface-2: #F5F5F0;
+  --border: #E8E8E4;
+  --text: #1A1C1E;
+  --muted: #6B6B7B;
+  --accent: #4F46E5;
+  --normal-bg: rgba(5, 150, 105, 0.1);
+  --normal-fg: #059669;
+  --anomaly-bg: rgba(217, 119, 6, 0.1);
+  --anomaly-fg: #D97706;
+  --stale-bg: rgba(217, 119, 6, 0.1);
+  --stale-fg: #D97706;
+  --empty-bg: rgba(107, 107, 123, 0.1);
+  --empty-fg: #6B6B7B;
+  --missing-bg: rgba(220, 38, 38, 0.1);
+  --missing-fg: #DC2626;
+  --error-bg: rgba(220, 38, 38, 0.15);
+  --error-fg: #DC2626;
+  --unknown-bg: rgba(79, 70, 229, 0.1);
+  --unknown-fg: #4F46E5;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -29,7 +30,7 @@ html, body {
   padding: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans SC", sans-serif;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif;
   line-height: 1.5;
   overflow-x: hidden;
 }
@@ -49,7 +50,7 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(11, 15, 23, 0.94);
+  background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }

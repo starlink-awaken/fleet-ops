@@ -9332,3 +9332,66 @@ pusher 是 `cat | ssh cat > file` 流式落盘，NAS 端 mtime 全变成「推�
 - 控制面直连路径的 TCP 僵尸**没有根治**，只是把「人工发现 → 重启」变成「自动发现 → 重启」，恢复时间从数十分钟压到 ≤3 分钟（3×60s 采样 + 判定）。
 - 真正根治仍需: ① 控制面改走代理（用户已否）；② 全局调 `tcp_retries2`（风险高，未做）；③ 或等 tailscaled 上游支持 per-socket timeout。
 - `unit-mac-01/03/04`、`unit-nas-01` 是 macOS/容器形态，systemd watchdog 不适用 ⇒ 仍无自动恢复。
+
+## §0.93 watchdog 冷却在恢复后必须清除（2026-12-23）
+
+### 缺陷
+`tailscaled-health-watchdog.sh` 的 `LAST_RESTART_FILE` **只在重启前写、从不清除**，
+导致冷却永远按「上一次重启」计时 —— 而不是按「本次 stale 事件」计时。
+
+实测后果（infra-ops-01）：重启后节点仅恢复约 **4 分钟**又 stale，
+但 900s 冷却仍压住 **11 分钟**不允许二次重启 ⇒ 可用率仅 ~27%（4/15）。
+
+### 语义修正
+冷却的真实意图是「防止重启无效时的重启风暴」。
+重启既然**恢复过**，冷却就已尽责，下一次 stale 应重新计数，而不是继续等旧的冷却。
+因此 healthy 分支新增：`rm -f "$LAST_RESTART_FILE"`（并打日志 `clearing restart cooldown`）。
+
+### 改动
+- `deploy/net01/tailscaled-health-watchdog.sh`：healthy 分支清除 last-restart。
+- `tests/test_tailscaled_health_watchdog.py`：新增 `test_recovery_clears_restart_cooldown`
+  （stale×3 → 重启 → healthy 一次 → stale×3 ⇒ 必须再次重启，计数 2）。
+
+### 验证
+- 单跑 10 tests OK；`test_ts_proxy_watchdog` 46 OK；`test_audit_tailscaled_health` OK。
+- 部署 6 节点（infra-ops-01 / 285h-01 / 285h-02 / 285h-03 / unit-hv-03 / um870），
+  SHA256 全部 `8a70925e5262690c…`，均含 `clearing restart cooldown`。
+- **实机生效证据**：infra-ops-01 `journalctl` 出现
+  `Dec 23 14:12:05 recovered; clearing restart cooldown` —— 新逻辑真实执行。
+- `unit-net-01` 需交互 sudo，未部署（待执行）。
+- `git diff --check` clean。
+
+## §0.94 macOS 侧补齐:tailscale CLI wrapper + launchd watchdog(2026-12-23)
+
+### 一、CLI wrapper(修 mac-04 裸命令不可用)
+**根因**:brew 版 tailscaled 用 `/var/run/tailscale.brew.sock`,而 `/opt/homebrew/bin/tailscale`
+默认找 `/var/run/tailscaled.socket` ⇒ 裸 `tailscale` 报 "failed to connect"。
+mac-01/03 历史上有手工 wrapper,mac-04 漏装 ⇒ 同一台机上交互能用、脚本不能用。
+
+**产物**:`deploy/macos/install-tailscale-cli-wrapper.sh`(幂等,`--check`/`--force`,自动备份)。
+**实测**:mac-04 装后 `zsh -lc 'command -v tailscale'` → `~/.local/bin/tailscale`,
+裸 `tailscale status --peers=false` 正常输出;mac-01/03 `--check` 均 `rc=0`。
+**注意**:mac-02 用默认 socket `/var/run/tailscaled.socket`,**不需要** wrapper
+(装了反而指错),故未装。
+
+### 二、launchd watchdog(补 mac 节点自动恢复缺口)
+**背景**:Linux 侧 `tailscaled-health-watchdog.sh` 已覆盖 7 台 systemd 节点,
+但 mac-01/03/04 是 launchd 形态,掉线只能靠人发现。
+
+**重构**:同一个脚本支持双后端(`TAILSCALED_WATCHDOG_BACKEND=systemd|launchd`,默认自动探测):
+- systemd → `systemctl restart/is-active`
+- launchd → `launchctl kickstart -k` / `print | grep 'state = running'`
+- label 自动解析:`com.tailscale.tailscaled` 优先,回退 `sh.brew.tailscale`
+- macOS 默认路径:`/opt/homebrew/bin/tailscale` + `/var/run/tailscale.brew.sock`
+
+**产物**:
+- `deploy/macos/com.fleetops.tailscaled-health-watchdog.plist`(StartInterval=60s,与 Linux timer 对齐)
+- `deploy/macos/install-tailscaled-health-watchdog-macos.sh`(需 root,自动备份+bootstrap 重试)
+
+**测试**:`tests/test_tailscaled_health_watchdog.py` 新增 `TailscaledHealthWatchdogLaunchdTests`
+(3 用例:连续 stale 重启、healthy 不重启、label 自动解析);原 systemd 10 用例全绿。
+**实机**:mac-04 以 `ALLOW_NONROOT=1` 跑真实脚本 `rc=0`(healthy 分支)。
+**待执行**:mac-04 需 root 装 launchd daemon(用户执行中)。
+**陷阱**:macOS 自带 bash 3.2 会把 `$VAR）` 的全角括号当成变量名一部分
+(报 `SOCKET）: unbound variable`)⇒ 变量后紧跟非 ASCII 必须用 `${VAR}`;
+已加测试 `test_no_variable_followed_by_multibyte_character` 钉死。

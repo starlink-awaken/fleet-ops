@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>HawkUI-Fleet · 多机运维面板</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🦅</text></svg>">
 </head>
@@ -37,6 +40,7 @@
     </div>
 
     <nav class="tabs" role="tablist">
+      <button :class="{active: tab==='center'}" @click="tab='center'" role="tab">中枢</button>
       <button :class="{active: tab==='overview'}" @click="tab='overview'" role="tab">总览</button>
       <button :class="{active: tab==='topology'}" @click="tab='topology'" role="tab">拓扑</button>
       <button :class="{active: tab==='domains'}" @click="tab='domains'" role="tab">观察</button>
@@ -646,6 +650,133 @@
       </section>
     </div>
   </main>
+
+  <!-- 运维中枢：聚合 Prometheus / 服务覆盖 / 守护 / 告警 -->
+  <main v-show="tab==='center'" class="page" aria-label="运维中枢">
+
+    <section class="center-head" aria-label="中枢状态">
+      <div class="center-title">
+        <h1>运维中枢</h1>
+        <p class="center-sub">聚合监控 · 服务覆盖 · 自愈守护 · 告警</p>
+      </div>
+      <div class="center-refresh">
+        <span class="center-ts">更新 {{ centerAge }}</span>
+        <button class="btn-refresh" @click="loadCenter" :disabled="centerLoading">
+          {{ centerLoading ? '刷新中…' : '刷新' }}
+        </button>
+      </div>
+    </section>
+
+    <!-- 四宫格总览 -->
+    <section class="center-grid" aria-label="四项核心指标">
+      <div class="center-card" :class="center.prometheus && center.prometheus.total - center.prometheus.up > 0 ? 'warn' : 'ok'">
+        <div class="cc-label">节点采集</div>
+        <div class="cc-value">{{ center.prometheus ? center.prometheus.up : '—' }}<span class="cc-sub">/{{ center.prometheus ? center.prometheus.total : '—' }}</span></div>
+        <div class="cc-foot">
+          <template v-if="center.prometheus && center.prometheus.down.length">
+            <span class="cc-down" v-for="d in center.prometheus.down" :key="d.instance">{{ d.instance }}</span>
+          </template>
+          <template v-else>全部在线</template>
+        </div>
+      </div>
+
+      <div class="center-card" :class="center.services && center.services.total - center.services.up > 10 ? 'warn' : 'ok'">
+        <div class="cc-label">服务覆盖</div>
+        <div class="cc-value">{{ center.services ? center.services.up : '—' }}<span class="cc-sub">/{{ center.services ? center.services.total : '—' }}</span></div>
+        <div class="cc-foot">{{ center.services ? Math.round(center.services.up / Math.max(center.services.total,1) * 100) : '—' }}% 可达</div>
+      </div>
+
+      <div class="center-card" :class="center.rules && center.rules.firing.length ? 'crit' : 'ok'">
+        <div class="cc-label">活跃告警</div>
+        <div class="cc-value">{{ center.rules ? center.rules.firing.length : '—' }}</div>
+        <div class="cc-foot">
+          <template v-if="center.rules && center.rules.errors.length">规则错误 {{ center.rules.errors.length }}</template>
+          <template v-else>规则零错误</template>
+        </div>
+      </div>
+
+      <div class="center-card" :class="guardBadCount ? 'warn' : 'ok'">
+        <div class="cc-label">自愈守护</div>
+        <div class="cc-value">{{ center.guards ? center.guards.filter(g=>g.running === true).length : '—' }}<span class="cc-sub">/{{ center.guards ? center.guards.length : '—' }}</span></div>
+        <div class="cc-foot">{{ guardBadCount ? guardBadCount + ' 个异常' : '全部正常' }}</div>
+      </div>
+    </section>
+
+    <!-- 活跃告警明细 -->
+    <section v-if="center.rules && center.rules.firing.length" class="center-section" aria-label="活跃告警">
+      <div class="section-head"><h2>活跃告警</h2></div>
+      <div class="center-table-wrap">
+        <table class="center-table">
+          <thead><tr><th>规则</th><th>实例</th><th>值</th></tr></thead>
+          <tbody>
+            <tr v-for="(f, i) in firingDetail" :key="i">
+              <td class="ct-rule">{{ f.rule }}</td>
+              <td>{{ f.labels.instance || f.labels.alertname || '—' }}</td>
+              <td class="ct-val">{{ f.value || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 服务不可达清单 -->
+    <section v-if="center.services && center.services.down.length" class="center-section" aria-label="服务不可达">
+      <div class="section-head"><h2>服务不可达 <span class="ct-count">{{ center.services.down.length }}</span></h2></div>
+      <div class="center-chips">
+        <span class="ct-chip down" v-for="s in center.services.down" :key="s">{{ s }}</span>
+      </div>
+    </section>
+
+    <!-- 守护状态 -->
+    <section class="center-section" aria-label="守护状态">
+      <div class="section-head"><h2>自愈守护</h2></div>
+      <div class="center-table-wrap">
+        <table class="center-table">
+          <thead><tr><th>守护</th><th>状态</th><th>新鲜度</th></tr></thead>
+          <tbody>
+            <tr v-for="g in (center.guards || [])" :key="g.label">
+              <td>{{ g.label }}</td>
+              <td>
+                <span v-if="g.running === null" class="ct-badge unknown">远端</span>
+                <span v-else class="ct-badge" :class="g.running ? 'ok' : 'crit'">{{ g.running ? '运行中' : '已停止' }}</span>
+              </td>
+              <td>
+                <span v-if="g.age_s !== null && g.age_s !== undefined" :class="g.stale ? 'ct-stale' : ''">{{ fmtAge(g.age_s) }}</span>
+                <span v-else>—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 依赖健康 -->
+    <section class="center-section" aria-label="依赖健康">
+      <div class="section-head"><h2>依赖健康</h2></div>
+      <div class="center-chips">
+        <span v-for="(code, name) in center.health" :key="name" class="ct-chip" :class="code === 200 || code === 401 ? 'ok' : 'down'">
+          {{ name }} {{ code }}
+        </span>
+      </div>
+    </section>
+
+    <!-- 快速入口 -->
+    <section class="center-section" aria-label="快速入口">
+      <div class="section-head"><h2>快速入口</h2></div>
+      <div class="center-links">
+        <a class="ct-link" href="http://127.0.0.1:3300/d/fleet-overview/fleet-overview" target="_blank" rel="noopener">📊 节点总览 <small>Grafana</small></a>
+        <a class="ct-link" href="http://127.0.0.1:3300/d/fleet-service-coverage/fleet-service-coverage" target="_blank" rel="noopener">🌐 服务覆盖 <small>Grafana</small></a>
+        <a class="ct-link" href="http://127.0.0.1:3300/d/fleet-business/fleet-business" target="_blank" rel="noopener">💼 业务视图 <small>Grafana</small></a>
+        <a class="ct-link" href="http://127.0.0.1:3300/d/grafana-self/grafana-self" target="_blank" rel="noopener">🔧 自监控 <small>Grafana</small></a>
+        <a class="ct-link" href="http://127.0.0.1:3300/d/fleet-logs/fleet-logs" target="_blank" rel="noopener">📜 日志查询 <small>Loki</small></a>
+        <a class="ct-link" href="http://127.0.0.1:9091/targets" target="_blank" rel="noopener">🎯 采集目标 <small>Prometheus</small></a>
+        <a class="ct-link" href="http://127.0.0.1:9091/alerts" target="_blank" rel="noopener">🔔 告警详情 <small>Prometheus</small></a>
+        <a class="ct-link" href="http://genesis-alertmanager.starling-lungfish.ts.net:9093" target="_blank" rel="noopener">📨 告警路由 <small>Alertmanager</small></a>
+      </div>
+    </section>
+
+  </main>
+
 
   <!-- ══════════ 观测抽屉 ══════════ -->
   <div v-if="obsOpen" class="drawer-mask" @click.self="obsOpen = false"></div>

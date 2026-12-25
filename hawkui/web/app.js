@@ -451,7 +451,49 @@ function taskHubRefresh(sample, now) {
 createApp({
   setup() {
     /* ── 状态 ── */
-    const tab = ref("overview");
+    const tab = ref("overview")
+
+  /* ── 运维中枢（tab=center）── */
+  const center = ref({});
+  const centerLoading = ref(false);
+  const centerHealth = ref({});
+  const firingDetail = ref([]);
+  const centerTs = ref(0);
+  const centerAge = computed(() => {
+    if (!centerTs.value) return "—";
+    const s = Math.max(0, Math.round(Date.now() / 1000 - centerTs.value));
+    return s < 90 ? s + "s 前" : Math.round(s / 60) + "m 前";
+  });
+  const guardBadCount = computed(() =>
+    (center.value.guards || []).filter(g => g.running === false).length);
+
+  async function loadCenter() {
+    centerLoading.value = true;
+    try {
+      const [c, h, f] = await Promise.all([
+        fetch("/api/ops-center", { cache: "no-store" }).then(r => r.json()),
+        fetch("/api/ops-health", { cache: "no-store" }).then(r => r.json()),
+        fetch("/api/ops-firing", { cache: "no-store" }).then(r => r.json()),
+      ]);
+      center.value = c;
+      centerHealth.value = h?.deps || {};
+      firingDetail.value = f?.firing || [];
+      centerTs.value = c?.ts || Math.round(Date.now() / 1000);
+    } catch (e) {
+      console.error("loadCenter failed", e);
+    } finally {
+      centerLoading.value = false;
+    }
+  }
+  let centerTimer = null;
+  function syncCenterPolling() {
+    clearInterval(centerTimer);
+    if (tab.value !== "center") return;
+    loadCenter();
+    centerTimer = setInterval(loadCenter, 30000);
+  }
+  watch(tab, syncCenterPolling);
+;
     const group = ref("none");
     const wsOk = ref(false);
     const stale = ref(false);
@@ -1121,13 +1163,13 @@ createApp({
           data: [{ yAxis: t.value }],
         };
       };
-      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct, markLine: markFor("cpu_used_pct") }], ["#1c6bb8"], true, { zoom: true });
+      charts.cpu = mk(chartEls.cpu, [{ name: "CPU%", data: hist.cpu_used_pct, markLine: markFor("cpu_used_pct") }], ["#4F46E5"], true, { zoom: true });
       charts.mem = mk(chartEls.mem, [{ name: "内存%", data: hist.mem_used_pct, markLine: markFor("mem_used_pct") }], ["#6f55c4"], true, { zoom: true });
       charts.load = mk(chartEls.load, [{ name: "负载/核", data: hist.load_per_core, markLine: markFor("load_per_core") }], ["#12867a"], true, { zoom: true });
       charts.net = mk(chartEls.net, [
         { name: "↓ 下载", data: hist.net_rx_kbps },
         { name: "↑ 上传", data: hist.net_tx_kbps, yAxisIndex: 1 },
-      ], ["#1c6bb8", "#c44a64"], false, { secondAxis: true, right: 46, zoom: true });
+      ], ["#4F46E5", "#c44a64"], false, { secondAxis: true, right: 46, zoom: true });
       charts.disk = mk(chartEls.disk, [{ name: "磁盘%", data: hist.disk_used_pct, markLine: markFor("disk_used_pct") }], ["#ad6c0e"], true, { zoom: true });
       charts.swap = mk(chartEls.swap, [{ name: "Swap%", data: hist.swap_used_pct, markLine: markFor("swap_used_pct") }], ["#c44a64"], true, { zoom: true });
     }
@@ -1526,7 +1568,7 @@ createApp({
         return {
           coords: [[a.x, a.y], [b.x, b.y]],
           lineStyle: isHubEdge
-            ? { color: "#1c6bb8", width: 2.2 }
+            ? { color: "#4F46E5", width: 2.2 }
             : l.relay === "direct"
               ? { color: "#8fa1b5", width: 1.6 }
               : { color: "#aebccd", width: 1.2, type: "dashed" },
@@ -1825,6 +1867,7 @@ createApp({
     }
     function syncServiceHealthPolling() {
       clearInterval(serviceHealthTimer);
+      clearInterval(centerTimer);
       if (tab.value !== "overview") return;
       loadServiceHealth();
       serviceHealthTimer = setInterval(loadServiceHealth, 30000);
@@ -1894,8 +1937,8 @@ createApp({
         if (q) { e.preventDefault(); q.focus(); q.select?.(); }
         return;
       }
-      if (["1", "2", "3", "4"].includes(e.key)) {
-        const tabs = ["overview", "topology", "domains", "admin"];
+      if (["1", "2", "3", "4", "5"].includes(e.key)) {
+        const tabs = ["center", "overview", "topology", "domains", "admin"];
         tab.value = tabs[Number(e.key) - 1];
         return;
       }
@@ -1906,7 +1949,7 @@ createApp({
     };
     onMounted(async () => {
       const url = readUrlState();
-      if (url.tab && ["overview", "topology", "domains", "admin"].includes(url.tab)) tab.value = url.tab;
+      if (url.tab && ["center", "overview", "topology", "domains", "admin"].includes(url.tab)) tab.value = url.tab;
       if (url.view && ["sites", "graph"].includes(url.view)) topoView.value = url.view;
       if (url.dom && ["compute", "storage", "network"].includes(url.dom)) domainKey.value = url.dom;
       if (url.group && ["none", "zone", "tier"].includes(url.group)) group.value = url.group;
@@ -1919,6 +1962,7 @@ createApp({
       }
 
       syncServiceHealthPolling();
+      syncCenterPolling();
       connectWS();
       readExecGate();
       try {
@@ -1962,7 +2006,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, center, centerLoading, centerHealth, firingDetail, centerAge, guardBadCount, loadCenter, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,

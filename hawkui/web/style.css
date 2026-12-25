@@ -9,25 +9,25 @@
 /* ══════════════ 1. 设计令牌 ══════════════ */
 :root {
   /* 中性色阶: 雾蓝白底(不是纯白 —— 纯白让状态色失去参照), 与原深色体系同色相血缘 */
-  --bg: #eef2f7;
-  --surface: #ffffff;
-  --surface-2: #f6f9fc;
-  --surface-3: #eaeff6;
-  --border: #dce4ee;
-  --border-2: #c2cfdc;
-  --border-strong: #c2cfdc;
+  --bg: #FAFAF7;
+  --surface: #FFFFFF;
+  --surface-2: #F5F5F0;
+  --surface-3: #E8E8E4;
+  --border: #E8E8E4;
+  --border-2: #D4D4D0;
+  --border-strong: #D4D4D0;
   --grid-line: rgba(23, 42, 68, .08);   /* 表格/网格的分隔线 */
 
   /* 文字 */
-  --ink: #16202e;
-  --ink-2: #37475d;
-  --ink-3: #46586e;
+  --ink: #1A1C1E;
+  --ink-2: #6B6B7B;
+  --ink-3: #6B6B7B;
 
   /* 状态色（只表状态，永不用于分组维度）—— 亮底加深一档保 ≥4.5:1 */
-  --ok: #12875a;
-  --warn: #ad6c0e;
-  --crit: #d23a44;
-  --idle: #75879c;
+  --ok: #059669;
+  --warn: #D97706;
+  --crit: #DC2626;
+  --idle: #6B6B7B;
 
   /* 数字层: 读数是运维面板的主角 —— 全部读数用等宽 tabular,
      数字跳动时布局不抖, SF Mono 的字形自带仪表感 */
@@ -83,11 +83,11 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
   background:
-    radial-gradient(1100px 560px at 16% -12%, rgba(31, 114, 189, .05), transparent 60%),
+    radial-gradient(1100px 560px at 16% -12%, rgba(79, 70, 229, .05), transparent 60%),
     radial-gradient(900px 480px at 90% -8%, rgba(111, 85, 196, .04), transparent 58%),
     var(--bg);
   color: var(--ink);
-  font-family: -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: "Inter", -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   line-height: 1.5;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
@@ -98,12 +98,12 @@ body {
 ::selection { background: rgba(74, 168, 232, .3); }
 
 :focus-visible {
-  outline: 2px solid #1c6bb8;
+  outline: 2px solid #4F46E5;
   outline-offset: 2px;
   border-radius: var(--r-chip);
 }
 
-.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; }
 
 /* ══════════════ 2. 顶栏 ══════════════ */
 .topbar {
@@ -121,7 +121,7 @@ body {
 .brand { display: flex; align-items: baseline; gap: var(--s2); flex-shrink: 0; }
 .brand-mark { font-size: var(--fs-20); line-height: 1; }
 .brand-name { font-size: var(--fs-16); font-weight: 700; letter-spacing: .2px; }
-.brand-sub { font-size: var(--fs-16); font-weight: 500; color: #1c6bb8; }
+.brand-sub { font-size: var(--fs-16); font-weight: 500; color: #4F46E5; }
 
 /* 全局摘要：顶栏直接回答"现在有没有事" */
 .headline { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
@@ -458,7 +458,7 @@ body {
   border-radius: var(--r-chip); padding: 6px var(--s3);
   font-size: var(--fs-13); font-family: inherit; outline: none;
 }
-.search:focus { border-color: #1c6bb8; }
+.search:focus { border-color: #4F46E5; }
 .search::placeholder { color: var(--ink-3); }
 
 .more-filters { position: relative; }
@@ -491,7 +491,7 @@ body {
   transition: border-color .14s, color .14s, background .14s;
 }
 .btn:hover:not(:disabled) { border-color: var(--border-2); color: var(--ink); background: var(--surface-3); }
-.btn.primary { background: rgba(31, 114, 189, .12); border-color: rgba(31, 114, 189, .45); color: #1c6bb8; font-weight: 600; }
+.btn.primary { background: rgba(79, 70, 229, .12); border-color: rgba(79, 70, 229, .45); color: #4F46E5; font-weight: 600; }
 .btn.danger { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 40%, transparent); }
 .btn.ghost { background: transparent; }
 .btn.sm { padding: 3px var(--s2); font-size: var(--fs-12); }
@@ -653,7 +653,7 @@ body {
 .hc-age.stale { color: var(--warn); }
 .hc-id {
   margin-top: 2px;
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   font-size: var(--fs-11); color: var(--ink-3); opacity: .65;
 }
 
@@ -920,7 +920,7 @@ body {
   border-radius: var(--r-ctl); padding: 8px var(--s3);
   font-size: var(--fs-13); font-family: inherit; outline: none;
 }
-.form-row input:focus, .form-row select:focus { border-color: #1c6bb8; }
+.form-row input:focus, .form-row select:focus { border-color: #4F46E5; }
 .form-row input.bad { border-color: var(--crit); }
 .exec-check { font-size: var(--fs-12); flex-shrink: 0; }
 .exec-check.ok { color: var(--ok); }
@@ -966,7 +966,7 @@ body {
 .alert-group.crit .alert-dot { background: var(--crit); }
 .alert-group.muted .alert-dot { background: var(--idle); }
 .alert-cell-msg { font-size: var(--fs-12); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.alert-cell-check { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-11); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; }
+.alert-cell-check { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; font-size: var(--fs-11); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; }
 .alert-cell-count { font-size: var(--fs-12); color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .alert-cell-btns { display: flex; gap: var(--s1); }
 .alert-row-note { display: block; font-style: normal; font-size: var(--fs-12); color: var(--idle); }
@@ -998,7 +998,7 @@ body {
 }
 .th-group.ro { grid-template-columns: minmax(120px, 1.4fr) minmax(96px, 1fr) 1fr; opacity: .75; }
 .th-group-name { color: var(--ink); font-size: var(--fs-13); }
-.th-group-key { color: var(--ink-3); font-size: var(--fs-12); font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.th-group-key { color: var(--ink-3); font-size: var(--fs-12); font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; }
 .th-group-ro { color: var(--ink-3); font-size: var(--fs-12); }
 .th-field { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: var(--fs-12); }
 .th-field input {
@@ -1476,3 +1476,71 @@ body {
 
 /* 详情图表: 2×2 → 3 列自适应(磁盘/Swap 第五六图, 2026-12-10 第九轮) */
 .detail-charts { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+
+/* ===== 运维中枢（tab=center）===== */
+.center-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--s6) 0 var(--s4); border-bottom: 1px solid var(--border);
+  margin-bottom: var(--s5);
+}
+.center-title h1 { font-size: var(--fs-22); font-weight: 700; margin: 0 0 var(--s1); }
+.center-sub { font-size: var(--fs-13); color: var(--ink-3); margin: 0; }
+.center-refresh { display: flex; align-items: center; gap: var(--s3); }
+.center-ts { font-size: var(--fs-12); color: var(--ink-3); }
+.btn-refresh {
+  padding: 6px var(--s4); border: 1px solid var(--border-2); border-radius: var(--r-ctl);
+  background: var(--surface); color: var(--ink); font-size: var(--fs-13); cursor: pointer;
+}
+.btn-refresh:hover { background: var(--surface-2); }
+.btn-refresh:disabled { opacity: .5; cursor: default; }
+
+.center-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s4); margin-bottom: var(--s6); }
+.center-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
+  padding: var(--s5); display: flex; flex-direction: column; gap: var(--s2);
+}
+.center-card.ok { border-left: 3px solid var(--ok, #22c55e); }
+.center-card.warn { border-left: 3px solid var(--warn, #f59e0b); }
+.center-card.crit { border-left: 3px solid var(--crit, #ef4444); }
+.cc-label { font-size: var(--fs-12); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
+.cc-value { font-size: var(--fs-28); font-weight: 700; line-height: 1.1; }
+.cc-sub { font-size: var(--fs-15); color: var(--ink-3); font-weight: 400; }
+.cc-foot { font-size: var(--fs-12); color: var(--ink-3); min-height: 1.2em; }
+.cc-down { display: inline-block; margin-right: var(--s2); color: var(--crit, #ef4444); }
+
+.center-section { margin-bottom: var(--s6); }
+.center-table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); }
+.center-table { width: 100%; border-collapse: collapse; font-size: var(--fs-13); }
+.center-table th, .center-table td { padding: var(--s3) var(--s4); text-align: left; border-bottom: 1px solid var(--border); }
+.center-table th { background: var(--surface-2); font-weight: 600; color: var(--ink-2); }
+.center-table tr:last-child td { border-bottom: none; }
+.ct-rule { font-family: var(--font-mono, monospace); font-size: var(--fs-12); }
+.ct-val { font-family: var(--font-mono, monospace); color: var(--ink-2); }
+.ct-count { color: var(--ink-3); font-weight: 400; font-size: var(--fs-13); }
+.ct-badge { display: inline-block; padding: 2px var(--s2); border-radius: var(--r-chip); font-size: var(--fs-11); }
+.ct-badge.ok { background: rgba(34,197,94,.12); color: #16a34a; }
+.ct-badge.crit { background: rgba(239,68,68,.12); color: #dc2626; }
+.ct-badge.unknown { background: var(--surface-3); color: var(--ink-3); }
+.ct-stale { color: var(--crit, #ef4444); }
+
+.center-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.ct-chip {
+  padding: 4px var(--s3); border-radius: var(--r-chip); font-size: var(--fs-12);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.ct-chip.ok { border-color: rgba(34,197,94,.4); }
+.ct-chip.down { border-color: rgba(239,68,68,.4); color: var(--crit, #ef4444); }
+
+.center-links { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s3); }
+.ct-link {
+  display: flex; flex-direction: column; gap: 2px; padding: var(--s4);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
+  text-decoration: none; color: var(--ink); font-size: var(--fs-13); transition: background .14s;
+}
+.ct-link:hover { background: var(--surface-2); }
+.ct-link small { color: var(--ink-3); font-size: var(--fs-11); }
+
+@media (max-width: 1200px) {
+  .center-grid { grid-template-columns: repeat(2, 1fr); }
+  .center-links { grid-template-columns: repeat(2, 1fr); }
+}

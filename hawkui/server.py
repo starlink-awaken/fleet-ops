@@ -39,6 +39,7 @@ import re
 import secrets
 import shlex
 import sys
+import urllib.parse
 import time
 import tomllib
 from pathlib import Path
@@ -696,6 +697,298 @@ async def h_overview(request):
     return web.json_response(build_snapshot())
 
 
+# ---------- 运维中枢：聚合 Prometheus / 服务覆盖 / 守护状态 ----------
+
+# 数据源：MBP 本机用 127.0.0.1；其他节点（如 unit-ops-01）指向 MBP 的 tailnet 地址
+import os as _os
+import platform as _pf2
+_IS_MAC = _pf2.system() == "Darwin"
+PROM = _os.environ.get("FLEET_PROM_URL") or ("http://127.0.0.1:9091" if _IS_MAC else "http://100.68.80.44:9091")
+PROBE = _os.environ.get("FLEET_PROBE_URL") or ("http://127.0.0.1:9200" if _IS_MAC else "http://100.68.80.44:9200")
+
+
+def _http_json(url: str, timeout: float = 6.0):
+    """极简 HTTP GET（标准库，避免引入新依赖）"""
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as r:
+            return json.loads(r.read().decode())
+    except Exception:
+        return None
+
+
+async def h_ops_center(request):
+    """运维中枢总览：把已建能力聚合成一页"""
+    import asyncio
+
+    def fetch_prom():
+        return _http_json(f"{PROM}/api/v1/query?query=" + urllib.parse.quote(
+            "sum(up{job=\"node-exporter-fleet\"})"))
+
+    def fetch_targets():
+        return _http_json(f"{PROM}/api/v1/targets")
+
+    def fetch_rules():
+        return _http_json(f"{PROM}/api/v1/rules")
+
+    def fetch_probe():
+        try:
+            import urllib.request
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(f"{PROBE}/metrics", timeout=6) as r:
+                return r.read().decode()
+        except Exception:
+            return ""
+
+    loop = asyncio.get_event_loop()
+    targets, rules, probe_text = await asyncio.gather(
+        loop.run_in_executor(None, fetch_targets),
+        loop.run_in_executor(None, fetch_rules),
+        loop.run_in_executor(None, fetch_probe),
+    )
+
+    # Prometheus targets
+    tg = (targets or {}).get("data", {}).get("activeTargets", [])
+    t_up = sum(1 for t in tg if t.get("health") == "up")
+    t_down = [{"instance": t.get("labels", {}).get("instance"), "url": t.get("scrapeUrl")}
+              for t in tg if t.get("health") != "up"]
+
+    # Prometheus rules
+    rl = []
+    for g in (rules or {}).get("data", {}).get("groups", []):
+        for r in g.get("rules", []):
+            rl.append({
+                "name": r.get("name"),
+                "state": r.get("state"),
+                "error": bool(r.get("lastError")),
+            })
+    r_firing = [r for r in rl if r["state"] == "firing"]
+    r_errors = [r for r in rl if r["error"]]
+
+    # service-probe metrics
+    svc_total = svc_up = 0
+    svc_down = []
+    for line in (probe_text or "").splitlines():
+        if not line.startswith("fleet_service_up{"):
+            continue
+        svc_total += 1
+        m = re.search(r'svc_name="([^"]+)"', line)
+        name = m.group(1) if m else "?"
+        val = line.rsplit(" ", 1)[-1].strip()
+        if val == "1":
+            svc_up += 1
+        else:
+            svc_down.append(name)
+
+    # 守护状态（macOS launchctl / Linux systemd 双平台）
+    guards = []
+    import subprocess
+    import time as _t
+    import platform as _pf
+    is_mac = _pf.system() == "Darwin"
+    # 先取一次 launchctl 全量（macOS），避免每项都调
+    _launchd_list = ""
+    if is_mac:
+        try:
+            _launchd_list = subprocess.run(
+                ["launchctl", "list"], capture_output=True, text=True, timeout=5
+            ).stdout
+        except Exception:
+            _launchd_list = ""
+
+    for label, ledger, max_age in [
+        ("com.local.fleet-net-heal", "net-heal.jsonl", 1200),
+        ("com.local.fleet-tailscale-guard", "tailscale-guard.jsonl", 1200),
+        ("com.local.fleet-guard-watchdog", "guard-watchdog.jsonl", 1800),
+        ("com.local.fleet-task-audit", "task-audit.jsonl", 6000),
+        ("com.local.fleet-service-probe", "service-probe.pid", 3600),
+        ("com.genesis.grafana-backup", "backup.jsonl", 108000),
+    ]:
+        if is_mac:
+            running = label in _launchd_list
+        else:
+            # Linux：守护跑在 MBP 上，这里只能看台账新鲜度（running=None 表示无法判定）
+            running = None
+        age = None
+        if ledger.endswith(".jsonl"):
+            f = FLEET_STATE / ledger
+            if f.exists():
+                last = f.read_text(errors="replace").strip().splitlines()[-1] if f.read_text(errors="replace").strip() else ""
+                m = re.search(r'"ts":"([^"]+)"', last)
+                if m:
+                    try:
+                        from datetime import datetime, timezone
+                        d = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                        age = int(_t.time() - d.timestamp())
+                    except Exception:
+                        pass
+        guards.append({
+            "label": label.replace("com.local.", "").replace("com.genesis.", ""),
+            "running": running,
+            "age_s": age,
+            "stale": (age is not None and age > max_age),
+        })
+
+    return web.json_response({
+        "ts": _t.time(),
+        "prometheus": {"up": t_up, "total": len(tg), "down": t_down},
+        "rules": {"total": len(rl), "firing": r_firing, "errors": r_errors},
+        "services": {"total": svc_total, "up": svc_up, "down": svc_down},
+        "guards": guards,
+    })
+
+
+async def h_ops_firing(request):
+    """当前 firing 告警明细（Prometheus 源）"""
+    import asyncio
+    loop = asyncio.get_event_loop()
+    rules = await loop.run_in_executor(
+        None, lambda: _http_json(f"{PROM}/api/v1/rules"))
+    firing = []
+    for g in (rules or {}).get("data", {}).get("groups", []):
+        for r in g.get("rules", []):
+            if r.get("state") != "firing":
+                continue
+            for a in r.get("alerts", []):
+                firing.append({
+                    "rule": r.get("name"),
+                    "labels": a.get("labels", {}),
+                    "activeAt": a.get("activeAt"),
+                    "value": a.get("value"),
+                })
+    return web.json_response({"ts": __import__("time").time(), "firing": firing})
+
+
+async def h_ops_health(request):
+    """中枢自身健康（各依赖是否可达）"""
+    import asyncio
+    loop = asyncio.get_event_loop()
+    deps = {
+        "prometheus": f"{PROM}/-/healthy",
+        "grafana": "http://127.0.0.1:3300/api/health",
+        "loki": "http://100.122.55.191:3100/ready",
+        "service-probe": f"{PROBE}/health",
+    }
+
+    def check(url):
+        import urllib.request
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(url, timeout=5) as r:
+                return r.status
+        except Exception as e:
+            return getattr(e, "code", 0)
+
+    results = await asyncio.gather(*[
+        loop.run_in_executor(None, check, u) for u in deps.values()
+    ])
+    return web.json_response({
+        "ts": __import__("time").time(),
+        "deps": {k: v for k, v in zip(deps.keys(), results)},
+    })
+
+
+AM_BASE = "http://genesis-alertmanager.starling-lungfish.ts.net:9093"
+# 凭据路径：MBP 本机；其他节点从环境变量读（FLEET_AM_USER / FLEET_AM_PASS）
+AM_CRED = Path.home() / ".config/genesis"
+
+
+def _am_auth():
+    """读 Alertmanager basic auth 凭据（文件优先，环境变量兜底）"""
+    import base64 as _b64
+    import os as _os2
+    u = pw = None
+    try:
+        u = (AM_CRED / "prometheus-am.username").read_text().strip()
+        pw = (AM_CRED / "prometheus-am.password").read_text().strip()
+    except Exception:
+        pass
+    if not u or not pw:
+        u = _os2.environ.get("FLEET_AM_USER")
+        pw = _os2.environ.get("FLEET_AM_PASS")
+    if not u or not pw:
+        return None
+    return "Basic " + _b64.b64encode(f"{u}:{pw}".encode()).decode()
+
+
+def _am_get(path: str, timeout: float = 8.0):
+    import urllib.request
+    auth = _am_auth()
+    if not auth:
+        return None
+    req = urllib.request.Request(f"{AM_BASE}{path}", headers={"Authorization": auth})
+    # launchd 环境可能设了 HTTP_PROXY，会拦截 .ts.net 内网域名 → 显式绕过
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode())
+            print(f"[AM] {path} -> {len(data) if isinstance(data, list) else 'obj'}", flush=True)
+            return data
+    except Exception as e:
+        print(f"[AM] {path} FAILED: {type(e).__name__}: {str(e)[:100]}", flush=True)
+        return None
+
+
+async def h_ops_alertmanager(request):
+    """Alertmanager 状态：活跃告警 + 路由配置 + 投递健康"""
+    import asyncio
+    loop = asyncio.get_event_loop()
+    try:
+        alerts, status = await asyncio.gather(
+            loop.run_in_executor(None, lambda: _am_get("/api/v2/alerts")),
+            loop.run_in_executor(None, lambda: _am_get("/api/v2/status")),
+        )
+    except Exception as e:
+        import traceback
+        print(f"[ops-alertmanager] ERROR: {e}", flush=True)
+        traceback.print_exc()
+        return web.json_response({"error": str(e)}, status=502)
+
+    if alerts is None:
+        print("[AM] alerts is None!", flush=True)
+        alerts = []
+    if status is None:
+        print("[AM] status is None!", flush=True)
+    # 按状态与级别分组
+    by_state, by_sev = {}, {}
+    for a in alerts:
+        st = (a.get("status") or {}).get("state", "?")
+        by_state[st] = by_state.get(st, 0) + 1
+        sev = (a.get("labels") or {}).get("severity", "none")
+        by_sev[sev] = by_sev.get(sev, 0) + 1
+
+    # 路由摘要
+    routes = []
+    cfg = ((status or {}).get("config") or {}).get("original", "")
+    if cfg:
+        import re as _re
+        for m in _re.finditer(r'- receiver: (\S+)\s*\n\s*matchers:\s*\n((?:\s*- .*\n)+)', cfg):
+            recv = m.group(1)
+            mats = [x.strip("- ").strip() for x in m.group(2).strip().splitlines() if x.strip().startswith("-")]
+            routes.append({"receiver": recv, "matchers": mats})
+
+    return web.json_response({
+        "ts": __import__("time").time(),
+        "total": len(alerts),
+        "by_state": by_state,
+        "by_severity": by_sev,
+        "alerts": [
+            {
+                "name": (a.get("labels") or {}).get("alertname"),
+                "instance": (a.get("labels") or {}).get("instance"),
+                "severity": (a.get("labels") or {}).get("severity"),
+                "state": (a.get("status") or {}).get("state"),
+                "startedAt": a.get("startsAt"),
+            }
+            for a in alerts
+        ],
+        "routes": routes,
+        "version": (status or {}).get("versionInfo", {}).get("version"),
+        "cluster": (status or {}).get("cluster", {}).get("status"),
+    })
+
+
 async def h_history(request):
     host = request.query.get("host", "")
     hours = min(float(request.query.get("hours", 12)), 48)
@@ -983,6 +1276,10 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     app = web.Application(middlewares=[_static_no_cache])
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)
+    app.router.add_get("/api/ops-center", h_ops_center)
+    app.router.add_get("/api/ops-firing", h_ops_firing)
+    app.router.add_get("/api/ops-health", h_ops_health)
+    app.router.add_get("/api/ops-alertmanager", h_ops_alertmanager)
     app.router.add_get("/api/history", h_history)
     app.router.add_get("/api/fleet/trend", h_fleet_trend)
     app.router.add_get("/api/topology", h_topology)

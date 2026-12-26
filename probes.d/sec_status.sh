@@ -22,7 +22,14 @@ case "$(uname -s)" in
         0) echo "f2b=up" ;;
         143) : ;;                  # 超时 ⇒ 读不到 ⇒ 整行不输出
         "") : ;;                   # 连返回码都没拿到 ⇒ 读不到 ⇒ 整行不输出
-        *) echo "f2b=down" ;;
+        *)
+          # 非 root 采集时 fail2ban.sock(0700 root) 会回 EPERM(rc=255)⇒ 这不是服务停止。
+          # 回落到不碰 fail2ban 套接字的活性判据（进程扫描或 systemd is-active）。
+          if pgrep -f '[f]ail2ban-server' >/dev/null 2>&1 || [ "$(systemctl is-active fail2ban 2>/dev/null || true)" = "active" ]; then
+            echo "f2b=up"
+          else
+            echo "f2b=down"
+          fi ;;
       esac
     fi
     if command -v lastb >/dev/null 2>&1; then

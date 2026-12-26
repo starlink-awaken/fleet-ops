@@ -65,7 +65,12 @@ def run_probe(fakes, shell="/bin/sh", timeout=_BOUNDED_S):
         uname = bin_dir / "uname"
         uname.write_text(_FAKE_UNAME_LINUX)
         uname.chmod(0o755)
-        for name, body in fakes.items():
+        merged_fakes = {
+            "pgrep": "#!/bin/sh\nexit 1\n",
+            "systemctl": "#!/bin/sh\nexit 1\n",
+            **fakes,
+        }
+        for name, body in merged_fakes.items():
             script = bin_dir / name
             script.write_text(body)
             script.chmod(0o755)
@@ -159,6 +164,46 @@ class SecStatusFail2BanTests(unittest.TestCase):
                 self.assertIsNotNone(proc)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(parse_keys(proc.stdout).get("f2b"), "down")
+
+    def test_permission_denied_client_with_active_systemd_reports_up(self):
+        """非 root 因套接字 0700 权限被拒(rc=255)但 systemd 判 active ⇒ f2b=up，不误报服务停止。"""
+        denied_client = "#!/bin/sh\necho 'Permission denied to socket' >&2\nexit 255\n"
+        active_systemctl = "#!/bin/sh\n[ \"$1\" = \"is-active\" ] && [ \"$2\" = \"fail2ban\" ] && { printf 'active\\n'; exit 0; }\nexit 3\n"
+        for shell in available_shells():
+            with self.subTest(shell=shell):
+                proc, _, _ = run_probe_until(
+                    {"fail2ban-client": denied_client, "pgrep": "#!/bin/sh\nexit 1\n", "systemctl": active_systemctl},
+                    shell=shell,
+                    expect=lambda k: k.get("f2b") == "up",
+                )
+                self.assertIsNotNone(proc)
+                self.assertEqual(parse_keys(proc.stdout).get("f2b"), "up")
+
+    def test_permission_denied_client_with_dead_service_reports_down(self):
+        """client 被拒但进程与 systemd 都不在 ⇒ 仍是 f2b=down（不放过真实停机）。"""
+        denied_client = "#!/bin/sh\nexit 255\n"
+        inactive_systemctl = "#!/bin/sh\nprintf 'inactive\\n'\nexit 3\n"
+        for shell in available_shells():
+            with self.subTest(shell=shell):
+                proc, _, _ = run_probe_until(
+                    {"fail2ban-client": denied_client, "pgrep": "#!/bin/sh\nexit 1\n", "systemctl": inactive_systemctl},
+                    shell=shell,
+                    expect=lambda k: k.get("f2b") == "down",
+                )
+                self.assertIsNotNone(proc)
+                self.assertEqual(parse_keys(proc.stdout).get("f2b"), "down")
+
+    def test_client_failure_with_running_process_reports_up(self):
+        """client 失败但 fail2ban-server 进程在（pgrep 命中）⇒ f2b=up。"""
+        for shell in available_shells():
+            with self.subTest(shell=shell):
+                proc, _, _ = run_probe_until(
+                    {"fail2ban-client": _FAIL2BAN_DOWN, "pgrep": "#!/bin/sh\nexit 0\n"},
+                    shell=shell,
+                    expect=lambda k: k.get("f2b") == "up",
+                )
+                self.assertIsNotNone(proc)
+                self.assertEqual(parse_keys(proc.stdout).get("f2b"), "up")
 
     def test_hanging_ping_is_capped_and_emits_nothing(self):
         """挂死的 fail2ban-client ⇒ 探针有界返回, 且 **不输出** f2b= 那一行。

@@ -35,6 +35,8 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 **Agent 使用方式**：任何备份声称"可用"前，先跑 `tools/fleet-backup-verify.sh` 和 `tools/fleet-offsite-verify.sh`，以回执 JSONL 为准，不以文件存在为准。
 
+**补充组件（L4 手册 §5.7 管辖）**：`com.fleetops.sqlite-backup` 为系统 LaunchDaemon（每 30 分钟快照 `resident_prod` + `workspace_ledger` 两库并上报 mini 心跳，14 天自动保留，`LOCAL_ONLY` 无异地副本）。其自验证回执为 `~/.local/share/fleet-ops/backups/sqlite-scheduled/runner-latest.json` 与 mini 上 `heartbeat.py check`（不加 `--notify`），**不走**上面的 5/5 或 3/3 脚本。运行与恢复细则、基线版本钉值及回滚边界一律以 `docs/OPS-HANDBOOK.md` §5.7 为准。
+
 ## 3. 变更管理（强制纪律）
 
 **任何配置变更（grafana.ini / prometheus.yml / rules / alertmanager.yml / 注册表）必须**：

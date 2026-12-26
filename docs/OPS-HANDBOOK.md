@@ -173,6 +173,43 @@
 | 设计 | 只读检测，不自动改 file_sd（短名映射是人工维护的） |
 | 回执 | `~/.local/state/fleet-ops/targets-drift.jsonl` |
 
+### 5.7 事件账本本地定时快照（sqlite-backup，L4 组件）
+
+**L4 采纳与维护责任**：属主 **夏明星** 具名采纳并承担维护责任（2026-12-26 创造者指令「继续吧。往L4推进」，经非实现者 Codex `codex/gpt-6-luna` 三轮独立复核、第 3 轮五项全部 PASS 后纳入本 L4 手册组件范围）。日常运行与快照自验证由系统守护自动执行；重大变更（release 升级、备份库范围调整、plist 变更）须属主决策并登记变更台账。
+
+| 项 | 值 |
+|---|---|
+| LaunchDaemon | `com.fleetops.sqlite-backup`（system 域，`UserName=xiamingxing`，plist `/Library/LaunchDaemons/com.fleetops.sqlite-backup.plist`） |
+| 周期 | 每 30 分钟（`Minute` 0 / 30，`RunAtLoad=true`） |
+| 备份合同 | `LOCAL_ONLY`；仅 `resident_prod`、`workspace_ledger` 两库且 `required=true`（源分别为 `~/.local/state/omostation/prod/runtime/omo/event-ledger.sqlite3` 与 `~/Workspace/runtime/omo/event-ledger.sqlite3`） |
+| 基线版本（采纳时钉值） | release `sqlite-0c1e8a65726732fbe215`；`sqlite_backup_runner.py` SHA-256 `0e680171f5b5c620428fbd6fe8481c899a7ac276acf727c37afb5ed8d6cd0502`；引擎 `sqlite_backup.py` SHA-256 `763fb789f29814e7650f76fd7dbf539f7febfea6acdfa26fdbcfda5001c3db48`；plist SHA-256 `24706bf40c664ebd7767fe0675b8297c34bc40e052645cdc57909d13ce317e82`（后续升级以线上 plist 与 `fleet-change-log` 最新记录为准） |
+| 快照存储 | `~/.local/share/fleet-ops/backups/sqlite-scheduled/runs/<run_id>/`，汇总回执 `runner-latest.json`、`last-success.json`、`latest-attempt.json` |
+| 防收缩与回执门禁 | `report_scope` 强制配置与代码常量 `SOURCES` 完全一致（不符 `REPORT_DATASET_SCOPE`）；`verify_receipt` 强制全库 `required=true`、`SUCCESS`、SHA-256/恢复哈希与 `quick_check` 通过；仅全量 `SUCCESS` 才发心跳（fail-closed） |
+| 心跳监控 | 上报至 mini（`control-01`）`~/.local/state/fleet-ops/heartbeats/sqlite-backup-mbp.json`；通过一次性 launchd job 直接运行 `/usr/bin/ssh` 且 `ControlMaster=no`；`config/heartbeats.toml` 中 `ttl = 4800`（`source_host="infer-01"` 为保留标签） |
+| 自动保留 | 14 天滑动窗口自动清理 `runs/` 下标准 run_id 目录；保护当前回执、`last-success.json`、`latest-attempt.json` 引用目录；指针缺失之外的损坏/格式非法/路径不一致时整轮停止清理并记录 `prune_summary.aborted=POINTER_UNSAFE`（删除数 0） |
+| 变更台账 | 组件名 `sqlite-backup`：`tools/fleet-change-log.sh snapshot/record/diff sqlite-backup`（快照对象为线上 plist） |
+| 回滚 | 恢复旧 release 对应的备份 plist（存于 `/var/backups/com.fleetops.sqlite-backup.plist.bak-*` 与变更快照目录）后 `bootout` + `bootstrap`；须属主执行 |
+
+**验证与日常巡检命令（只读）**：
+```bash
+launchctl print system/com.fleetops.sqlite-backup | grep -E 'state =|runs =|last exit code'
+cat ~/.local/share/fleet-ops/backups/sqlite-scheduled/runner-latest.json
+ssh -o BatchMode=yes mini 'cd ~/Project/fleet-ops && /opt/homebrew/bin/python3 -B tools/heartbeat.py check | grep sqlite-backup-mbp'  # 不加 --notify
+```
+注：本组件自验证回执为 `runner-latest.json` + manifest 哈希 + mini 心跳核对，**不在** `fleet-backup-verify.sh` 的 5/5 覆盖范围内。
+
+**恢复操作边界（仅属主手动执行，绝不自动覆盖）**：
+1. 从 `last-success.json` 或已验证 `SUCCESS` 的 `runs/<run_id>/manifest.json` 选定候选备份，核对数据集文件 SHA-256 与 manifest `sha256` 一致。
+2. 将快照文件**字节拷贝**到隔离目录，仅对副本以 `mode=ro&immutable=1` 打开执行 `PRAGMA integrity_check`（严禁对活动 OMO SQLite 库建立连接，严禁 `import omo`，DS-16）。
+3. 确认无误后由属主按对应服务停机窗口执行替换；生产回退演练未做，回滚前须先验证备份可恢复性。
+
+**L4 限定边界与残余条件（C）**：
+- 仅为 `LOCAL_ONLY` 本机快照：与源库共享本机故障域，**不含异机或异地数据副本**（mini 仅承担心跳监控，不存数据副本）。
+- 仅覆盖 `resident_prod`、`workspace_ledger` 两库；`workspace_semantic_queue` 源文件于 12-22 消失，其 SQLite 备份合同经创造者批准正式退役，不在本组件范围。
+- 恢复验证为文件哈希、`integrity_check`/`quick_check` 与行数一致性级别；未验证业务应用级恢复、未做生产回滚演练（历史回退 plist 已验证可读、可解析且前像一致）。
+- 指针文件 `manifest` 字段缺失或为 `null` 时，按已严格校验格式与日期的 `run_id` 保护目录（不扩展宣称可识别任意语义损坏）。
+- 生产记录中 12:00 有一次 v3 修复前的 `REPORT_OUTCOME_UNCONFIRMED`（根因 ControlMaster 复用卡阻，v3 起已修）；修复后至 19:00 连续 14 个自然周期全部 `SUCCESS + REPORTED`；v6 在采纳时已完成部署运行（`REPORTED`），首个 v6 自然调度周期在其部署后按计划观察。
+
 ## 六、访问方式
 
 | 用途 | 地址 | 凭据 |
@@ -367,6 +404,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 | 2026-12-25 | grafana | 中枢主备 | obs-01:3010 只读终端 |
 | 2026-12-25 | backup-verify | 新增脚本 | 备份可恢复性验证 |
 | 2026-12-25 | change-log | 新增脚本 | 变更管理台账 |
+| 2026-12-26 | sqlite-backup | L4 组件采纳（§5.7） | 事件账本本地快照+心跳+14天保留；非实现者 Codex 第3轮复核 PASS |
 ## 十三、守护防呆（2026-12-26 新增）
 
 **问题**：`tailscale status --json` 在 DERP 抖动时可能无响应，导致自动发现返回空。

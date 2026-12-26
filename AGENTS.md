@@ -1,0 +1,126 @@
+# AGENTS.md — fleet-ops 运维工具集（Agent 执行契约）
+
+> **定位**：Fleet 运维体系的工具仓。本文件是 agent 在此目录工作的**唯一入口契约**。
+> 完整架构与 Runbook 见 `docs/INDEX.md`；运维手册权威见 `docs/OPS-HANDBOOK.md`（L4，属主具名采纳）。
+> 权威分层：创造者决定 > `docs/OPS-HANDBOOK.md`（运维权威）> 本文件 > 各脚本内注释。
+
+## 0. 你是谁、能做什么
+
+Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份验证、变更登记。
+**不是**决策者：重大变更（改告警阈值、删服务条目、改 ACL）须属主（夏明星）确认。
+
+## 1. 运维自愈与守护（LaunchAgent，全部自动运行）
+
+| 守护 | Label | 周期 | 职责 | 脚本 |
+|---|---|---|---|---|
+| 网络自愈 | `com.local.fleet-net-heal` | 5min | node_exporter 僵死重启（39 节点自动发现 + SSH 白名单） | `tools/fleet-net-heal.sh` |
+| Tailscale 守护 | `com.local.fleet-tailscale-guard` | 5min | tailscaled 掉线恢复（LAN 优先双通道） | `tools/fleet-tailscale-guard.sh` |
+| 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 上述守护自身健康 5 项检查 | `tools/fleet-guard-watchdog.sh` |
+| 监控栈自愈 | `com.genesis.monitor-heal` | 5min | **Prometheus/Grafana 进程不在自动拉起** | `tools/fleet-monitor-heal.sh` |
+| 任务面巡检 | `com.local.fleet-task-audit` | 30min | LaunchAgent/服务巡检 + 注册表一致性 + 采集目标漂移 | `tools/fleet-task-audit.sh` |
+| 服务探测 | `com.local.fleet-service-probe` | 60s | 60 注册服务存活（VIP 优先 + 并发） | `tools/fleet_service_probe.py` |
+
+**Agent 使用方式**：手动跑任意脚本验证（如 `tools/fleet-net-heal.sh`），输出 JSONL 回执到 `~/.local/state/fleet-ops/`。**不要**直接改 LaunchAgent plist——用 `launchctl list | grep fleet-` 查状态。
+
+## 2. 备份与验证（每日自动）
+
+| 项 | Label | 周期 | 脚本 | 回执 |
+|---|---|---|---|---|
+| Grafana 备份 | `com.genesis.grafana-backup` | 04:30 | `~/.local/bin/grafana-backup.sh` | `~/.local/state/grafana-backup/backup.jsonl` |
+| TSDB 备份 | `com.genesis.prometheus-tsdb-backup` | 05:10 | `~/.local/bin/prometheus-tsdb-backup.sh` | `~/.local/state/prometheus-backup/backup.jsonl` |
+| 配置快照 | `com.genesis.config-snapshot` | 05:20 | `tools/fleet-config-snapshot.sh` | `change-snapshots/` |
+| 配置同步 obs-01 | `com.genesis.config-sync` | 05:30 | `tools/fleet-config-sync.sh` | `config-sync.jsonl` |
+| 本地备份验证 | `com.genesis.backup-verify` | 05:40 | `tools/fleet-backup-verify.sh` | `backup-verify.jsonl`（**5/5 必须通过**） |
+| 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh` | `offsite-verify.jsonl`（**3/3 必须通过**） |
+
+**Agent 使用方式**：任何备份声称"可用"前，先跑 `tools/fleet-backup-verify.sh` 和 `tools/fleet-offsite-verify.sh`，以回执 JSONL 为准，不以文件存在为准。
+
+## 3. 变更管理（强制纪律）
+
+**任何配置变更（grafana.ini / prometheus.yml / rules / alertmanager.yml / 注册表）必须**：
+
+```bash
+# 1. 变更前建快照（回滚点）
+tools/fleet-change-log.sh snapshot <组件>
+
+# 2. 执行变更...
+
+# 3. 变更后登记台账
+tools/fleet-change-log.sh record <组件> <动作> "<原因>" "<详情>"
+
+# 4. 需要回滚时（自动先验证备份可恢复性）
+tools/fleet-change-log.sh rollback <CHG-ID>
+```
+
+组件名：`grafana-ini` / `grafana-ds` / `grafana-alert` / `grafana-dash` / `prometheus` / `prometheus-rules` / `alertmanager` / `loki` / `registry`。
+台账：`~/.local/state/fleet-ops/change-log.jsonl`（23+ 条，JSONL，含内容指纹）。
+
+## 4. 监控与告警查询
+
+```bash
+# Prometheus（唯一查询入口，含 obs-01 联邦）
+curl -s http://127.0.0.1:9091/api/v1/query?query=up | python3 -m json.tool
+
+# 告警规则与 firing
+curl -s http://127.0.0.1:9091/api/v1/rules | python3 -m json.tool
+
+# Alertmanager（需凭据 ~/.config/genesis/prometheus-am.*）
+curl -s -u "$(cat ~/.config/genesis/prometheus-am.username):$(cat ~/.config/genesis/prometheus-am.password)" \
+  http://genesis-alertmanager.starling-lungfish.ts.net:9093/api/v2/alerts
+
+# HawkUI 中枢（聚合视图：节点/规则/服务/守护/变更/主备）
+curl -s http://127.0.0.1:3000/api/ops-center
+curl -s http://127.0.0.1:3000/api/ops-backup     # 主备状态
+curl -s http://100.108.26.53:3010/api/ops-center  # obs-01 备份中枢
+```
+
+**当前已知告警基线**（非故障，勿反复排查）：`compute-i9-01` 物理离线（周一开机恢复），
+导致 `FleetTargetDown` + SLO×2 firing；285h-03 `NodeOomKill` 需现场查 dmesg。
+
+## 5. 服务覆盖与漂移
+
+```bash
+# 服务可达性分类（healthy/flaky/dead/node_down）
+python3 tools/classify_services.py
+
+# 注册表一致性
+tools/check-registry-drift.sh
+
+# 采集目标漂移（file_sd vs tailscale，含 Self 节点修正）
+tools/fleet-targets-drift.sh
+
+# 服务漂移日检
+python3 ~/monitoring/service_drift_check.py
+```
+
+**诚实声明纪律**：注册表 `expose` 字段必须与实际绑定一致。服务不可达且节点离线 → 改 `expose = "none"`，不保留 `native` 假声明。
+
+## 6. 核心红线（继承 world-genesis AGENTS.md §4）
+
+1. **只读探测 + 最小动作**：自愈只拉起进程，不改配置、不改防火墙、不 reboot。
+2. **最小权限**：sudoers 仅 3 条 launchctl 命令，不含 `(ALL) ALL`。
+3. **密钥不入库**：`~/.config/genesis/` 下凭据文件 0600，不打印、不提交。
+4. **ACL 只增不减**：Tailscale ACL 变更须备份（`world-genesis/genesis-collaboration/evidence/tailscale-acl-backups/`）。
+5. **L4 声明纪律**：本体系成熟度为 L4（属主具名采纳）。任何新组件上线前须有实测回执，未验证标 U/UNKNOWN，禁止写 L4。
+6. **变更台账强制**：见 §3，跳过台账的配置变更视为违规。
+
+## 7. 常见故障速查（Runbook 摘要）
+
+| 症状 | 处理 | 詳见 |
+|---|---|---|
+| 节点 9100 不可达但在线 | net-heal 自动重启；查 `pgrep -f node_exporter` | OPS-HANDBOOK §8.2 |
+| tailscaled 掉线 | tailscale-guard 自动恢复（LAN 通道）；`launchctl kickstart -k system/com.tailscale.tailscaled` | §8.1 |
+| Prometheus/Grafana 进程不在 | monitor-heal 自动拉起；手动 `tools/fleet-monitor-heal.sh` | §5.5 |
+| 备份验证失败 | 查 `backup-verify.jsonl` 明细；TSDB meta.json 路径修正已内置 | §5.3 |
+| 服务 dead 但节点活 | 查节点侧服务进程；注册表 `expose` 是否与事实一致 | §8.4 |
+| Loki 保留策略不生效 | 需 `retention_enabled: true` + `delete_request_store: filesystem` | §2 |
+
+## 8. 权威文档索引
+
+| 文档 | 内容 |
+|---|---|
+| `docs/OPS-HANDBOOK.md` | **运维权威手册（L4，12 章）**：架构、组件、告警、备份、变更、故障处理 |
+| `docs/INDEX.md` | 全仓导航 |
+| `docs/ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md` | 网络架构规范 |
+| `generated/INVENTORY.md` | 机器清单（自动生成） |
+| world-genesis `genesis-collaboration/evidence/` | 变更回执与证据（append-only） |

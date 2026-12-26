@@ -485,7 +485,7 @@
       "ssh_alias": "bwg3",
       "ssh_eligible": true,
       "ssh_target": "bwg3",
-      "status": "active",
+      "status": "optional",
       "zone": "cloud"
     },
     {

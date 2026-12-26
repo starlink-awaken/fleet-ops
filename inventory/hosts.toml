@@ -664,12 +664,14 @@ node_types = ["network"]
 tier = "T2"
 zone = "cloud"
 os = "linux"
-status = "active"
+status = "optional"
+expected_offline = true   # 2026-12-26 属主确认临时停机，1月2日（2027-01-02）续费恢复
 reach = "alias"
   tailnet_name = "cloud-vps-08"
   tailnet_ip = "100.104.110.44"
 ssh_alias = "bwg3"
 reset_day = 2   # KiwiVM 每月 02 日重置(fleet.yaml 记录对齐, 2026-11-08 audit)
+notes = "2026-12-26 属主确认 bwg3 临时离线、将于 1月2日（2027-01-02）续费恢复；按属主选定方案1转 status=optional + expected_offline=true（不可达降为 info 止噪、仍保留采集，tailnet ACL 与 DERP 903 均不动）。续费复机后应恢复 status=active 并移除 expected_offline。"
 
 [[host]]
 id = "bwg4"

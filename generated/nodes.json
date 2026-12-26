@@ -646,7 +646,7 @@
       "reach": "alias",
       "role": "vps",
       "ssh_alias": "bwg3",
-      "status": "active",
+      "status": "optional",
       "tailnet_ip": "100.104.110.44",
       "tailnet_name": "cloud-vps-08",
       "tier": "T2",

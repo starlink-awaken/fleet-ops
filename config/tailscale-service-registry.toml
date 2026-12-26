@@ -132,18 +132,6 @@ note = """舰队导航门户（网关根路径 /）。2026-12-12 实测：它的
 登记后 serve_guard 会守护。"""
 [[service]]
 
-name = "omlx"
-owner = "UNKNOWN"
-host = "mobile-mac-01"
-address = "100.68.80.44"
-local_port = 8000
-expose = "none"
-protocol = "http"
-health_path = "/v1/models"
-manage = "none:unmanaged"
-tier = "T1"
-note = "2026-12-25 核实：本机无 omlx 二进制与守护作业，仅 com.local.tailnet-forward 绑了 8000 端口但转发目标不存在 ⇒ 服务实际未运行。manage 原声明 launchd:com.omlxc.daemon 与事实不符，已订正。"
-
 [[service]]
 
 name = "omlx-smart-gateway"
@@ -856,17 +844,6 @@ tier = "T2"
 note = "2026-12-17 实测：node(code-server 4.112.0, pid 543) LISTEN 100.124.50.75:3000（不绑回环）；本机 127.0.0.1 与 tailnet 直连均 000（连接不被接受），与 hosts.toml 记载的 A-D30 端口在但 HTTP 0 字节一致，根因未明。仅登记暴露事实，不视为可用服务。 ⚠⚠⚥ 2026-12-23 10:10-10:2x 实测订正（追加式，不改上文正文）：A-D30 根因已查明＝**独占绑定 tailnet IP ⇒ tailscaled 投递不到本地 socket**（不是 code-server 代码缺陷）：① 02 侧 netmap PacketFilter rule4 已放行 中枢 100.111.221.105 → 100.124.50.75:3000（ACL 无问题）；② 中枢探测前后 02 内核 netstat **零新增连接记录** ⇒ 流在 tailscaled 用户态 netstack 握手后即被关闭（中枢侧表现为 Empty reply / 0 字节）；③ 同节点同 IP 的 8000/8001/8002 绑 * 通配 ⇒ 中枢访问得 401/200 正常 ⇒ 差异只在绑定形态；④ 本机回环 127.0.0.1:3006 同款实例 /healthz 200、/ 200（76ms）⇒ 代码与 bundle 完好。修法＝code-server 改绑 127.0.0.1:3000 + tailscale serve --bg --http=3000 http://127.0.0.1:3000（保持 2026-11-08『LAN 全接口→tailnet-only、不暴露 LAN』原始意图），expose 由 native 改 serve、serve_target 登记回环真身；实测中枢侧带 Host: unit-mac-02.starling-lungfish.ts.net ⇒ /healthz 200（裸 IP 无 Host 头 ⇒ serve 判 404，属 serve 语义）。服务由 /Library/LaunchDaemons/com.local.code-server.plist（KeepAlive+RunAtLoad，参数仅 /opt/homebrew/bin/code-server）监管，读 ~/.config/code-server/config.yaml。"
 
 [[service]]
-
-name = "lm-studio-home-pc-01"
-owner = "UNKNOWN"
-host = "home-pc-01"
-address = "100.64.43.36"
-local_port = 1234
-expose = "none"
-protocol = "http"
-health_path = "/v1/models"
-tier = "T2"
-note = "2026-12-17 实测：Windows 节点 netstat 0.0.0.0:1234 LISTENING；tailnet /v1/models=200、/api/v0/models=200、/=200（0.29s）。wildcard 绑定暴露面注记；台账 status=optional（只读算力节点）。"
 
 [[service]]
 

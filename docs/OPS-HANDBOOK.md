@@ -367,3 +367,15 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 | 2026-12-25 | grafana | 中枢主备 | obs-01:3010 只读终端 |
 | 2026-12-25 | backup-verify | 新增脚本 | 备份可恢复性验证 |
 | 2026-12-25 | change-log | 新增脚本 | 变更管理台账 |
+## 十三、守护防呆（2026-12-26 新增）
+
+**问题**：`tailscale status --json` 在 DERP 抖动时可能无响应，导致自动发现返回空。
+修复前 net-heal 会产出 `checked=0`（全网"消失"假象）、tailscale-guard 产出 `checked=1`
+（只剩自己），误导排查方向。
+
+**修复**：两个守护（net-heal / tailscale-guard）发现为空时写入 `_guard` 记录
+（`status=discover_empty, action=skip_round`）并跳过本轮——不计 down、不发全网告警、
+不清上一轮失败记录。网络恢复后自动回归正常巡检。
+
+**识别方法**：台账中出现 `_guard` 记录即表示该轮因 tailscale 无响应被跳过，
+**不代表**任何节点状态变化；连续多轮 `_guard` 才说明本机 tailscale 本身有故障。

@@ -168,6 +168,13 @@ for name in $(discover_nodes); do
   count=$((count+1))
 done
 
+# 防呆：发现为空（只有 MBP 自己）= tailscale status 无响应，跳过本轮防误报
+if [ "$count" -le 1 ]; then
+  echo "{\"ts\":\"$(ts)\",\"node\":\"_guard\",\"status\":\"discover_empty\",\"action\":\"skip_round\"}" >> "$LOG"
+  echo "tailscale-guard: 发现为空（tailscale 无响应），跳过本轮"
+  exit 0
+fi
+
 echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":$count}" >> "$LOG"
 echo "tailscale-guard: $count 节点检查完成"
 exit 0

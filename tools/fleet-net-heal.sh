@@ -165,6 +165,14 @@ while IFS='|' read -r name ip; do
   heal_node "$name" "$ip" || FAILED+=("$name")
 done < <(discover_nodes)
 
+# 防呆：发现为空 = tailscale status 无响应（DERP 抖动），不代表全网消失。
+# 跳过本轮，不计 down、不发全网告警、不清上一轮失败记录。
+if [ "$COUNT" -eq 0 ]; then
+  emit "_guard" '"status":"discover_empty","action":"skip_round","note":"tailscale status 无响应，跳过本轮防误报"'
+  echo "net-heal: 发现为空（tailscale 无响应），跳过本轮"
+  exit 0
+fi
+
 # 汇总
 RESULT="up=$(($COUNT - ${#FAILED[@]}))/down=${#FAILED[@]}"
 emit "_summary" "\"status\":\"$RESULT\",\"checked\":$COUNT\""

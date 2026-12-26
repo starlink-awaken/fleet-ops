@@ -12,7 +12,7 @@
 #   ⇒ 通知链断了，等于自检白跑，且没有任何迹象。
 # 修法：保留"失败不阻断主流程"，但**把错误写到 stderr**（cron 日志会收）。
 cd "$HOME/Project/fleet-ops" || exit 0
-PY=/opt/homebrew/bin/python3.13
+PY="${FLEET_OPS_PYTHON:-/opt/homebrew/bin/python3.13}"
 OUT=$("$PY" tools/ops_selfcheck.py --json 2>&1)
 
 run_notify() {
@@ -31,14 +31,36 @@ VERDICT=$(printf '%s' "$OUT" | "$PY" -c '
 import json,sys
 s=sys.stdin.read()
 i=s.find("{")
-print(json.loads(s[i:]).get("verdict","ERR") if i>=0 else "ERR")
+try:
+    print(json.loads(s[i:]).get("verdict","ERR") if i>=0 else "ERR")
+except ValueError:
+    print("ERR")
 ' 2>/dev/null)
 if [ "$VERDICT" = "OK" ]; then
   # 正常 ⇒ 清掉可能残留的告警（幂等；没有则无副作用）
   run_notify resolve --host unit-mac-03 --check selfcheck || \
     echo "[WARN] selfcheck 结论 OK，但 resolve 失败 ⇒ 旧告警可能仍挂着" >&2
 else
-  MSG=$(printf '%s' "$OUT" | grep "✗" | head -3 | tr '\n' ';')
+  # ⚠ ops_selfcheck 跑的是 --json：JSON 里没有 "✗" 字符，原先 grep "✗" 会把原因吞成空串。
+  #   直接从 JSON 的 problems 数组提取原因；空数组/坏 JSON 也保证有非空诊断文本。
+  MSG=$(printf '%s' "$OUT" | "$PY" -c '
+import json, sys
+s = sys.stdin.read()
+i = s.find("{")
+if i < 0:
+    print(("ops_selfcheck 非 JSON 输出: " + s).strip()[:300].replace("\n", " "))
+else:
+    try:
+        d = json.loads(s[i:])
+    except ValueError:
+        print("ops_selfcheck JSON 解析失败: " + s[i:i+200].replace("\n", " "))
+    else:
+        probs = d.get("problems") or []
+        if probs:
+            print("; ".join(str(p) for p in probs[:3])[:500].replace("\n", " "))
+        else:
+            print("verdict=" + str(d.get("verdict", "ERR")) + " (problems 为空, 无明细)")
+' 2>/dev/null || echo "自检输出解析失败")
   run_notify send --host unit-mac-03 --check selfcheck --severity warn \
     --msg "健康自检异常: $MSG" || \
     echo "[ERROR] 自检发现异常但通知发送失败 ⇒ 无人知道（$MSG）" >&2

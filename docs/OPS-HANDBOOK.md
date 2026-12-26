@@ -1,8 +1,15 @@
 # Fleet 运维体系手册
 
-**版本**: 2026-12-25  
-**维护者**: opencode 会话 agent  
-**状态**: 生产运行中
+**版本**: 2026-12-26（L4）  
+**维护者**: 夏明星（属主，具名采纳与维护责任）  
+**状态**: 正式采纳（L4）
+
+> **L4 采纳声明**（2026-12-26）：本体系经独立复核（全部检查项通过，
+> 回执见 world-genesis `genesis-collaboration/evidence/2026-12-25-l4-independent-review-draft.md`
+> 与 `2026-12-25-deep-optimization-final.md`）后由属主正式采纳。
+> 维护责任归属主夏明星；日常自愈、备份、变更台账由体系自动运行，
+> 异常处理与重大变更决策归属主。成熟度声明遵循 AGENTS.md §3，禁止把
+> 计划、候选或影子写成 L4。
 
 ## 一、体系架构
 
@@ -116,6 +123,55 @@
 | 保留 | 30 天 |
 | 方式 | `sqlite3 .backup` + `cat over ssh`（NAS 不支持 scp/tar） |
 | 验证 | `PRAGMA integrity_check` = ok |
+
+### 5.2 Prometheus TSDB 备份
+
+| 项 | 值 |
+|---|---|
+| 本地 | `~/.local/state/prometheus-backup/` |
+| 异机 | NAS `/volume1/backups/office/prometheus-tsdb/` |
+| 周期 | 每日 05:10 |
+| 保留 | 7 天 |
+| 方式 | 文件级（跳过 WAL，只打包 immutable block）+ split + 单 SSH 会话 cat |
+| 大小 | ~370 MB（24h 窗口） |
+
+### 5.3 备份可恢复性验证（本地）
+
+| 项 | 值 |
+|---|---|
+| 脚本 | `fleet-ops/tools/fleet-backup-verify.sh` |
+| 周期 | 每日 05:40（`com.genesis.backup-verify`） |
+| 验证项 | TSDB tar 结构 / Grafana ini 解析 / provisioning 完整 / 变更快照 / 变更台账 |
+| 回执 | `~/.local/state/fleet-ops/backup-verify.jsonl` |
+
+### 5.4 异机备份可恢复性验证（NAS）
+
+| 项 | 值 |
+|---|---|
+| 脚本 | `fleet-ops/tools/fleet-offsite-verify.sh` |
+| 周期 | 每日 06:10（`com.genesis.offsite-verify`） |
+| 验证项 | NAS TSDB tar 列表含 chunks / Grafana SQLite 文件头 / 备份新鲜度 ≤48h |
+| 回执 | `~/.local/state/fleet-ops/offsite-verify.jsonl` |
+
+### 5.5 监控栈自愈（Prometheus + Grafana）
+
+| 项 | 值 |
+|---|---|
+| 脚本 | `fleet-ops/tools/fleet-monitor-heal.sh` |
+| 周期 | 每 5 分钟（`com.genesis.monitor-heal`） |
+| 职责 | Prometheus / Grafana 进程不在时自动拉起 |
+| 边界 | 只拉起进程，不改配置、不改防火墙 |
+| 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl` |
+
+### 5.6 采集目标漂移检测
+
+| 项 | 值 |
+|---|---|
+| 脚本 | `fleet-ops/tools/fleet-targets-drift.sh` |
+| 周期 | 每 30 分钟（由 task-audit 调用） |
+| 职责 | 对比 file_sd 与 tailscale，发现节点增减/IP 变化 |
+| 设计 | 只读检测，不自动改 file_sd（短名映射是人工维护的） |
+| 回执 | `~/.local/state/fleet-ops/targets-drift.jsonl` |
 
 ## 六、访问方式
 

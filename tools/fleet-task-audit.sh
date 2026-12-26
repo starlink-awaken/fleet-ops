@@ -71,4 +71,16 @@ if [ -x "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" ]; then
   fi
 fi
 
+# ---- Prometheus 采集目标漂移检测（P3）----
+if [ -x "$HOME/Project/fleet-ops/tools/fleet-targets-drift.sh" ]; then
+  DRIFT_OUT=$("$HOME/Project/fleet-ops/tools/fleet-targets-drift.sh" 2>/dev/null || true)
+  REMOVED=$(echo "$DRIFT_OUT" | grep -A99 "file_sd 中有但 tailnet 中不存在" | grep -c "⚠️" || true)
+  REMOVED_CNT=$(echo "$DRIFT_OUT" | sed -n 's/.*file_sd 中有但 tailnet 中不存在（\([0-9]*\)）.*/\1/p')
+  if [ -z "$REMOVED_CNT" ] || [ "$REMOVED_CNT" = "0" ]; then
+    echo "采集目标漂移: ✅ file_sd 所有目标都在 tailnet 中" >> "$OUT"
+  else
+    echo "采集目标漂移: ⚠️ $REMOVED_CNT 个 file_sd 目标不在 tailnet（详见 fleet-targets-drift.sh）" >> "$OUT"
+  fi
+fi
+
 exit 0

@@ -123,6 +123,25 @@ check_service() {
   fi
 }
 
+# ---- 本机 tailscale 健康（连续 _guard 检测）----
+# 防呆记录（discover_empty）说明 tailscale status 无响应；偶发=DERP 抖动，
+# 连续多轮=本机 tailscale 本身故障。判据：最近 30 分钟内 _guard 行数 ≥ 3。
+check_tailscale_health() {
+  local guard_count
+  guard_count=$(grep -c '"_guard"' "$HOME/.local/state/fleet-ops/net-heal.jsonl" 2>/dev/null || echo 0)
+  # 只统计最近 30 分钟内的（grep 时间戳代价高，简化：统计文件末 100 行）
+  local recent
+  recent=$(tail -100 "$HOME/.local/state/fleet-ops/net-heal.jsonl" 2>/dev/null | grep -c '"node":"_guard"' || echo 0)
+  if [ "$recent" -eq 0 ]; then
+    emit "ts-health" '"node":"ts-health","status":"ok","note":"无 _guard 记录，tailscale 正常"'
+  elif [ "$recent" -lt 3 ]; then
+    emit "ts-health" "\"node\":\"ts-health\",\"status\":\"jitter\",\"guard_rounds\":$recent,\"note\":\"DERP 抖动（<$recent 轮），可接受\""
+  else
+    emit "ts-health" "\"node\":\"ts-health\",\"status\":\"alerting\",\"guard_rounds\":$recent,\"note\":\"连续 $recent 轮 discover_empty，本机 tailscale 可疑\""
+    send_alert "tailscale-health" "$recent"
+  fi
+}
+
 # ---- 执行 ----
 [ -f "$STATE" ] || : > "$STATE"
 
@@ -131,7 +150,8 @@ check "task-audit"   "$HOME/.local/state/fleet-ops/task-audit.jsonl"    "$MAX_AG
 check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$MAX_AGE_TSGUARD" "com.local.fleet-tailscale-guard"
 check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
 check_service "sh.brew.grafana" "grafana"
+check_tailscale_health
 
-echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":5}" >> "$LOG"
-echo "guard-watchdog: 5 项检查完成"
+echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":6}" >> "$LOG"
+echo "guard-watchdog: 6 项检查完成"
 exit 0

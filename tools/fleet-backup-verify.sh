@@ -44,13 +44,22 @@ if [ -n "$TSDB_BACKUP" ] && [ -f "$TSDB_BACKUP" ]; then
   TSDB_TEST="$VERIFY_DIR/tsdb-test"
   mkdir -p "$TSDB_TEST"
   if tar tzf "$TSDB_BACKUP" 2>/dev/null | grep -q "chunks/000001"; then
-    # 尝试解压第一个块
-    if tar xzf "$TSDB_BACKUP" -C "$TSDB_TEST" "01*/meta.json" 2>/dev/null; then
-      blocks=$(ls -d "$TSDB_TEST"/01* 2>/dev/null | wc -l)
-      record "prometheus-tsdb" "ok" "tar 完整，含 $blocks 个 block，meta.json 可解压"
-      ok=$((ok+1))
+    # 备份内路径是完整路径（含 Users/...），按实际路径解压第一个 meta.json
+    META_PATH=$(tar tzf "$TSDB_BACKUP" 2>/dev/null | grep "meta.json" | head -1)
+    if [ -n "$META_PATH" ] && tar xzf "$TSDB_BACKUP" -C "$TSDB_TEST" "$META_PATH" 2>/dev/null; then
+      blocks=$(tar tzf "$TSDB_BACKUP" 2>/dev/null | grep -c "meta.json")
+      if python3 -c "
+import json, sys
+json.load(open('$TSDB_TEST/$META_PATH'))
+" 2>/dev/null; then
+        record "prometheus-tsdb" "ok" "tar 完整，$blocks 个 block，meta.json 可解析"
+        ok=$((ok+1))
+      else
+        record "prometheus-tsdb" "fail" "meta.json 解压成功但 JSON 解析失败"
+        fail=$((fail+1))
+      fi
     else
-      record "prometheus-tsdb" "fail" "tar 完整但 meta.json 解压失败"
+      record "prometheus-tsdb" "fail" "tar 完整但 meta.json 解压失败（路径: ${META_PATH:-未找到}）"
       fail=$((fail+1))
     fi
   else

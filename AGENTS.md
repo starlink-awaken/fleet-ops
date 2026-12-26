@@ -52,7 +52,7 @@ tools/fleet-change-log.sh record <组件> <动作> "<原因>" "<详情>"
 tools/fleet-change-log.sh rollback <CHG-ID>
 ```
 
-组件名：`grafana-ini` / `grafana-ds` / `grafana-alert` / `grafana-dash` / `prometheus` / `prometheus-rules` / `alertmanager` / `loki` / `registry`。
+组件名：`grafana-ini` / `grafana-ds` / `grafana-alert` / `grafana-dash` / `prometheus` / `prometheus-rules` / `alertmanager` / `loki` / `registry` / `sqlite-backup`。
 台账：`~/.local/state/fleet-ops/change-log.jsonl`（23+ 条，JSONL，含内容指纹）。
 
 ## 4. 监控与告警查询

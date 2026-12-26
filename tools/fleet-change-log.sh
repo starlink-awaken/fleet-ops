@@ -28,8 +28,9 @@ component_paths() {
     grafana-dash)    echo "/opt/homebrew/etc/grafana/provisioning/dashboards" ;;
     prometheus)      echo "$HOME/monitoring/prometheus-fleet/prometheus.yml" ;;
     prometheus-rules) echo "$HOME/monitoring/prometheus-fleet/rules" ;;
-    alertmanager)    echo "REMOTE:obs-01:/opt/genesis/monitoring/alertmanager-0.28.1.linux-amd64/alertmanager.yml" ;;
-    loki)            echo "REMOTE:obs-01:/opt/genesis/monitoring/loki/loki-config.yml" ;;
+    alertmanager)    echo "REMOTE:genesis-obs-01:/opt/genesis/monitoring/alertmanager-0.28.1.linux-amd64/alertmanager.yml" ;;
+    loki)            echo "REMOTE:genesis-obs-01:/opt/genesis/monitoring/loki/loki-config.yml" ;;
+    sqlite-backup)   echo "/Library/LaunchDaemons/com.fleetops.sqlite-backup.plist" ;;
     registry)        echo "$HOME/Project/fleet-ops/config/tailscale-service-registry.toml" ;;
     *)               echo "" ;;
   esac
@@ -87,7 +88,7 @@ cmd_snapshot() {
   [ -z "$path" ] && { echo "未知组件: $component"; exit 2; }
 
   dest="$SNAP_DIR/$component/$(ts_compact)"
-  mkdir -p "$dest"
+  mkdir -p "$dest" 2>/dev/null || { echo "快照目录创建失败（权限不足）: $dest"; exit 1; }
 
   if [ "${path#REMOTE:}" != "$path" ]; then
     # 远端：REMOTE:host:path
@@ -95,13 +96,14 @@ cmd_snapshot() {
     host=$(echo "$path" | cut -d: -f2)
     rpath=$(echo "$path" | cut -d: -f3-)
     scp -q -o BatchMode=yes -o ConnectTimeout=15 "root@$host:$rpath" "$dest/" 2>/dev/null \
-      && echo "快照已存: $dest" || { echo "远端快照失败"; exit 1; }
+      && echo "快照已存: $dest" || { rmdir "$dest" 2>/dev/null || true; echo "远端快照失败"; exit 1; }
   else
     if [ -d "$path" ]; then
-      cp -R "$path" "$dest/" 2>/dev/null
+      cp -R "$path" "$dest/" 2>/dev/null || { rm -rf "$dest"; echo "快照复制失败: $path"; exit 1; }
     else
-      cp "$path" "$dest/" 2>/dev/null
+      cp "$path" "$dest/" 2>/dev/null || { rm -rf "$dest"; echo "快照复制失败: $path"; exit 1; }
     fi
+    [ -e "$dest/$(basename "$path")" ] || { rm -rf "$dest"; echo "快照内容缺失: $path"; exit 1; }
     echo "快照已存: $dest"
   fi
 

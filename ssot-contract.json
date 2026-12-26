@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "canonical_paths": [
+    "AGENTS.md",
+    "docs/OPS-HANDBOOK.md",
+    "inventory/hosts.toml",
+    "docs/INDEX.md",
+    "README.md"
+  ],
+  "forbidden_patterns": [
+    {
+      "regex": "38 台|38 节点",
+      "globs": ["docs/INDEX.md"],
+      "exclude_globs": [],
+      "reason": "docs/INDEX.md 曾把清单台数写死为 38（实际已增至 43），禁止硬编码现况台数回流；台数以 inventory/hosts.toml 与 generated/INVENTORY.md 为准"
+    }
+  ],
+  "required_pointers": [
+    {
+      "path": "README.md",
+      "contains_regex": "AGENTS\\.md",
+      "reason": "仓库 README 须指向 AGENTS.md 执行契约"
+    },
+    {
+      "path": "README.md",
+      "contains_regex": "OPS-HANDBOOK\\.md",
+      "reason": "仓库 README 须指向 L4 运维权威手册 OPS-HANDBOOK.md"
+    },
+    {
+      "path": "docs/INDEX.md",
+      "contains_regex": "AGENTS\\.md",
+      "reason": "资料总索引须列出 AGENTS.md 执行契约入口"
+    },
+    {
+      "path": "docs/INDEX.md",
+      "contains_regex": "OPS-HANDBOOK\\.md",
+      "reason": "资料总索引须列出 L4 运维权威手册 OPS-HANDBOOK.md"
+    },
+    {
+      "path": "docs/INDEX.md",
+      "contains_regex": "inventory/hosts\\.toml",
+      "reason": "资料总索引须指向机器清单唯一真源 inventory/hosts.toml"
+    }
+  ]
+}

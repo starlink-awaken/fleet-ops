@@ -1,6 +1,6 @@
 # Fleet Ops 运维资料总索引
 
-> **单一事实源**：所有主机、端点与外置卷定义以 [`inventory/hosts.toml`](../inventory/hosts.toml) 为准，改动后运行 `make gen && make check && make test`。
+> **单一事实源**：执行契约与协作入口见 [`AGENTS.md`](../AGENTS.md)，L4 运维权威手册见 [`docs/OPS-HANDBOOK.md`](OPS-HANDBOOK.md)；所有主机、端点与外置卷定义以 [`inventory/hosts.toml`](../inventory/hosts.toml) 为准，改动后运行 `make gen && make check && make test`。
 
 ---
 
@@ -8,8 +8,10 @@
 
 | 文档 / 视图 | 用途 | 更新方式 |
 |---|---|---|
+| [`AGENTS.md`](../AGENTS.md) | 工具仓 Agent 执行契约（唯一入口契约、守护/备份/变更台账纪律与红线） | 手工维护 |
+| [`docs/OPS-HANDBOOK.md`](OPS-HANDBOOK.md) | **L4 运维权威手册（属主具名采纳）**：组件、备份、恢复验证、变更与故障处理权威 | 手工维护（属主采纳） |
 | [`README.md`](../README.md) | 仓库首页、一页看懂、常用命令与目录结构 | 手工维护 |
-| [`generated/INVENTORY.md`](../generated/INVENTORY.md) | 全舰队机器清单可读视图（38 台：标准名 / ID / 别名 / 状态 / 地址） | `make gen` 自动生成 |
+| [`generated/INVENTORY.md`](../generated/INVENTORY.md) | 全舰队机器清单可读视图（标准名 / ID / 别名 / 状态 / 地址；台数以清单真源与生成视图实时为准） | `make gen` 自动生成 |
 | [`generated/PORTS.md`](../generated/PORTS.md) | 机器 × 端点 × 端口监听与可达面台账 | `make gen` 自动生成 |
 | [`generated/VOLUMES.md`](../generated/VOLUMES.md) | 外置磁盘卷 UUID 角色台账 | `make gen` 自动生成 |
 | [`PHYSICAL-LABELS.md`](PHYSICAL-LABELS.md) | 单位机柜物理贴标规范、实机序列号、MAC 与 `identify_node.py` 寻机指南 | 实机核对更新 |
@@ -21,7 +23,7 @@
 
 | 文档 | 职责 |
 |---|---|
-| [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、38 节点分类与 SLA 分级、OS/无头服务基线 |
+| [`ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md) | **现行核心架构**：四码合一命名规范、All-Tailscale 管理面统一、节点分类与 SLA 分级（节点数以清单真源为准）、OS/无头服务基线 |
 | [`PLAN-five-node-onboarding.md`](PLAN-five-node-onboarding.md) | **5 台待纳管设备方案**：`unit-nas-01`（Docker TS + 备份库）、X99（`unit-hv-05`）、2× Mac mini 2011（`unit-bot-09/10`）、国产化电脑（`unit-bot-11`） |
 | [`PLAN-2026-12-05-unit-site-reliability.md`](PLAN-2026-12-05-unit-site-reliability.md) | **单位站点可靠性系统性方案**（2026-12-05 事故后）：崩溃自愈 / 带外诊断 / 链路兜底 / 监控前置四条线，A 类仓内任务 + B 类现场与授权任务 + 验收矩阵 |
 | [`PLAN-2026-12-09-alert-signal-governance.md`](PLAN-2026-12-09-alert-signal-governance.md) | **告警信号治理方案**（2026-12-09，设计稿）：中枢 35 条 firing 里 21 条是 `reach`，实测 19/20 在同一 zone ⇒ 域级判据放宽 + 单机键互斥 + 站级哨兵三层；含根因观测缺口与验收矩阵 |

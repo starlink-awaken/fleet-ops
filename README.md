@@ -8,6 +8,7 @@
 
 | 想做什么 | 看哪里 / 跑什么 |
 |---|---|
+| **Agent 执行契约 / L4 运维权威** | **[`AGENTS.md`](AGENTS.md)**（本仓执行契约）与 **[`docs/OPS-HANDBOOK.md`](docs/OPS-HANDBOOK.md)**（L4 运维权威手册，属主具名采纳） |
 | **OPS 资料总导航** | **[`docs/INDEX.md`](docs/INDEX.md)**（架构、Runbook、配置真源、工具速查全索引） |
 | **现行 V6.2 架构规范** | **[`docs/ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md`](docs/ARCHITECTURE-V6.2-UNIFIED-TAILSCALE.md)**（四码合一 + All-Tailscale） |
 | **看全部机器清单(可读版)** | **`generated/INVENTORY.md`**(由清单自动生成:统一访问名 + 稳定 ID + 域×状态汇总 + 每台备注) |

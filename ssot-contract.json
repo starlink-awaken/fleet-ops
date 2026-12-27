@@ -10,9 +10,21 @@
   "forbidden_patterns": [
     {
       "regex": "38 台|38 节点",
-      "globs": ["docs/INDEX.md"],
+      "globs": [
+        "docs/INDEX.md",
+        "README.md"
+      ],
       "exclude_globs": [],
       "reason": "docs/INDEX.md 曾把清单台数写死为 38（实际已增至 43），禁止硬编码现况台数回流；台数以 inventory/hosts.toml 与 generated/INVENTORY.md 为准"
+    },
+    {
+      "regex": "(39|24)\\s*节点|60\\s*服务|\\d+\\s*个\\s*job\\s*的日志|\\d+\\s*节点自动发现",
+      "globs": [
+        "AGENTS.md",
+        "docs/OPS-HANDBOOK.md"
+      ],
+      "exclude_globs": [],
+      "reason": "AGENTS.md 守护表与 OPS-HANDBOOK 架构图禁写会漂移的节点/服务/job 现况台数（节点真源 inventory/hosts.toml，服务真源 config/tailscale-service-registry.toml）"
     }
   ],
   "required_pointers": [

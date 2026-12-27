@@ -13,7 +13,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 | 守护 | Label | 周期 | 职责 | 脚本 |
 |---|---|---|---|---|
-| 网络自愈 | `com.local.fleet-net-heal` | 5min | node_exporter 僵死重启（39 节点自动发现 + SSH 白名单） | `tools/fleet-net-heal.sh` |
+| 网络自愈 | `com.local.fleet-net-heal` | 5min | node_exporter 僵死重启（Tailscale 节点自动发现 + SSH 白名单） | `tools/fleet-net-heal.sh` |
 | Tailscale 守护 | `com.local.fleet-tailscale-guard` | 5min | tailscaled 掉线恢复（LAN 优先双通道） | `tools/fleet-tailscale-guard.sh` |
 | 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 上述守护自身健康 5 项检查 | `tools/fleet-guard-watchdog.sh` |
 | 监控栈自愈 | `com.genesis.monitor-heal` | 5min | **Prometheus/Grafana 进程不在自动拉起** | `tools/fleet-monitor-heal.sh` |

@@ -75,3 +75,14 @@ sudo sh -c 'printf "block return-rst in quick inet6 proto tcp from ! fd7a::/48 t
 2. `sudo launchctl asuser 501 launchctl bootstrap gui/501 ...`(需 sudo, mini 无免密)
 3. **cron 保活 = 正式设计非临时**(mini 已定案: */5 检查端口没监听就拉起; crontab 行带"勿撤"注释——2026-11-09 曾被误当临时兜底撤掉, 服务空窗 15 分钟)
 **注意**: osascript 提权弹窗在无人值守时段会卡死会话(2026-11-07 教训), 远程时段别用。
+
+## 8. MBP(infer-01) 默认路由丢失→tailscale 掉线案(2026-12-17 破案+兜底)
+
+**症状**: 在家连不上单位 MBP: tailscale 里 `mobile-mac-01`(100.68.80.44) 显示 offline, ssh/5900 超时; 但从 studio(unit-mac-01) 经单位 LAN `192.168.17.248` 能 ssh 进去。
+**现场**: `route -n get default` → "not in table"(只剩带 ifscope 的 default: en11→192.168.17.254、en10/en12→192.168.77.1); en0 Wi-Fi 有地址(192.168.47.67/21, 网关 192.168.40.254)但没默认路由; ping 223.5.5.5 全丢; `tailscale netcheck` UDP false / no IPv4 addr。旁证: 该 Wi-Fi DHCP 租约仅 60s(约每 26s 续租一次, 日志次次 BOUND), 单位 DNS 202.106.0.20 偶发超时。
+**免 sudo 急救**: `networksetup -setairportpower en0 off; sleep 2; ... on` → 默认路由/外网/tailscale 全回来。
+**带外入口**(tailscale 挂了也能进): Mac mini `~/.ssh/config` 的 `Host mbp-lan`(HostName 192.168.17.248, ProxyJump studio) —— 走单位有线网口 en11, 不依赖 Wi-Fi/tailscale。
+**兜底(已部署)**:
+1. MBP: `~/.local/bin/route-guard.sh` + LaunchAgent `com.local.route-guard`(60s): 无默认路由或 ping 223.5.5.5 不通(默认路由在时先隔 3s 复测防抖) → 自动 toggle Wi-Fi en0, 冷却 120s; 日志 `~/.local/state/route-guard/route-guard.log`。
+2. control-01: `~/.local/bin/mbp-route-beat.sh` + LaunchAgent `com.local.mbp-route-beat`(120s): tailscale ping 有 pong + TCP 22 可连才 `heartbeat.py beat mbp-route`; 声明在 `config/heartbeats.toml`(ttl 600 × grace 1.5 → 900s 告警), 经 cycle.sh → `heartbeat.py check --notify --hub unit-mac-03`。
+**注意**: 外网判据必须用 IP(ping 223.5.5.5), 别用域名 curl —— 单位 DNS 偶发超时会误判成断网白切 Wi-Fi。根因未 100% 锁定(MBP 有 4 张网卡都带默认网关, 疑多默认路由竞争 + 60s 短租约下的路由抖动); en13(169.254 自配地址, DHCP 一直 no server)疑似无用网卡, 待现场处理。

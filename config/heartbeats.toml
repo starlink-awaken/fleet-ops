@@ -55,3 +55,11 @@ host = "infer-01"
 ttl = 900
 source = "file:~/Project/fleet-ops/hawkui/health.json"
 note = "HawkUI 面板(server.py :3000)存活; watcher 每 60s 自写健康文件, mtime 即心跳。已知盲区(接受): 本心跳仅 MBP 醒着时有效——合盖/关机期间无人核对(面板与核对者同机)。面板进程级故障由 launchd KeepAlive 兜底重启。"
+
+# 2026-12-17 增: MBP(infer-01) 多网卡默认路由丢失事故的补口。
+# control-01 每 2 分钟 tailscale ping MBP(100.68.80.44), 可达才调 heartbeat.py beat mbp-route。
+[[heartbeat]]
+name = "mbp-route"
+host = "control-01"
+ttl = 600
+note = "MBP(infer-01) 可达性探针: control-01 侧 ~/.local/bin/mbp-route-beat.sh + LaunchAgent com.local.mbp-route-beat 每 120s 探一次, 可达才写心跳; 连续不可达 => 超时(ttl 600s x grace 1.5 = 900s)告警。来源: 2026-12-17 20:09 MBP 丢默认路由致 tailscale 掉线约 29 分钟无人发现。"

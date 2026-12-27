@@ -417,3 +417,13 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 **识别方法**：台账中出现 `_guard` 记录即表示该轮因 tailscale 无响应被跳过，
 **不代表**任何节点状态变化；连续多轮 `_guard` 才说明本机 tailscale 本身有故障。
+
+## 十四、GitHub Actions self-hosted Runner 代理与安全重启（2026-12-27 新增）
+
+- **运行实例与守护**：world-genesis 仓的 `Read-only Validation` 跑在本机 self-hosted runner `genesis-mac-01`（根目录 `~/actions-runner-genesis`），launchd 标签为 `com.github.actions.runner-genesis`（`KeepAlive=true`，plist 位于 `~/Library/LaunchAgents/com.github.actions.runner-genesis.plist`，直跑 `run.sh`）。**注意**：目录内自带 `svc.sh` 写的是旧标签 `actions.runner.starlink-awaken-world-genesis.genesis-mac-01`，不要拿 `svc.sh stop/start` 管本实例。
+- **出站代理配置（2026-12-27 配置，`C` 已生效并 online）**：`~/actions-runner-genesis/.env` 写入 `http_proxy` / `https_proxy` / `HTTP_PROXY` / `HTTPS_PROXY` = `http://127.0.0.1:7890`，以及 `no_proxy` / `NO_PROXY`（排除 `localhost,127.0.0.1,::1,.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,.ts.net`）。原因：runner 无代理环境时 checkout 直连 GitHub 拉 pack 曾卡超过 5 分钟并触发 checkout 多次重试。另 `_work/world-genesis/world-genesis/.git/config` 配置了仅对 `https://github.com` 生效的 `http.https://github.com.proxy` 作为双保险（`.git/config` 改动不入库；若 runner 重建 `_work` 目录需以 `.env` 为准）。`.env` 原文件备份在 `/tmp/runner.env.bak-20261227T060304Z`。
+- **安全重启流程（严禁在有任务执行时重启，会打断正在跑的 job）**：
+  1. 确认空闲：`gh run list --limit 15 --json databaseId,status` 无 `in_progress`/`queued`；`pgrep -fl Runner.Worker` 无输出；`gh api repos/starlink-awaken/world-genesis/actions/runners` 中 `genesis-mac-01` 为 `busy=false`。
+  2. 重启：`launchctl kickstart -k gui/$(id -u)/com.github.actions.runner-genesis`。
+  3. 回读：等约 15–20 秒后用上面的 `gh api` 确认 `status=online`，且 `~/actions-runner-genesis/logs/runner.log` 尾部出现 `Connected to GitHub` 与 `Listening for Jobs`。（注：macOS `ps eww` 只显示启动栈初始环境，看不到 .NET 后续加载 `.env` 的变量；代理是否在 job 内生效应以运行时 `git-remote-https` 子进程 `lsof` 连接目标 `127.0.0.1:7890` 或 fetch 表现实证。）
+  4. 回滚：用备份恢复原 `.env` 后按同样空闲门禁重复重启；该变更须同步 `tools/fleet-change-log.sh record github-runner ...` 登记台账。

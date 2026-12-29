@@ -618,25 +618,25 @@ Host unit-studio-01 unit-studio unit-studio-ts unit-mac-02
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Match host unit-studio-01 exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
-    HostName 192.168.77.200
+Match host unit-studio-01 exec "nc -z -G 1 192.168.46.121 22 >/dev/null 2>&1"
+    HostName 192.168.46.121
 Match host unit-studio-01
     HostName 100.124.50.75
-Match host unit-studio exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
-    HostName 192.168.77.200
+Match host unit-studio exec "nc -z -G 1 192.168.46.121 22 >/dev/null 2>&1"
+    HostName 192.168.46.121
 Match host unit-studio
     HostName 100.124.50.75
-Match host unit-studio-ts exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
-    HostName 192.168.77.200
+Match host unit-studio-ts exec "nc -z -G 1 192.168.46.121 22 >/dev/null 2>&1"
+    HostName 192.168.46.121
 Match host unit-studio-ts
     HostName 100.124.50.75
-Match host unit-mac-02 exec "nc -z -G 1 192.168.77.200 22 >/dev/null 2>&1"
-    HostName 192.168.77.200
+Match host unit-mac-02 exec "nc -z -G 1 192.168.46.121 22 >/dev/null 2>&1"
+    HostName 192.168.46.121
 Match host unit-mac-02
     HostName 100.124.50.75
 
 Host unit-studio-lan
-    HostName 192.168.77.200
+    HostName 192.168.46.121
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
@@ -836,21 +836,21 @@ Host unit-mac-03 unit-mini-01 unit-m4pro
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Match host unit-mac-03 exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
-    HostName 192.168.77.203
+Match host unit-mac-03 exec "nc -z -G 1 192.168.46.81 22 >/dev/null 2>&1"
+    HostName 192.168.46.81
 Match host unit-mac-03
     HostName 100.93.88.38
-Match host unit-mini-01 exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
-    HostName 192.168.77.203
+Match host unit-mini-01 exec "nc -z -G 1 192.168.46.81 22 >/dev/null 2>&1"
+    HostName 192.168.46.81
 Match host unit-mini-01
     HostName 100.93.88.38
-Match host unit-m4pro exec "nc -z -G 1 192.168.77.203 22 >/dev/null 2>&1"
-    HostName 192.168.77.203
+Match host unit-m4pro exec "nc -z -G 1 192.168.46.81 22 >/dev/null 2>&1"
+    HostName 192.168.46.81
 Match host unit-m4pro
     HostName 100.93.88.38
 
 Host unit-mac-03-lan
-    HostName 192.168.77.203
+    HostName 192.168.46.81
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes
@@ -871,13 +871,13 @@ Host unit-mac-04
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Match host unit-mac-04 exec "nc -z -G 1 192.168.77.204 22 >/dev/null 2>&1"
-    HostName 192.168.77.204
+Match host unit-mac-04 exec "nc -z -G 1 192.168.40.102 22 >/dev/null 2>&1"
+    HostName 192.168.40.102
 Match host unit-mac-04
     HostName 100.106.3.109
 
 Host unit-mac-04-lan
-    HostName 192.168.77.204
+    HostName 192.168.40.102
     User xiamingxing
     IdentityFile ~/.ssh/id_ed25519
     IdentitiesOnly yes

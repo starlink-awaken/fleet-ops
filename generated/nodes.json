@@ -678,7 +678,7 @@
       ],
       "display_name": "单位 Mac Studio 02",
       "id": "unit-studio-01",
-      "lan_ip": "192.168.77.200",
+      "lan_ip": "192.168.46.121",
       "node_types": [
         "compute",
         "app"
@@ -805,7 +805,7 @@
       ],
       "display_name": "单位 Mac mini 03 · M4 Pro",
       "id": "unit-mac-03",
-      "lan_ip": "192.168.77.203",
+      "lan_ip": "192.168.46.81",
       "node_types": [
         "compute",
         "ops",
@@ -829,7 +829,7 @@
       "aliases": [],
       "display_name": "单位 Mac Studio 03 · 128GB",
       "id": "unit-mac-04",
-      "lan_ip": "192.168.77.204",
+      "lan_ip": "192.168.40.102",
       "node_types": [
         "compute"
       ],

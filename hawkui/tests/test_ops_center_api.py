@@ -147,6 +147,16 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         async with self.client.get("/api/product/entries", headers={"Host": "127.0.0.1:3000"}) as response:
             self.assertEqual(response.status, 200)
 
+    async def test_catalog_boundary_rejects_non_loopback_transport_peer_with_loopback_host(self):
+        from types import SimpleNamespace
+
+        request = SimpleNamespace(
+            remote="127.0.0.1",
+            host="127.0.0.1:3000",
+            transport=SimpleNamespace(get_extra_info=lambda name: ("198.51.100.7", 40000)),
+        )
+        self.assertTrue(server._catalog_request_blocked(request))
+
     async def test_effective_hawkui_port_is_shared_by_listener_and_catalog_probe(self):
         from unittest.mock import patch
 

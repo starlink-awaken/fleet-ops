@@ -38,10 +38,13 @@ import os
 import re
 import secrets
 import shlex
+import subprocess
 import sys
-import urllib.parse
 import time
 import tomllib
+import platform as _pf
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from aiohttp import web, WSMsgType
@@ -476,6 +479,7 @@ def build_snapshot() -> dict:
         "ts": state["ts"] if valid_epoch(state.get("ts"), now) else None,
         "collector": state.get("collector", ""),
         "age_s": round(age, 1) if age is not None else None,
+        "stale_after_s": 15 * 60,
         "stale": is_stale(state, now),
         "collection_scope": state.get("collection_scope", "unknown"),
         "selected_host_ids": state.get("selected_host_ids", []),
@@ -706,6 +710,11 @@ _IS_MAC = _pf2.system() == "Darwin"
 PROM = _os.environ.get("FLEET_PROM_URL") or ("http://127.0.0.1:9091" if _IS_MAC else "http://100.68.80.44:9091")
 PROBE = _os.environ.get("FLEET_PROBE_URL") or ("http://127.0.0.1:9200" if _IS_MAC else "http://100.68.80.44:9200")
 
+product_probe_reader_key = web.AppKey("product_probe_reader", object)
+PRODUCT_ENTRIES_ENABLED_KEY = web.AppKey("product_entries_enabled", bool)
+_PRODUCT_REQUEST_BOUNDARY_KEY = web.AppKey("product_request_boundary", object)
+_EFFECTIVE_HAWKUI_PORT_KEY = web.AppKey("effective_hawkui_port", int)
+
 
 def _http_json(url: str, timeout: float = 6.0):
     """极简 HTTP GET（标准库，避免引入新依赖）"""
@@ -718,8 +727,128 @@ def _http_json(url: str, timeout: float = 6.0):
         return None
 
 
+def _http_status(url: str, timeout: float = 6.0, allowed_host: str | None = None):
+    import urllib.request
+    if allowed_host is None or urllib.parse.urlparse(url).hostname != allowed_host:
+        return None
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(url, timeout=timeout) as response:
+            return response.status if response.geturl() == url else None
+    except urllib.error.HTTPError as response:
+        if response.geturl() != url or 300 <= response.code < 400:
+            return None
+        return response.code
+    except Exception:
+        return None
+
+
+def _http_text(url: str, timeout: float = 6.0):
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as response:
+            return response.read().decode()
+    except Exception:
+        return None
+
+
+def _catalog_request_blocked(request) -> bool:
+    try:
+        remote = request.remote
+        peername = request.transport.get_extra_info("peername") if request.transport else None
+        peer_ip = peername[0] if isinstance(peername, tuple) and peername else None
+        if remote not in {"127.0.0.1", "::1"} or peer_ip != remote or peer_ip not in {"127.0.0.1", "::1"}:
+            return True
+        authority = urllib.parse.urlsplit(f"http://{request.host}")
+        return authority.hostname not in {"127.0.0.1", "localhost", "::1"} or (authority.port is not None and not 0 < authority.port < 65536) or bool(authority.username or authority.password or authority.path or authority.query or authority.fragment)
+    except (IndexError, ValueError):
+        return True
+
+
+def _product_entry_probes(status_reader, overrides=None, hawkui_port=None) -> dict[str, dict]:
+    import time
+
+    now = time.time()
+    probes = {}
+    overrides = overrides or {}
+    for entry_id, url, expected_host, allowed_ports in (
+        ("hawkui", f"http://127.0.0.1:{hawkui_port or CONFIG['port']}/", "127.0.0.1", {str(hawkui_port or CONFIG['port'])}),
+        ("grafana-local", "http://127.0.0.1:3300/api/health", "127.0.0.1", {"3300"}),
+        ("prometheus", "http://127.0.0.1:9091/-/healthy", "127.0.0.1", {"9091"}),
+    ):
+        if entry_id in overrides:
+            probes[entry_id] = {**overrides[entry_id], "observed_at": None}
+            continue
+        if urllib.parse.urlparse(url).scheme != "http" or urllib.parse.urlparse(url).hostname != expected_host or (urllib.parse.urlparse(url).port is not None and str(urllib.parse.urlparse(url).port) not in allowed_ports):
+            probes[entry_id] = {"state": "UNKNOWN", "observed_at": None, "reason": "entry_endpoint_mismatch"}
+            continue
+        try:
+            status = status_reader(url, allowed_host=expected_host)
+        except Exception:
+            status = None
+        if not isinstance(status, int) or isinstance(status, bool) or status < 100 or status > 599:
+            probes[entry_id] = {"state": "UNKNOWN", "observed_at": None, "reason": "malformed"}
+        else:
+            probes[entry_id] = {
+                "state": "KNOWN" if status in (200, 401, 403) else "UNAVAILABLE",
+                "observed_at": now,
+                "reason": "auth_required" if status in (401, 403) else None if status == 200 else "probe_failed",
+            }
+    return probes
+
+
+async def h_product_entries(request):
+    import asyncio
+    import time
+    if __package__:
+        from .product_entries import project_catalog
+    else:
+        from product_entries import project_catalog
+
+    if request.query_string or request.app[_PRODUCT_REQUEST_BOUNDARY_KEY](request):
+        raise web.HTTPForbidden()
+    status_reader = request.app[product_probe_reader_key]
+    if request.app[PRODUCT_ENTRIES_ENABLED_KEY]:
+        overrides = {}
+        request_host = urllib.parse.urlparse("http://" + request.host).hostname or ""
+        try:
+            authority = request.host.rsplit(":", 1)
+            request_port = authority[1] if len(authority) == 2 else str(CONFIG["port"])
+        except (IndexError, ValueError):
+            request_port = ""
+        effective_port = request.app[_EFFECTIVE_HAWKUI_PORT_KEY]
+        if request_host in {"127.0.0.1", "localhost"} and request_port != str(effective_port):
+            overrides["hawkui"] = {"state": "UNKNOWN", "reason": "listener_port_mismatch"}
+        probe_reader = lambda url, **kwargs: status_reader(url, **kwargs)
+        if request.host.rsplit(":", 1)[0] not in {"127.0.0.1", "localhost"}:
+            overrides.update({"hawkui": {"state": "UNKNOWN", "reason": "host_untrusted"}, "grafana-local": {"state": "UNKNOWN", "reason": "host_untrusted"}, "prometheus": {"state": "UNKNOWN", "reason": "host_untrusted"}})
+        probes = await asyncio.get_running_loop().run_in_executor(None, _product_entry_probes, probe_reader, overrides, effective_port)
+    else:
+        probes = {}
+    return web.json_response(
+        project_catalog(Path(__file__).resolve().parents[1] / "config" / "product-entrypoints.json", probes, time.time()),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 async def h_ops_center(request):
     """运维中枢总览：把已建能力聚合成一页"""
+    def provider_state(payload, collection_key):
+        if not isinstance(payload, dict) or payload.get("status") != "success":
+            return "UNKNOWN", None
+        data = payload.get("data")
+        values = data.get(collection_key) if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            return "UNKNOWN", None
+        if any(not isinstance(item, dict) for item in values):
+            return "UNKNOWN", None
+        return values
+
     import asyncio
 
     def fetch_prom():
@@ -732,60 +861,99 @@ async def h_ops_center(request):
     def fetch_rules():
         return _http_json(f"{PROM}/api/v1/rules")
 
-    def fetch_probe():
-        try:
-            import urllib.request
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(f"{PROBE}/metrics", timeout=6) as r:
-                return r.read().decode()
-        except Exception:
-            return ""
+    def fetch_probe_text(url: str):
+        return _http_text(url)
 
     loop = asyncio.get_event_loop()
     targets, rules, probe_text = await asyncio.gather(
         loop.run_in_executor(None, fetch_targets),
         loop.run_in_executor(None, fetch_rules),
-        loop.run_in_executor(None, fetch_probe),
+        loop.run_in_executor(None, fetch_probe_text, f"{PROBE}/metrics"),
     )
 
-    # Prometheus targets
-    tg = (targets or {}).get("data", {}).get("activeTargets", [])
-    t_up = sum(1 for t in tg if t.get("health") == "up")
-    t_down = [{"instance": t.get("labels", {}).get("instance"), "url": t.get("scrapeUrl")}
-              for t in tg if t.get("health") != "up"]
+    tg = provider_state(targets, "activeTargets")
+    target_state = "UNKNOWN" if tg is None else "NORMAL"
+    target_fields_valid = target_state != "UNKNOWN" and all(
+        isinstance(t, dict)
+        and isinstance(t.get("health"), str) and t.get("health") in {"up", "down", "unknown"}
+        and (t.get("labels") is None or isinstance(t.get("labels"), dict))
+        and (t.get("labels") is None or isinstance(t["labels"].get("instance"), (str, type(None))))
+        and isinstance(t.get("scrapeUrl"), (str, type(None)))
+        for t in tg
+    )
+    if not target_fields_valid:
+        target_state, tg = "UNKNOWN", []
+    targets_valid = target_state != "UNKNOWN"
+    target_count = len(tg)
+    no_targets_configured = targets_valid and not tg
+    all_targets_down = targets_valid and bool(tg) and not any(item.get("health") == "up" for item in tg)
+    if no_targets_configured or all_targets_down:
+        target_state = "DEGRADED"
+    t_up = sum(1 for t in tg if t.get("health") == "up") if target_state != "UNKNOWN" else None
+    t_down = ([{"instance": (t.get("labels") or {}).get("instance"), "url": t.get("scrapeUrl")}
+               for t in tg if t.get("health") != "up"] if target_state != "UNKNOWN" else [])
 
-    # Prometheus rules
-    rl = []
-    for g in (rules or {}).get("data", {}).get("groups", []):
-        for r in g.get("rules", []):
-            rl.append({
-                "name": r.get("name"),
-                "state": r.get("state"),
-                "error": bool(r.get("lastError")),
-            })
+    groups = provider_state(rules, "groups")
+    rules_state = "UNKNOWN" if groups is None else "NORMAL"
+    rules_valid = rules_state != "UNKNOWN" and all(
+        isinstance(g, dict) and isinstance(g.get("rules"), list) and all(
+            isinstance(r, dict)
+            and (
+                (r.get("type") == "alerting" and isinstance(r.get("state"), str) and r.get("state") in {"firing", "pending", "inactive"})
+                or (r.get("type") == "recording" and isinstance(r.get("query"), str))
+            )
+            and isinstance(r.get("name"), (str, type(None)))
+            and isinstance(r.get("lastError"), (str, type(None)))
+            for r in g["rules"]
+        )
+        for g in groups
+    )
+    if not rules_valid:
+        rules_state, groups = "UNKNOWN", []
+    rl = [{"name": r.get("name"), "state": r.get("state") if r.get("type") == "alerting" else None,
+           "query": r.get("query") if r.get("type") == "recording" else None,
+           "type": r.get("type"), "error": bool(r.get("lastError"))}
+          for g in groups for r in g["rules"]]
     r_firing = [r for r in rl if r["state"] == "firing"]
     r_errors = [r for r in rl if r["error"]]
+    r_total = sum(len(g["rules"]) for g in groups) if rules_state != "UNKNOWN" else None
+    rule_state = "UNKNOWN" if rules_state == "UNKNOWN" else "DEGRADED" if r_errors else "NORMAL"
 
     # service-probe metrics
     svc_total = svc_up = 0
     svc_down = []
-    for line in (probe_text or "").splitlines():
-        if not line.startswith("fleet_service_up{"):
-            continue
-        svc_total += 1
-        m = re.search(r'svc_name="([^"]+)"', line)
-        name = m.group(1) if m else "?"
-        val = line.rsplit(" ", 1)[-1].strip()
-        if val == "1":
-            svc_up += 1
-        else:
-            svc_down.append(name)
+    service_samples = 0
+    service_malformed_samples = 0
+    if probe_text is not None:
+        for line in probe_text.splitlines():
+            if not line.startswith("fleet_service_up{"):
+                continue
+            label_match = re.search(r'^[^{}]+\{([^}]*)\}', line)
+            value_match = re.search(r"\s+(-?\d+(?:\.\d+)?)\s*$", line)
+            if not label_match or not value_match:
+                service_malformed_samples += 1
+                continue
+            labels = {}
+            for label in re.finditer(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"', label_match.group(1)):
+                labels[label.group(1)] = re.sub(r'\\([\\"n])', lambda m: {"n": "\n", '"': '"', "\\": "\\"}[m.group(1)], label.group(2))
+            if not labels.get("svc_name"):
+                service_malformed_samples += 1
+                continue
+            service_samples += 1
+            svc_total += 1
+            name = labels["svc_name"]
+            sample_value = float(value_match.group(1))
+            if sample_value not in (0.0, 1.0):
+                service_malformed_samples += 1
+            elif sample_value == 1.0:
+                svc_up += 1
+            else:
+                svc_down.append(name)
 
     # 守护状态（macOS launchctl / Linux systemd 双平台）
     guards = []
-    import subprocess
     import time as _t
-    import platform as _pf
+    import subprocess
     is_mac = _pf.system() == "Darwin"
     # 先取一次 launchctl 全量（macOS），避免每项都调
     _launchd_list = ""
@@ -830,11 +998,30 @@ async def h_ops_center(request):
             "stale": (age is not None and age > max_age),
         })
 
+    rules_valid = rules_state != "UNKNOWN"
     return web.json_response({
         "ts": _t.time(),
-        "prometheus": {"up": t_up, "total": len(tg), "down": t_down},
-        "rules": {"total": len(rl), "firing": r_firing, "errors": r_errors},
-        "services": {"total": svc_total, "up": svc_up, "down": svc_down},
+        "prometheus": {
+            "state": target_state if targets_valid else "UNKNOWN",
+            "up": t_up,
+            "total": target_count if targets_valid else None,
+            "down": t_down if targets_valid else [],
+            "error": ("Prometheus targets unavailable" if not targets_valid else
+                      "Prometheus target set is empty" if no_targets_configured else
+                      "all Prometheus targets are down or unknown" if all_targets_down else None),
+        },
+        "rules": {"state": rule_state, "total": r_total, "firing": r_firing, "errors": r_errors, "error": None if rules_state != "UNKNOWN" else "Prometheus rules unavailable"},
+        "services": {
+            "state": "UNKNOWN" if probe_text is None or (probe_text.strip() and service_samples == 0) else "DEGRADED" if service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
+            "total": svc_total if probe_text is not None else None,
+            "up": svc_up if probe_text is not None else None,
+            "down": svc_down,
+            "error": ("service-probe metrics unavailable" if probe_text is None else
+                      f"service-probe response incomplete ({service_malformed_samples} malformed samples)" if service_malformed_samples else
+                      "service-probe response malformed" if probe_text.strip() and service_samples == 0 else
+                      "service-probe returned no samples" if service_samples == 0 else
+                      "no service probe is reachable" if svc_up == 0 else None),
+        },
         "guards": guards,
     })
 
@@ -878,12 +1065,13 @@ async def h_ops_health(request):
             with opener.open(url, timeout=5) as r:
                 return r.status
         except Exception as e:
-            return getattr(e, "code", 0)
+            return getattr(e, "code", None)
 
     results = await asyncio.gather(*[
         loop.run_in_executor(None, check, u) for u in deps.values()
     ])
     return web.json_response({
+        "state": "KNOWN" if all(isinstance(value, int) for value in results) else "UNKNOWN",
         "ts": __import__("time").time(),
         "deps": {k: v for k, v in zip(deps.keys(), results)},
     })
@@ -1312,7 +1500,9 @@ async def _static_no_cache(request, handler):
     return resp
 
 
-def make_app(*, config_path: Path | None = None, state_path: Path | None = None) -> web.Application:
+def make_app(*, config_path: Path | None = None, state_path: Path | None = None,
+             product_probe_reader=None, product_request_boundary=None,
+             enable_live_http=True) -> web.Application:
     global CONFIG, CONFIG_PATH, FLEET_STATE
     if config_path is not None:
         CONFIG_PATH = Path(config_path)
@@ -1322,8 +1512,13 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None)
     _cache.update(state_mtime=0.0, state=None)
     _topo_cache.update(at=0.0, data=None)
     app = web.Application(middlewares=[_static_no_cache])
+    app[PRODUCT_ENTRIES_ENABLED_KEY] = enable_live_http
+    app[_PRODUCT_REQUEST_BOUNDARY_KEY] = product_request_boundary or _catalog_request_blocked
+    app[product_probe_reader_key] = product_probe_reader or _http_status
+    app[_EFFECTIVE_HAWKUI_PORT_KEY] = int(_os.environ.get("HAWKUI_PORT", CONFIG["port"]))
     app.router.add_get("/", h_index)
     app.router.add_get("/api/overview", h_overview)
+    app.router.add_get("/api/product/entries", h_product_entries, allow_head=False)
     app.router.add_get("/api/ops-center", h_ops_center)
     app.router.add_get("/api/ops-firing", h_ops_firing)
     app.router.add_get("/api/ops-health", h_ops_health)

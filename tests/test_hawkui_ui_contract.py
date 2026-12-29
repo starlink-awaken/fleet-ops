@@ -113,6 +113,23 @@ class UiContract(unittest.TestCase):
         for needle in ('observation_source', 'observation_result'):
             self.assertIn(needle, script, f'app.js 未读取观测字段: {needle}')
 
+    def test_hawkui_center_rejects_zero_healthy_state_for_unknown_provider(self):
+        script = (WEB / "app.js").read_text()
+        text = html()
+        self.assertIn('dataState: "UNKNOWN"', script)
+        self.assertIn('centerHealth.value = hRes.ok && hRes.data && hRes.data.deps', script)
+        self.assertIn('if (tab.value === "center") loadCenter()', script)
+        self.assertIn('productEntriesStale = computed(() => (Number.isFinite(center.value.productEntriesReceivedAt)', script)
+        self.assertIn('host.carried_forward = carriedForward', script)
+        self.assertIn("center.dataState !== 'KNOWN' || !center.prometheus", text)
+        self.assertIn("center.lastSuccessfulCenterTs ? fmtAge(centerAge) : '无成功记录'", text)
+        self.assertIn("guardUnknownCount ? 'unknown'", text)
+        self.assertIn("角色：导航门户（注册）", text)
+        self.assertIn("项目治理（独立域）", text)
+        self.assertIn("Monitoring &amp; logs", text)
+        self.assertIn("采集数据过期 · 当前未知", text)
+        self.assertIn("center.productEntriesState === 'ERROR'", text)
+
     def test_expected_offline_is_projected_from_inventory(self):
         """清单声明 expected_offline 的主机 ⇒ 快照带该标记(离线属预期, 不是故障)。"""
         tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())

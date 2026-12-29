@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "entries": [
+    {
+      "id": "hawkui",
+      "domain": "fleet-ops",
+      "label": "HawkUI",
+      "role": "ops-console",
+      "href": "/",
+      "access": "same-origin",
+      "owner_state": "UNKNOWN",
+      "probe_id": "hawkui",
+      "stale_after_s": 60
+    },
+    {
+      "id": "grafana-local",
+      "domain": "fleet-ops",
+      "label": "Grafana local",
+      "role": "dashboards",
+      "href": "http://127.0.0.1:3300",
+      "access": "loopback",
+      "owner_state": "UNKNOWN",
+      "probe_id": "grafana-local",
+      "stale_after_s": 60
+    },
+    {
+      "id": "prometheus",
+      "domain": "fleet-ops",
+      "label": "Prometheus",
+      "role": "metrics",
+      "href": "http://127.0.0.1:9091",
+      "access": "loopback",
+      "owner_state": "UNKNOWN",
+      "probe_id": "prometheus",
+      "stale_after_s": 60
+    },
+    {
+      "id": "alertmanager",
+      "domain": "fleet-ops",
+      "label": "Alertmanager",
+      "role": "alerts",
+      "href": "http://genesis-alertmanager.starling-lungfish.ts.net:9093",
+      "access": "tailnet",
+      "owner_state": "UNKNOWN",
+      "probe_id": null,
+      "stale_after_s": null
+    },
+    {
+      "id": "loki",
+      "domain": "fleet-ops",
+      "label": "Loki",
+      "role": "logs",
+      "href": "http://genesis-loki.starling-lungfish.ts.net:3100",
+      "access": "tailnet",
+      "owner_state": "UNKNOWN",
+      "probe_id": null,
+      "stale_after_s": null
+    },
+    {
+      "id": "swiftbar",
+      "domain": "fleet-ops",
+      "label": "SwiftBar",
+      "role": "menu-bar",
+      "href": null,
+      "access": "desktop",
+      "owner_state": "UNKNOWN",
+      "probe_id": null,
+      "stale_after_s": null
+    },
+    {
+      "id": "world-observatory",
+      "domain": "project-governance",
+      "label": "Genesis Gap / World Observatory",
+      "role": "project-observatory",
+      "href": "http://world-observatory.starling-lungfish.ts.net",
+      "access": "tailnet",
+      "owner_state": "UNKNOWN",
+      "probe_id": null,
+      "stale_after_s": null
+    },
+    {
+      "id": "fleet-hub",
+      "domain": "fleet-ops",
+      "label": "Fleet Hub",
+      "role": "navigation-portal",
+      "href": "http://fleet-hub.starling-lungfish.ts.net",
+      "access": "tailnet",
+      "owner_state": "UNKNOWN",
+      "probe_id": null,
+      "stale_after_s": null
+    }
+  ]
+}

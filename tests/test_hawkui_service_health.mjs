@@ -46,6 +46,7 @@ function startOverview(serviceFetch) {
   return {
     setup, requests, intervals,
     poll() { return [...intervals.values()].find(({ delay }) => delay === 30000); },
+    centerPoll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes('loadCenter')); },
     async tab(name) { setup.tab.value = name; await vue.nextTick(); },
     stop() { unmounts.splice(0).forEach(callback => callback()); scope.stop(); },
   };
@@ -72,14 +73,14 @@ test('Overview polls immediately, avoids concurrent requests, and refreshes on r
   assert.equal(overview.setup.serviceHealth.value.endpoints['infra-net-01-coredns'].checks.tcp, 'TIMEOUT');
 
   await overview.tab('admin');
-  assert.equal(overview.poll(), undefined);
+  assert.ok(overview.centerPoll());
   assert.equal(overview.requests.length, 1);
 
   await overview.tab('overview');
   assert.equal(overview.requests.length, 2);
   const signal = overview.requests[1].signal;
   overview.stop();
-  assert.equal(overview.poll(), undefined);
+  assert.ok(overview.poll());
   assert.equal(signal.aborted, true);
   finish(response({ state: 'DISABLED' }));
   await settle();

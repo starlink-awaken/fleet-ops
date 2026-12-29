@@ -15,7 +15,7 @@
 | **机柜无标签贴标与寻机** | **[`docs/PHYSICAL-LABELS.md`](docs/PHYSICAL-LABELS.md)** + `uv run --script tools/identify_node.py <节点>` |
 | 加/改一台机器 | 改 `inventory/hosts.toml` → `make gen && make check && make test` → `make sync-iterm2` |
 | 逐机验收网络加固与性能 | `uv run --script tools/maintenance_check.py`，见[逐机网络加固与性能验收](docs/RUNBOOK-machine-maintenance.md) |
-| 看全局状态（菜单栏 / Web） | SwiftBar `fleet.1m.py`（`make install-swiftbar`） / HawkUI（`http://127.0.0.1:3000`） |
+| **Fleet Ops 工作台 / 看全局状态** | **[HawkUI](hawkui/README.md)**（`http://127.0.0.1:3000`）优先；菜单栏速览用 SwiftBar `fleet.1m.py`（`make install-swiftbar`） |
 | 对账 Tailnet 漂移 | `make drift`（调用 `tools/drift_check.py`） |
 | 手动采集一轮 | `uv run --script tools/collect.py [--notify]` |
 | 发/恢复/静音一条告警 | `tools/notify.py send|resolve|silence` |
@@ -24,14 +24,28 @@
 | 推基线到 Linux | `ansible/`(先 `--check --diff`,见 `docs/RUNBOOK-linux-baseline.md`) |
 | 跑测试 | `make test`（unittest 主体 + pytest 纯函数风格模块，见[测试入口](#测试入口)） |
 
+## 工作台与产品边界
+
+**[HawkUI](hawkui/README.md) 是 Fleet Ops 工作台**：从舰队总览进入主机详情与运维观测；它组织已有事实与工具入口，不替代清单、配置真源或专用监控工具。
+
+| 专项工具（仓内运维文档） | 职责 |
+|---|---|
+| [Grafana](docs/OPS-HANDBOOK.md) | 仪表盘、趋势与深度分析 |
+| [Prometheus](docs/OPS-HANDBOOK.md) | 指标查询与抓取排障 |
+| [Alertmanager](docs/OPS-HANDBOOK.md) | 告警分组、路由与静默排查 |
+| [Loki](docs/OPS-HANDBOOK.md) | 日志检索与关联排障 |
+
+这些链接指向仓内文档，不表示工具当前可达或健康。
+
+**项目治理观察边界**：Genesis Gap / World Observatory 是独立的项目治理观察者，不是 Fleet Ops 舰队实时状态提供者；其治理信号不得替代主机、服务的实时健康证据。
+
+**Fleet Hub：`UNKNOWN`**。在本次观察窗口内未能识别或连通该服务；不能据此断言其属主、健康状态，或将其等同于 HawkUI、采集中枢或其他服务。服务身份与访问问题须由具名属主/创建者提供调查路径；此处不包含其完整 Tailnet URL，也不授权 DNS、ACL 或生产变更。
+
 ## 测试入口
 
-`make test` 是仓内**唯一**的测试入口，与 `.github/workflows/ci.yml` 的两步逐字对应：
+`make test` 是仓内**唯一**的全套测试入口；它依次运行 inventory norm、仓库 unittest、HawkUI API unittest、HawkUI / observation / catalog pytest contracts，以及 browser-independent Node.js 行为测试。CI 对应运行同一测试集合。
 
-1. `uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v` —— unittest 主体（`TestCase` 子类）。
-2. `uv run --with-requirements requirements-dev.txt --python 3.12 python -m pytest tests/test_world_observatory_agy.py tests/test_federated_config_projection.py -v` —— pytest 风格的纯函数模块。**unittest 只收 `TestCase` 子类 ⇒ 这两个模块在 unittest 入口下收集到 0 个用例**，必须显式再跑一次 pytest，否则它们从未被跑过（CI 绿 ≠ 跑过）。
-
-只跑第 2 步：`make test-pytest`。两个模块已改为 hermetic（真仓路径不可达时落到仓内 fixture，fixture 由守卫用例与真仓逐字段对账），故 CI runner 上没有本机绝对路径也能真跑。
+只运行 Python pytest contract 子集：`make test-pytest`。Node 行为测试可独立用 `node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs` 运行。
 
 ### 测试纪律
 

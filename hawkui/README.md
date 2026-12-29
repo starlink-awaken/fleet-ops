@@ -6,6 +6,10 @@
 - **前端**: Vue3 + ECharts 单页应用,零构建,vendor 本地化(`web/`)
 - **数据**: 只读 `~/.local/state/fleet-ops/`(state.json / history.jsonl / alerts.json)+ `tailscale status`,自身状态只写本目录 `config.json`
 
+## Fleet Ops 工作台角色
+
+HawkUI 是 Fleet Ops 工作台入口，组织舰队状态、主机详情、运维指标与工具导航。它只聚合既有只读状态，不是清单、配置或运维手册的替代事实源。Prometheus、Grafana、Alertmanager、Loki 仍按各自专业用途使用；World Observatory / Genesis Gap 是独立项目治理观察者，不提供舰队实时健康。入口目录的端点响应只表示端点收到响应，不等同于应用健康；未知/过期显示为未知，而不是健康或零。
+
 ## 快速启动
 
 ```bash

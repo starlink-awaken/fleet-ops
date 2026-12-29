@@ -44,6 +44,11 @@ class ServiceHealthAPITest(unittest.IsolatedAsyncioTestCase):
         for attribute in ("CONFIG_PATH", "CONFIG", "FLEET_STATE", "_cache", "_topo_cache"):
             original = getattr(server, attribute)
             self.addCleanup(setattr, server, attribute, original.copy() if isinstance(original, dict) else original)
+        self.original_http_status = server._http_status
+        self.addCleanup(setattr, server, "_http_status", self.original_http_status)
+        self.original_launchd_probe = server._pf.system
+        server._pf.system = lambda: "Linux"
+        self.addCleanup(setattr, server._pf, "system", self.original_launchd_probe)
 
     async def start_client(self, config=None):
         if config is not None:

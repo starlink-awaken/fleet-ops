@@ -1508,12 +1508,14 @@ body {
 .btn-refresh:hover { background: var(--surface-2); }
 .btn-refresh:disabled { opacity: .5; cursor: default; }
 
+.stale-summary-banner { grid-column: 1 / -1; margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--border-2); border-radius: var(--r-card); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-13); }
 .center-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s4); margin-bottom: var(--s6); }
 .center-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
   padding: var(--s5); display: flex; flex-direction: column; gap: var(--s2);
 }
 .center-card.ok { border-left: 3px solid var(--ok, #22c55e); }
+.center-card.unknown { border-left: 3px solid var(--border-2); background: var(--surface-2); }
 .center-card.warn { border-left: 3px solid var(--warn, #f59e0b); }
 .center-card.crit { border-left: 3px solid var(--crit, #ef4444); }
 .cc-label { font-size: var(--fs-12); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
@@ -1536,6 +1538,16 @@ body {
 .ct-badge.crit { background: rgba(239,68,68,.12); color: #dc2626; }
 .ct-badge.unknown { background: var(--surface-3); color: var(--ink-3); }
 .ct-stale { color: var(--crit, #ef4444); }
+.product-entry-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s4); }
+.product-entry-group { min-width: 0; padding: var(--s4); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-card); }
+.product-entry-group h3 { margin: 0 0 var(--s3); font-size: var(--fs-14); color: var(--ink-2); }
+.product-entry-list { display: grid; gap: var(--s2); }
+.product-entry-list .ct-link { display: flex; flex-direction: column; gap: var(--s1); }
+.product-entry-list .ct-link small { color: var(--ink-3); font-size: var(--fs-12); }
+.product-entry-list .ct-link.unknown { border-color: var(--border-2); color: var(--ink-2); }
+.product-entry-list .ct-link.unavailable { border-color: var(--warn, #f59e0b); }
+.product-entry-list .ct-link[aria-disabled="true"] { opacity: .7; cursor: default; }
+@media (max-width: 720px) { .product-entry-groups { grid-template-columns: 1fr; } }
 
 .center-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .ct-chip {

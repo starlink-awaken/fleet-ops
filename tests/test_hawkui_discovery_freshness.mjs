@@ -17,6 +17,8 @@ function sample(overrides = {}) {
     last_success_at: iso(base),
     fresh_until: iso(base + 30 * minute),
     counts,
+    observation_age_s: 0,
+    snapshot_age_s: 0,
     enrollment_receipts: {
       status: 'ok',
       checked_at: iso(base),
@@ -30,36 +32,89 @@ function sample(overrides = {}) {
 function mountDiscovery() {
   let now = base;
   const timers = new Map();
+  const intervals = new Map();
+  let setup;
   const context = createContext({
+    location: { protocol: "http:", host: "127.0.0.1", pathname: "/", search: "" },
+    history: { replaceState() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    AbortController: class { abort() {} },
+    WebSocket: class {
+      constructor() {
+        context.__latestWebSocket = this;
+        context.__wsInstances.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+      emit(message) { this.onmessage({data: JSON.stringify(message)}); }
+      close() { this.onclose?.(); }
+    },
     Date: class extends Date { static now() { return now; } },
+    __runMounted: [],
+    __wsInstances: [],
+    __mountedSetup: null,
     setTimeout(callback, delay) {
       const token = Symbol();
       timers.set(token, { callback, due: now + delay });
       return token;
     },
     clearTimeout(token) { timers.delete(token); },
+    setInterval(callback, delay) {
+      const token = Symbol();
+      intervals.set(token, { callback, delay });
+      return token;
+    },
+    clearInterval(token) { intervals.delete(token); },
   });
   const vue = runInContext(`${read('vendor/vue.global.prod.js')}\nVue`, context);
   const scope = vue.effectScope();
-  let setup;
+  context.process = { env: { NODE_ENV: "test" } };
   context.Vue = {
     ...vue,
-    createApp: component => ({ mount: () => { setup = scope.run(component.setup); } }),
-    onMounted() {},
+    effectScope: () => { const activeScope = vue.effectScope(); return new Proxy(activeScope, { get(target, prop) { if (prop === "run") return callback => target.run(() => { const result = callback(); context.__mountedSetup = result; return result; }); return target[prop]; } }); },
+    createApp: component => ({ mount: () => { context.__mountedSetup = scope.run(component.setup); context.__runMounted.forEach(callback => callback()); } }),
+    onMounted(callback) { context.__runMounted.push(callback); },
     onBeforeUnmount() {},
   };
   runInContext(read('app.js'), context);
   return {
-    get view() { return setup.deviceDiscovery.value; },
-    push(value) {
-      setup.hosts.value = [{ id: 'infra-ops-01', tailnet_device_discovery: value }];
+    get view() { return context.__mountedSetup.deviceDiscovery.value; },
+    get liveUpRatio() { return context.__mountedSetup.freshnessAdjustedUp.value; },
+    get liveUpCount() { return context.__mountedSetup.liveUpCount.value; },
+    get liveHostCount() { return context.__mountedSetup.liveHostCount.value; },
+    get liveSampledCount() { return context.__mountedSetup.liveSampledHosts.value.length; },
+    projectAge(host) { return context.__mountedSetup.projectedObservationAge(host); },
+    get fleetSnapshotAt() { return context.__mountedSetup.fleetSnapshotAt?.value ?? null; },
+    get stale() { return context.__mountedSetup.stale.value; },
+    get receiptAt() { return context.__mountedSetup.hosts.value[0]?.snapshot_received_at; },
+    get carriedForward() { return context.__mountedSetup.hosts.value.find(host => host.id === "infra-ops-02")?.carried_forward; },
+    isFresh(snapshotAt, snapshotAge, samples, now, ttl) { return context.__mountedSetup.isFleetSnapshotFresh(snapshotAt, snapshotAge, samples, now, ttl); },
+    get freshnessTick() { return [...intervals.values()].find(({ delay }) => delay === 1000); },
+    setFleet(value) {
+      const snapshotAge = (now - value.ts * 1000) / 1000;
+      const hosts = Object.fromEntries(Object.entries(context.__mountedSetup.hosts.value).map(([id, host]) => [id, {...host, snapshot_age_s: snapshotAge, snapshot_received_at: now}]));
+      context.__wsInstances.at(-1).emit({type: "snapshot", hosts, ts: value.ts, age_s: snapshotAge, stale_after_s: 900});
       return vue.nextTick();
     },
+    push(value) {
+      const host = { ...value, id: 'infra-ops-01', tailnet_device_discovery: value, observation_age_s: 0 };
+      const message = { type: "snapshot", hosts: { "infra-ops-01": host }, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "full", selected_host_ids: ["infra-ops-01"], collector: "test" };
+      context.__wsInstances.at(-1).emit(message);
+      return vue.nextTick();
+    },
+    pushPartial() {
+      const active = { id: "infra-ops-01", status: "up", observation_age_s: 0 };
+      const carried = { id: "infra-ops-02", status: "up", observation_age_s: 30, carried_forward: true };
+      context.__wsInstances.at(-1).emit({type: "snapshot", hosts: {"infra-ops-01": active, "infra-ops-02": carried}, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"]});
+      return vue.nextTick();
+    },
+    mount() { context.__runMounted.forEach(callback => callback()); return vue.nextTick(); },
     async advanceTo(target) {
       for (let iteration = 0; iteration < 20; iteration++) {
         const next = [...timers].sort(([, a], [, b]) => a.due - b.due)[0];
         if (!next || next[1].due > target) {
           now = target;
+          for (const timer of intervals.values()) timer.callback();
+          await vue.nextTick();
           return;
         }
         const [token, timer] = next;
@@ -91,6 +146,27 @@ test('device counts expire without a new WebSocket sample, after the independent
   await discovery.advanceTo(base + 30 * minute);
   assert.equal(discovery.view.status, 'stale');
   assert.equal(discovery.view.counts, null);
+});
+
+test('mounted WebSocket snapshot starts fresh and times out without another message', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  await discovery.push(sample({ observation_age_s: 0, status: "up" }));
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.liveUpRatio, 100);
+  assert.ok(discovery.receiptAt > 0);
+  assert.equal(discovery.projectAge({observation_age_s: 480, snapshot_age_s: 240, snapshot_received_at: base + 240 * 1000}), 480);
+  assert.equal(discovery.liveSampledCount, 1);
+  assert.equal(discovery.liveUpCount, 1);
+  await discovery.advanceTo(base + 15 * minute + 1);
+  assert.equal(discovery.stale, true);
+  assert.equal(discovery.liveUpRatio, null);
+  assert.equal(discovery.liveUpCount, null);
+  assert.equal(discovery.liveHostCount, null);
+  assert.equal(discovery.liveSampledCount, 0);
+  await discovery.pushPartial();
+  assert.equal(discovery.carriedForward, true);
 });
 
 test('failed, stale, and malformed device samples hide counts while valid receipts stay visible', async t => {

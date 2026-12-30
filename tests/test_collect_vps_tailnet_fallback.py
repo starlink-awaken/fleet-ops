@@ -144,6 +144,41 @@ class VpsTailnetFallbackTest(_PingStubbed):
         self.assertEqual(calls, ["74.211.101.240"])
         self.assertIn("tailnet 无对应节点", res["reason"])
 
+    def test_public_subprocess_timeout_also_falls_back_to_tailnet(self):
+        """公网撞 deadline 超时(TimeoutExpired, reply=None)也必须走 tailnet 回落，不能跳过。"""
+        calls = []
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                     connect_timeout=5):
+            calls.append(address)
+            if address == "43.142.115.242":
+                raise subprocess.TimeoutExpired("ssh", deadline)
+            return completed(0, stdout=GOOD_OUT)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run), \
+             patch.object(collect, "parse_vps_observer", return_value={"os": "linux"}):
+            res = collect.probe_vps_observer({}, host_id="tencent-sh")
+        self.assertEqual(res["state"], "up")
+        self.assertEqual(res["observer_transport"], "tailnet")
+        self.assertEqual(calls, ["43.142.115.242", "100.84.129.26"])
+
+    def test_public_deadline_uses_measured_budget_and_no_peer_reason_precise(self):
+        self.assertGreaterEqual(collect.VPS_PUBLIC_DEADLINE, 30)
+        seen = {}
+
+        def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
+                     connect_timeout=5):
+            seen["deadline"] = deadline
+            raise subprocess.TimeoutExpired("ssh", deadline)
+
+        with patch.object(collect, "_run_fixed_observer", side_effect=fake_run):
+            res = collect.probe_vps_observer({}, host_id="bwg2")
+        self.assertEqual(seen["deadline"], collect.VPS_PUBLIC_DEADLINE)
+        self.assertEqual(res["state"], "down")
+        self.assertEqual(res["observation_result"], "timeout")
+        self.assertIn("tailnet 无对应节点", res["reason"])
+        self.assertIn(str(collect.VPS_PUBLIC_DEADLINE), res["reason"])
+
     def test_tailnet_table_is_consistent(self):
         for hid, addr in collect.VPS_OBSERVER_TAILNET_TARGETS.items():
             self.assertIn(hid, collect.VPS_OBSERVER_TARGETS)

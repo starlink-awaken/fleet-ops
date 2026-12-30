@@ -162,12 +162,17 @@ class TailnetSocketResolution(unittest.TestCase):
 
 
 class RelayUnreachableAttribution(unittest.TestCase):
-    """合同 1 / 2 / 3 / 6: 回落失败后用 ping 判「节点还活着吗」。"""
+    """合同 1 / 2 / 3 / 6: 回落失败后用 ping 判「节点还活着吗」。
+
+    2026-12-30 订正：原用例写死 host_id="aly"，但 aly 的 tailnet 回落地址已于 2026-12-22
+    因重装后 tailscaled 未运行而移除，导致本类 3 条用例在上游持续失败（回落未触发）。
+    改用仍在 VPS_OBSERVER_TAILNET_TARGETS 中的 hk-vm（公网/tailnet 双地址），断言语义不变。
+    """
 
     def test_pong_after_tailnet_timeout_marks_relay_unreachable(self):
         with patch.object(collect, "_run_fixed_observer", side_effect=_ssh_always_timeout), \
              patch.object(collect, "_run_tailscale_ping", return_value=ping_result(stdout=PONG)) as ping:
-            res = collect.probe_vps_observer({}, host_id="aly")
+            res = collect.probe_vps_observer({}, host_id="hk-vm")
         self.assertEqual(res["state"], "down")
         self.assertEqual(res["observation_result"], "relay_unreachable")
         self.assertTrue(res["relay_unreachable"])
@@ -183,14 +188,14 @@ class RelayUnreachableAttribution(unittest.TestCase):
             return completed(255, stderr=BANNER_ERR if address.startswith("100.") else TIMEOUT_ERR)
         with patch.object(collect, "_run_fixed_observer", side_effect=fake_run), \
              patch.object(collect, "_run_tailscale_ping", return_value=ping_result(stdout=PONG)):
-            res = collect.probe_vps_observer({}, host_id="aly")
+            res = collect.probe_vps_observer({}, host_id="hk-vm")
         self.assertEqual(res.get("observation_result"), "relay_unreachable")
 
     def test_no_pong_keeps_plain_down(self):
         """tailnet 里**根本没有**这个节点 ⇒⇒ 照旧报失联(不许说「路径不可达」)。"""
         with patch.object(collect, "_run_fixed_observer", side_effect=_ssh_always_timeout), \
              patch.object(collect, "_run_tailscale_ping", return_value=ping_result(stdout=NO_PEER)):
-            res = collect.probe_vps_observer({}, host_id="aly")
+            res = collect.probe_vps_observer({}, host_id="hk-vm")
         self.assertEqual(res["state"], "down")
         self.assertNotEqual(res.get("observation_result"), "relay_unreachable")
 
@@ -198,7 +203,7 @@ class RelayUnreachableAttribution(unittest.TestCase):
         """⚠ 判不出来 ⇒⇒ 保持 fail-closed(照旧报失联)⇒⇒ 不许拿「不知道」当「在线」。"""
         with patch.object(collect, "_run_fixed_observer", side_effect=_ssh_always_timeout), \
              patch.object(collect, "_run_tailscale_ping", return_value=ping_result(stdout=GARBAGE)):
-            res = collect.probe_vps_observer({}, host_id="aly")
+            res = collect.probe_vps_observer({}, host_id="hk-vm")
         self.assertEqual(res["state"], "down")
         self.assertNotEqual(res.get("observation_result"), "relay_unreachable")
 
@@ -206,13 +211,13 @@ class RelayUnreachableAttribution(unittest.TestCase):
         """合同 3: 回落成功 ⇒⇒ 根本不该 ping(每轮多一次子进程就是浪费)。"""
         def fake_run(profile, *, alias, address, user, command, deadline, port=22, source=None,
                      connect_timeout=5):
-            if address == "47.253.89.56":
+            if address == collect._vps_observer_target("hk-vm")[0]:
                 return completed(255, stderr=TIMEOUT_ERR)
             return completed(0, stdout=GOOD_OUT)
         with patch.object(collect, "_run_fixed_observer", side_effect=fake_run), \
              patch.object(collect, "parse_vps_observer", return_value={"os": "linux"}), \
              patch.object(collect, "_run_tailscale_ping") as ping:
-            res = collect.probe_vps_observer({}, host_id="aly")
+            res = collect.probe_vps_observer({}, host_id="hk-vm")
         self.assertEqual(res["state"], "up")
         ping.assert_not_called()
 

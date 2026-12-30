@@ -101,6 +101,10 @@ VPS_OBSERVER_COMMAND = "fleet-vps-probe-v1"
 #     但这几台本来就在 5 分钟一轮的 cron 里并行跑 ⇒ 不影响其他主机。
 VPS_TAILNET_CONNECT_TIMEOUT = 20
 VPS_TAILNET_DEADLINE = 60
+# 公网固定观察探针预算(2026-12-30 实测上调自 22)：远端内层脚本自身上限为 timeout 16s + kill 1s(最坏 17s)，
+# 跨境公网到美西 VPS(aly/hk-vm/bwg4) RTT 与重传波动大(实测成功窗口 5~17.4s，差窗口可超 22s)，
+# 原 22s 紧贴上界导致活着的 VPS 被周期性误判「VPS 固定探针超时」而 down；35s 覆盖远端上限加跨境波动余量。
+VPS_PUBLIC_DEADLINE = 35
 # 云 VPS 的 tailnet 对应节点(2026-12-10 中枢实测解出)。
 # ⚠ 身份**不是靠人写的对应关系**认的, 而是靠**同一把钉死指纹**: tailnet 节点呈现的
 #   ED25519 主机键指纹 == VPS_OBSERVER_TARGETS 里钉死的那个 ⇒ ⇒ 同一台机器(实测:
@@ -1919,40 +1923,48 @@ def probe_vps_observer(profile: dict, *, host_id: str = "tencent-sh") -> dict:
                 "reason": "VPS 固定观察者目标未通过校验"}
     transport = "ssh"
     reply = None
+    public_timeout = False
     try:
         reply = _run_fixed_observer(
             profile, alias=f"{host_id}-observer", address=address,
-            user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND, deadline=22, port=port,
+            user=VPS_OBSERVER_USER, command=VPS_OBSERVER_COMMAND, deadline=VPS_PUBLIC_DEADLINE, port=port,
         )
     except subprocess.TimeoutExpired:
         reply = None
+        public_timeout = True
     except OSError:
         return {"state": "noaccess", "reason": "VPS 固定 SSH 客户端无法启动"}
     tailnet_kind = None
-    if reply is not None and reply.returncode == 255:
+    should_try_tailnet = public_timeout
+    if not public_timeout and reply is not None and reply.returncode == 255:
         reason, _ = ssh_failure(reply.stderr, reply.returncode)
         # ⚠ 直连公网 IP 在「单位站点没 WAN」的视点下**必然**连不上 ⇒ ⇒ 改走 tailnet 路径。
         #   只在**连接层**失败时回落: 认证失败说明"对端在、只是不认这把钥匙" ⇒ ⇒ 换路也白搭。
         if ssh_connect_timed_out(reason) or ssh_connect_no_route(reason):
-            fallback, tailnet_kind = _run_vps_observer_tailnet(profile, host_id)
-            if fallback is not None and fallback.returncode == 0:
-                reply, transport = fallback, "tailnet"
-            elif tailnet_kind in ("timeout", "banner"):
-                # ⚠⚠⚥ **中继路径不可达 ≠ 机器宕机**(台账 §0.69 §三 ③ / §0.73)
-                #   tailnet 也连不上时, 用**控制面**的 `tailscale ping` 判「节点还活着吗」:
-                #   · pong ⇒⇒ 节点在线 ⇒⇒ 断的是 SSH 数据面(跨区 DERP 互连那一跳)
-                #           ⇒⇒ 归「路径不可达」, 不许说成「机器挂了」(否则运维去查电和机器)
-                #   · 判不出来 ⇒⇒ 保持 fail-closed(证据不足不许说节点在线)⇒⇒ 照旧报失联
-                _addr = _vps_observer_tailnet_address(host_id)
-                _alive, _detail = tailnet_node_alive(_addr)
-                if _alive is True:
-                    return {"state": "down", "observation_result": "relay_unreachable",
-                            "relay_unreachable": True,
-                            "reason": ("tailnet 节点**在线**(tailscale ping 成功: " + _detail
-                                       + ")⇒ ⇒ 但 SSH 数据面不可达 ⇒ ⇒ 跨区 DERP 中继路径问题, "
-                                       + "**不是机器宕机**")}
+            should_try_tailnet = True
+    if should_try_tailnet:
+        # 2026-12-30 补：公网撞 subprocess deadline 超时(reply=None)此前直接绕过回落，同样应尝试 tailnet 路径。
+        fallback, tailnet_kind = _run_vps_observer_tailnet(profile, host_id)
+        if fallback is not None and fallback.returncode == 0:
+            reply, transport = fallback, "tailnet"
+        elif tailnet_kind in ("timeout", "banner"):
+            # ⚠⚠⚥ **中继路径不可达 ≠ 机器宕机**(台账 §0.69 §三 ③ / §0.73)
+            #   tailnet 也连不上时, 用**控制面**的 `tailscale ping` 判「节点还活着吗」:
+            #   · pong ⇒⇒ 节点在线 ⇒⇒ 断的是 SSH 数据面(跨区 DERP 互连那一跳)
+            #           ⇒⇒ 归「路径不可达」, 不许说成「机器挂了」(否则运维去查电和机器)
+            #   · 判不出来 ⇒⇒ 保持 fail-closed(证据不足不许说节点在线)⇒⇒ 照旧报失联
+            _addr = _vps_observer_tailnet_address(host_id)
+            _alive, _detail = tailnet_node_alive(_addr)
+            if _alive is True:
+                return {"state": "down", "observation_result": "relay_unreachable",
+                        "relay_unreachable": True,
+                        "reason": ("tailnet 节点**在线**(tailscale ping 成功: " + _detail
+                                   + ")⇒ ⇒ 但 SSH 数据面不可达 ⇒ ⇒ 跨区 DERP 中继路径问题, "
+                                   + "**不是机器宕机**")}
     if reply is None:
-        return {"state": "down", "observation_result": "timeout", "reason": "VPS 固定探针超时"}
+        return {"state": "down", "observation_result": "timeout",
+                "reason": (f"VPS 公网固定探针超预算({VPS_PUBLIC_DEADLINE}s)未跑完; "
+                           + _vps_unreachable_reason(tailnet_kind))}
     if reply.returncode:
         if reply.returncode == 255:
             reason, _ = ssh_failure(reply.stderr, reply.returncode)

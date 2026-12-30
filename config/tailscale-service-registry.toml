@@ -630,10 +630,27 @@ host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 8090
 expose = "serve"
+serve_target = "http://127.0.0.1:8090"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"
-note = "cockpit L3 入口层（实测 2026-12-22：home-mac-01 serve -> 127.0.0.1:8090，VIP http://cockpit.starling-lungfish.ts.net/ = 200；home-mac-01 本地 /healthz=200）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
+note = "cockpit L3 入口层 VIP 后端之一（mobile-mac-01 侧，2026-12-30 核实）：本机 serve Services 含 svc:cockpit -> 127.0.0.1:8090，本机 :8090 /healthz=200；另一后端见 cockpit-home-mac-01（home-mac-01），构成双宿主 Active-Active VIP（控制台 2 online）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
+
+[[service]]
+
+name = "cockpit-home-mac-01"
+owner = "UNKNOWN"
+vip = "svc:cockpit"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "serve"
+serve_target = "http://127.0.0.1:8090"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "cockpit L3 入口层 VIP 第二后端（home-mac-01 侧，2026-12-30 补登）：本机 serve Services 含 svc:cockpit -> 127.0.0.1:8090，本机 :8090 /healthz=200；与 cockpit（mobile-mac-01）共同构成 svc:cockpit 双在线宿主，此前注册表漏登 home-mac-01 后端。"
 
 # ── Genesis 监控栈（unit-mac-04，2026-12-12 登记）────────────────────────
 # L2 实现：Tailscale Services（svc:VIP）→ 以 expose="serve" 语义登记（单入口、后端绑回环），

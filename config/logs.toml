@@ -124,3 +124,17 @@ max_mb = 20
 keep = 2
 paths = ["~/.local/state/fleet-ops/*.log"]
 note = "2026-12-30 补入：MBP ~/.local/state/fleet-ops 下的代理/守护日志此前未纳入 config/logs.toml，实测 ts_controlplane_proxy.mbp.log 已涨至 780MB(约97%为逐连接 [ALLOW] INFO)。原地 copytruncate+gzip 保 inode，兼容 launchd O_APPEND。"
+
+[[log]]
+host = "unit-mac-04"
+max_mb = 20
+keep = 2
+paths = ["~/Library/Logs/fleet-ops/*.out", "~/.local/log/omostation/*.log"]
+note = "2026-12-30 补覆盖：hawkui-standby.out 为 .out 后缀(原 *.log glob 漏掉，实测42.9MB)与 ~/.local/log/omostation/*.log(实测 agora-sse.log 34.4MB)，均为追加型进程日志，copytruncate 保 inode。"
+
+[[log]]
+host = "studio-01"
+max_mb = 20
+keep = 2
+paths = ["~/Library/Logs/magpie-gateway.log"]
+note = "2026-12-30 补覆盖：magpie-gateway.log 直接位于 ~/Library/Logs/ 根目录而非 magpie/ 子目录(原 magpie/*.log 漏掉，实测 23.2MB)。"

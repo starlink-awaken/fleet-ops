@@ -91,31 +91,30 @@ TRANSPORT_ERROR_RE='operation timed out|connection timed out|timed out|no route 
 #   stderr（归传输类 UNKNOWN=2，不冒充 FAILED 节点故障）；看门狗子进程输出重定向 /dev/null 不占管道。
 run_capped() {
   local _cap_s="$1"; shift
-  # fd 3 保存真实 stdin：非交互 bash 会把后台 & 的 fd0 改为 /dev/null，<&0 自复制无效；
-  # 先用 fd 3 接住文件/管道，再让后台子进程显式 exec <&3 恢复，杜绝 ssh 收到空脚本假 rc=0！
-  local _pid=""
-  exec 3<&0
-  ( exec "$@" <&3 3>&- ) &
-  _pid=$!
-  exec 3<&-
+  # 用外层子 shell 的 3<&0 重定向把真实 stdin 交给 fd3（不用 exec 3<&0 内建：实测在部分 Linux bash 的
+  # 命令替换里 exec 改 fd 会导致子 shell 异常退出 139）；内层后台任务显式 <&3 避免 bash 把 & 的 fd0 改成 /dev/null。
   (
-    sleep "$_cap_s"
-    if kill -0 "$_pid" 2>/dev/null; then
-      kill -TERM "$_pid" 2>/dev/null
-      sleep 2
-      kill -KILL "$_pid" 2>/dev/null || true
+    ( exec "$@" <&3 3>&- ) &
+    _pid=$!
+    (
+      sleep "$_cap_s"
+      if kill -0 "$_pid" 2>/dev/null; then
+        kill -TERM "$_pid" 2>/dev/null
+        sleep 2
+        kill -KILL "$_pid" 2>/dev/null || true
+      fi
+    ) >/dev/null 2>&1 &
+    _watch=$!
+    wait "$_pid" 2>/dev/null
+    _rc=$?
+    kill -TERM "$_watch" 2>/dev/null
+    wait "$_watch" 2>/dev/null
+    if [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; then
+      printf 'Operation timed out (capped after %ss)\n' "$_cap_s" >&2
+      exit 124
     fi
-  ) >/dev/null 2>&1 &
-  local _watch=$!
-  wait "$_pid" 2>/dev/null
-  local _rc=$?
-  kill -TERM "$_watch" 2>/dev/null
-  wait "$_watch" 2>/dev/null
-  if [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; then
-    printf 'Operation timed out (capped after %ss)\n' "$_cap_s" >&2
-    return 124
-  fi
-  return "$_rc"
+    exit "$_rc"
+  ) 3<&0
 }
 
 run_remote_audit() {

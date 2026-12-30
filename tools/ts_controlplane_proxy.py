@@ -893,6 +893,7 @@ async def run_server(
     direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
     active_tasks: set[asyncio.Task[object]] | None = None,
+    skip_unavailable_binds: bool = False,
 ) -> list[asyncio.AbstractServer]:
     """在所有指定的显式 IP 上启动 TCP 监听 (绝不允许 0.0.0.0)。"""
     servers: list[asyncio.AbstractServer] = []
@@ -900,6 +901,7 @@ async def run_server(
         if spec.strip() in ("0.0.0.0", "::", "*"):
             raise ValueError(f"安全限制: 禁止绑定通配地址 {spec!r}")
         addr = resolve_bind_spec(spec)
+        srv = None
         for attempt in range(2):
             try:
                 srv = await asyncio.start_server(
@@ -932,11 +934,18 @@ async def run_server(
                 except RuntimeError:
                     new_addr = ""
                 if not new_addr or new_addr == addr or attempt == 1:
+                    if skip_unavailable_binds:
+                        LOG.warning("跳过当前不可用的绑定地址 %s (%s)，继续其余监听", addr, exc)
+                        break
                     raise
                 LOG.warning("绑定 %s 失败(%s) ⇒ 重新解析为 %s 重试", addr, exc, new_addr)
                 addr = new_addr
+        if srv is None:
+            continue
         servers.append(srv)
         LOG.info("listening on %s:%d (upstreams=%s direct_fallback=%s)", addr, port, upstreams, direct_fallback)
+    if not servers:
+        raise OSError("所有绑定地址均不可用，退出等待重启")
     return servers
 
 
@@ -977,6 +986,7 @@ def main() -> int:
                          "用于「本机没有出网、但同网段另一台有出网」时借道 —— "
                          "上游应当也是**本工具**, 这样白名单仍在链路上守(台账 §0.59)")
     ap.add_argument("--no-direct-fallback", action="store_true", help="禁用双 SOCKS5 均不可达时的直连降级")
+    ap.add_argument("--allow-partial-bind", action="store_true", help="显式绑定不可用时跳过该地址、保留其余监听（供跨网段移动节点使用）")
     args = ap.parse_args()
 
     logging.basicConfig(
@@ -1009,6 +1019,7 @@ def main() -> int:
             http_upstreams=http_upstreams,
             direct_fallback=not args.no_direct_fallback,
             active_tasks=active_tasks,
+            skip_unavailable_binds=args.allow_partial_bind,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()

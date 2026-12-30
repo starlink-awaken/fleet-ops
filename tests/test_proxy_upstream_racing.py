@@ -131,3 +131,46 @@ class ProxyUpstreamRacingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PartialBindTests(unittest.TestCase):
+    """--allow-partial-bind 仅跳过不可用显式绑定；默认仍严格报错；全不可用仍退出。"""
+
+    def test_partial_bind_skips_missing_ip_keeps_loopback(self):
+        fake_srv = object()
+        calls = []
+
+        async def fake_start_server(cb, host=None, port=None):
+            calls.append(host)
+            if host == "192.168.77.2":
+                raise OSError(49, "Can't assign requested address")
+            return fake_srv
+
+        with mock.patch.object(proxy.asyncio, "start_server", fake_start_server):
+            servers = asyncio.run(proxy.run_server(
+                ["192.168.77.2", "127.0.0.1"], 17890, [],
+                direct_fallback=True, skip_unavailable_binds=True,
+            ))
+        self.assertEqual(servers, [fake_srv])
+        self.assertIn("127.0.0.1", calls)
+
+    def test_default_strict_bind_still_raises_on_missing_ip(self):
+        async def fake_start_server(cb, host=None, port=None):
+            raise OSError(49, "Can't assign requested address")
+
+        with mock.patch.object(proxy.asyncio, "start_server", fake_start_server):
+            with self.assertRaises(OSError):
+                asyncio.run(proxy.run_server(
+                    ["192.168.77.2"], 17890, [], direct_fallback=True,
+                ))
+
+    def test_all_binds_unavailable_still_exits_error(self):
+        async def fake_start_server(cb, host=None, port=None):
+            raise OSError(49, "Can't assign requested address")
+
+        with mock.patch.object(proxy.asyncio, "start_server", fake_start_server):
+            with self.assertRaises(OSError):
+                asyncio.run(proxy.run_server(
+                    ["192.168.77.2", "192.168.77.99"], 17890, [],
+                    direct_fallback=True, skip_unavailable_binds=True,
+                ))
+

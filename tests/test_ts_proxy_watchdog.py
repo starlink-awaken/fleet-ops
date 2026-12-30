@@ -854,6 +854,26 @@ class WatchdogSiteEgressGateTests(_FakeWatchdogEnv):
         self.assertIn("端口在听但探针失败", out)
         self.assertNotIn("端口未监听", out)
 
+    def test_fallback_egress_url_prevents_false_no_egress_verdict(self):
+        """主出口探针单点 000、但备用纯 IP 探针可达 ⇒ 出口判可达、隧道自愈照常执行。"""
+        env = self._all_tunnels_failing(
+            FAKE_EGRESS_CODE="000", FAKE_SOCKS_CODE="404",
+        )
+        for _ in range(3):
+            self._run(**env)
+        self.assertEqual(
+            self._restart_count("ts-proxy-tunnel-sv.service"), 1,
+            "主探针单点失败但备用探针可达时，不应误判全站无出口而阻断自愈",
+        )
+
+    def test_fallback_egress_urls_also_use_ip_literals(self):
+        src = _read_watchdog()
+        self.assertRegex(
+            src,
+            r'SITE_EGRESS_PROBE_FALLBACK_URLS="\$\{SITE_EGRESS_PROBE_FALLBACK_URLS:-http://\d+\.\d+\.\d+\.\d+/\}"',
+            "备用出口探针默认同样必须为纯 IP 字面量",
+        )
+
     def test_egress_probe_uses_ip_literal(self):
         """出口探针必须用 IP 字面量(站点 DNS 坏了, 用域名会被误判成「没出口」)。"""
         src = _read_watchdog()

@@ -121,6 +121,9 @@ PROXY_FAIL_FILE="${STATE_DIR}/ts-controlplane-proxy.service.fails"
 #   而真实故障是 DNS 坏 —— 两者必须分开判。
 #   判据: 拿到**非 000** 的 HTTP 码即说明 TCP 连上了(223.5.5.5 会回 404)。
 SITE_EGRESS_PROBE_URL="${SITE_EGRESS_PROBE_URL:-http://223.5.5.5/}"
+# 备用纯 IP 字面量探针（继续避开域名，防站点 DNS 故障被误判成出口断）：
+# 任一出口探针返回非 000（TCP 连通）即证明本机有工作出口，防止单个探针 IP 被限速/丢包时误判全站无出口而不敢自愈。
+SITE_EGRESS_PROBE_FALLBACK_URLS="${SITE_EGRESS_PROBE_FALLBACK_URLS:-http://119.29.29.29/}"
 SITE_EGRESS_PROBE_TIMEOUT=6
 
 log() {
@@ -163,12 +166,20 @@ is_healthy_code() {
 SITE_EGRESS_CODE="000"
 SITE_EGRESS_OK=0
 site_egress_reachable() {
-  local code
-  code="$(curl -sS --connect-timeout 3 --max-time "$SITE_EGRESS_PROBE_TIMEOUT" \
-    -o /dev/null -w '%{http_code}' "$SITE_EGRESS_PROBE_URL" 2>/dev/null)" || code=000
-  [[ -n "$code" ]] || code=000
-  SITE_EGRESS_CODE="$code"
-  [[ "$code" != "000" ]]
+  local code u
+  for u in "$SITE_EGRESS_PROBE_URL" $SITE_EGRESS_PROBE_FALLBACK_URLS; do
+    code="$(curl -sS --connect-timeout 3 --max-time 4 \
+      -o /dev/null -w '%{http_code}' "$u" 2>/dev/null)" || code=000
+    [[ -n "$code" ]] || code=000
+    SITE_EGRESS_CODE="$code"
+    if [[ "$code" != "000" ]]; then
+      if [[ "$u" != "$SITE_EGRESS_PROBE_URL" ]]; then
+        log "INFO 主出口探针不可达但备用探针 $u 可达 (HTTP $code) ⇒ 出口判可达"
+      fi
+      return 0
+    fi
+  done
+  return 1
 }
 
 # 读计数文件: 缺文件 / 内容不是非负整数 一律当 0(set -e 下安全)

@@ -84,10 +84,40 @@ PYEOF
 #   ⇒ 凡命中这些串, 一律归 UNKNOWN(2), 与「明确健康异常」(rc=1)分开。
 TRANSPORT_ERROR_RE='operation timed out|connection timed out|timed out|no route to host|connection refused|permission denied|authentication|banner exchange|unknown port|host key verification failed|broken pipe|connection reset|could not resolve hostname'
 
+# 纯 bash 超时封顶（macOS 无 GNU timeout；2026-12-30 加）：
+# 原因：ConnectTimeout 只管 TCP 建连，ServerAlive 是 sshd 协议层心跳（远端子脚本卡死时 sshd 照常应答），
+#   tailscale status --json 在本地 socket 假死时也会无限挂——无总超时会拖死整轮 --fleet 的 wait。
+# 设计：( exec "$@" ) 使后台 PID 即命令本体；超时 SIGTERM(+2s 后 KILL)并输出含 "Operation timed out" 的
+#   stderr（归传输类 UNKNOWN=2，不冒充 FAILED 节点故障）；看门狗子进程输出重定向 /dev/null 不占管道。
+run_capped() {
+  local _cap_s="$1"; shift
+  ( exec "$@" ) &
+  local _pid=$!
+  (
+    sleep "$_cap_s"
+    if kill -0 "$_pid" 2>/dev/null; then
+      kill -TERM "$_pid" 2>/dev/null
+      sleep 2
+      kill -KILL "$_pid" 2>/dev/null || true
+    fi
+  ) >/dev/null 2>&1 &
+  local _watch=$!
+  wait "$_pid" 2>/dev/null
+  local _rc=$?
+  kill -TERM "$_watch" 2>/dev/null
+  wait "$_watch" 2>/dev/null
+  if [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; then
+    printf 'Operation timed out (capped after %ss)\n' "$_cap_s" >&2
+    return 124
+  fi
+  return "$_rc"
+}
+
 run_remote_audit() {
   local node="$1" primary_rc=0
+  local _node_timeout="${FLEETOPS_TAILSCALE_NODE_TIMEOUT:-45}"
   local primary_output=""
-  primary_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 \
+  primary_output="$(run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=12 -o ServerAliveInterval=5 \
       -o ServerAliveCountMax=2 "$node" 'bash -s -- --local' < "$SCRIPT_PATH" 2>&1)"
   primary_rc=$?
   printf '%s\n' "$primary_output" | sed "s/^/[$node] /"
@@ -107,13 +137,13 @@ run_remote_audit() {
       #   但若从**非 hub** 的机器手工跑 --fleet(本机 192.168.31.x 家庭网段), 直连 192.168.77.235
       #   必然超时 ⇒ 加 `-J unit-hv-01` 兜底, 保证两条路径都试。
       echo "[$node] primary tailnet SSH or CLI unavailable; check tailscale0 interface via direct LAN"
-      nas_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      nas_output="$(run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
         -o ServerAliveCountMax=2 xiamingxing@192.168.77.235 \
         'ip addr show tailscale0 2>/dev/null; echo NAS_IFACE_RC=$?' 2>&1)"
       nas_rc=$?
       if [ "$nas_rc" -ne 0 ]; then
         echo "[$node] direct LAN unreachable; retry via unit-hv-01 jump"
-        nas_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+        nas_output="$(run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
           -o ServerAliveCountMax=2 -J unit-hv-01 xiamingxing@192.168.77.235 \
           'ip addr show tailscale0 2>/dev/null; echo NAS_IFACE_RC=$?' 2>&1)"
         nas_rc=$?
@@ -139,7 +169,7 @@ run_remote_audit() {
       # 按设计不向审计中枢用户开放公钥 SSH（直连 Permission denied 属预期边界），
       # 唯一合规只读入口是 PVE 宿主机 `pct exec 100`（2026-12-30 实测 rc=0）。
       echo "[$node] primary SSH not granted for audit user; audit LXC 100 via PVE host root@192.168.77.33 pct exec"
-      obs_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      obs_output="$(run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
         -o ServerAliveCountMax=2 root@192.168.77.33 \
         'pct exec 100 -- bash -s -- --local' < "$SCRIPT_PATH" 2>&1)"
       obs_rc=$?
@@ -173,12 +203,12 @@ run_remote_audit() {
       fallback_output="$({
         printf '%s\n' 'exec /bin/bash -s -- --local'
         cat "$SCRIPT_PATH"
-      } | command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      } | run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
         -o ServerAliveCountMax=2 "$fallback_target" \
         'sh -s --' 2>&1 | sed "s/^/[$node] /")"
       fallback_rc=$?
     else
-      fallback_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      fallback_output="$(run_capped "$_node_timeout" ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
         -o ServerAliveCountMax=2 "$fallback_target" \
         'bash -s -- --local' < "$SCRIPT_PATH" 2>&1 | sed "s/^/[$node] /")"
       fallback_rc=$?
@@ -325,7 +355,7 @@ printf "  tailscaled socket : "; [ -S "$SOCK" ] && echo "$SOCK" || echo "缺失(
 # 只调用一次 status --json，同时把读数转成退出码，避免“打印了异常但 step 仍成功”的假绿灯。
 status_json=""
 if [ -n "$TS" ] && [ -x "$TS" ] && [ -S "$SOCK" ]; then
-  status_json="$("$TS" --socket="$SOCK" status --json 2>/dev/null || true)"
+  status_json="$(run_capped 10 "$TS" --socket="$SOCK" status --json 2>/dev/null || true)"
 fi
 local_rc=0
 if [ -n "$status_json" ]; then

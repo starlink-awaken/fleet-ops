@@ -224,6 +224,56 @@ class RosterDerivationTests(unittest.TestCase):
         self.assertIn("FLEETOPS_ROOT", self.body)
 
 
+class ProbeHangTimeoutTests(unittest.TestCase):
+    """远端脚本/tailscale CLI 卡死时审计自身必须封顶截断，且超时归 UNKNOWN 不冒充 FAILED。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = AUDIT.read_text()
+
+    def test_run_capped_kills_hung_command_and_preserves_fast_command(self):
+        import time
+        block = self.body[self.body.index("run_capped() {"):self.body.index("run_remote_audit() {")]
+        t0 = time.monotonic()
+        r1 = subprocess.run(["/bin/bash", "-c", block + "\nrun_capped 1 sleep 30\n"],
+                            capture_output=True, text=True, timeout=10)
+        d1 = time.monotonic() - t0
+        self.assertEqual(r1.returncode, 124, msg=r1.stderr)
+        self.assertIn("Operation timed out", r1.stderr)
+        self.assertLess(d1, 5.0, f"卡死命令应在约1s被截断，实测 {d1:.2f}s")
+
+        t1 = time.monotonic()
+        r2 = subprocess.run(["/bin/bash", "-c", block + "\nrun_capped 5 printf 'OK123\\n'\n"],
+                            capture_output=True, text=True, timeout=5)
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual(r2.stdout, "OK123\n")
+        self.assertLess(time.monotonic() - t1, 2.0)
+
+    def test_hung_ssh_maps_to_unknown_rc2_quickly(self):
+        import os
+        import tempfile
+        import time
+        block = self.body[self.body.index("TRANSPORT_ERROR_RE="):self.body.index('if [ "${1:-}" = "--fleet" ]')]
+        self.assertNotIn("command ssh -o BatchMode=yes", self.body, "所有远端 SSH 调用都必须经 run_capped 封顶")
+        with tempfile.TemporaryDirectory() as td:
+            fake_ssh = Path(td) / "ssh"
+            fake_ssh.write_text("#!/bin/sh\nexec sleep 30\n")
+            fake_ssh.chmod(0o755)
+            dummy = Path(td) / "script.sh"
+            dummy.write_text("# dummy\n")
+            script = (
+                f'SCRIPT_PATH="{dummy}"\nFLEETOPS_TAILSCALE_NODE_TIMEOUT=1\n'
+                + block + "\nrun_remote_audit unlisted-test-node\n"
+            )
+            t0 = time.monotonic()
+            r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=15,
+                              env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", "")})
+            dt = time.monotonic() - t0
+        self.assertEqual(r.returncode, 2, msg=r.stdout + r.stderr)
+        self.assertIn("audit result: UNKNOWN", r.stdout)
+        self.assertLess(dt, 8.0, f"卡死 SSH 应在节点预算(1s)附近结束，实测 {dt:.2f}s")
+
+
 if __name__ == "__main__":
     unittest.main()
 

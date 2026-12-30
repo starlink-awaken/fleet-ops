@@ -278,7 +278,10 @@ else
   fi
   echo "swap_pct=$(sysctl -n vm.swapusage | awk -F'[= ]+' '{for(i=1;i<=NF;i++){if($i=="used")u=$(i+1); if($i=="total")t=$(i+1)}} END{gsub(/M/,"",u);gsub(/M/,"",t); if(t+0>0) printf "%.1f", 100*u/t; else printf "0.0"}')"
   # 只统计 <Link#> 行,否则每接口多地址行重复计数
-  /usr/sbin/netstat -ib | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
+  # ⚠ 必须带 -n（纯数字地址）：netstat 不加 -n 会对每个接口 IP 做反向 DNS 解析，
+  #   当 DNS 上游挂死/无响应时（2026-12-30 unit-studio / studio-ts 实测 netstat -ib >15s 卡死、
+  #   netstat -inb 仅 0.15s），反向解析会吃满 40s 探针预算 ⇒ 探针停在 swap_pct 后、net_rx 输出前超时成 partial。
+  /usr/sbin/netstat -inb | awk '$3 ~ /^<Link/ && $1!="lo0"{rx+=$7; tx+=$10} END{print "net_rx_bytes="rx; print "net_tx_bytes="tx}'
   echo "temp_c="
 fi
 for a in "$@"; do

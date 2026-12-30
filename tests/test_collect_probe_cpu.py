@@ -79,5 +79,25 @@ class ProbeRunsInsideTheBudget(unittest.TestCase):
         self.assertIn("cpu_pct=", proc.stdout)
 
 
+class ProbeNetstatNumericOnly(unittest.TestCase):
+    """netstat 不加 -n 会在 DNS 上游无响应时卡在接口 IP 反向解析里（2026-12-30 实测）。
+
+    实测 unit-studio / studio-ts 上 `netstat -ib` >15s 卡死（停在 swap_pct 后、net_rx 前超时），
+    `netstat -inb` 仅 0.15s 且列位完全一致。
+    """
+
+    def _command_lines(self) -> str:
+        return "\n".join(l for l in PROBE.splitlines() if not l.strip().startswith("#"))
+
+    def test_netstat_in_probe_has_numeric_flag(self):
+        calls = re.findall(r"netstat\s+(-[a-zA-Z]+)", self._command_lines())
+        self.assertTrue(calls, "PROBE 里应存在 netstat 调用")
+        for flags in calls:
+            self.assertIn("n", flags, f"netstat 调用必须带 -n 禁止反向 DNS 解析: netstat {flags}")
+
+    def test_no_bare_netstat_ib_without_n(self):
+        self.assertNotIn("netstat -ib ", self._command_lines())
+
+
 if __name__ == "__main__":
     unittest.main()

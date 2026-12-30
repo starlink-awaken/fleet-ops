@@ -25,7 +25,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.client = TestClient(TestServer(server.make_app(
             config_path=self.config_path,
             product_probe_reader=lambda url, **kwargs: 200,
-            product_request_boundary=lambda request: False,
+            product_request_boundary=server._catalog_request_blocked,
             enable_live_http=True,
             state_path=self.config_path.parent / "state",
         )))
@@ -47,7 +47,6 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         server._pf.system = self.original_launchd_probe
 
     async def test_product_entry_catalog_endpoint_is_read_only_and_bounded(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
         self.client.server.app[server.PRODUCT_ENTRIES_ENABLED_KEY] = True
         self.client.server.app[server.product_probe_reader_key] = lambda url, **kwargs: 200
         async with self.client.get("/api/product/entries") as response:
@@ -110,7 +109,6 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.original_http_status(auth_url, allowed_host="localhost"))
 
     async def test_product_entry_catalog_uses_fixed_probe_status_reader(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
         self.client.server.app[server.PRODUCT_ENTRIES_ENABLED_KEY] = True
         self.client.server.app[server.product_probe_reader_key] = lambda url, **kwargs: 401 if url.endswith("127.0.0.1:9091/-/healthy") else 200
         async with self.client.get("/api/product/entries") as response:
@@ -124,7 +122,6 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
         from hawkui import product_entries
 
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
         self.client.server.app[server.PRODUCT_ENTRIES_ENABLED_KEY] = True
         self.client.server.app[server.product_probe_reader_key] = lambda url, **kwargs: 200
         with patch.object(product_entries, "load_catalog", side_effect=ValueError("invalid")):
@@ -135,15 +132,12 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_route_rejects_host_and_query_before_probe(self):
         reads = []
-        original_boundary = self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY]
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         self.client.server.app[server.PRODUCT_ENTRIES_ENABLED_KEY] = True
         self.client.server.app[server.product_probe_reader_key] = lambda url, **kwargs: reads.append(url) or 200
         for headers, suffix in (({"Host": "evil.invalid"}, ""), ({"Host": "127.0.0.1:3000"}, "?mode=probe")):
             async with self.client.get("/api/product/entries" + suffix, headers=headers) as response:
                 self.assertEqual(response.status, 403)
         self.assertEqual(reads, [])
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = original_boundary
         async with self.client.get("/api/product/entries", headers={"Host": "127.0.0.1:3000"}) as response:
             self.assertEqual(response.status, 200)
 
@@ -183,7 +177,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_test_mode_does_not_read_probes(self):
         reads = []
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         self.client.server.app[server.PRODUCT_ENTRIES_ENABLED_KEY] = False
         self.client.server.app[server.product_probe_reader_key] = lambda url, **kwargs: reads.append(url) or 200
         async with self.client.get("/api/product/entries") as response:
@@ -198,7 +192,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
             await response.release()
 
     async def test_unavailable_prometheus_is_unknown_not_zero(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         with patch.object(server, "_http_json", return_value=None), patch.object(
             server, "_http_text", return_value=None
         ), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
@@ -221,7 +215,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
                 return {"status": "success", "data": {"groups": []}}
             return {"data": {"result": [{"value": [0, "0"]}]}}
 
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         with patch.object(server, "_http_json", side_effect=fake), patch.object(
             server._pf, "system", return_value="Linux"
         ), patch.object(server, "_http_text", return_value=""), patch.object(
@@ -236,7 +230,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["services"]["state"], "DEGRADED")
 
     async def test_empty_and_malformed_metrics_have_distinct_states(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         for probe_text, expected in (("", "DEGRADED"), ("metrics unavailable", "UNKNOWN"), ("# HELP unrelated metric\\n", "UNKNOWN")):
             with patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=probe_text), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
                 async with self.client.get("/api/ops-center") as response:
@@ -254,7 +248,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(data["services"]["error"])
 
     async def test_malformed_rules_preserve_target_provider(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         for rules in ({"status": "success", "data": None}, {"status": "success", "data": {"groups": [{"rules": [{"type": "alerting", "state": []}]}]}}):
             def fake(url, timeout=6.0):
                 if url.endswith("/api/v1/targets"):
@@ -271,7 +265,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["rules"]["state"], "UNKNOWN")
 
     async def test_partial_prometheus_failure_preserves_successful_fields(self):
-        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = lambda request: False
+        self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         def fake(url, timeout=6.0):
             if url.endswith("/api/v1/targets"):
                 return {"status": "error", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}]}}

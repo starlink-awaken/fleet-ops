@@ -65,3 +65,32 @@ class RotateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RotateConcurrencyTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def test_tmp_files_cleaned_after_rotations(self):
+        f = self.d / "big.log"
+        f.write_text("abc\n" * 100)
+        self.assertTrue(rotate_logs.rotate(f, 10, 2))
+        self.assertEqual(list(self.d.glob("*.tmp")), [], "成功轮转后不得残留 .tmp 文件")
+
+    def test_locked_second_instance_skips_cleanly_without_running(self):
+        import fcntl
+        from unittest import mock
+        lock_file = self.d / "rotate.lock"
+        with mock.patch.dict("os.environ", {"FLEET_ROTATE_LOCK": str(lock_file)}), \
+                mock.patch.object(rotate_logs, "_run", return_value=0) as run_mock:
+            with open(lock_file, "w") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+                with mock.patch("sys.argv", ["rotate_logs.py"]):
+                    rc_busy = rotate_logs.main()
+                self.assertEqual(rc_busy, 0, "有实例持锁时并发触发应返回 0 安全跳过而非报错")
+                self.assertFalse(run_mock.called, "持锁时不得执行 _run")
+            # 锁释放后再次调用应真正执行
+            with mock.patch("sys.argv", ["rotate_logs.py"]):
+                rc_free = rotate_logs.main()
+            self.assertEqual(rc_free, 0)
+            self.assertTrue(run_mock.called)

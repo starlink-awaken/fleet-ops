@@ -84,7 +84,9 @@ if python3 -B "$TMP_PY" "$FLEET_REPO/inventory/hosts.toml" > "$TMP_LIST" 2>/dev/
 fi
 
 # ---- MBP ----
-agents_failed=$(launchctl list 2>/dev/null | awk '$2 != 0 && $2 != "-" && $1 != "PID" {print $3}' | grep -v "^com\.apple\." | paste -sd, - || true)
+# launchctl list 列序为 PID Status Label：仅当 PID="-"（当前未在运行）且上次退出码非 0 才判失败。
+# 正在运行的守护进程（PID 为数字、state=running）的 $2 只是上一轮退出码（如 KeepAlive 重拉后的 -15 SIGTERM / 255），不代表当前故障。
+agents_failed=$(launchctl list 2>/dev/null | awk '$1 == "-" && $2 != 0 && $2 != "-" {print $3}' | grep -v "^com\.apple\." | paste -sd, - || true)
 agents_total=$(ls ~/Library/LaunchAgents/*.plist 2>/dev/null | wc -l | tr -d ' ' || echo 0)
 daemons_total=$(ls /Library/LaunchDaemons/*.plist 2>/dev/null | grep -v com.apple | wc -l | tr -d ' ' || echo 0)
 mbp_cron=$(crontab -l 2>/dev/null | grep -vc "^#" || true)

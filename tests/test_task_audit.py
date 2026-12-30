@@ -118,6 +118,43 @@ class TaskAuditParserTests(unittest.TestCase):
             self.assertTrue(all(x["ssh_ok"] for x in linux))
             self.assertTrue(any(x.get("node") == "mbp" for x in rows))
 
+    def test_mbp_failed_launchagents_only_counts_not_running_nonzero(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            bindir = Path(td) / "bin"
+            home.mkdir()
+            bindir.mkdir()
+            (home / ".local/state/fleet-ops").mkdir(parents=True)
+            (home / "Library/LaunchAgents").mkdir(parents=True)
+            fake_ssh = bindir / "ssh"
+            payload = "{\"failed\": [], \"enabled_custom\": 3, \"cron\": 5}"
+            fake_ssh.write_text("#!/bin/sh\ncat >/dev/null 2>/dev/null || true\n" + "echo '" + payload + "'\n")
+            fake_ssh.chmod(0o755)
+            fake_launchctl = bindir / "launchctl"
+            sample = (
+                "PID\tStatus\tLabel\n"
+                "31402\t255\tcom.kos.vip-tunnel\n"
+                "93158\t-15\tcom.worldgenesis.obs-hub-exporter\n"
+                "72741\t75\tai.hermes.gateway\n"
+                "-\t1\tcom.example.crashed\n"
+                "-\t-9\tcom.example.killed\n"
+                "-\t0\tcom.example.exited-clean\n"
+                "-\t0\tcom.apple.something\n"
+                "1234\t0\tcom.example.healthy\n"
+            )
+            fake_launchctl.write_text("#!/bin/sh\ncat <<'EOF'\n" + sample + "EOF\n")
+            fake_launchctl.chmod(0o755)
+            env = dict(os.environ)
+            env["HOME"] = str(home)
+            env["FLEET_OPS_REPO"] = str(REPO)
+            env["PATH"] = str(bindir) + ":" + env.get("PATH", "/usr/bin:/bin")
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, msg=r.stdout[-500:] + "\n" + r.stderr[-500:])
+            out_file = home / ".local/state/fleet-ops/task-audit.jsonl"
+            rows = [json.loads(l) for l in out_file.read_text().splitlines() if l.strip()]
+            mbp = [x for x in rows if x.get("node") == "mbp"][-1]
+            self.assertEqual(mbp["failed_launchagents"], "com.example.crashed,com.example.killed")
+
 
 if __name__ == "__main__":
     unittest.main()

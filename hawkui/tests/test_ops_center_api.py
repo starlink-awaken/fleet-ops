@@ -191,6 +191,35 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(response.status, (405, 404))
             await response.release()
 
+    async def test_invalid_host_snapshot_does_not_replace_last_good(self):
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as directory:
+            state_file = server.Path(directory) / "state.json"
+            last_good = {"ts": server.time.time(), "hosts": {"node": {"state": "up", "breaches": {}}}}
+            state_file.write_text(json.dumps(last_good))
+            original_cache = server._cache.copy()
+            self.addCleanup(server._cache.update, original_cache)
+            with patch.object(server, "FLEET_STATE", server.Path(directory)):
+                server._cache.update(state=None, state_mtime=0.0)
+                self.assertEqual(server.read_state(), last_good)
+                for offset, bad_snapshot in enumerate((
+                    '{"hosts":{},"ts":0}',
+                    '{"hosts":{"node":null}}',
+                    '{"hosts":{"node":{"state":"up","breaches":["warn"]}}}',
+                ), start=1):
+                    state_file.write_text(bad_snapshot)
+                    os.utime(state_file, (last_good["ts"] + offset, last_good["ts"] + offset))
+                    self.assertEqual(server.read_state(), last_good)
+                async with self.client.get("/api/overview") as response:
+                    self.assertEqual(response.status, 200)
+                    data = await response.json()
+        self.assertEqual(data["data_state"], "UNKNOWN")
+        self.assertEqual(data["state_error"], "invalid_snapshot")
+        self.assertEqual(data["hosts"]["node"]["state"], "up")
+
     async def test_unavailable_prometheus_is_unknown_not_zero(self):
         self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         with patch.object(server, "_http_json", return_value=None), patch.object(
@@ -238,7 +267,7 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["services"]["state"], expected)
 
     async def test_partial_service_metric_response_is_degraded_not_complete(self):
-        metrics = 'fleet_service_up{svc_name="ok",probe="http"} 1\nfleet_service_up{probe="http"} 1\n'
+        metrics = 'fleet_service_up{svc_name="ok",probe="http"} 1\nfleet_service_up{probe="http"} 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'
         with patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=metrics), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
             async with self.client.get("/api/ops-center") as response:
                 data = await response.json()
@@ -246,6 +275,18 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["services"]["total"], 1)
         self.assertEqual(data["services"]["up"], 1)
         self.assertIsNotNone(data["services"]["error"])
+
+    async def test_service_samples_degrade_when_last_success_is_stale_even_if_scrape_is_fresh(self):
+        metrics = 'fleet_service_up{svc_name="svc-a",svc_host="node-a",svc_port="9100"} 1\nfleet_service_count 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'
+        with patch.object(server.time, "time", return_value=1700000300), patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=metrics), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
+            async with self.client.get("/api/ops-center") as response:
+                data = await response.json()
+        self.assertEqual(data["services"]["state"], "DEGRADED")
+        self.assertEqual(data["services"]["up"], 1)
+        self.assertEqual(data["services"]["total"], 1)
+        self.assertEqual(data["services"]["observed_at"], 1700000000.0)
+        self.assertGreater(data["services"]["age_s"], 120)
+        self.assertIn("stale", data["services"]["error"])
 
     async def test_malformed_rules_preserve_target_provider(self):
         self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked

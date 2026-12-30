@@ -32,6 +32,7 @@ except ModuleNotFoundError:
 import asyncio
 import base64
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -178,22 +179,34 @@ CONFIG = json.loads(json.dumps(DEFAULT_CONFIG))  # import 无配置写入；make
 
 # ───────────────────────── fleet-ops 数据读取 ─────────────────────────
 
-_cache: dict = {"state_mtime": 0.0, "state": None}
+_cache: dict = {"state_mtime": 0.0, "state": None, "state_error": None}
 
 
 def read_state() -> dict:
-    """读 state.json,带 mtime 缓存。"""
+    """读已验证的 state.json；失败时保留 last-good 并提供显式状态。"""
     p = FLEET_STATE / "state.json"
     try:
         mtime = p.stat().st_mtime
     except OSError:
+        _cache["state_error"] = "unavailable"
         return _cache["state"] or {"ts": 0, "hosts": {}}
     if mtime != _cache["state_mtime"] or _cache["state"] is None:
         try:
-            _cache["state"] = json.loads(p.read_text())
+            candidate = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(candidate, dict) or not isinstance(candidate.get("hosts"), dict) or not candidate["hosts"] or any(
+                not isinstance(host_id, str)
+                or not isinstance(host, dict)
+                or (host.get("breaches") is not None and not isinstance(host.get("breaches"), dict))
+                for host_id, host in candidate["hosts"].items()
+            ):
+                raise ValueError("invalid_snapshot_shape")
+            if not isinstance(candidate.get("ts"), (int, float)) or isinstance(candidate.get("ts"), bool):
+                raise ValueError("invalid_snapshot_timestamp")
+            _cache["state"] = candidate
             _cache["state_mtime"] = mtime
-        except (json.JSONDecodeError, OSError):
-            pass
+            _cache["state_error"] = None
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError):
+            _cache["state_error"] = "invalid_snapshot"
     return _cache["state"] or {"ts": 0, "hosts": {}}
 
 
@@ -452,6 +465,7 @@ def evaluate_thresholds() -> list[dict]:
 
 def build_snapshot() -> dict:
     state = read_state()
+    state_error = _cache.get("state_error")
     now = time.time()
     age = state_age(state, now)
     confirm = reach_confirm()
@@ -480,7 +494,9 @@ def build_snapshot() -> dict:
         "collector": state.get("collector", ""),
         "age_s": round(age, 1) if age is not None else None,
         "stale_after_s": 15 * 60,
-        "stale": is_stale(state, now),
+        "stale": state_error is not None or is_stale(state, now),
+        "data_state": "UNKNOWN" if state_error else "KNOWN",
+        "state_error": state_error,
         "collection_scope": state.get("collection_scope", "unknown"),
         "selected_host_ids": state.get("selected_host_ids", []),
         "node_type_labels": NODE_TYPE_LABELS,
@@ -667,6 +683,7 @@ async def watcher_loop():
     """1s 轮询 state.json mtime;变化即广播快照(<2s 刷新硬指标)。告警状态变化也推。"""
     global _last_alert_sig
     last_mtime = 0.0
+    last_broadcast_signature = None
     last_health = 0.0
     while True:
         try:
@@ -682,15 +699,23 @@ async def watcher_loop():
                     json.dumps({"ts": now, "pid": os.getpid()}))
             except OSError:
                 pass
-        if mtime != last_mtime:
+        state_error = _cache.get("state_error")
+        if mtime != last_mtime or state_error is not None:
             last_mtime = mtime
-            snap = build_snapshot()
-            await broadcast(snap)
-            sig = json.dumps(sorted(
-                (a["host"], a["metric"], a["severity"]) for a in snap["custom_alerts"]))
-            if sig != _last_alert_sig:
-                _last_alert_sig = sig
-                await broadcast({"type": "alerts", "custom_alerts": snap["custom_alerts"]})
+            try:
+                snap = build_snapshot()
+                snapshot_payload = json.dumps(snap, sort_keys=True, separators=(",", ":"))
+                signature = hashlib.sha256(snapshot_payload.encode()).hexdigest()
+                if signature != last_broadcast_signature:
+                    last_broadcast_signature = signature
+                    await broadcast(snap)
+                sig = json.dumps(sorted(
+                    (a["host"], a["metric"], a["severity"]) for a in snap["custom_alerts"])) if snap.get("data_state") == "KNOWN" else None
+                if sig is not None and sig != _last_alert_sig:
+                    _last_alert_sig = sig
+                    await broadcast({"type": "alerts", "custom_alerts": snap["custom_alerts"]})
+            except Exception as error:
+                print(f"snapshot refresh failed: {type(error).__name__}", file=sys.stderr)
         await asyncio.sleep(1)
 
 
@@ -924,8 +949,17 @@ async def h_ops_center(request):
     svc_down = []
     service_samples = 0
     service_malformed_samples = 0
+    service_sample_at = None
     if probe_text is not None:
         for line in probe_text.splitlines():
+            if line.startswith("fleet_service_probe_last_success_timestamp_seconds "):
+                try:
+                    parsed_sample_at = float(line.rsplit(None, 1)[1])
+                    if math.isfinite(parsed_sample_at) and parsed_sample_at > 0:
+                        service_sample_at = parsed_sample_at
+                except (IndexError, ValueError):
+                    service_malformed_samples += 1
+                continue
             if not line.startswith("fleet_service_up{"):
                 continue
             label_match = re.search(r'^[^{}]+\{([^}]*)\}', line)
@@ -998,6 +1032,19 @@ async def h_ops_center(request):
             "stale": (age is not None and age > max_age),
         })
 
+    service_max_age = 120
+    service_sample_age = (time.time() - service_sample_at) if service_sample_at is not None else None
+    service_stale = service_sample_age is None or service_sample_age < 0 or service_sample_age > service_max_age
+    if service_stale:
+        service_error = "service-probe last successful observation is stale or missing"
+    elif service_malformed_samples:
+        service_error = f"service-probe response incomplete ({service_malformed_samples} malformed samples)"
+    elif service_samples == 0:
+        service_error = "service-probe returned no samples"
+    elif svc_up == 0:
+        service_error = "no service probe is reachable"
+    else:
+        service_error = None
     rules_valid = rules_state != "UNKNOWN"
     return web.json_response({
         "ts": _t.time(),
@@ -1012,15 +1059,15 @@ async def h_ops_center(request):
         },
         "rules": {"state": rule_state, "total": r_total, "firing": r_firing, "errors": r_errors, "error": None if rules_state != "UNKNOWN" else "Prometheus rules unavailable"},
         "services": {
-            "state": "UNKNOWN" if probe_text is None or (probe_text.strip() and service_samples == 0) else "DEGRADED" if service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
+            "state": "UNKNOWN" if probe_text is None or (probe_text.strip() and service_samples == 0) else "DEGRADED" if service_stale or service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
+            "observed_at": service_sample_at,
+            "age_s": round(service_sample_age, 1) if service_sample_age is not None else None,
+            "stale_after_s": service_max_age,
             "total": svc_total if probe_text is not None else None,
             "up": svc_up if probe_text is not None else None,
             "down": svc_down,
             "error": ("service-probe metrics unavailable" if probe_text is None else
-                      f"service-probe response incomplete ({service_malformed_samples} malformed samples)" if service_malformed_samples else
-                      "service-probe response malformed" if probe_text.strip() and service_samples == 0 else
-                      "service-probe returned no samples" if service_samples == 0 else
-                      "no service probe is reachable" if svc_up == 0 else None),
+                      service_error),
         },
         "guards": guards,
     })
@@ -1509,7 +1556,7 @@ def make_app(*, config_path: Path | None = None, state_path: Path | None = None,
     if state_path is not None:
         FLEET_STATE = Path(state_path)
     CONFIG = load_config()
-    _cache.update(state_mtime=0.0, state=None)
+    _cache.update(state_mtime=0.0, state=None, state_error=None)
     _topo_cache.update(at=0.0, data=None)
     app = web.Application(middlewares=[_static_no_cache])
     app[PRODUCT_ENTRIES_ENABLED_KEY] = enable_live_http

@@ -599,7 +599,8 @@
           <span class="hint">hub 的 firing 告警 · 转发 notify.py 静音 1h / 标记已处理；需在危险操作区填写 Token</span>
           <span class="alert-total">{{ firingAlerts.length }} 条待处置<template v-if="infoFiringAlerts"> · {{ infoFiringAlerts }} 条信息级</template></span>
         </h3>
-        <div v-if="!firingAlerts.length" class="obs-empty">当前没有 firing 告警 ✅</div>
+        <div v-if="overviewSnapshotUnknown" class="obs-empty">当前告警快照未知；不能据此确认告警已清零。</div>
+        <div v-else-if="!firingAlerts.length" class="obs-empty">当前没有 firing 告警 ✅</div>
         <div class="alert-groups" v-else>
           <div class="alert-group" :class="g.id" v-for="g in alertGroups" :key="g.id">
             <div class="alert-group-head">{{ g.label }} <span class="cnt">{{ g.items.length }} 条</span></div>
@@ -772,7 +773,8 @@
       <p>{{ center.services?.error || '服务探测数据源暂不可用' }}</p>
     </section>
     <section v-else-if="center.dataState === 'KNOWN' && center.services && center.services.down.length" class="center-section" aria-label="服务不可达">
-      <div class="section-head"><h2>服务不可达 <span class="ct-count">{{ center.services.down.length }}</span></h2></div>
+      <div class="section-head"><h2>{{ center.services.state === 'NORMAL' ? '服务不可达' : '上次成功采样：服务不可达' }} <span class="ct-count">{{ center.services.down.length }}</span></h2></div>
+      <p v-if="center.services.state !== 'NORMAL'" class="center-note">当前服务采样未知或过期；以下仅为上次成功观测。</p>
       <div class="center-chips">
         <span class="ct-chip down" v-for="s in center.services.down" :key="s">{{ s }}</span>
       </div>

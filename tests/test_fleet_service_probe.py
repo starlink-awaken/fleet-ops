@@ -1,0 +1,85 @@
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("fleet_service_probe_under_test", ROOT / "tools/fleet_service_probe.py")
+probe = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(probe)
+
+
+class FleetServiceProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.original_cache = probe.CACHE.copy()
+        self.original_refresh = probe.LAST_SUCCESSFUL_REFRESH
+        probe.CACHE.clear()
+        probe.LAST_SUCCESSFUL_REFRESH = None
+
+    def tearDown(self):
+        probe.CACHE.clear()
+        probe.CACHE.update(self.original_cache)
+        probe.LAST_SUCCESSFUL_REFRESH = self.original_refresh
+
+    def test_metrics_publish_only_the_last_successful_refresh_timestamp(self):
+        services = [{"name": "one", "expose": "serve", "address": "10.0.0.1", "local_port": 9100}]
+        with patch.object(probe, "parse_registry", return_value=services), patch.object(probe, "probe_service", return_value=(True, 0.01)), patch.object(probe.time, "time", return_value=1234.5):
+            self.assertEqual(probe.refresh(), 1)
+        self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
+        metrics = probe.render_metrics()
+        self.assertIn("fleet_service_probe_last_success_timestamp_seconds 1234.5", metrics)
+
+    def test_refresh_failure_preserves_last_good_cache_and_timestamp(self):
+        probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
+        probe.LAST_SUCCESSFUL_REFRESH = 1234.5
+        with patch.object(probe, "parse_registry", side_effect=OSError("registry unavailable")):
+            with self.assertRaises(OSError):
+                probe.refresh()
+        self.assertEqual(probe.CACHE["one"][0], 1)
+        self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
+        metrics = probe.render_metrics()
+        self.assertIn('fleet_service_up{svc_name="one"', metrics)
+        self.assertIn("fleet_service_probe_last_success_timestamp_seconds 1234.5", metrics)
+
+    def test_unprobeable_exposed_service_does_not_advance_success_or_replace_last_good(self):
+        probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
+        probe.LAST_SUCCESSFUL_REFRESH = 1234.5
+        services = [{"name": "reachable", "expose": "serve", "address": "10.0.0.1", "local_port": 9100}, {"name": "unreachable", "expose": "serve", "address": "", "local_port": None}]
+        with patch.object(probe, "parse_registry", return_value=services):
+            with self.assertRaisesRegex(ValueError, "unprobeable exposed services"):
+                probe.refresh()
+        self.assertIn("one", probe.CACHE)
+        self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
+
+    def test_missing_registry_does_not_advance_success_or_replace_last_good(self):
+        probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
+        probe.LAST_SUCCESSFUL_REFRESH = 1234.5
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.toml"
+            with patch.object(probe, "REGISTRY", str(missing)):
+                with self.assertRaises(FileNotFoundError):
+                    probe.refresh()
+        self.assertIn("one", probe.CACHE)
+        self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
+
+    def test_missing_registry_raises_instead_of_reporting_zero_services(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.toml"
+            with self.assertRaises(FileNotFoundError):
+                probe.parse_registry(str(missing))
+
+    def test_missing_registry_does_not_report_a_fresh_success_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(probe, "REGISTRY", str(Path(directory) / "missing.toml")):
+                with self.assertRaises(FileNotFoundError):
+                    probe.refresh()
+        self.assertIsNone(probe.LAST_SUCCESSFUL_REFRESH)
+        self.assertIn("fleet_service_probe_last_success_timestamp_seconds NaN", probe.render_metrics())
+
+    def test_metrics_report_unknown_timestamp_before_first_success(self):
+        self.assertIn("fleet_service_probe_last_success_timestamp_seconds NaN", probe.render_metrics())
+
+
+if __name__ == "__main__":
+    unittest.main()

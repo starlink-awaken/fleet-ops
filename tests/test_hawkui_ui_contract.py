@@ -145,6 +145,7 @@ class UiContract(unittest.TestCase):
             },
             'NODE_TYPE_LABELS': {}, 'NODE_TYPES_BY_HOST': {},
             'read_state': lambda: state,
+            '_cache': {'state_error': None},
             'resolve_ssh_alias': lambda hid: '',
             'read_fleet_alerts': lambda: {},
             'evaluate_thresholds': lambda: [],

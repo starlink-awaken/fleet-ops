@@ -455,12 +455,18 @@ createApp({
 
   /* ── 运维中枢（tab=center）── */
   const center = ref({ dataState: "UNKNOWN", guards: null });
+  const centerState = ref(center.value);
+  let centerRequestId = 0;
+  let centerAppliedRequestId = 0;
+  const centerInFlight = ref(0);
+  let centerCalls = 0;
   const centerFreshnessClock = ref(Date.now());
   const centerLoading = ref(false);
   const centerHealth = ref(null);
   const centerBackup = ref(null);
   const firingDetail = ref([]);
   const centerTs = ref(0);
+  const centerSampleAt = ref(0);
   const centerAge = computed(() => {
     if (!centerTs.value) return "—";
     const s = Math.max(0, Math.round(centerFreshnessClock.value / 1000 - centerTs.value));
@@ -492,16 +498,23 @@ createApp({
   }
 
   async function loadCenter() {
+    const requestId = ++centerRequestId;
+    centerInFlight.value += 1;
+    centerCalls += 1;
     centerLoading.value = true;
     const priorCenterTs = centerTs.value;
     const json = async path => {
+      const controller = typeof AbortController === "undefined" ? null : new AbortController();
+      const timeout = controller ? setTimeout(() => controller.abort(), 8000) : null;
       try {
-        const response = await fetch(path, { cache: "no-store" });
+        const response = await fetch(path, { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) });
         let data = null;
         try { data = await response.json(); } catch { return { ok: false, data: null }; }
         return { ok: response.ok, data };
       } catch {
         return { ok: false, data: null };
+      } finally {
+        if (timeout !== null) clearTimeout(timeout);
       }
     };
     try {
@@ -514,6 +527,8 @@ createApp({
         json("/api/product/entries"),
       ]);
 
+      if (requestId < centerAppliedRequestId) return;
+      centerAppliedRequestId = requestId;
       const priorCenter = center.value;
       const validProvider = (value, collection, rowFields, allowStringRows = false) => value && typeof value === "object"
         && ["NORMAL", "DEGRADED", "UNKNOWN"].includes(value.state)
@@ -528,16 +543,18 @@ createApp({
         && Array.isArray(cRes.data.guards) && cRes.data.guards.every(guard => guard && typeof guard.label === "string" && [true, false, null].includes(guard.running));
       center.value = {
         ...(centerShapeValid ? cRes.data : { ...priorCenter, dataState: "UNKNOWN", prometheus: null, rules: null, services: null }),
+        ts: Number.isFinite(cRes.data?.ts) ? cRes.data.ts : (priorCenter.ts ?? null),
         lastSuccessfulCenter: centerShapeValid ? cRes.data : priorCenter.lastSuccessfulCenter,
         changes: chRes.ok && Array.isArray(chRes.data?.recent) ? chRes.data : null,
         centerBackup: bRes.ok && bRes.data?.primary && bRes.data?.backup ? bRes.data : null,
         dataState: centerShapeValid ? "KNOWN" : "UNKNOWN",
         dataError: centerShapeValid ? null : "中枢数据不可用",
-        lastSuccessfulCenterTs: centerShapeValid && Number.isFinite(cRes.data.ts) ? cRes.data.ts : priorCenterTs,
+        lastSuccessfulCenterTs: centerShapeValid && Number.isFinite(cRes.data?.ts) ? cRes.data.ts : priorCenterTs,
         productEntries: entriesRes.ok && entriesRes.data?.schema_version === 1 && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)
           ? entriesRes.data.entries.filter(entry => entry && typeof entry.id === "string" && typeof entry.domain === "string" && ["fleet-ops", "project-governance"].includes(entry.domain) && (entry.access === "desktop" ? entry.href === null && entry.probe?.state === "UNKNOWN" : typeof entry.href === "string" && entry.href.length < 512 && !/[\r\n]/.test(entry.href)) && entry.probe && ["KNOWN", "UNKNOWN", "STALE", "UNAVAILABLE", "NOT_CONFIGURED"].includes(entry.probe.state) && (entry.probe.state !== "KNOWN" || Number.isFinite(entry.probe.observed_at))) : null,
         productEntriesState: entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN",
       };
+      centerState.value = center.value;
       centerHealth.value = hRes.ok && hRes.data && hRes.data.deps && typeof hRes.data.deps === "object" ? hRes.data.deps : null;
       if (entriesRes.ok && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)) {
         center.value.productEntries = entriesRes.data.entries;
@@ -547,12 +564,14 @@ createApp({
         center.value.productEntriesState = entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN";
       }
       center.value.productEntriesReceivedAt = Date.now();
+      centerState.value = center.value;
       firingDetail.value = fRes.ok && Array.isArray(fRes.data?.firing) ? fRes.data.firing : [];
-      if (centerShapeValid && Number.isFinite(cRes.data?.ts)) centerTs.value = cRes.data.ts;
+      if (centerShapeValid && Number.isFinite(cRes.data?.ts)) { centerTs.value = cRes.data.ts; centerSampleAt.value = Date.now(); }
     } catch (e) {
       console.error("loadCenter failed", e);
     } finally {
-      centerLoading.value = false;
+      centerInFlight.value -= 1;
+      if (centerInFlight.value === 0) centerLoading.value = false;
     }
   }
   let centerTimer = null;
@@ -566,6 +585,7 @@ createApp({
     const group = ref("none");
     const wsOk = ref(false);
     const stale = ref(true);
+    const dataState = ref("UNKNOWN");
     const age = ref(null);
     const fleetStaleAfter = ref(900);
     const fleetSnapshotAt = ref(null);
@@ -1149,8 +1169,10 @@ createApp({
           fleetStaleAfter.value = Number.isFinite(msg.stale_after_s) ? msg.stale_after_s : 900;
           const validHosts = Object.values(hosts.value).filter(host => Number.isFinite(host.observation_age_s));
           fleetSnapshotAt.value = Number.isFinite(msg.ts) ? msg.ts * 1000 : null;
+          const snapshotDataState = msg.data_state === "UNKNOWN" ? "UNKNOWN" : "KNOWN";
+          dataState.value = snapshotDataState;
           const sampleTtl = fleetStaleAfter.value;
-          stale.value = msg.stale || fleetSnapshotAt.value === null || validHosts.length === 0 || !isFleetSnapshotFresh(fleetSnapshotAt.value, fleetSnapshotAge.value, validHosts, freshnessClock.value, sampleTtl);
+          stale.value = snapshotDataState !== "KNOWN" || msg.stale || fleetSnapshotAt.value === null || validHosts.length === 0 || !isFleetSnapshotFresh(fleetSnapshotAt.value, fleetSnapshotAge.value, validHosts, freshnessClock.value, sampleTtl);
           for (const [id, host] of Object.entries(msg.hosts || {})) {
             if (host) {
               const carriedForward = host.carried_forward === true || (msg.collection_scope === "partial" && Array.isArray(msg.selected_host_ids) && !msg.selected_host_ids.includes(id));
@@ -1160,14 +1182,14 @@ createApp({
             }
           }
           collectorName.value = msg.collector || "";
-          customAlerts.value = msg.custom_alerts || [];
-          fleetAlerts.value = msg.fleet_alerts || {};
-          if (Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
+          customAlerts.value = snapshotDataState === "KNOWN" ? msg.custom_alerts || [] : [];
+          if (snapshotDataState === "KNOWN") fleetAlerts.value = msg.fleet_alerts || {};
+          if (snapshotDataState === "KNOWN" && Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
           if (detail.value && msg.hosts[detail.value.id]) {
             detail.value = { id: detail.value.id, ...msg.hosts[detail.value.id] };
           }
           if (tab.value === "topology") renderTopoSoon();
-        } else if (msg.type === "alerts") {
+        } else if (msg.type === "alerts" && dataState.value === "KNOWN") {
           customAlerts.value = msg.custom_alerts || [];
         } else if (msg.type === "topology") {
           renderTopo(msg);
@@ -2061,7 +2083,7 @@ createApp({
         const currentAge = host => projectedObservationAge(host);
         const ttl = fleetStaleAfter.value;
         const knownCurrent = hosts.value.filter(host => typeof host.observation_age_s === "number" && currentAge(host) <= ttl && !host.carried_forward).length;
-        stale.value = elapsed === null || elapsed > ttl || knownCurrent === 0
+        stale.value = dataState.value !== "KNOWN" || elapsed === null || elapsed > ttl || knownCurrent === 0
           || !isFleetSnapshotFresh(fleetSnapshotAt.value, elapsed, hosts.value, Date.now(), ttl);
       }, 1000);
       const url = readUrlState();
@@ -2125,7 +2147,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, center, centerBackup, centerLoading, centerHealth, firingDetail, centerAge, guardBadCount, guardUnknownCount, productEntryGroups, loadCenter, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,

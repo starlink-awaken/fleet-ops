@@ -25,6 +25,8 @@ jobs:
       - name: 单元测试
         # --with-requirements：从唯一声明处装依赖后再 discover。
         run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+      - name: service-probe reliability contracts
+        run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest tests/test_fleet_service_probe.py -v
       - name: HawkUI API 单元测试
         working-directory: hawkui
         env:

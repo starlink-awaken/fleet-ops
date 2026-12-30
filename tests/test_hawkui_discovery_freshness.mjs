@@ -85,6 +85,7 @@ function mountDiscovery() {
     projectAge(host) { return context.__mountedSetup.projectedObservationAge(host); },
     get fleetSnapshotAt() { return context.__mountedSetup.fleetSnapshotAt?.value ?? null; },
     get stale() { return context.__mountedSetup.stale.value; },
+    get dataState() { return context.__mountedSetup.dataState.value; },
     get receiptAt() { return context.__mountedSetup.hosts.value[0]?.snapshot_received_at; },
     get carriedForward() { return context.__mountedSetup.hosts.value.find(host => host.id === "infra-ops-02")?.carried_forward; },
     isFresh(snapshotAt, snapshotAge, samples, now, ttl) { return context.__mountedSetup.isFleetSnapshotFresh(snapshotAt, snapshotAge, samples, now, ttl); },
@@ -105,6 +106,10 @@ function mountDiscovery() {
       const active = { id: "infra-ops-01", status: "up", observation_age_s: 0 };
       const carried = { id: "infra-ops-02", status: "up", observation_age_s: 30, carried_forward: true };
       context.__wsInstances.at(-1).emit({type: "snapshot", hosts: {"infra-ops-01": active, "infra-ops-02": carried}, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"]});
+      return vue.nextTick();
+    },
+    pushMalformedState() {
+      context.__wsInstances.at(-1).emit({type: "snapshot", ts: now / 1000, age_s: 0, stale_after_s: 900, data_state: "UNKNOWN", state_error: "invalid_snapshot", hosts: {}, fleet_alerts: {stale: {status: "firing"}}});
       return vue.nextTick();
     },
     mount() { context.__runMounted.forEach(callback => callback()); return vue.nextTick(); },
@@ -165,6 +170,11 @@ test('mounted WebSocket snapshot starts fresh and times out without another mess
   assert.equal(discovery.liveUpCount, null);
   assert.equal(discovery.liveHostCount, null);
   assert.equal(discovery.liveSampledCount, 0);
+  await discovery.pushMalformedState();
+  assert.equal(discovery.stale, true);
+  assert.equal(discovery.dataState, "UNKNOWN");
+  assert.equal(discovery.liveHostCount, null);
+  assert.deepEqual(discovery.view, null);
   await discovery.pushPartial();
   assert.equal(discovery.carriedForward, true);
 });

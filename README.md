@@ -43,7 +43,7 @@
 
 ## 测试入口
 
-`make test` 是仓内**唯一**的全套测试入口；它依次运行 inventory norm、仓库 unittest、HawkUI API unittest、HawkUI / observation / catalog pytest contracts，以及 browser-independent Node.js 行为测试。CI 对应运行同一测试集合。
+`make test` 是仓内**唯一**的全套测试入口；它依次运行 inventory norm、仓库 unittest、service-probe reliability unittest、HawkUI API unittest、HawkUI / observation / catalog pytest contracts，以及 browser-independent Node.js 行为测试。CI 对应运行同一测试集合。
 
 只运行 Python pytest contract 子集：`make test-pytest`。Node 行为测试可独立用 `node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs` 运行。
 

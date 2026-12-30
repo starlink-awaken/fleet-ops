@@ -91,8 +91,13 @@ TRANSPORT_ERROR_RE='operation timed out|connection timed out|timed out|no route 
 #   stderr（归传输类 UNKNOWN=2，不冒充 FAILED 节点故障）；看门狗子进程输出重定向 /dev/null 不占管道。
 run_capped() {
   local _cap_s="$1"; shift
-  ( exec "$@" ) &
-  local _pid=$!
+  # fd 3 保存真实 stdin：非交互 bash 会把后台 & 的 fd0 改为 /dev/null，<&0 自复制无效；
+  # 先用 fd 3 接住文件/管道，再让后台子进程显式 exec <&3 恢复，杜绝 ssh 收到空脚本假 rc=0！
+  local _pid=""
+  exec 3<&0
+  ( exec "$@" <&3 3>&- ) &
+  _pid=$!
+  exec 3<&-
   (
     sleep "$_cap_s"
     if kill -0 "$_pid" 2>/dev/null; then
@@ -122,7 +127,11 @@ run_remote_audit() {
   primary_rc=$?
   printf '%s\n' "$primary_output" | sed "s/^/[$node] /"
   if [ "$primary_rc" -eq 0 ]; then
-    return 0
+    if grep -q 'local audit rc' <<<"$primary_output"; then
+      return 0
+    fi
+    echo "[$node] audit result: UNKNOWN (远端 rc=0 但缺少 local audit rc 输出，疑似探针脚本未送达，拒绝假绿)"
+    return 2
   fi
 
   # 对存在可靠 LAN 旁路的节点做第二路径复核，避免把“审计路径断”报成“主机故障”。
@@ -174,9 +183,13 @@ run_remote_audit() {
         'pct exec 100 -- bash -s -- --local' < "$SCRIPT_PATH" 2>&1)"
       obs_rc=$?
       printf '%s\n' "$obs_output" | sed "s/^/[$node] /"
-      if [ "$obs_rc" -eq 0 ]; then
+      if [ "$obs_rc" -eq 0 ] && grep -q 'local audit rc' <<<"$obs_output"; then
         echo "[$node] audit result: OK (LXC 100 tailscaled verified via PVE hv-01 pct exec)"
         return 0
+      fi
+      if [ "$obs_rc" -eq 0 ]; then
+        echo "[$node] audit result: UNKNOWN (pct exec rc=0 但缺少 local audit rc 输出，拒绝假绿)"
+        return 2
       fi
       if [ "$obs_rc" -eq 2 ] || grep -Eqi "$TRANSPORT_ERROR_RE" <<<"$obs_output"; then
         echo "[$node] audit result: UNKNOWN (hv-01 pct exec 通道传输失败或容器内读数 UNKNOWN，未判定服务健康)"
@@ -219,6 +232,10 @@ run_remote_audit() {
     if [ "$fallback_rc" -ne 0 ] \
         && grep -Eqi "$TRANSPORT_ERROR_RE" <<<"$fallback_output"; then
       echo "[$node] audit result: UNKNOWN (Tailscale SSH 与 LAN fallback 均不可达，未判定服务健康)"
+      return 2
+    fi
+    if [ "$fallback_rc" -eq 0 ] && ! grep -q 'local audit rc' <<<"$fallback_output"; then
+      echo "[$node] audit result: UNKNOWN (fallback rc=0 但缺少 local audit rc 输出，拒绝假绿)"
       return 2
     fi
     return "$fallback_rc"

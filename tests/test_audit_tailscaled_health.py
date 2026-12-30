@@ -169,10 +169,12 @@ class FleetFallbackTests(unittest.TestCase):
         ]:
             with self.subTest(fake_rc=fake_rc), tempfile.TemporaryDirectory() as td:
                 fake_ssh = Path(td) / "ssh"
+                cap_file = Path(td) / "stdin.cap"
                 fake_ssh.write_text(
                     "#!/usr/bin/env bash\n"
-                    'for a in "$@"; do case "$a" in *pct*exec*) cat >/dev/null; '
-                    "echo '  Online            : True'; exit " + str(fake_rc) + ";; esac; done\n"
+                    'for a in "$@"; do case "$a" in *pct*exec*) cat > "' + str(cap_file) + '"; '
+                    "echo '  Online            : True'; "
+                    "echo '  local audit rc    : 0'; exit " + str(fake_rc) + ";; esac; done\n"
                     "echo 'Permission denied (publickey,password)' >&2\n"
                     "exit 255\n"
                 )
@@ -187,6 +189,8 @@ class FleetFallbackTests(unittest.TestCase):
                 )
                 self.assertEqual(r.returncode, expected_rc, msg=r.stdout + r.stderr)
                 self.assertIn(expect_text, r.stdout)
+                if fake_rc == 0:
+                    self.assertEqual(cap_file.read_text(), "# dummy\n", "stdin 探针脚本必须完整送达远端")
 
 
 class RosterDerivationTests(unittest.TestCase):
@@ -248,6 +252,39 @@ class ProbeHangTimeoutTests(unittest.TestCase):
         self.assertEqual(r2.returncode, 0)
         self.assertEqual(r2.stdout, "OK123\n")
         self.assertLess(time.monotonic() - t1, 2.0)
+
+    def test_stdin_script_delivered_and_empty_rc0_rejected(self):
+        import os
+        import tempfile
+        block = self.body[self.body.index("TRANSPORT_ERROR_RE="):self.body.index('if [ "${1:-}" = "--fleet" ]')]
+        with tempfile.TemporaryDirectory() as td:
+            cap = Path(td) / "cap.txt"
+            fake_ssh = Path(td) / "ssh"
+            fake_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                f'cat > "{cap}"\n'
+                'if [ "${EMPTY_MODE:-0}" = "1" ]; then exit 0; fi\n'
+                "echo '  BackendState      : Running'\n"
+                "echo '  Online            : True'\n"
+                "echo '  local audit rc    : 0'\n"
+                "exit 0\n"
+            )
+            fake_ssh.chmod(0o755)
+            dummy = Path(td) / "script.sh"
+            dummy.write_text("# UNIQUE_PROBE_PAYLOAD_98765\n")
+            base = f'SCRIPT_PATH="{dummy}"\nFLEETOPS_TAILSCALE_NODE_TIMEOUT=5\n' + block
+
+            r1 = subprocess.run(["/bin/bash", "-c", base + "\nrun_remote_audit unlisted-test-node\n"],
+                               capture_output=True, text=True, timeout=10,
+                               env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", "")})
+            self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
+            self.assertEqual(cap.read_text(), "# UNIQUE_PROBE_PAYLOAD_98765\n", "后台封装不得把 stdin 改成 /dev/null")
+
+            r2 = subprocess.run(["/bin/bash", "-c", base + "\nrun_remote_audit unlisted-test-node\n"],
+                               capture_output=True, text=True, timeout=10,
+                               env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", ""), "EMPTY_MODE": "1"})
+            self.assertEqual(r2.returncode, 2, msg=r2.stdout + r2.stderr)
+            self.assertIn("拒绝假绿", r2.stdout)
 
     def test_hung_ssh_maps_to_unknown_rc2_quickly(self):
         import os

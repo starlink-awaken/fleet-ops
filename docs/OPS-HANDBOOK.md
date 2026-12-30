@@ -429,3 +429,25 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   2. 重启：`launchctl kickstart -k gui/$(id -u)/com.github.actions.runner-genesis`。
   3. 回读：等约 15–20 秒后用上面的 `gh api` 确认 `status=online`，且 `~/actions-runner-genesis/logs/runner.log` 尾部出现 `Connected to GitHub` 与 `Listening for Jobs`。（注：macOS `ps eww` 只显示启动栈初始环境，看不到 .NET 后续加载 `.env` 的变量；代理是否在 job 内生效应以运行时 `git-remote-https` 子进程 `lsof` 连接目标 `127.0.0.1:7890` 或 fetch 表现实证。）
   4. 回滚：用备份恢复原 `.env` 后按同样空闲门禁重复重启；该变更须同步 `tools/fleet-change-log.sh record github-runner ...` 登记台账。
+
+## 附录：2026-12-30 运维韧性迭代与关键运维不变量（C）
+
+1. **控制面代理并行竞速与自适应熔断**（`tools/ts_controlplane_proxy.py`）：
+   - `open_upstream` 默认并行竞速各健康上游（首成功胜出，败者取消并关闭 writer 防 fd 泄漏），连续 2 次失败熔断 20s；若全部上游熔断则自动半开竞速全部（绝不 fail-closed）；直连降级仍保留重试与 DNS 缓存契约。
+   - `--allow-partial-bind` 供跨网段移动节点使用：显式绑定地址不在本机网卡上时跳过该地址、保留其余监听；默认未开启时仍严格报错（安全默认不变）；所有绑定均失败则退出。
+   - **当前生效救援拓扑**：`exec-host-01:17890` 启用 `20-http-upstream-rescue.conf`（`--http-upstream 192.168.77.2:17890`），借道 MBP `com.fleetops.ts-controlplane-proxy`（绑 `auto`、`127.0.0.1`、`192.168.77.2`）直连干净出口。**撤除前提**：在 `exec-host-01` 实测直连 `82.156.154.76:8443` 5/5 快速可达且 `tailscaled` 不再出现 relay Health 告警后，方可恢复纯隧道/直连模式。
+   - `ts_proxy_watchdog.sh` 出口判活除主探针 `http://223.5.5.5/` 外增加备用纯 IP 字面量探针 `http://119.29.29.29/`，任一非 000（TCP 连通）即判出口可达，避免单探针被丢包误判全站无出口而不敢自愈。
+2. **Prometheus 抓取地址的 macOS 本地网络（TCC）约束**：
+   - MBP 上 Prometheus 二进制（非 `utun` 直连套接字）抓取 `192.168.77.0/24` 局域网 IP 会被 macOS 本地网络隐私权限拦截报 `dial tcp ...: connect: no route to host`（errno 65），而同机 shell Python 套接字实测正常。
+   - ⇒ **`monitoring/prometheus-fleet/file_sd/node-fleet.json` 目标地址必须保持 tailnet IP（`100.x`）**，不可直接改 LAN IP；`tools/fleet-targets-drift.sh` 同时兼容台账 `lan_ip` 判定以免误报其它消费方。
+3. **节点与 LaunchAgent 运维不变量**：
+   - `fleet-service-probe` 的 LaunchAgent `com.local.fleet-service-probe` 已改为直接托管 Python 进程 + `KeepAlive=true`（禁止改回 shell `nohup` 包装后自行退出，否则子进程会被 launchd 回收）。
+   - `tools/tailnet_forward.py` 的 `serve_port` 开机遇到 `Errno 49`（utun 地址未就绪）会持续重试绑定；主循环检查监听器线程存活、异常退出以 rc=1 让 launchd/cron 拉起，防止僵尸进程占 PID 文件不重启。
+   - `tools/fleet-task-audit.sh` 禁止写 `done < <(python3 <<'EOF')`（macOS bash 3.2 fd 冲突引发递归 fork 风暴）；Python 先落临时文件再循环读清单；输出 `.jsonl` 仅含合法 JSON 行。
+4. **Tailscale Service VIP 后端摘除与恢复**：
+   - 某后端 tailnet 故障拖累 `svc:` VIP 时，可在该后端执行 `tailscale serve clear svc:<name>` 撤下其服务（个人非 Service serve 不受影响）。恢复命令：`tailscale serve set-config --service=svc:<name> <备份.json>`（官方 `get-config`/`set-config` 文件格式为 `{"version":"0.0.1","endpoints":{"tcp:80":"http://127.0.0.1:8000"}}`）。
+   - `omlx-studio-01` 在 `unit-mac-02` 的持久恢复备份存于 `unit-mac-02:~/.config/fleet-ops/omlx-svc-restore.json`（当前已恢复双后端）。`tailscale serve drain` 仅标记摘流，部分客户端 netmap 仍可能将流量发往旧后端，必要时用 `clear` 彻底摘除。
+5. **尚未闭环的外部/需现场事项**（如实保留，不标完成）：
+   - 飞鱼星网关 `192.168.77.1` 对特定内网源 IP 存在异常丢弃（`exec-host-01` 到网关 TCP 80/53 超时但 ping 通、`mac-02` 经网关 UDP NAT 丢包）；NAT-PMP 上报占位公网 IP `1.2.3.4`（`GetExternalIPAddress` SOAP 实读）。需在飞鱼星后台排查安全拦截/UPnP 绑定或重启网关（重启网关会断全网，由属主决定）。
+   - `mac-03` 的 `audiomxd` 与 `configd` 持续高 CPU（实时约 61%/58%），重启系统守护需属主 sudo，未擅自操作。
+   - `mac-03`/`mac-02` 可选彻底去代理直连脚本（自带备份与回滚）：`/tmp/fix-mac03-tailscale-direct.py`、`/tmp/fix-mac02-tailscale-direct.py`（需属主 sudo 密码；当前经 HTTP 上游救援 tailnet 已恢复在线，属可选直链加固而非紧急阻塞）。

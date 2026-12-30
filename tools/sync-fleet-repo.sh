@@ -290,7 +290,10 @@ if [ -n "$KEEP" ]; then
   for _p in $KEEP; do say "        $_p"; done
   # ⚠ 刻意不加引号: $KEEP 是**路径列表**, 要按空白拆开逐个列进 JSON
   # shellcheck disable=SC2086
-  say_json "{\"status\":\"blocked\",\"reason\":\"in-flight local changes protected\",\"paths\":$(printf '%s\n' $KEEP | awk 'BEGIN{printf "["}{printf "%s\"%s\"", (NR>1?",":""), $0}END{print "]"}')}"
+  _keep_json=$(printf '%s\n' $KEEP | awk 'BEGIN{printf "["}{printf "%s\"%s\"", (NR>1?",":""), $0}END{print "]"}')
+  say_json "{\"status\":\"blocked\",\"reason\":\"in-flight local changes protected\",\"paths\":$_keep_json}"
+  # shellcheck disable=SC2086
+  write_state "blocked" "in-flight local changes protected" ",\"paths\":$_keep_json"
   exit 2
 fi
 
@@ -346,6 +349,7 @@ git merge --ff-only "$REMOTE/$BRANCH" >/dev/null 2>&1 || {
   git reset --hard "$HEAD_SHA" >/dev/null 2>&1 || true
   say "[FAIL] 快进合并失败 ⇒ ⇒ 已回滚到合并前($(printf '%s' "$HEAD_SHA" | cut -c1-7)) ⇒ ⇒ 树未被改动"
   say_json '{"status":"failed","reason":"ff-only merge failed","rolled_back":true}'
+  write_state "failed" "ff-only merge failed" ",\"rolled_back\":true"
   exit 6
 }
 say "[ok] 已快进到 $(git rev-parse --short HEAD)"

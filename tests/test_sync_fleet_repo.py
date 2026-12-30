@@ -410,6 +410,19 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual(st["behind"], 0)
         self.assertGreater(st["last_fetch_ok"], 0)
 
+    def test_g3_in_flight_block_writes_blocked_state_with_paths(self):
+        self.upstream_commit(text="v2\n")
+        self._write(self.work / "notes.txt", "# 本地独有在途改动\n")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        state_path = self.state / "repo-sync" / "state.json"
+        self.assertTrue(state_path.exists(), "G3 在途阻断必须写 state.json")
+        st = json.loads(state_path.read_text())
+        self.assertEqual(st["status"], "blocked")
+        self.assertEqual(st["reason"], "in-flight local changes protected")
+        self.assertIn("notes.txt", st.get("paths", []))
+        self.assertEqual(st["head"], self.head())
+
     def test_missing_remote_configuration_blocks(self):
         git("remote", "remove", "origin", cwd=self.work)
         result = self.run_sync()

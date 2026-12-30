@@ -1,12 +1,18 @@
 #!/bin/bash
 # fleet-task-audit.sh — 任务与开机任务统一巡检（阶段 5，v2）
-# v2 修复：远端采集改为下发临时脚本执行（避免多层引号转义丢失管道）；
-#          MBP failed 过滤 com.apple.*（系统代理非零退出为常态）
-# 边界：只读采集；异常仅报告不处置
+# 只读采集；异常仅报告不处置。
+# 注意：bash 3.2 下 <(cmd <<'HEREDOC') 会触发 fd 冲突/重复 fork，故 Python 代码先写临时文件再执行。
 set -u
+FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
 OUT="$HOME/.local/state/fleet-ops/task-audit.jsonl"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+mkdir -p "$(dirname "$OUT")"
 : > "$OUT"
+
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fleet-task-audit.XXXXXX") || exit 2
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_PY="$TMP_DIR/meta.py"
+TMP_LIST="$TMP_DIR/nodes.txt"
 
 REMOTE_SNIP='
 import json,os,subprocess,shutil
@@ -28,16 +34,18 @@ cronn=len([l for l in cron.splitlines() if l.strip() and not l.startswith("#")])
 print(json.dumps({"failed":failed,"enabled_custom":len(custom),"cron":cronn}))
 '
 
-FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
-NODES=()
-while IFS='|' read -r name lip user; do
-  [ -n "$name" ] && [ -n "$lip" ] && NODES+=("$name|$lip|$user")
-done < <(python3 - "$FLEET_REPO/inventory/hosts.toml" <<'PYMETA'
+cat > "$TMP_PY" <<'PYMETA'
 import re, sys
-wanted = {"bot-01","bot-02","bot-03","bot-04","bot-05","bot-06","bot-07","bot-08","infra-ops-01","exec-host-01","285h-01","285h-02","285h-03","infra-net-01"}
+wanted = ["bot-01","bot-02","bot-03","bot-04","bot-05","bot-06","bot-07","bot-08","infra-ops-01","exec-host-01","285h-01","285h-02","285h-03","infra-net-01"]
 text = open(sys.argv[1], encoding="utf-8").read()
 parts = re.split(r'(?m)^\[\[([A-Za-z0-9_]+)\]\]\s*$', text)
+alias_map = {
+    "unit-bot-01":"bot-01","unit-bot-02":"bot-02","unit-bot-03":"bot-03","unit-bot-04":"bot-04",
+    "unit-bot-05":"bot-05","unit-bot-06":"bot-06","unit-bot-07":"bot-07","unit-bot-08":"bot-08",
+    "unit-ops-01":"infra-ops-01","unit-hv-02":"exec-host-01","unit-net-01":"infra-net-01",
+}
 seen = {}
+found = {}
 for i in range(1, len(parts) - 1, 2):
     if parts[i] != "host":
         continue
@@ -46,74 +54,71 @@ for i in range(1, len(parts) - 1, 2):
         m = re.search(r'(?m)^' + re.escape(k) + r'\s*=\s*"([^"]*)"', body)
         return m.group(1) if m else ""
     hid = val("id")
-    # prefer explicit NODES labels: match by id or access_name mapping
-    label = None
-    if hid in wanted:
-        label = hid
-    else:
-        acc = val("access_name")
-        alias_map = {"unit-bot-01":"bot-01","unit-bot-02":"bot-02","unit-bot-03":"bot-03","unit-bot-04":"bot-04","unit-bot-05":"bot-05","unit-bot-06":"bot-06","unit-bot-07":"bot-07","unit-bot-08":"bot-08","unit-ops-01":"infra-ops-01","unit-hv-02":"exec-host-01","unit-net-01":"infra-net-01"}
-        label = alias_map.get(acc) or alias_map.get(hid)
+    label = hid if hid in wanted else (alias_map.get(val("access_name")) or alias_map.get(hid))
     if label and label in wanted and label not in seen:
         seen[label] = True
-        print(f"{label}|{val('lan_ip') or val('tailnet_ip')}|{val('ssh_user') or 'root'}")
+        found[label] = f"{label}|{val('lan_ip') or val('tailnet_ip')}|{val('ssh_user') or 'root'}"
+for w in wanted:
+    if w in found:
+        print(found[w])
 PYMETA
-)
-for entry in "${NODES[@]}"; do
-  IFS='|' read -r name ip user <<< "$entry"
-  data=$(ssh -F /dev/null -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=6 -o ProxyCommand=none "$user@$ip" "python3 - <<'PYEOF'
-$REMOTE_SNIP
-PYEOF" 2>/dev/null)
-  if [ -n "$data" ] && echo "$data" | grep -q '"failed"'; then
-    failed=$(echo "$data" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(",".join(d["failed"]) or "(none)")' 2>/dev/null)
-    enabled=$(echo "$data" | python3 -c 'import json,sys;print(json.load(sys.stdin)["enabled_custom"])' 2>/dev/null)
-    cronn=$(echo "$data" | python3 -c 'import json,sys;print(json.load(sys.stdin)["cron"])' 2>/dev/null)
-  else
-    failed="unreachable"; enabled=0; cronn=0
-  fi
-  local_ssh_ok=true; [ "$failed" = "unreachable" ] && local_ssh_ok=false
-  echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
-done
+
+n_total=0
+n_up_linux=0
+if python3 -B "$TMP_PY" "$FLEET_REPO/inventory/hosts.toml" > "$TMP_LIST" 2>/dev/null && [ -s "$TMP_LIST" ]; then
+  while IFS='|' read -r name ip user; do
+    [ -n "$name" ] || continue
+    n_total=$((n_total + 1))
+    data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=6 -o StrictHostKeyChecking=no "$user@$ip" python3 - 2>/dev/null || true)
+    if [ -n "$data" ] && [[ "$data" == *'"failed"'* ]]; then
+      failed=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(",".join(d["failed"]) or "(none)")' <<< "$data" 2>/dev/null || echo unreachable)
+      enabled=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["enabled_custom"])' <<< "$data" 2>/dev/null || echo 0)
+      cronn=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["cron"])' <<< "$data" 2>/dev/null || echo 0)
+    else
+      failed="unreachable"; enabled=0; cronn=0
+    fi
+    local_ssh_ok=true; [ "$failed" = "unreachable" ] && local_ssh_ok=false
+    [ "$local_ssh_ok" = "true" ] && n_up_linux=$((n_up_linux + 1))
+    echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
+  done < "$TMP_LIST"
+fi
 
 # ---- MBP ----
-agents_failed=$(launchctl list 2>/dev/null | awk '$2 != 0 && $2 != "-" && $1 != "PID" {print $3}' | grep -v "^com\.apple\." | paste -sd, -)
-agents_total=$(ls ~/Library/LaunchAgents/*.plist 2>/dev/null | wc -l | tr -d ' ')
-daemons_total=$(ls /Library/LaunchDaemons/*.plist 2>/dev/null | grep -v com.apple | wc -l | tr -d ' ')
-mbp_cron=$(crontab -l 2>/dev/null | grep -vc "^#")
+agents_failed=$(launchctl list 2>/dev/null | awk '$2 != 0 && $2 != "-" && $1 != "PID" {print $3}' | grep -v "^com\.apple\." | paste -sd, - || true)
+agents_total=$(ls ~/Library/LaunchAgents/*.plist 2>/dev/null | wc -l | tr -d ' ' || echo 0)
+daemons_total=$(ls /Library/LaunchDaemons/*.plist 2>/dev/null | grep -v com.apple | wc -l | tr -d ' ' || echo 0)
+mbp_cron=$(crontab -l 2>/dev/null | grep -vc "^#" || true)
 [ -z "$agents_failed" ] && agents_failed="(none)"
 [ -z "$mbp_cron" ] && mbp_cron=0
 echo "{\"ts\":\"$(ts)\",\"node\":\"mbp\",\"type\":\"macos\",\"failed_launchagents\":\"$agents_failed\",\"launchagents_total\":${agents_total:-0},\"launchdaemons_total\":${daemons_total:-0},\"cron_entries\":${mbp_cron:-0}}" >> "$OUT"
 
-# ---- 摘要 ----
+# ---- 摘要（文本输出到 stdout，不写入 .jsonl 以保持纯 JSONL）----
 fail_linux=$(grep '"type":"linux"' "$OUT" | grep '"ssh_ok":true' | grep -cv '"failed_services":"(none)"' || true)
 fail_mac=$(grep '"node":"mbp"' "$OUT" | grep -cv '"failed_launchagents":"(none)"' || true)
 echo "=== 巡检完成 ==="
-echo "Linux 异常节点: $fail_linux / ${#NODES[@]}"
-echo "MBP 异常 LaunchAgent: $(echo "$agents_failed" | tr ',' '\n' | grep -vc '^$' || echo 0) 个（已滤 com.apple.*）"
+echo "Linux 可采集节点: ${n_up_linux} / ${n_total}，异常节点: ${fail_linux}"
+echo "MBP 异常 LaunchAgent: $fail_mac 个（已滤 com.apple.*）"
 echo "--- 非苹果异常明细 ---"
 grep '"node":"mbp"' "$OUT" | grep -o '"failed_launchagents":"[^"]*"' | tr ',' '\n' | grep -v 'com.apple\|"failed\|"$' || true
 grep '"type":"linux"' "$OUT" | grep '"ssh_ok":true' | grep -v '"failed_services":"(none)"' || echo "(Linux 可连通节点服务全部正常)"
 echo "--- SSH 不可达节点（网络/连接层，非服务失败）---"
 grep '"type":"linux"' "$OUT" | grep '"ssh_ok":false' || echo "(无)"
 
-# ---- 注册表一致性校验（P3）----
 if [ -x "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" ]; then
   if "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" >/dev/null 2>&1; then
-    echo "注册表一致性: ✅ 一致" >> "$OUT"
+    echo "注册表一致性: ✅ 一致"
   else
-    echo "注册表一致性: ⚠️ 存在不一致（详见 check-registry-drift.sh 输出）" >> "$OUT"
+    echo "注册表一致性: ⚠️ 存在不一致（详见 check-registry-drift.sh 输出）"
   fi
 fi
 
-# ---- Prometheus 采集目标漂移检测（P3）----
 if [ -x "$HOME/Project/fleet-ops/tools/fleet-targets-drift.sh" ]; then
   DRIFT_OUT=$("$HOME/Project/fleet-ops/tools/fleet-targets-drift.sh" 2>/dev/null || true)
-  REMOVED=$(echo "$DRIFT_OUT" | grep -A99 "file_sd 中有但 tailnet 中不存在" | grep -c "⚠️" || true)
   REMOVED_CNT=$(echo "$DRIFT_OUT" | sed -n 's/.*file_sd 中有但 tailnet 中不存在（\([0-9]*\)）.*/\1/p')
   if [ -z "$REMOVED_CNT" ] || [ "$REMOVED_CNT" = "0" ]; then
-    echo "采集目标漂移: ✅ file_sd 所有目标都在 tailnet 中" >> "$OUT"
+    echo "采集目标漂移: ✅ file_sd 所有目标都在 tailnet 中"
   else
-    echo "采集目标漂移: ⚠️ $REMOVED_CNT 个 file_sd 目标不在 tailnet（详见 fleet-targets-drift.sh）" >> "$OUT"
+    echo "采集目标漂移: ⚠️ $REMOVED_CNT 个 file_sd 目标不在 tailnet（详见 fleet-targets-drift.sh）"
   fi
 fi
 

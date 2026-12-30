@@ -129,10 +129,21 @@ def handle(client: socket.socket, upstream_port: int) -> None:
 
 
 def serve_port(bind_ip: str, port: int) -> None:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((bind_ip, port))
-    sock.listen(64)
+    # 开机时 tailscaled 可能尚未把地址挂到 utun（Errno 49 EADDRNOTAVAIL）：
+    # 原地重试绑定，不让监听器线程静默死掉而主进程空转。
+    sock = None
+    while True:
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            candidate.bind((bind_ip, port))
+            candidate.listen(64)
+            sock = candidate
+            break
+        except OSError as exc:
+            candidate.close()
+            print(f"[forward] bind {bind_ip}:{port} 暂不可用({exc})，3s 后重试", flush=True)
+            time.sleep(3)
     while True:
         try:
             client, _ = sock.accept()
@@ -166,8 +177,9 @@ def main() -> int:
         return 1
 
     print(f"[forward] bind={bind_ip} ports={ports} -> 127.0.0.1 同端口", flush=True)
-    for p in ports:
-        threading.Thread(target=serve_port, args=(bind_ip, p), daemon=True).start()
+    threads = [threading.Thread(target=serve_port, args=(bind_ip, p), daemon=True) for p in ports]
+    for th in threads:
+        th.start()
 
     # 守护：tailscaled 重启后地址可能变化，若绑定地址消失则退出让 launchd 拉起。
     # ⚠ 退出码必须是**非 0**：LaunchAgent 配的是 KeepAlive{SuccessfulExit:false}
@@ -177,6 +189,9 @@ def main() -> int:
     unknown = 0
     while True:
         time.sleep(30)
+        if not all(th.is_alive() for th in threads):
+            print("[forward] 监听器线程异常退出，主进程退出(rc=1)等待重启", flush=True)
+            return 1
         status, _ip = resolve_tailnet_ipv4()
         if status == "ok":
             miss = 0

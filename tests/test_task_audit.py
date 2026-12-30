@@ -87,5 +87,37 @@ class TaskAuditParserTests(unittest.TestCase):
         self.assertEqual(out["cron"], 0)
 
 
+    def test_full_script_executes_under_bash3_and_writes_valid_jsonl(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            bindir = Path(td) / "bin"
+            home.mkdir()
+            bindir.mkdir()
+            (home / ".local/state/fleet-ops").mkdir(parents=True)
+            # fake ssh: drain stdin (probe script) and emit deterministic probe JSON
+            fake_ssh = bindir / "ssh"
+            payload = "{\"failed\": [], \"enabled_custom\": 3, \"cron\": 5}"
+            fake_ssh.write_text("#!/bin/sh\ncat >/dev/null 2>/dev/null || true\n" + "echo '" + payload + "'\n")
+            fake_ssh.chmod(0o755)
+            # isolate state output dir for OUT ($HOME/.local/state/fleet-ops/task-audit.jsonl)
+            env = dict(os.environ)
+            env["HOME"] = str(home)
+            env["FLEET_OPS_REPO"] = str(REPO)
+            env["PATH"] = str(bindir) + ":" + env.get("PATH", "/usr/bin:/bin")
+            out_file = home / ".local/state/fleet-ops/task-audit.jsonl"
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, msg=r.stdout[-500:] + "\n" + r.stderr[-500:])
+            self.assertNotIn("SyntaxError", r.stderr, msg=r.stderr[:500])
+            self.assertNotIn("unbound variable", r.stderr, msg=r.stderr[:500])
+            self.assertNotIn("ambiguous redirect", r.stderr, msg=r.stderr[:500])
+            lines = [l for l in out_file.read_text().splitlines() if l.strip()]
+            rows = [json.loads(l) for l in lines]
+            linux = [x for x in rows if x.get("type") == "linux"]
+            self.assertEqual(len(linux), 14, msg=str(len(linux)))
+            self.assertTrue(all(x["ssh_ok"] for x in linux))
+            self.assertTrue(any(x.get("node") == "mbp" for x in rows))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,28 +9,59 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 : > "$OUT"
 
 REMOTE_SNIP='
-import json,subprocess
-failed=subprocess.run(["systemctl","list-units","--type=service","--state=failed","--no-legend"],capture_output=True,text=True).stdout
-failed=[l.split()[0] for l in failed.splitlines() if l.strip()]
-enabled=subprocess.run(["systemctl","list-unit-files","--type=service","--state=enabled","--no-legend"],capture_output=True,text=True).stdout
+import json,os,subprocess,shutil
+env=dict(os.environ, LC_ALL="C")
+def safe_run(cmd):
+    if not shutil.which(cmd[0]):
+        return ""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=15)
+        return r.stdout or ""
+    except Exception:
+        return ""
+failed=[t for l in safe_run(["systemctl","list-units","--type=service","--state=failed","--no-legend","--no-pager","--plain"]).splitlines() for t in l.split() if t.endswith(".service")]
+enabled=safe_run(["systemctl","list-unit-files","--type=service","--state=enabled","--no-legend","--no-pager","--plain"])
 SYS={"apt","apache","apparmor","blk","chrony","console","cron","dbus","getty","ssh","systemd","rsyslog","networkd","resolved","logrotate","man-db","unattended","ufw","e2scrub","fstrim","dpkg","motd","qemu","pve","proxmox","spice","lxc","tailscaled","docker","containerd","grub","keyboard","nvmefc","nvmf","smartd","apport","finalrd","plymouth","polkit","rsync","remote-fs","setvtrgb"}
-custom=[l.split()[0] for l in enabled.splitlines() if l.strip() and not l.split()[0].split(".")[0].rstrip("0123456789-") in SYS and not l.split()[0].startswith("cloud-")]
-cron=subprocess.run(["crontab","-l"],capture_output=True,text=True).stdout
+custom=[l.split()[0] for l in enabled.splitlines() if l.split() and l.split()[0].endswith(".service") and l.split()[0].split(".")[0].rstrip("0123456789-") not in SYS and not l.split()[0].startswith("cloud-")]
+cron=safe_run(["crontab","-l"])
 cronn=len([l for l in cron.splitlines() if l.strip() and not l.startswith("#")])
 print(json.dumps({"failed":failed,"enabled_custom":len(custom),"cron":cronn}))
 '
 
-NODES=(
-  "bot-01|100.99.63.14|root" "bot-02|100.82.35.75|root" "bot-03|100.105.254.65|root"
-  "bot-04|100.107.14.44|root" "bot-05|100.71.54.25|root" "bot-06|100.75.196.93|root"
-  "bot-07|100.68.58.50|root" "bot-08|100.84.1.123|root"
-  "infra-ops-01|100.111.221.105|ops" "exec-host-01|100.100.39.106|root"
-  "285h-01|100.101.117.120|root" "285h-02|100.110.196.119|root" "285h-03|100.115.136.50|root"
-  "infra-net-01|100.127.82.84|ops"
+FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
+NODES=()
+while IFS='|' read -r name lip user; do
+  [ -n "$name" ] && [ -n "$lip" ] && NODES+=("$name|$lip|$user")
+done < <(python3 - "$FLEET_REPO/inventory/hosts.toml" <<'PYMETA'
+import re, sys
+wanted = {"bot-01","bot-02","bot-03","bot-04","bot-05","bot-06","bot-07","bot-08","infra-ops-01","exec-host-01","285h-01","285h-02","285h-03","infra-net-01"}
+text = open(sys.argv[1], encoding="utf-8").read()
+parts = re.split(r'(?m)^\[\[([A-Za-z0-9_]+)\]\]\s*$', text)
+seen = {}
+for i in range(1, len(parts) - 1, 2):
+    if parts[i] != "host":
+        continue
+    body = parts[i + 1]
+    def val(k):
+        m = re.search(r'(?m)^' + re.escape(k) + r'\s*=\s*"([^"]*)"', body)
+        return m.group(1) if m else ""
+    hid = val("id")
+    # prefer explicit NODES labels: match by id or access_name mapping
+    label = None
+    if hid in wanted:
+        label = hid
+    else:
+        acc = val("access_name")
+        alias_map = {"unit-bot-01":"bot-01","unit-bot-02":"bot-02","unit-bot-03":"bot-03","unit-bot-04":"bot-04","unit-bot-05":"bot-05","unit-bot-06":"bot-06","unit-bot-07":"bot-07","unit-bot-08":"bot-08","unit-ops-01":"infra-ops-01","unit-hv-02":"exec-host-01","unit-net-01":"infra-net-01"}
+        label = alias_map.get(acc) or alias_map.get(hid)
+    if label and label in wanted and label not in seen:
+        seen[label] = True
+        print(f"{label}|{val('lan_ip') or val('tailnet_ip')}|{val('ssh_user') or 'root'}")
+PYMETA
 )
 for entry in "${NODES[@]}"; do
   IFS='|' read -r name ip user <<< "$entry"
-  data=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$user@$ip" "python3 - <<'PYEOF'
+  data=$(ssh -F /dev/null -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=6 -o ProxyCommand=none "$user@$ip" "python3 - <<'PYEOF'
 $REMOTE_SNIP
 PYEOF" 2>/dev/null)
   if [ -n "$data" ] && echo "$data" | grep -q '"failed"'; then
@@ -40,7 +71,8 @@ PYEOF" 2>/dev/null)
   else
     failed="unreachable"; enabled=0; cronn=0
   fi
-  echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
+  local_ssh_ok=true; [ "$failed" = "unreachable" ] && local_ssh_ok=false
+  echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
 done
 
 # ---- MBP ----
@@ -53,14 +85,16 @@ mbp_cron=$(crontab -l 2>/dev/null | grep -vc "^#")
 echo "{\"ts\":\"$(ts)\",\"node\":\"mbp\",\"type\":\"macos\",\"failed_launchagents\":\"$agents_failed\",\"launchagents_total\":${agents_total:-0},\"launchdaemons_total\":${daemons_total:-0},\"cron_entries\":${mbp_cron:-0}}" >> "$OUT"
 
 # ---- 摘要 ----
-fail_linux=$(grep '"type":"linux"' "$OUT" | grep -cv '"failed_services":"(none)"' || true)
+fail_linux=$(grep '"type":"linux"' "$OUT" | grep '"ssh_ok":true' | grep -cv '"failed_services":"(none)"' || true)
 fail_mac=$(grep '"node":"mbp"' "$OUT" | grep -cv '"failed_launchagents":"(none)"' || true)
 echo "=== 巡检完成 ==="
 echo "Linux 异常节点: $fail_linux / ${#NODES[@]}"
 echo "MBP 异常 LaunchAgent: $(echo "$agents_failed" | tr ',' '\n' | grep -vc '^$' || echo 0) 个（已滤 com.apple.*）"
 echo "--- 非苹果异常明细 ---"
 grep '"node":"mbp"' "$OUT" | grep -o '"failed_launchagents":"[^"]*"' | tr ',' '\n' | grep -v 'com.apple\|"failed\|"$' || true
-grep '"type":"linux"' "$OUT" | grep -v '"failed_services":"(none)"' || echo "(Linux 全部正常)"
+grep '"type":"linux"' "$OUT" | grep '"ssh_ok":true' | grep -v '"failed_services":"(none)"' || echo "(Linux 可连通节点服务全部正常)"
+echo "--- SSH 不可达节点（网络/连接层，非服务失败）---"
+grep '"type":"linux"' "$OUT" | grep '"ssh_ok":false' || echo "(无)"
 
 # ---- 注册表一致性校验（P3）----
 if [ -x "$HOME/Project/fleet-ops/tools/check-registry-drift.sh" ]; then

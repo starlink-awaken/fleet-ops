@@ -13,11 +13,15 @@
 #   sh.brew.grafana                 （常驻）
 set -uo pipefail
 
-LOG="$HOME/.local/state/fleet-ops/guard-watchdog.jsonl"
-STATE="$HOME/.local/state/fleet-ops/guard-watchdog.state"
+DRY_RUN=0
+[ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+LAUNCHCTL_BIN="${GW_LAUNCHCTL_BIN:-launchctl}"
+CURL_BIN="${GW_CURL_BIN:-curl}"
+LOG="${GW_LOG:-$HOME/.local/state/fleet-ops/guard-watchdog.jsonl}"
+STATE="${GW_STATE:-$HOME/.local/state/fleet-ops/guard-watchdog.state}"
 mkdir -p "$(dirname "$LOG")"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-emit() { echo "{\"ts\":\"$(ts)\",$2}" >> "$LOG"; }
+emit() { local extra=""; [ "$DRY_RUN" -eq 1 ] && extra=',"dry_run":true'; echo "{\"ts\":\"$(ts)\",$2$extra}" >> "$LOG"; }
 
 # 判据：最近一次产出时间距现在不超过 (周期 × 3)
 MAX_AGE_NETHEAL=1200      # 20 分钟（周期 5 分钟）
@@ -29,39 +33,84 @@ age_of() {
   local f="$1"
   [ -f "$f" ] || { echo 999999; return; }
   local last
-  last=$(tail -1 "$f" 2>/dev/null | sed -n 's/.*"ts":"\([^"]*\)".*/\1/p')
+  last=$(grep '"ts"' "$f" 2>/dev/null | tail -n 1 | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   [ -z "$last" ] && { echo 999999; return; }
-  # 统一用 python 解析，兼容两种格式：
-  #   2026-12-25T05:56:11Z  （ISO8601，fleet-ops 各守护）
-  #   20261225T055649Z      （紧凑，grafana-backup）
   local t
   t=$(python3 -c "
-from datetime import datetime,timezone
+from datetime import datetime, timezone
 import sys
-raw=sys.argv[1]
-for fmt in ('%Y-%m-%dT%H:%M:%SZ','%Y%m%dT%H%M%SZ'):
-    try:
-        print(int(datetime.strptime(raw,fmt).replace(tzinfo=timezone.utc).timestamp())); break
-    except ValueError:
-        continue
+raw = sys.argv[1].strip()
+try:
+    dt = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    print(int(dt.timestamp()))
+except ValueError:
+    for fmt in ('%Y%m%dT%H%M%SZ',):
+        try:
+            print(int(datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc).timestamp())); break
+        except ValueError:
+            pass
 " "$last" 2>/dev/null)
   [ -z "$t" ] && { echo 999999; return; }
   echo $(( $(date +%s) - t ))
 }
 
-check() {
-  local name="$1" file="$2" maxage="$3" label="$4"
-  local age
-  age=$(age_of "$file")
+# 语义轮校验：最后一轮（最新 ts 分组）不能是 discover_empty / skip_round / checked=0 空转轮。
+# 防止「回执时间戳很新、但每轮都在跳过或零检查」仍被判 ok。
+round_semantic_ok() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  python3 - "$file" <<'PYEOF'
+import json, sys
+lines = open(sys.argv[1], errors="ignore").read().splitlines()[-300:]
+parsed = []
+for l in lines:
+    try:
+        obj = json.loads(l)
+        if isinstance(obj, dict) and "ts" in obj:
+            parsed.append(obj)
+    except Exception:
+        pass
+if not parsed:
+    sys.exit(1)
+last_ts = max(str(o.get("ts")) for o in parsed)
+last_group = [o for o in parsed if str(o.get("ts")) == last_ts]
+for o in last_group:
+    if str(o.get("status") or "") == "discover_empty" or str(o.get("action") or "") == "skip_round":
+        sys.exit(1)
+for s in last_group:
+    if str(s.get("node")) == "_summary":
+        c = s.get("checked")
+        if c is not None:
+            try:
+                if int(c) == 0:
+                    sys.exit(1)
+            except Exception:
+                pass
+work_rows = [o for o in last_group if str(o.get("node")) not in ("_guard", "_summary", "_alert", "_resolve")]
+if not work_rows:
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+}
 
-  if [ "$age" -le "$maxage" ]; then
-    emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age"
+check() {
+  local name="$1" file="$2" maxage="$3" label="$4" mode="${5:-age}"
+  local age sem_ok=1
+  age=$(age_of "$file")
+  if [ "$mode" = "round" ]; then
+    round_semantic_ok "$file" || sem_ok=0
+  fi
+
+  if [ "$age" -le "$maxage" ] && [ "$sem_ok" -eq 1 ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age,\"sem_ok\":1"
     # 重置失败计数
     sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
     return 0
   fi
 
-  # 陈旧 → 尝试 kickstart
+  # 陈旧或空转轮 → 记失败计数并尝试 kickstart
   local fails=0
   fails=$(grep "^$name=" "$STATE" 2>/dev/null | cut -d= -f2 || echo 0)
   fails=$((fails + 1))
@@ -69,14 +118,22 @@ check() {
   grep -v "^$name=" "$STATE" 2>/dev/null >> /tmp/.gw.$$ || true
   mv /tmp/.gw.$$ "$STATE"
 
-  launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
-    launchctl kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  if [ "$DRY_RUN" -eq 1 ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"would_recover\",\"age\":$age,\"sem_ok\":$sem_ok,\"fails\":$fails"
+    return 1
+  fi
+
+  "$LAUNCHCTL_BIN" kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
+    "$LAUNCHCTL_BIN" kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
   sleep 8
 
   # 复查
-  local age2
+  local age2 sem2=1
   age2=$(age_of "$file")
-  if [ "$age2" -le "$maxage" ]; then
+  if [ "$mode" = "round" ]; then
+    round_semantic_ok "$file" || sem2=0
+  fi
+  if [ "$age2" -le "$maxage" ] && [ "$sem2" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"recovered\",\"age_before\":$age,\"age_after\":$age2"
     sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
     return 1
@@ -84,16 +141,17 @@ check() {
 
   # 仍未恢复
   if [ "$fails" -ge 2 ]; then
-    emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age"
+    emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age,\"sem_ok\":$sem2"
     send_alert "$name" "$age"
   else
-    emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails"
+    emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails,\"sem_ok\":$sem2"
   fi
   return 2
 }
 
 send_alert() {
   local name="$1" age="$2"
+  [ "$DRY_RUN" -eq 1 ] && return 0
   local sink="http://genesis-alert-sink.starling-lungfish.ts.net:9099/"
   local now end
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -101,20 +159,22 @@ send_alert() {
   local payload
   payload=$(printf '[{"labels":{"alertname":"GuardWatchdogStale","instance":"%s","severity":"warning","team":"observability","source":"guard-watchdog"},"annotations":{"summary":"自愈守护超过阈值未产出：%s（%d 秒）"},"startsAt":"%s","endsAt":"%s"}]' \
     "$name" "$name" "$age" "$now" "$end")
-  curl -s -m 10 -X POST -H "Content-Type: application/json" -d "$payload" "$sink" >/dev/null 2>&1 \
+  "$CURL_BIN" -s -m 10 -X POST -H "Content-Type: application/json" -d "$payload" "$sink" >/dev/null 2>&1 \
     && emit "$name" '"node":"'"$name"'","alert":"sent"'
 }
 
 # ---- 常驻服务检查 ----
 check_service() {
   local label="$1" name="$2"
-  if launchctl list 2>/dev/null | grep -q "$label"; then
+  if "$LAUNCHCTL_BIN" list 2>/dev/null | grep -q "$label"; then
     emit "$name" "\"node\":\"$name\",\"status\":\"running\""
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"would_recover\""
   else
-    launchctl kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
-      launchctl kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    "$LAUNCHCTL_BIN" kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
+      "$LAUNCHCTL_BIN" kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     sleep 6
-    if launchctl list 2>/dev/null | grep -q "$label"; then
+    if "$LAUNCHCTL_BIN" list 2>/dev/null | grep -q "$label"; then
       emit "$name" "\"node\":\"$name\",\"status\":\"recovered\""
     else
       emit "$name" "\"node\":\"$name\",\"status\":\"down\""
@@ -127,11 +187,10 @@ check_service() {
 # 防呆记录（discover_empty）说明 tailscale status 无响应；偶发=DERP 抖动，
 # 连续多轮=本机 tailscale 本身故障。判据：最近 30 分钟内 _guard 行数 ≥ 3。
 check_tailscale_health() {
-  local guard_count
-  guard_count=$(grep -c '"_guard"' "$HOME/.local/state/fleet-ops/net-heal.jsonl" 2>/dev/null || echo 0)
-  # 只统计最近 30 分钟内的（grep 时间戳代价高，简化：统计文件末 100 行）
   local recent
-  recent=$(tail -100 "$HOME/.local/state/fleet-ops/net-heal.jsonl" 2>/dev/null | grep -c '"node":"_guard"' || echo 0)
+  recent=$(tail -100 "$HOME/.local/state/fleet-ops/net-heal.jsonl" 2>/dev/null | grep -c '"node":"_guard"' || true)
+  recent=$(printf '%s' "$recent" | tr -dc '0-9')
+  [ -z "$recent" ] && recent=0
   if [ "$recent" -eq 0 ]; then
     emit "ts-health" '"node":"ts-health","status":"ok","note":"无 _guard 记录，tailscale 正常"'
   elif [ "$recent" -lt 3 ]; then
@@ -145,13 +204,17 @@ check_tailscale_health() {
 # ---- 执行 ----
 [ -f "$STATE" ] || : > "$STATE"
 
-check "net-heal"     "$HOME/.local/state/fleet-ops/net-heal.jsonl"      "$MAX_AGE_NETHEAL"   "com.local.fleet-net-heal"
-check "task-audit"   "$HOME/.local/state/fleet-ops/task-audit.jsonl"    "$MAX_AGE_TASKAUDIT" "com.local.fleet-task-audit"
-check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$MAX_AGE_TSGUARD" "com.local.fleet-tailscale-guard"
-check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
-check_service "sh.brew.grafana" "grafana"
-check_tailscale_health
+CHECKED_COUNT=0
+run_check() { check "$@"; CHECKED_COUNT=$((CHECKED_COUNT+1)); }
+run_check "net-heal"     "$HOME/.local/state/fleet-ops/net-heal.jsonl"      "$MAX_AGE_NETHEAL"   "com.local.fleet-net-heal" round
+run_check "task-audit"   "$HOME/.local/state/fleet-ops/task-audit.jsonl"    "$MAX_AGE_TASKAUDIT" "com.local.fleet-task-audit"
+run_check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$MAX_AGE_TSGUARD" "com.local.fleet-tailscale-guard" round
+run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
+run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify"
+run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_service "sh.brew.grafana" "grafana"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_tailscale_health
 
-echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":6}" >> "$LOG"
-echo "guard-watchdog: 6 项检查完成"
+echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":$CHECKED_COUNT}" >> "$LOG"
+echo "guard-watchdog: $CHECKED_COUNT 项检查完成$([ "$DRY_RUN" -eq 1 ] && echo ' (dry-run)')"
 exit 0

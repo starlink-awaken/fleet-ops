@@ -488,6 +488,9 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
                 hid, "derp-probe-skip", "info",
                 "本机无直连出口 ⇒ 直连 DERP 拨测不适用(中继经代理可达, 尾网正常)",
             )
+        elif not skipped:
+            # 本机正在正常执行直连探针时，「无直连出口不适用」标记即为假，无论被测中继成败都消解它。
+            notify.resolve(hid, "derp-probe-skip")
         days_values = [
             float(item["cert_days_left"]) for item in items if item.get("cert_days_left") is not None
         ]
@@ -511,6 +514,9 @@ def run(
     state_dir: Path | None = None,
     cert_warn_days: float = 14.0,
     timeout: float = 5.0,
+    retries: int = 0,
+    retry_pause: float = 0.3,
+    sleep_fn: Callable[[float], None] = time.sleep,
     map_reader: Callable[[], object] = read_effective_map,
     map_alert_host: str | None = None,
     egress_fn: Callable[[], bool] | None = None,
@@ -548,11 +554,21 @@ def run(
             key = (str(endpoint["hostname"]), int(endpoint["port"]),
                    str(pin) if pin else None)
             if key not in probed:
-                if probe_fn is None:
-                    probed[key] = run_probe_child(endpoint, timeout)
-                else:
-                    kwargs = {"cert_sha256": str(pin)} if pin else {}
-                    probed[key] = probe_fn(str(endpoint["hostname"]), int(endpoint["port"]), timeout, **kwargs)
+                def _once(ep: dict[str, object] = endpoint, p: str | None = str(pin) if pin else None) -> dict[str, object]:
+                    if probe_fn is None:
+                        return run_probe_child(ep, timeout)
+                    kwargs = {"cert_sha256": p} if p else {}
+                    return probe_fn(str(ep["hostname"]), int(ep["port"]), timeout, **kwargs)
+
+                attempt = _once()
+                # 跨境链路偶发瞬时重传会让单次 5s 预算超时；首次失败原地短停后重试，重试仍失败才判失败。
+                n_retry = 0
+                while not attempt["ok"] and n_retry < max(0, retries):
+                    n_retry += 1
+                    if retry_pause > 0:
+                        sleep_fn(retry_pause)
+                    attempt = _once()
+                probed[key] = attempt
             results.append({**endpoint, **probed[key]})
     total = len(results)
     skipped_count = sum(bool(item.get("skipped")) for item in results)
@@ -582,6 +598,7 @@ def main() -> int:
     ap.add_argument("--notify", action="store_true", help="将失败/恢复结果同步到 fleet-ops 告警引擎")
     ap.add_argument("--json", action="store_true", help="输出 JSON 格式结果")
     ap.add_argument("--timeout", type=float, default=5.0, help="单端点探测超时秒数（默认 5.0）")
+    ap.add_argument("--retries", type=int, default=1, help="首次失败后的重试次数（默认 1，设 0 关闭重试）")
     # 子进程探测入口必须随唯一端点真源扩展，不能把新增 region 锁死在旧编号上。
     ap.add_argument("--probe-region", type=int,
                     choices=tuple(int(ep["region_id"]) for ep in DERP_ENDPOINTS),
@@ -589,12 +606,14 @@ def main() -> int:
     args = ap.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         ap.error("--timeout 必须为有限正数")
+    if not 0 <= args.retries <= 5:
+        ap.error("--retries 必须在 0..5 之间")
     if args.probe_region is not None:
         endpoint = next(ep for ep in DERP_ENDPOINTS if ep["region_id"] == args.probe_region)
         print(json.dumps(probe_region(endpoint, args.timeout), ensure_ascii=False, allow_nan=False))
         return 0
 
-    out = run(notify_on=args.notify, timeout=args.timeout)
+    out = run(notify_on=args.notify, timeout=args.timeout, retries=args.retries)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:

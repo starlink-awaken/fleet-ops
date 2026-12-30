@@ -311,10 +311,10 @@
       "id": "unit-node-03",
       "legacy_profile_alias": "unit-node-03",
       "os": "linux",
-      "ssh_access_state": "unavailable",
+      "ssh_access_state": "generated",
       "ssh_alias": "unit-node-03",
-      "ssh_eligible": false,
-      "ssh_target": null,
+      "ssh_eligible": true,
+      "ssh_target": "unit-node-03",
       "status": "active",
       "zone": "lab"
     },

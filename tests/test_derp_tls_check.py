@@ -85,7 +85,7 @@ EXPECTED_TARGETS = sorted({
 })
 EXPECTED_REGION_COUNT = len(derp_tls_check.DERP_ENDPOINTS)
 EXPECTED_HOSTS = {str(ep["host_id"]) for ep in derp_tls_check.DERP_ENDPOINTS}
-EXPECTED_RESOLVES = {(host, check) for host in EXPECTED_HOSTS for check in ("derp-tls", "derp-cert")}
+EXPECTED_RESOLVES = {(host, check) for host in EXPECTED_HOSTS for check in ("derp-tls", "derp-cert", "derp-probe-skip")}
 
 
 class DerpTlsCheckTests(unittest.TestCase):
@@ -169,8 +169,12 @@ class DerpTlsCheckTests(unittest.TestCase):
                 {(host, check, sev) for host, check, sev in sent},
                 {(host, "derp-tls", "crit") for host in EXPECTED_HOSTS},
             )
-            # 地图本身健康 ⇒ 只解 derp-map 一条; 失败端点的 derp-tls/derp-cert 不得被解。
-            self.assertEqual(m_resolve.call_args_list, [mock.call(MAP_HOST, "derp-map")])
+            # 地图本身健康 ⇒ 解 derp-map；失败端点的 derp-tls/derp-cert 不得被解。
+            resolved_pairs = [c.args for c in m_resolve.call_args_list]
+            self.assertIn((MAP_HOST, "derp-map"), resolved_pairs)
+            self.assertNotIn((MAP_HOST, "derp-tls"), resolved_pairs)
+            self.assertFalse(any(check == "derp-tls" for _, check in resolved_pairs))
+            self.assertFalse(any(check == "derp-cert" for _, check in resolved_pairs))
 
     def test_alerts_are_aggregated_per_host_not_per_region(self):
         """同机两个 region **只坏一个**时: 必须告警, 且**不得**被同机另一个 region 的成功 resolve 掉。
@@ -453,6 +457,20 @@ class DerpEgressGuardTests(unittest.TestCase):
     ⇒ ⇒ 判据与同仓兄弟 probes.d/derp_tcp.sh 的 FLEET_EGRESS **同一条**(不另立标准)。
     """
 
+    def test_probing_resolves_stale_der_probe_skip_marker(self):
+        def ok_probe(host, port, timeout, *, cert_sha256=None):
+            return {"ok": True, "latency_ms": 10.0, "cert_days_left": 60.0,
+                    "error": None, "phase": "HTTP", "http_status": 200}
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(derp_tls_check.notify, "send"), \
+                 mock.patch.object(derp_tls_check.notify, "resolve") as m_resolve:
+                derp_tls_check.run(egress_fn=lambda: True, notify_on=True, probe_fn=ok_probe,
+                                   state_dir=Path(td), map_reader=fake_map_reader,
+                                   map_alert_host=MAP_HOST, retries=0)
+        resolved = {(c.args[0], c.args[1]) for c in m_resolve.call_args_list}
+        self.assertTrue({(h, "derp-probe-skip") for h in EXPECTED_HOSTS} <= resolved)
+
     def test_no_direct_egress_skips_probe_instead_of_failing(self):
         calls: list[str] = []
 
@@ -548,6 +566,103 @@ class DerpEgressGuardTests(unittest.TestCase):
         self.assertIn("[SKIP]", text, "不适用必须写 [SKIP]")
         self.assertNotIn("[FAIL]", text, "不适用**不许**写 [FAIL]")
         self.assertIn("不适用", text)
+
+
+    def _endpoints_for_target(self, target):
+        endpoints, _, _ = derp_tls_check.select_endpoints(EFFECTIVE_MAP)
+        return [
+            ep for ep in endpoints
+            if (ep["hostname"], int(ep["port"])) == (target[0], target[1])
+        ]
+
+    def test_flaky_first_failure_recovers_on_retry_without_alert(self):
+        target = sorted(EXPECTED_TARGETS)[0]
+        attempts: dict[tuple, int] = {}
+
+        def flaky_probe(host, port, timeout, *, cert_sha256=None):
+            key = (host, port, cert_sha256)
+            attempts[key] = attempts.get(key, 0) + 1
+            if key[0] == target[0] and key[1] == target[1] and attempts[key] == 1:
+                return {"ok": False, "latency_ms": 5000.0, "cert_days_left": None,
+                        "error": "TimeoutError: timed out", "phase": "TLS", "http_status": None}
+            return {"ok": True, "latency_ms": 25.0, "cert_days_left": 60.0,
+                    "error": None, "phase": "HTTP", "http_status": 200}
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+                 mock.patch.object(derp_tls_check.notify, "resolve"):
+                out = derp_tls_check.run(
+                    egress_fn=lambda: True, notify_on=True, probe_fn=flaky_probe,
+                    state_dir=Path(td), map_reader=fake_map_reader, map_alert_host=MAP_HOST,
+                    retries=1, retry_pause=0,
+                )
+
+        self.assertEqual(out["ok_count"], EXPECTED_REGION_COUNT)
+        self.assertEqual(out["failed_count"], 0)
+        self.assertEqual(out["probe_count"], len(EXPECTED_TARGETS), "重试不能虚增物理端点计数")
+        m_send.assert_not_called()
+        for key, cnt in attempts.items():
+            self.assertEqual(cnt, 2 if (key[0], key[1]) == (target[0], target[1]) else 1)
+
+    def test_persistent_failure_alerts_only_after_retry_exhausted(self):
+        target = sorted(EXPECTED_TARGETS)[0]
+        attempts: dict[tuple, int] = {}
+
+        def down_probe(host, port, timeout, *, cert_sha256=None):
+            key = (host, port, cert_sha256)
+            attempts[key] = attempts.get(key, 0) + 1
+            if (key[0], key[1]) == (target[0], target[1]):
+                return {"ok": False, "latency_ms": 5000.0, "cert_days_left": None,
+                        "error": "TimeoutError: timed out", "phase": "TLS", "http_status": None}
+            return {"ok": True, "latency_ms": 25.0, "cert_days_left": 60.0,
+                    "error": None, "phase": "HTTP", "http_status": 200}
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+                 mock.patch.object(derp_tls_check.notify, "resolve"):
+                out = derp_tls_check.run(
+                    egress_fn=lambda: True, notify_on=True, probe_fn=down_probe,
+                    state_dir=Path(td), map_reader=fake_map_reader, map_alert_host=MAP_HOST,
+                    retries=1, retry_pause=0,
+                )
+
+        affected = self._endpoints_for_target(target)
+        self.assertTrue(affected)
+        expected_failed_regions = len(affected)
+        self.assertEqual(out["failed_count"], expected_failed_regions)
+        for key, cnt in attempts.items():
+            self.assertEqual(cnt, 2 if (key[0], key[1]) == (target[0], target[1]) else 1)
+        derp_alerts = [c for c in m_send.call_args_list if c.args[1] == "derp-tls"]
+        expected_hosts = {ep["host_id"] for ep in affected}
+        self.assertEqual({c.args[0] for c in derp_alerts}, expected_hosts)
+
+    def test_retries_zero_disables_retry_and_cli_default_is_one(self):
+        target = sorted(EXPECTED_TARGETS)[0]
+        calls = []
+
+        def down_probe(host, port, timeout, *, cert_sha256=None):
+            calls.append((host, port))
+            if (host, port) == (target[0], target[1]):
+                return {"ok": False, "latency_ms": 5000.0, "cert_days_left": None,
+                        "error": "TimeoutError: timed out", "phase": "TLS", "http_status": None}
+            return {"ok": True, "latency_ms": 25.0, "cert_days_left": 60.0,
+                    "error": None, "phase": "HTTP", "http_status": 200}
+
+        with tempfile.TemporaryDirectory() as td:
+            out = derp_tls_check.run(
+                egress_fn=lambda: True, notify_on=False, probe_fn=down_probe,
+                state_dir=Path(td), map_reader=fake_map_reader, retries=0,
+            )
+        n_target_calls = sum(1 for hp in calls if hp == (target[0], target[1]))
+        self.assertEqual(n_target_calls, 1, "retries=0 时不许重试")
+        self.assertGreater(out["failed_count"], 0)
+
+        cli_out = {"map_status": "OK", "ok_count": 1, "total": 1, "endpoints": []}
+        with mock.patch.object(derp_tls_check, "run", return_value=cli_out) as m_run, \
+             mock.patch.object(sys, "argv", ["derp_tls_check.py"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                derp_tls_check.main()
+        self.assertEqual(m_run.call_args.kwargs.get("retries"), 1, "CLI 默认必须带 1 次失败重试")
 
 
 if __name__ == "__main__":

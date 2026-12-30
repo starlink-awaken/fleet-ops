@@ -67,8 +67,8 @@ RESPIRE_MARKER_LIMIT = 512
 RESPIRE_CHECK = "respire-ready"
 # 只登记已验收的节点。每项为连接 IP、SSH 端口、ED25519 SHA-256 指纹。
 VPS_OBSERVER_TARGETS = {
-    'aly': ('47.253.89.56', 22, 'QcmEpRwTc1rGbUBGdH4HCMHmrta2Xo9st42Gi4Iktic'),
-    'tencent-light-01': ('82.156.154.76', 22, 'P748CZVIao/3oA1n6OILHCyyM4Hhn1HVWnuUvh2IOqY'),
+    'aly': ('47.253.89.56', 22, 'tmdD8CDnUX3XO/nZvDmOBrc68ixdrifZB7mMx6mXnLs'),
+    'tencent-light-01': ('82.156.154.76', 22, 'RPrrJ7baZG+nA8tuUwqjjQlrYw+agg/UWoZ96KSiwAY'),
     'bd-bj': ('120.48.23.127', 22, 'REWAR6gT086gfLzU7z5KQFzKLYOU4zaY2xzG9OAH8/s'),
     'bj-aly': ('39.105.203.11', 22, 'APi5GAMh809xpW70RscACGPBOcNVJ/QHpz1495wxW64'),
     'bwg3': ('176.122.177.208', 22, 'KopJ/liL/5MEYO0a8NulJ19y1xr7Of0mpz+A1ufti5A'),
@@ -114,7 +114,7 @@ VPS_OBSERVER_TAILNET_TARGETS = {
     "hk-vm": "100.102.71.17",        # cloud-vps-02
     "tencent-sh": "100.84.129.26",   # cloud-vps-03
     "bj-aly": "100.105.22.93",       # cloud-vps-04
-    "aly": "100.103.168.72",         # cloud-vps-05
+    # aly(cloud-vps-05) 2026-12-22 重装后 tailscaled 未运行，移除失效 tailnet 回落地址，公网观察者不可达时直接报公网原因。
     "bd-bj": "100.72.90.8",          # cloud-vps-06
     "bwg3": "100.104.110.44",        # cloud-vps-08
 }
@@ -2504,7 +2504,7 @@ def update_unit_endpoint_alarms(directory: Path, cycle_started_at: float) -> Non
             raise ValueError("invalid unit endpoint inventory")
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         sample, registered, nodes = None, [], []
-    if sample is None or not 0 <= cycle_started_at - sample["sampled_at"] <= 60:
+    if sample is None or not -60 <= cycle_started_at - sample["sampled_at"] <= 60:
         sample = None
     for endpoint, (host, service, port, protocol, check) in UNIT_ENDPOINT_CHECKS.items():
         matches = [row for row in registered if isinstance(row, dict) and row.get("id") == endpoint]

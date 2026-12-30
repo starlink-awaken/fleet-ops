@@ -114,7 +114,7 @@
       ],
       "display_name": "随身 MacBook Pro",
       "id": "infer-01",
-      "lan_ip": "192.168.77.100",
+      "lan_ip": "192.168.77.2",
       "node_types": [
         "compute",
         "ops",
@@ -423,6 +423,8 @@
       "reach": "lan",
       "role": "hypervisor",
       "status": "active",
+      "tailnet_ip": "100.100.127.9",
+      "tailnet_name": "unit-node-03",
       "tier": "T2",
       "zone": "lab"
     },
@@ -678,7 +680,7 @@
       ],
       "display_name": "单位 Mac Studio 02",
       "id": "unit-studio-01",
-      "lan_ip": "192.168.46.121",
+      "lan_ip": "192.168.77.200",
       "node_types": [
         "compute",
         "app"
@@ -805,7 +807,7 @@
       ],
       "display_name": "单位 Mac mini 03 · M4 Pro",
       "id": "unit-mac-03",
-      "lan_ip": "192.168.46.81",
+      "lan_ip": "192.168.77.203",
       "node_types": [
         "compute",
         "ops",
@@ -829,7 +831,7 @@
       "aliases": [],
       "display_name": "单位 Mac Studio 03 · 128GB",
       "id": "unit-mac-04",
-      "lan_ip": "192.168.40.102",
+      "lan_ip": "192.168.77.204",
       "node_types": [
         "compute"
       ],

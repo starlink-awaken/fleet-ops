@@ -134,6 +134,27 @@ run_remote_audit() {
         return 1
       fi
       ;;
+    unit-ops-02)
+      # genesis-obs-01 是 hv-01(285h-01, 192.168.77.33) 上的 LXC 100：
+      # 按设计不向审计中枢用户开放公钥 SSH（直连 Permission denied 属预期边界），
+      # 唯一合规只读入口是 PVE 宿主机 `pct exec 100`（2026-12-30 实测 rc=0）。
+      echo "[$node] primary SSH not granted for audit user; audit LXC 100 via PVE host root@192.168.77.33 pct exec"
+      obs_output="$(command ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+        -o ServerAliveCountMax=2 root@192.168.77.33 \
+        'pct exec 100 -- bash -s -- --local' < "$SCRIPT_PATH" 2>&1)"
+      obs_rc=$?
+      printf '%s\n' "$obs_output" | sed "s/^/[$node] /"
+      if [ "$obs_rc" -eq 0 ]; then
+        echo "[$node] audit result: OK (LXC 100 tailscaled verified via PVE hv-01 pct exec)"
+        return 0
+      fi
+      if [ "$obs_rc" -eq 2 ] || grep -Eqi "$TRANSPORT_ERROR_RE" <<<"$obs_output"; then
+        echo "[$node] audit result: UNKNOWN (hv-01 pct exec 通道传输失败或容器内读数 UNKNOWN，未判定服务健康)"
+        return 2
+      fi
+      echo "[$node] audit result: FAILED (LXC 100 tailscaled 明确健康异常, rc=${obs_rc})"
+      return 1
+      ;;
     unit-hv-02)
       fallback_target="root@192.168.77.10"
       fallback_label="direct LAN"

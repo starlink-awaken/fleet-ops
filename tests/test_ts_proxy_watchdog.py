@@ -854,6 +854,26 @@ class WatchdogSiteEgressGateTests(_FakeWatchdogEnv):
         self.assertIn("端口在听但探针失败", out)
         self.assertNotIn("端口未监听", out)
 
+    def test_proxy_restart_cooldown_prevents_restart_storm_and_recovers_after_interval(self):
+        """代理持续 e2e 失败且出口可达：冷却期内只重启 1 次（不清计数），过冷却期立即再自愈。"""
+        base = {
+            "FAKE_PROXY_CODE": "000",
+            "FAKE_SOCKS_CODES": "17891=200,17892=200,17893=200",
+            "FAKE_EGRESS_CODE": "200",
+        }
+        for _ in range(8):
+            self._run(**dict(base, FAKE_NOW="1000000"))
+        self.assertEqual(
+            self._restart_count("ts-controlplane-proxy.service"), 1,
+            "冷却期内反复失败不得反复重启代理进程",
+        )
+        # 冷却期满（+400s）后，无需重新攒阈值应立即再执行一次自愈
+        self._run(**dict(base, FAKE_NOW="1000400"))
+        self.assertEqual(
+            self._restart_count("ts-controlplane-proxy.service"), 2,
+            "冷却期满后应立即恢复自愈（未重置失败计数）",
+        )
+
     def test_fallback_egress_url_prevents_false_no_egress_verdict(self):
         """主出口探针单点 000、但备用纯 IP 探针可达 ⇒ 出口判可达、隧道自愈照常执行。"""
         env = self._all_tunnels_failing(

@@ -115,6 +115,8 @@ WG_RESTART_FILE="${STATE_DIR}/wg-quick@wg-tsproxy.service.restart_epoch"
 # 代理自身的监听地址 (与 ts-controlplane-proxy.service 的 --bind 一致)
 PROXY_PROBE_URL="http://127.0.0.1:17890"
 PROXY_FAIL_FILE="${STATE_DIR}/ts-controlplane-proxy.service.fails"
+PROXY_RESTART_FILE="${STATE_DIR}/ts-controlplane-proxy.service.restart_epoch"
+PROXY_MIN_RESTART_INTERVAL="${TS_PROXY_MIN_RESTART_INTERVAL_SEC:-300}"
 # v4: 站点出口探针。
 # ⚠ 必须用 **IP 字面量**, 不能用域名: 2026-12-18 实测单位站的 DNS 已经坏了
 #   (对任意域名返回损坏应答) ⇒ 若用域名探针, DNS 坏会被误判成「出口不可达」,
@@ -557,9 +559,20 @@ else
     if [[ "$SITE_EGRESS_OK" != "1" ]]; then
       log "WARN skip restart ts-controlplane-proxy.service: 站点出口不可达(${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE}), 代理重启无法恢复出网能力, 不动作"
     else
-      log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
-      systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
-      rm -f "$PROXY_FAIL_FILE"
+      # 代理重启同样加冷却（防外部上游持续故障时每 2 分钟反复重启代理本身）：
+      # 冷却内跳过但不重置失败计数，冷却期满后下一轮立即执行自愈。
+      _now="$(date +%s)"
+      _last="$(read_restart_epoch "$PROXY_RESTART_FILE" || echo 0)"
+      _delta=$((_now - _last))
+      if (( _delta < 0 )); then _delta=0; fi
+      if [[ "$_last" == "0" ]] || (( _delta >= PROXY_MIN_RESTART_INTERVAL )); then
+        log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
+        systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
+        record_restart "$PROXY_RESTART_FILE" "$_now"
+        rm -f "$PROXY_FAIL_FILE"
+      else
+        log "WARN skip restart ts-controlplane-proxy.service: 距上次主动重启 ${_delta}s, 未满冷却期 ${PROXY_MIN_RESTART_INTERVAL}s"
+      fi
     fi
   fi
 fi

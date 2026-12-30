@@ -14,6 +14,7 @@ set -uo pipefail
 
 LEDGER="$HOME/.local/state/fleet-ops/change-log.jsonl"
 SNAP_DIR="$HOME/.local/state/fleet-ops/change-snapshots"
+ROLLBACK_HELPER="$(dirname "$0")/fleet_rollback.py"
 mkdir -p "$(dirname "$LEDGER")" "$SNAP_DIR"
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -60,7 +61,7 @@ cmd_record() {
   id="CHG-$(ts_compact)-$(printf '%s' "$component$action$reason" | shasum -a 256 | cut -c1-8)"
 
   python3 - "$LEDGER" "$id" "$component" "$action" "$reason" "$detail" "$path" "$fp" <<'PY'
-import json, sys, os
+import fcntl, json, sys, os
 from datetime import datetime, timezone
 ledger, cid, comp, action, reason, detail, path, fp = sys.argv[1:9]
 rec = {
@@ -76,7 +77,9 @@ rec = {
     "host": os.uname().nodename,
 }
 with open(ledger, "a", encoding="utf-8") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    f.flush()
 print(cid)
 PY
 }
@@ -87,27 +90,19 @@ cmd_snapshot() {
   path=$(component_paths "$component")
   [ -z "$path" ] && { echo "未知组件: $component"; exit 2; }
 
-  dest="$SNAP_DIR/$component/$(ts_compact)"
-  mkdir -p "$dest" 2>/dev/null || { echo "快照目录创建失败（权限不足）: $dest"; exit 1; }
-
-  if [ "${path#REMOTE:}" != "$path" ]; then
-    # 远端：REMOTE:host:path
-    local host rpath
-    host=$(echo "$path" | cut -d: -f2)
-    rpath=$(echo "$path" | cut -d: -f3-)
-    scp -q -o BatchMode=yes -o ConnectTimeout=15 "root@$host:$rpath" "$dest/" 2>/dev/null \
-      && echo "快照已存: $dest" || { rmdir "$dest" 2>/dev/null || true; echo "远端快照失败"; exit 1; }
-  else
-    if [ -d "$path" ]; then
-      cp -R "$path" "$dest/" 2>/dev/null || { rm -rf "$dest"; echo "快照复制失败: $path"; exit 1; }
-    else
-      cp "$path" "$dest/" 2>/dev/null || { rm -rf "$dest"; echo "快照复制失败: $path"; exit 1; }
-    fi
-    [ -e "$dest/$(basename "$path")" ] || { rm -rf "$dest"; echo "快照内容缺失: $path"; exit 1; }
-    echo "快照已存: $dest"
+  if [ "${path#REMOTE:}" = "$path" ]; then
+    python3 "$ROLLBACK_HELPER" snapshot "$LEDGER" "$SNAP_DIR" "$component" "$path"
+    return $?
   fi
 
-  # 记录快照事件
+  # 保留远端快照入口，但本地回滚不支持远端组件。
+  dest="$SNAP_DIR/$component/$(ts_compact)"
+  mkdir -p "$dest" 2>/dev/null || { echo "快照目录创建失败（权限不足）: $dest"; exit 1; }
+  local host rpath
+  host=$(echo "$path" | cut -d: -f2)
+  rpath=$(echo "$path" | cut -d: -f3-)
+  scp -q -o BatchMode=yes -o ConnectTimeout=15 "root@$host:$rpath" "$dest/" 2>/dev/null \
+    && echo "快照已存: $dest" || { rmdir "$dest" 2>/dev/null || true; echo "远端快照失败"; exit 1; }
   cmd_record "$component" "snapshot" "手动快照" "$dest" >/dev/null
 }
 
@@ -161,55 +156,13 @@ cmd_diff() {
 }
 
 cmd_rollback() {
-  local id="${1:?change_id}"
-  [ -f "$LEDGER" ] || { echo "台账为空"; exit 2; }
-  local rec
-  rec=$(python3 - "$LEDGER" "$id" <<'PY'
-import json, sys
-ledger, cid = sys.argv[1], sys.argv[2]
-for line in open(ledger, encoding="utf-8"):
-    try:
-        r = json.loads(line)
-        if r.get("id") == cid:
-            print(json.dumps(r))
-    except: pass
-PY
-)
-  [ -z "$rec" ] && { echo "未找到变更: $id"; exit 2; }
-
-  local comp detail
-  comp=$(echo "$rec" | python3 -c "import json,sys; print(json.load(sys.stdin)['component'])")
-  detail=$(echo "$rec" | python3 -c "import json,sys; print(json.load(sys.stdin).get('detail',''))")
-  echo "变更: $id"
-  echo "组件: $comp"
-  echo "详情: $detail"
-  echo ""
-  echo "⚠️  回滚会覆盖当前配置。先建当前快照？(y/n)"
-  read -r ans
-  [ "$ans" = "y" ] && cmd_snapshot "$comp" >/dev/null
-
-  local path
+  local id="${1:?change_id}" comp path
+  comp=$(python3 "$ROLLBACK_HELPER" component "$LEDGER" "$id") || return 1
   path=$(component_paths "$comp")
-
-  # 回滚前先验证备份可恢复性
-  echo ""
-  echo "🔍 回滚前验证备份可恢复性..."
-  if [ -x "$HOME/Project/fleet-ops/tools/fleet-backup-verify.sh" ]; then
-    if "$HOME/Project/fleet-ops/tools/fleet-backup-verify.sh" >/dev/null 2>&1; then
-      echo "  ✅ 备份可恢复性验证通过"
-    else
-      echo "  ⚠️  备份验证有失败项，回滚可能受影响（继续执行）"
-    fi
-  fi
-
-  if [ -n "$detail" ] && [ -e "$detail" ]; then
-    cp -R "$detail"/* "$(dirname "$path")/" 2>/dev/null || cp "$detail" "$path"
-    echo "✅ 已从快照恢复: $detail"
-    cmd_record "$comp" "rollback" "回滚到 $id" "$detail" >/dev/null
-  else
-    echo "❌ 快照路径不存在: $detail"
-    exit 1
-  fi
+  [ -n "$path" ] || { echo "未知组件: $comp" >&2; return 2; }
+  [ "${path#REMOTE:}" = "$path" ] || { echo "不支持自动回滚远端组件" >&2; return 2; }
+  python3 "$ROLLBACK_HELPER" rollback "$LEDGER" "$SNAP_DIR" "$comp" "$path" "$id" \
+    "$HOME/Project/fleet-ops/tools/fleet-backup-verify.sh"
 }
 
 case "${1:-}" in

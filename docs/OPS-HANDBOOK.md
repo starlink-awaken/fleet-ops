@@ -350,7 +350,9 @@ Grafana 侧：`/opt/homebrew/etc/grafana/provisioning/alerting/*.yaml`
 | `snapshot <comp>` | 为组件建配置快照（回滚点） |
 | `list [--component X]` | 查看变更历史 |
 | `diff <comp>` | 与最近快照对比 |
-| `rollback <id>` | 回滚到指定变更（回滚前自动验证备份可恢复性） |
+| `rollback <id>` | 回滚到指定的本地新格式快照（校验组件、路径、完整树指纹，并通过备份验证后恢复；仅读回匹配才登记成功） |
+
+历史快照及远端组件不支持自动回滚，须人工核验。自动回滚在目标同一文件系统暂存，并在首次改名之前写入及同步持久事务标记。复制/读回失败时尝试恢复原配置；成功后自动保留经指纹核验的原配置（台账 `previous_config`），无需交互选择。配置目录的两次改名不是断电原子操作；如遇中断，`.目标名.rollback.pending.json` 阻止自动重入，须人工核对台账与标记中的目标、暂存及 previous 路径和指纹后恢复或清除标记。保留的原配置由维护者核验后清理。不重启服务，不据此声明运行健康。
 
 **配置快照自动运行**：`fleet-config-snapshot.sh`（每日 05:20，6 组件，保留 14 天）  
 **配置同步到 obs-01**：`fleet-config-sync.sh`（每日 05:30，MBP → obs-01 冷备）

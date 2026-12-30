@@ -259,3 +259,78 @@ class FleetDerpUpstreamRoutingTests(unittest.IsolatedAsyncioTestCase):
             http_srv.close()
             await http_srv.wait_closed()
 
+
+
+class QuietAllowFlagTests(unittest.TestCase):
+    def _capture_kwargs(self, extra_argv):
+        captured = {}
+
+        async def fake_run_server(*args, **kwargs):
+            captured.update(kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(
+            sys, "argv", ["ts_controlplane_proxy.py", "--bind", "127.0.0.1"] + extra_argv,
+        ), mock.patch.object(proxy, "run_server", fake_run_server):
+            rc = proxy.main()
+        self.assertEqual(rc, 0)
+        return captured
+
+    def test_default_log_allow_true(self):
+        self.assertTrue(self._capture_kwargs([])["log_allow"])
+
+    def test_quiet_allow_sets_log_allow_false(self):
+        self.assertFalse(self._capture_kwargs(["--quiet-allow"])["log_allow"])
+
+
+class QuietAllowBehaviorTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_once(self, log_allow_flag):
+        async def echo_handler(r, w):
+            data = await r.read(64)
+            w.write(data)
+            await w.drain()
+            w.close()
+
+        srv = await asyncio.start_server(echo_handler, host="127.0.0.1", port=0)
+        up_port = srv.sockets[0].getsockname()[1]
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r, w,
+                upstreams=[],
+                allow_hosts=(), allow_ports=(), allow_patterns=(),
+                direct_hosts={"127.0.0.1"}, direct_ports={up_port},
+                direct_fallback=False, log_allow=log_allow_flag,
+            ),
+            host="127.0.0.1", port=0,
+        )
+        pp = proxy_srv.sockets[0].getsockname()[1]
+        info_logs = []
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", pp)
+            w.write(f"CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\n\r\n".encode())
+            await w.drain()
+            hdr = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), timeout=3.0)
+            w.close()
+            await w.wait_closed()
+            await asyncio.sleep(0.05)
+            return hdr, info_logs
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            srv.close()
+            await srv.wait_closed()
+
+    async def test_quiet_allow_suppresses_allow_info_but_serves_200(self):
+        # run via mock LOG.info capture
+        logs = []
+        with mock.patch.object(proxy.LOG, "info", side_effect=lambda m, *a: logs.append(m)):
+            hdr, _ = await self._run_once(False)
+        self.assertTrue(hdr.startswith(b"HTTP/1.1 200"), hdr)
+        self.assertFalse(any("[ALLOW" in m for m in logs), logs)
+
+    async def test_default_logs_allow_info(self):
+        logs = []
+        with mock.patch.object(proxy.LOG, "info", side_effect=lambda m, *a: logs.append(m)):
+            hdr, _ = await self._run_once(True)
+        self.assertTrue(hdr.startswith(b"HTTP/1.1 200"), hdr)
+        self.assertTrue(any("[ALLOW" in m for m in logs), logs)

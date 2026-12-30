@@ -715,6 +715,7 @@ async def handle_client(
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
+    log_allow: bool = True,
     direct_timeout: float = 4.5,
     half_close_timeout: float = 5.0,
     active_tasks: set[asyncio.Task[object]] | None = None,
@@ -780,7 +781,8 @@ async def handle_client(
                 client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 11\r\n\r\nBad Gateway")
                 await client_writer.drain()
                 return
-            LOG.info("[ALLOW-DIRECT] peer=%s target=%s:%d via=direct", peer, host, port)
+            if log_allow:
+                LOG.info("[ALLOW-DIRECT] peer=%s target=%s:%d via=direct", peer, host, port)
         else:
             try:
                 # 舰队自建 DERP 走 SSH 隧道会被公钥 permitopen 拒绝；不送进 SOCKS 上行，仅走 HTTP 上行或直连兜底。
@@ -801,7 +803,8 @@ async def handle_client(
                 await client_writer.drain()
                 return
 
-            LOG.info("[ALLOW] peer=%s target=%s:%d via=%s", peer, host, port, via)
+            if log_allow:
+                LOG.info("[ALLOW] peer=%s target=%s:%d via=%s", peer, host, port, via)
 
         _enable_tcp_keepalive(client_writer)
         _enable_tcp_keepalive(up_writer)
@@ -895,6 +898,7 @@ async def run_server(
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
+    log_allow: bool = True,
     active_tasks: set[asyncio.Task[object]] | None = None,
     skip_unavailable_binds: bool = False,
 ) -> list[asyncio.AbstractServer]:
@@ -925,6 +929,7 @@ async def run_server(
                         direct_ports=direct_ports,
                         direct_first_hosts=direct_first_hosts,
                         direct_fallback=direct_fallback,
+                        log_allow=log_allow,
                         active_tasks=active_tasks,
                     ),
                     host=addr,
@@ -992,6 +997,8 @@ def main() -> int:
     ap.add_argument("--no-controlplane-direct-first", action="store_true",
                     help="控制面/登录域名不优先直连（本机直连控制面不可达或长轮询被重置时开启，直连仅作上行全失败后的最后兜底）")
     ap.add_argument("--allow-partial-bind", action="store_true", help="显式绑定不可用时跳过该地址、保留其余监听（供跨网段移动节点使用）")
+    ap.add_argument("--quiet-allow", action="store_true",
+                    help="不逐连接打印 [ALLOW] 成功日志（保留 [DENY]/[FAIL] 与启动日志，防高频中继流量把日志刷到数百MB）")
     args = ap.parse_args()
 
     logging.basicConfig(
@@ -1026,6 +1033,7 @@ def main() -> int:
             direct_first_hosts=() if args.no_controlplane_direct_first else DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
             active_tasks=active_tasks,
             skip_unavailable_binds=args.allow_partial_bind,
+            log_allow=not args.quiet_allow,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()

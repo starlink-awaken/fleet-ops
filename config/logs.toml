@@ -117,3 +117,10 @@ paths = ["~/Workspace/data/kos/logs/*.log", "~/Workspace/data/kos/logs/*.err"]
 max_mb = 50
 keep = 3
 note = "KOS indexer/web 日志"
+
+[[log]]
+host = "infer-01"
+max_mb = 20
+keep = 2
+paths = ["~/.local/state/fleet-ops/*.log"]
+note = "2026-12-30 补入：MBP ~/.local/state/fleet-ops 下的代理/守护日志此前未纳入 config/logs.toml，实测 ts_controlplane_proxy.mbp.log 已涨至 780MB(约97%为逐连接 [ALLOW] INFO)。原地 copytruncate+gzip 保 inode，兼容 launchd O_APPEND。"

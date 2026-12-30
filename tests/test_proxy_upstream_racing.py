@@ -1,0 +1,133 @@
+"""ts_controlplane_proxy 并行竞速 + 自适应熔断 + 败者资源回收契约测试。"""
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+
+import ts_controlplane_proxy as proxy  # noqa: E402
+
+
+class _FakeWriter:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        pass
+
+
+class ProxyUpstreamRacingTests(unittest.TestCase):
+    def setUp(self):
+        proxy.reset_upstream_breakers()
+
+    def tearDown(self):
+        proxy.reset_upstream_breakers()
+
+    def test_parallel_racing_picks_fast_healthy_over_slow_dead(self):
+        async def fake_socks(uh, up, th, tp, to):
+            if up == 1111:
+                await asyncio.sleep(5)
+                raise OSError("should have been cancelled")
+            await asyncio.sleep(0.03)
+            return object(), _FakeWriter()
+
+        async def scenario():
+            t0 = asyncio.get_running_loop().time()
+            with mock.patch.object(proxy, "_dial_socks5", fake_socks):
+                r, w, via = await proxy.open_upstream(
+                    "controlplane.tailscale.com", 443,
+                    [("127.0.0.1", 1111, 5.0), ("127.0.0.1", 2222, 5.0)],
+                    direct_fallback=False,
+                )
+            dt = asyncio.get_running_loop().time() - t0
+            w.close()
+            return via, dt
+
+        via, dt = asyncio.run(scenario())
+        self.assertTrue(via.startswith("socks5://"), via)
+        self.assertLess(dt, 0.5, f"并行竞速不应被慢上游拖住，实测 {dt:.3f}s")
+
+    def test_breaker_skips_repeatedly_failing_upstream(self):
+        calls = {"bad": 0, "good": 0}
+
+        async def fake_socks(uh, up, th, tp, to):
+            if up == 1111:
+                calls["bad"] += 1
+                raise OSError("Connection refused")
+            calls["good"] += 1
+            return object(), _FakeWriter()
+
+        with mock.patch.object(proxy, "_dial_socks5", fake_socks):
+            # 两次仅坏上游的调用 -> 触发熔断（阈值=2）
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    asyncio.run(proxy.open_upstream(
+                        "h", 443, [("127.0.0.1", 1111, 0.2)],
+                        direct_fallback=False, retry_delay=0,
+                    ))
+            self.assertTrue(proxy._upstream_is_open("socks", "127.0.0.1", 1111, __import__("time").monotonic()))
+            # 第三次同时给坏和好上游：坏上游熔断中被跳过，坏上游计数不再增加
+            r, w, via = asyncio.run(proxy.open_upstream(
+                "h", 443, [("127.0.0.1", 1111, 0.2), ("127.0.0.1", 2222, 0.2)],
+                direct_fallback=False,
+            ))
+            w.close()
+        self.assertEqual(calls["bad"], 2, f"熔断上游不应再被拨号: {calls}")
+        self.assertEqual(calls["good"], 1)
+
+    def test_all_breakers_open_half_open_still_races(self):
+        async def fake_socks(uh, up, th, tp, to):
+            return object(), _FakeWriter()
+
+        now = __import__("time").monotonic()
+        proxy._UPSTREAM_BREAKER[("socks", "127.0.0.1", 1111)] = (0, now + 60)
+        proxy._UPSTREAM_BREAKER[("socks", "127.0.0.1", 2222)] = (0, now + 60)
+        with mock.patch.object(proxy, "_dial_socks5", fake_socks):
+            r, w, via = asyncio.run(proxy.open_upstream(
+                "h", 443, [("127.0.0.1", 1111, 0.2), ("127.0.0.1", 2222, 0.2)],
+                direct_fallback=False,
+            ))
+            w.close()
+        self.assertTrue(via.startswith("socks5://"), via)
+
+    def test_http_403_error_message_preserved(self):
+        async def deny_http(ph, pp, th, tp, to):
+            raise OSError("HTTP CONNECT 上游拒绝: 403")
+
+        with mock.patch.object(proxy, "_dial_http_connect", deny_http):
+            with self.assertRaises(OSError) as ctx:
+                asyncio.run(proxy.open_upstream(
+                    "h", 443, [], http_upstreams=[("127.0.0.1", 18080, 0.5)],
+                    direct_fallback=False,
+                ))
+        self.assertIn("403", str(ctx.exception))
+
+    def test_abandoned_success_writer_is_closed(self):
+        made: list[_FakeWriter] = []
+
+        async def fake_socks(uh, up, th, tp, to):
+            await asyncio.sleep(0.005 if up == 1111 else 0.08)
+            w = _FakeWriter()
+            made.append(w)
+            return object(), w
+
+        with mock.patch.object(proxy, "_dial_socks5", fake_socks):
+            r, w, via = asyncio.run(proxy.open_upstream(
+                "h", 443, [("127.0.0.1", 1111, 1.0), ("127.0.0.1", 2222, 1.0)],
+                direct_fallback=False,
+            ))
+            w.close()
+        # 其余非胜者 writer 必须全被关闭
+        for item in made:
+            if item is not w:
+                self.assertTrue(item.closed, "被舍弃候选的 writer 未关闭（fd 泄漏）")
+
+
+if __name__ == "__main__":
+    unittest.main()

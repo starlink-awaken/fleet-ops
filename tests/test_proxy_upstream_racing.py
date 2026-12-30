@@ -174,3 +174,88 @@ class PartialBindTests(unittest.TestCase):
                     direct_fallback=True, skip_unavailable_binds=True,
                 ))
 
+
+class ControlPlaneDirectFirstFlagTests(unittest.TestCase):
+    def _capture_run_server_kwargs(self, extra_argv):
+        captured = {}
+
+        async def fake_run_server(*args, **kwargs):
+            captured.update(kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(
+            sys, "argv",
+            ["ts_controlplane_proxy.py", "--bind", "127.0.0.1"] + extra_argv,
+        ), mock.patch.object(proxy, "run_server", fake_run_server):
+            rc = proxy.main()
+        self.assertEqual(rc, 0)
+        return captured
+
+    def test_default_keeps_controlplane_direct_first(self):
+        kwargs = self._capture_run_server_kwargs([])
+        self.assertEqual(
+            set(kwargs["direct_first_hosts"]),
+            set(proxy.DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS),
+        )
+
+    def test_flag_disables_controlplane_direct_first(self):
+        kwargs = self._capture_run_server_kwargs(["--no-controlplane-direct-first"])
+        self.assertEqual(kwargs["direct_first_hosts"], ())
+
+
+class FleetDerpUpstreamRoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fleet_derp_skips_socks_tunnels_and_uses_http_upstream(self):
+        socks_conns = []
+        http_lines = []
+
+        async def socks_handler(r, w):
+            socks_conns.append(1)
+            w.close()
+
+        async def http_handler(r, w):
+            hdr = await r.readuntil(b"\r\n\r\n")
+            http_lines.append(hdr.decode("latin-1").splitlines()[0])
+            w.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await w.drain()
+            try:
+                await r.read(1024)
+            except Exception:
+                pass
+            w.close()
+
+        socks_srv = await asyncio.start_server(socks_handler, host="127.0.0.1", port=0)
+        http_srv = await asyncio.start_server(http_handler, host="127.0.0.1", port=0)
+        socks_port = socks_srv.sockets[0].getsockname()[1]
+        http_port = http_srv.sockets[0].getsockname()[1]
+
+        proxy_srv = await asyncio.start_server(
+            lambda r, w: proxy.handle_client(
+                r, w,
+                upstreams=[("127.0.0.1", socks_port, 2.0)],
+                http_upstreams=[("127.0.0.1", http_port, 2.0)],
+                direct_fallback=False,
+                fleet_derp_hosts={"derp.fshwjw.top"},
+                fleet_derp_ports={8443},
+            ),
+            host="127.0.0.1", port=0,
+        )
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", proxy_port)
+            w.write(b"CONNECT derp.fshwjw.top:8443 HTTP/1.1\r\nHost: derp.fshwjw.top:8443\r\n\r\n")
+            await w.drain()
+            status = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), timeout=3.0)
+            self.assertTrue(status.startswith(b"HTTP/1.1 200"), status)
+            w.close()
+            await w.wait_closed()
+            await asyncio.sleep(0.05)
+            self.assertEqual(socks_conns, [], "舰队自建 DERP 不得送进 SSH SOCKS 隧道（permitopen 必拒）")
+            self.assertEqual(http_lines, ["CONNECT derp.fshwjw.top:8443 HTTP/1.1"])
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            socks_srv.close()
+            await socks_srv.wait_closed()
+            http_srv.close()
+            await http_srv.wait_closed()
+

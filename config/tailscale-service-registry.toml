@@ -278,7 +278,23 @@ expose = "native"
 protocol = "http"
 health_path = "/health"
 tier = "T1"
-note = "Aetherforge Gateway（infer-01/mobile-mac-01 本地实例）；已绑 tailnet。对外 VIP svc:aetherforge 当前由 home-mac-01 serve（见 cockpit/lm-studio 同批订正，2026-12-22）。"
+note = "Aetherforge Gateway（infer-01/mobile-mac-01 本地实例）；已绑 tailnet。对外 VIP svc:aetherforge 当前由 home-mac-01 serve（见 aetherforge-control-01，2026-12-30 正式补登）。"
+
+[[service]]
+
+name = "aetherforge-control-01"
+owner = "aetherforge"
+vip = "svc:aetherforge"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 4000
+expose = "serve"
+protocol = "http"
+health_path = "/"
+serve_target = "http://127.0.0.1:4000"
+tier = "T1"
+note = "AetherForge 模型代理门面 VIP（2026-12-30 补登）：home-mac-01 实测 tailscale serve svc:aetherforge -> http://127.0.0.1:4000（serve status --json Services 段在位），本机 127.0.0.1:4000 与 VIP 均实测 HTTP 200；此前仅在其它条目 note 提及该 VIP 未正式登记，补齐 L3 暴露策略与 vip_ip_map 覆盖。"
 
 [[service]]
 

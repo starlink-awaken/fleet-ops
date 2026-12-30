@@ -451,3 +451,13 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
    - 飞鱼星网关 `192.168.77.1` 对特定内网源 IP 存在异常丢弃（`exec-host-01` 到网关 TCP 80/53 超时但 ping 通、`mac-02` 经网关 UDP NAT 丢包）；NAT-PMP 上报占位公网 IP `1.2.3.4`（`GetExternalIPAddress` SOAP 实读）。需在飞鱼星后台排查安全拦截/UPnP 绑定或重启网关（重启网关会断全网，由属主决定）。
    - `mac-03` 的 `audiomxd` 与 `configd` 持续高 CPU（实时约 61%/58%），重启系统守护需属主 sudo，未擅自操作。
    - `mac-03`/`mac-02` 可选彻底去代理直连脚本（自带备份与回滚）：`/tmp/fix-mac03-tailscale-direct.py`、`/tmp/fix-mac02-tailscale-direct.py`（需属主 sudo 密码；当前经 HTTP 上游救援 tailnet 已恢复在线，属可选直链加固而非紧急阻塞）。
+
+## 十五、单位网 Linux tailscaled 控制面代理与 NO_PROXY 不变量（2026-12-30 实测钉死）
+
+- **统一口径**：单位局域网 Linux 节点 tailscaled 统一使用 `HTTP_PROXY=http://192.168.77.10:17890`、`HTTPS_PROXY=http://192.168.77.10:17890`、`NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net`（落盘于各机 `/etc/systemd/system/tailscaled.service.d/` 的高序号 drop-in）。
+- **硬约束（根因实证）**：`NO_PROXY` **严禁**包含 `controlplane.tailscale.com` 或 `login.tailscale.com`。一旦包含，tailscaled 绕过代理直连控制面，在单位网关出口丢包/每 ~90–150s 重置长连接下反复 `Online=False`、长轮询超时，并触发 `tailscaled-health-watchdog` 连续重启循环（`285h-01` 实测 `deactivating` 反复重启）。
+- **代理侧配套**：`exec-host-01` 的 `ts_controlplane_proxy.py` 支持 `--no-controlplane-direct-first`（已配置于 `ts-controlplane-proxy.service.d/30-disable-cp-direct-first.conf`）——关闭控制面域名 `direct_first` 直连优先，改为 HTTP 上行（MBP `192.168.77.2:17890`）与 SOCKS 隧道并行竞速，直连仅作上行全失败后的最后兜底。同时 `handle_client` 对舰队自建 DERP（`DEFAULT_ALLOW_FLEET_DERP_HOSTS`）自动跳过 SSH SOCKS 上行（隧道公钥 `permitopen` 只允许控制面域名，自建 DERP 走隧道必被拒），只走 HTTP 上行或直连兜底。
+- **退役依赖**：`infra-ops-01` 上的 `ts-relay-tunnel.service`（SSH `-D 11080` 至 VPS `43.173.115.36`）因直连每 ~90s 被重置、重启计数达 419 次并导致 SOCKS 间歇 `connection refused`，已在全部消费者（`infra-ops-01`、`infra-net-01`、`genesis-obs-01`）切到 HTTP 代理后停止并 `disable`（回滚：`sudo systemctl enable --now ts-relay-tunnel.service` 并移除各机 `40-http-controlplane-proxy.conf`）。
+- **本轮覆盖节点（9 台）**：`exec-host-01`（`.10`）、`285h-01/02/03`（`.33/.34/.35`）、`infra-ops-01`（`100.111.221.105`）、`infra-net-01`（`100.127.82.84`）、`genesis-obs-01`（LXC 100，`192.168.77.214`）、`fleet-svc-a`（`192.168.77.205`）、`fleet-svc-b`（`192.168.77.208`）。验收：9 台均连续 3–4 次采样 `BackendState=Running`、`Online=True`、`Health=[]`；`mac-03` 上 `tools/audit-tailscaled-health.sh --fleet` 由持续 `rc=1` 恢复为 **`rc=0`**（耗时 ~34s，`Online=False` 清零，仅 `unit-ops-02` 因 `mac-03` 无对应 SSH 公钥记 1 条 UNKNOWN，远低于过半阈值）。
+- **VIP 注册补齐**：`svc:aetherforge` 正式登记为 `aetherforge-control-01`（`host=home-mac-01`、`local_port=4000`、`expose="serve"`），`config/vip_ip_map.json` 补齐至 **21 个 VIP**（`svc:aetherforge=100.83.100.1`）。
+- **观测读数口径提醒**：`SLO_NodeAvailabilityLow` 表达式为 `avg_over_time(up[1d]) < 0.99`（`for: 30m`），属 24 小时滑动均值欠账——网络恢复后告警仍需等待历史离线时段逐步滚出窗口才消退，**不代表节点现时不可达**（现时可达性看 `up` 或 `FleetTargetDown`）。按纪律未修改告警阈值。

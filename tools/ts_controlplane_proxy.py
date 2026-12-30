@@ -783,10 +783,13 @@ async def handle_client(
             LOG.info("[ALLOW-DIRECT] peer=%s target=%s:%d via=direct", peer, host, port)
         else:
             try:
+                # 舰队自建 DERP 走 SSH 隧道会被公钥 permitopen 拒绝；不送进 SOCKS 上行，仅走 HTTP 上行或直连兜底。
+                fleet_derp_set = {h.strip().rstrip(".").lower() for h in fleet_derp_hosts}
+                eff_upstreams = () if host.strip().rstrip(".").lower() in fleet_derp_set else upstreams
                 up_reader, up_writer, via = await open_upstream(
                     host,
                     port,
-                    upstreams,
+                    eff_upstreams,
                     http_upstreams=http_upstreams,
                     direct_fallback=direct_fallback,
                     direct_first=prefer_direct,
@@ -986,6 +989,8 @@ def main() -> int:
                          "用于「本机没有出网、但同网段另一台有出网」时借道 —— "
                          "上游应当也是**本工具**, 这样白名单仍在链路上守(台账 §0.59)")
     ap.add_argument("--no-direct-fallback", action="store_true", help="禁用双 SOCKS5 均不可达时的直连降级")
+    ap.add_argument("--no-controlplane-direct-first", action="store_true",
+                    help="控制面/登录域名不优先直连（本机直连控制面不可达或长轮询被重置时开启，直连仅作上行全失败后的最后兜底）")
     ap.add_argument("--allow-partial-bind", action="store_true", help="显式绑定不可用时跳过该地址、保留其余监听（供跨网段移动节点使用）")
     args = ap.parse_args()
 
@@ -1018,6 +1023,7 @@ def main() -> int:
             upstreams,
             http_upstreams=http_upstreams,
             direct_fallback=not args.no_direct_fallback,
+            direct_first_hosts=() if args.no_controlplane_direct_first else DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
             active_tasks=active_tasks,
             skip_unavailable_binds=args.allow_partial_bind,
         )

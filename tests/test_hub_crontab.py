@@ -67,11 +67,14 @@ class Manifest(unittest.TestCase):
         # 两条重复 ⇒ 净 20→21。清单为准, 实机 crontab 同步核对。
         # 2026-12-17 再由 21 改回 20: bb0bee5 把 backup-bundles cron 移回本机
         # (中枢该条目无效), 清单删去该块 ⇒ 净 21→20。清单为准。
-        self.assertEqual(len(entries), 20, "中枢 crontab 的 20 条都必须在清单里")
+        # 2026-12-30 由 20 改 22: 新增 fleet-log-rotate(每日日志原地轮转，补登记已上线行)
+        # 与 sync-fleet-repo(每30min全仓周期同步，此前无调度入口致HEAD停滞13天)两条。
+        self.assertEqual(len(entries), 22, "中枢 crontab 的 22 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",
-                     "service-inventory", "task-inventory"):
+                     "service-inventory", "task-inventory",
+                     "fleet-log-rotate", "sync-fleet-repo"):
             self.assertIn(must, names, f"{must} 没有在清单里 ⇒ ⇒ 它的 cron 条目没人管")
 
     def test_missing_field_is_rejected(self):

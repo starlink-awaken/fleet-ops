@@ -180,3 +180,17 @@ command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
 redirect = ">> $HOME/Library/Logs/fleet-ops/selfcheck.log 2>&1"
 note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声/**备用机健康**)。**只在 ISSUES 时告警**, 正常不吵。为什么从每小时改为每 15 分钟: 新增的备用机检查若一小时才跑一次, 备用机挂了最长 1 小时无人知 —— 而那时中枢一旦也挂就彻底无兜底。"
 
+
+[[entry]]
+name = "fleet-log-rotate"
+schedule = "17 4 * * *"
+command = "/opt/homebrew/bin/python3.13 -B $REPO/tools/fleet_log_rotate.py --dir $HOME/Library/Logs/fleet-ops --file $HOME/Library/Logs/omlxc/daemon-error.log --file $HOME/Library/Logs/ollama-launchd.log --max-mb 20 --keep-mb 5"
+redirect = ">> $HOME/Library/Logs/fleet-ops/log-rotate.log 2>&1"
+note = "每日日志原地截断轮转(2026-12-30 上线并补登记): 超20MB原地保留5MB尾部并落单份 .1 快照，保 inode 兼容 O_APPEND/launchd；工具 fleet_log_rotate.py 已入仓。"
+
+[[entry]]
+name = "sync-fleet-repo"
+schedule = "*/30 * * * *"
+command = "/bin/sh $REPO/tools/sync-fleet-repo.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/repo-sync.log 2>&1"
+note = "全仓周期同步(2026-12-30 补登记并接线): 此前 sync-fleet-repo.sh 从未在中枢有周期调度入口，HEAD 曾停滞 13 天而无人知；每30min fetch+G1-G7门禁快进，所有非 dry-run 结果写 repo-sync/state.json 供 drift_check 巡检。"

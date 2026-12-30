@@ -167,11 +167,11 @@ owner = "UNKNOWN"
 host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 11434
-expose = "native"
+expose = "none"
 protocol = "http"
 health_path = "/api/tags"
 tier = "T1"
-note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+note = "2026-12-30 订正（AGENTS.md §5 诚实声明纪律）：实测 MBP 上 Ollama 进程不存在、无 Ollama LaunchAgent/plist 自启项（ollama 二进制残留 /usr/local/bin/ollama），仅共享 tailnet-forward 残留转发端口 11434 监听（后端 127.0.0.1:11434 无服务应答）⇒ 由 expose=native 改为 none，不再把停止的 Ollama 当在役暴露服务探测（fleet_service_probe 对 expose=none 自动跳过）。若后续重新启用 Ollama 再改回 native 并恢复 tailnet-forward 映射；原 note：直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠。"
 
 [[service]]
 

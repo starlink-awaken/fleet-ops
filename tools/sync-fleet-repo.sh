@@ -77,6 +77,51 @@ stamp() { date -u +%FT%TZ; }
 say() { [ "$AS_JSON" = "1" ] || printf '%s %s\n' "$(stamp)" "$*"; }
 say_json() { [ "$AS_JSON" = "1" ] && printf '%s\n' "$*"; }
 
+# 远端不可达默认允许瞬时跳过 24h（可用 FLEET_REPO_SYNC_STALE_SEC 覆盖）；超过后升级为 BLOCKED(exit 4)。
+STALE_SEC="${FLEET_REPO_SYNC_STALE_SEC:-86400}"
+FETCH_OK_FILE="$STATE_DIR/last-fetch-ok.epoch"
+STATE_FILE="$STATE_DIR/state.json"
+TARGET_SHA=""
+
+read_last_fetch_ok() {
+  _ts=""
+  if [ -f "$FETCH_OK_FILE" ]; then
+    _ts=$(cat "$FETCH_OK_FILE" 2>/dev/null || echo "")
+  fi
+  case "$_ts" in ''|*[!0-9]*) _ts="" ;; esac
+  if [ -z "$_ts" ]; then
+    # 首次升级无 marker：用本地远端引用最后提交时间近似上次成功 fetch 时间，不把历史欠账清零
+    _ts=$(git log -1 --format=%ct "$REMOTE/$BRANCH" 2>/dev/null || true)
+    case "$_ts" in ''|*[!0-9]*) _ts=$(date +%s) ;; esac
+  fi
+  printf '%s' "$_ts"
+}
+
+write_state() {
+  # write_state <status> <reason> [附加 JSON 字段片段，须自带前导逗号]
+  _st="$1"; _why="${2:-}"; _extra="${3:-}"
+  [ "${DRY_RUN:-0}" = "1" ] && return 0
+  mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  _why_esc=$(printf '%s' "$_why" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' ')
+  _head_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
+  _now=$(date +%s)
+  _lfo=$(cat "$FETCH_OK_FILE" 2>/dev/null || echo "")
+  case "$_lfo" in ''|*[!0-9]*) _lfo="$_now" ;; esac
+  _behind=0; _ahead=0
+  if [ -n "${TARGET_SHA:-}" ] && git rev-parse --verify "$REMOTE/$BRANCH" >/dev/null 2>&1; then
+    _behind=$(git rev-list --count "HEAD..$REMOTE/$BRANCH" 2>/dev/null || echo 0)
+    _ahead=$(git rev-list --count "$REMOTE/$BRANCH..HEAD" 2>/dev/null || echo 0)
+  fi
+  _tmp="$STATE_FILE.tmp.$$"
+  cat > "$_tmp" <<EOF
+{"ts":$_now,"iso":"$(date -u +%FT%TZ)","host":"$(hostname -s 2>/dev/null || echo unknown)","head":"$_head_sha","target":"${TARGET_SHA:-}","behind":$_behind,"ahead":$_ahead,"status":"$_st","reason":"$_why_esc","last_fetch_ok":$_lfo${_extra}}
+EOF
+  if ! mv -f "$_tmp" "$STATE_FILE" 2>/dev/null; then
+    rm -f "$_tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+
 blocked() {
   # blocked <退出码> <一句话> [细节...]
   _rc="$1"; shift
@@ -84,6 +129,7 @@ blocked() {
   say "[BLOCK] $_why"
   for _d in "$@"; do say "        $_d"; done
   say_json "{\"status\":\"blocked\",\"reason\":\"$_why\",\"rc\":$_rc,\"detail\":$(printf '%s\n' "$@" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'BEGIN{printf "["}{printf "%s\"%s\"", (NR>1?",":""), $0}END{print "]"}')}"
+  write_state "blocked" "$_why" || true
   exit "$_rc"
 }
 
@@ -95,7 +141,8 @@ cd "$REPO" || blocked 4 "进不去仓目录: $REPO"
 # ⚠ 「没配这个远端」与「远端暂时够不着」是两件事, 处置不同:
 #   · 没配 ⇒ ⇒ 机器配置有问题 ⇒ ⇒ 阻断(退出码 4)⇒ ⇒ 否则会永远静默跳过,
 #     而「永远静默跳过」正是 §0.37 那族病(没产出不产生告警)。
-#   · 配了但够不着 ⇒ ⇒ 瞬时 ⇒ ⇒ 跳过(退出码 0)⇒ ⇒ 由巡检按「同步时间戳陈旧」发现。
+#   · 配了但够不着 ⇒ ⇒ 24h 内属瞬时 ⇒ ⇒ 跳过(退出码 0)并写 state.json 供巡检按 last_fetch_ok 判陈旧；
+#     超过 24h（FLEET_REPO_SYNC_STALE_SEC）持续不可达 ⇒ ⇒ 阻断(退出码 4)⇒ ⇒ 杜绝「13 天静默停摆」。
 git remote get-url "$REMOTE" >/dev/null 2>&1 || blocked 4 "没配远端 '$REMOTE' ⇒ ⇒ 机器配置有问题 ⇒ ⇒ 拒绝(不是瞬时故障)"
 
 # ⚠⚠ **每次都要 fetch** ⇒ ⇒ 否则本地 origin/main 引用永远停在装机那一刻 ⇒ ⇒
@@ -104,11 +151,25 @@ git remote get-url "$REMOTE" >/dev/null 2>&1 || blocked 4 "没配远端 '$REMOTE
 #   ⚠ 显式 refspec ⇒ ⇒ 不依赖「按分支名 fetch 会不会顺带更新远端跟踪引用」的实现差异。
 if ! git fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH" >/dev/null 2>&1; then
   if git rev-parse --verify "$REMOTE/$BRANCH" >/dev/null 2>&1; then
-    say "[skip] 远端 $REMOTE/$BRANCH 不可达 ⇒ ⇒ 瞬时故障 ⇒ ⇒ 本次跳过(不是失败); 本地仍有上次取到的引用"
-    say_json '{"status":"skipped","reason":"remote unreachable"}'
+    _now_epoch=$(date +%s)
+    _lfo=$(read_last_fetch_ok)
+    _age=$(( _now_epoch - _lfo ))
+    [ "$_age" -lt 0 ] && _age=0
+    if [ "$_age" -ge "$STALE_SEC" ]; then
+      blocked 4 "远端 $REMOTE/$BRANCH 持续不可达已达 ${_age}s（阈值 ${STALE_SEC}s），不是瞬时抖动 ⇒ ⇒ 拒绝静默跳过" \
+        "上次成功 fetch epoch=${_lfo}；请检查本机到 GitHub 的 SSH 代理/DNS/网络"
+    fi
+    say "[skip] 远端 $REMOTE/$BRANCH 不可达 ⇒ ⇒ 距上次成功 fetch ${_age}s(<${STALE_SEC}s 瞬时窗口) ⇒ ⇒ 本次跳过; 本地仍有上次取到的引用"
+    say_json "{\"status\":\"skipped\",\"reason\":\"remote unreachable\",\"unreachable_age_s\":$_age,\"last_fetch_ok\":$_lfo}"
+    write_state "skipped" "remote unreachable" ",\"unreachable_age_s\":$_age"
     exit 0
   fi
   blocked 4 "远端 $REMOTE/$BRANCH 不可达, 且本地连一个 $REMOTE/$BRANCH 引用都没有 ⇒ ⇒ 判据读不到 ⇒ ⇒ 拒绝(读不到 ≠ 没有)"
+fi
+
+if [ "${DRY_RUN:-0}" != "1" ]; then
+  printf '%s\n' "$(date +%s)" > "$FETCH_OK_FILE.tmp.$$" 2>/dev/null && \
+    mv -f "$FETCH_OK_FILE.tmp.$$" "$FETCH_OK_FILE" 2>/dev/null || true
 fi
 
 TARGET_SHA="$(git rev-parse "$REMOTE/$BRANCH" 2>/dev/null || echo '')"
@@ -124,6 +185,7 @@ fi
 if [ "$HEAD_SHA" = "$TARGET_SHA" ]; then
   say "[ok] 本机 HEAD 已是 $REMOTE/$BRANCH($(printf '%s' "$TARGET_SHA" | cut -c1-7)) ⇒ ⇒ 无需同步"
   say_json '{"status":"in-sync"}'
+  write_state "in-sync" "already up to date"
   exit 0
 fi
 
@@ -303,10 +365,7 @@ say "[ok] 派生工件与清单同源自检通过"
 
 # ── 状态文件(给巡检/告警面读)──────────────────────────────────────────────
 NOW_BEHIND="$(git rev-list --count "HEAD..$REMOTE/$BRANCH" 2>/dev/null || echo 0)"
-mkdir -p "$STATE_DIR" 2>/dev/null || true
-cat > "$STATE_DIR/state.json" <<EOF
-{"ts":$(date +%s),"iso":"$(date -u +%FT%TZ)","host":"$(hostname -s 2>/dev/null || echo unknown)","head":"$(git rev-parse HEAD)","target":"$TARGET_SHA","behind":$NOW_BEHIND,"ahead":$(git rev-list --count "$REMOTE/$BRANCH..HEAD" 2>/dev/null || echo 0),"status":"synced","backup":"$BAK"}
-EOF
+write_state "synced" "merged to target" ",\"backup\":\"$BAK\""
 say "[ok] 状态写入 $STATE_DIR/state.json (behind=$NOW_BEHIND)"
 say_json "{\"status\":\"synced\",\"head\":\"$(git rev-parse HEAD)\",\"behind\":$NOW_BEHIND,\"backup\":\"$BAK\"}"
 exit 0

@@ -19,18 +19,21 @@
   ⑩ **写前探依赖**: 生成器/解释器不可用 ⇒ ⇒ 写入前就拒绝(不留错位)。
   ⑪ **合并只快进**: 只 ff-only ⇒ ⇒ 不在本机造提交。
   ⑫ **合并后自检**: 派生工件不一致 ⇒ ⇒ 回滚到合并前 ⇒ ⇒ 绝不留「清单新、工件旧」。
-  ⑬ **远端不可达 = 瞬时跳过**(退出码 0)⇒ ⇒ 但**没配远端 = 阻断**(退出码 4)⇒ ⇒ 两者不可混。
+  ⑬ **远端不可达 = 阈值内瞬时跳过**(退出码 0)⇒ ⇒ 超阈值(默认 24h)持续不可达升级为阻断(退出码 4)⇒
+    **没配远端 = 阻断**(退出码 4)；所有非 dry-run 结果均落 `state.json` 供巡检读时间戳。
   ⑭ **幂等**: 同步后再跑一次 ⇒ ⇒ 无变更、退出码 0。
 
 用例 hermetic: 全部在临时目录里造 git 世界(裸仓当远端 + 克隆当节点仓)⇒ ⇒
 不连任何真机、不读任何真机状态、不碰真实仓。真机行为只在合入后由 launchd 作业驱动。
 """
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -352,6 +355,60 @@ class SyncFleetRepoTest(unittest.TestCase):
         result = self.run_sync()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[skip]", result.stdout)
+
+    def test_transient_unreachable_writes_valid_skipped_state_json(self):
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync("--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stdout_last = [l for l in result.stdout.splitlines() if l.strip()][-1]
+        receipt = json.loads(stdout_last)
+        self.assertEqual(receipt["status"], "skipped")
+        self.assertEqual(receipt["reason"], "remote unreachable")
+        self.assertIn("unreachable_age_s", receipt)
+        state_path = self.state / "repo-sync" / "state.json"
+        self.assertTrue(state_path.exists(), "skip 分支也必须写 state.json，否则巡检看不到失联时长")
+        st = json.loads(state_path.read_text())
+        self.assertEqual(st["status"], "skipped")
+        self.assertIn("last_fetch_ok", st)
+
+    def test_persistent_unreachable_beyond_threshold_blocks_with_exit_4(self):
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        lfo = self.state / "repo-sync" / "last-fetch-ok.epoch"
+        self.assertTrue(lfo.exists(), "成功 fetch 后必须落 last-fetch-ok 标记")
+        lfo.write_text(str(int(time.time()) - 4000) + "\n")
+        head_before = self.head()
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync("--json", env={"FLEET_REPO_SYNC_STALE_SEC": "3600"})
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        out_receipt = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(out_receipt["status"], "blocked")
+        self.assertEqual(out_receipt["rc"], 4)
+        self.assertEqual(self.head(), head_before, "超阈值阻断不得改动本地 HEAD")
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st["status"], "blocked")
+        self.assertIn("持续不可达", st["reason"])
+
+    def test_persistent_unreachable_below_custom_threshold_still_skips(self):
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        lfo = self.state / "repo-sync" / "last-fetch-ok.epoch"
+        lfo.write_text(str(int(time.time()) - 100) + "\n")
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync(env={"FLEET_REPO_SYNC_STALE_SEC": "3600"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[skip]", result.stdout)
+
+    def test_in_sync_path_writes_state_json(self):
+        self.upstream_commit()
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        second = self.run_sync()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st["status"], "in-sync")
+        self.assertEqual(st["behind"], 0)
+        self.assertGreater(st["last_fetch_ok"], 0)
 
     def test_missing_remote_configuration_blocks(self):
         git("remote", "remove", "origin", cwd=self.work)

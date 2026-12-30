@@ -95,6 +95,18 @@ def liveness_verdict(miss: int, unknown: int) -> str:
     return "continue"
 
 
+# 连接与转发的硬上界/行为参数（2026-12-30）：防止半开或静默客户端把转发线程永久挂在 recv 上。
+RELAY_SOCKET_TIMEOUT = 30.0
+THREAD_SPAWN_BACKOFF = 0.5
+
+
+def _set_tcp_nodelay(sock: socket.socket) -> None:
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
 def pipe(src: socket.socket, dst: socket.socket) -> None:
     try:
         while True:
@@ -112,20 +124,27 @@ def pipe(src: socket.socket, dst: socket.socket) -> None:
 
 
 def handle(client: socket.socket, upstream_port: int) -> None:
+    upstream = None
     try:
+        _set_tcp_nodelay(client)
+        client.settimeout(RELAY_SOCKET_TIMEOUT)
         upstream = socket.create_connection(("127.0.0.1", upstream_port), timeout=10)
+        _set_tcp_nodelay(upstream)
+        upstream.settimeout(RELAY_SOCKET_TIMEOUT)
+        t = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+        t.start()
+        pipe(upstream, client)
+        t.join(timeout=5)
     except Exception:
-        client.close()
-        return
-    t = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
-    t.start()
-    pipe(upstream, client)
-    t.join(timeout=5)
-    for s in (client, upstream):
-        try:
-            s.close()
-        except Exception:
-            pass
+        pass
+    finally:
+        for s in (client, upstream):
+            if s is None:
+                continue
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
 def serve_port(bind_ip: str, port: int) -> None:
@@ -149,7 +168,16 @@ def serve_port(bind_ip: str, port: int) -> None:
             client, _ = sock.accept()
         except Exception:
             break
-        threading.Thread(target=handle, args=(client, port), daemon=True).start()
+        try:
+            threading.Thread(target=handle, args=(client, port), daemon=True).start()
+        except Exception as exc:
+            # 瞬时 OS 线程创建失败不得退出 accept 循环（否则该端口监听死、其它端口转发也被主进程连坐退出）。
+            print(f"[forward] {port} 线程启动失败({type(exc).__name__})，关闭本连接并退避重试", flush=True)
+            try:
+                client.close()
+            except Exception:
+                pass
+            time.sleep(THREAD_SPAWN_BACKOFF)
 
 
 def main() -> int:

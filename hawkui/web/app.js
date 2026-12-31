@@ -251,6 +251,47 @@ const nonFreshObservation = reading => {
 const objectRows = value => value && typeof value === "object" && !Array.isArray(value) ? Object.values(value) : [];
 const hasExactKeys = (value, expected) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === Object.keys(expected).length && Object.keys(expected).every(key => Object.hasOwn(value, key));
+const passiveFleetCoverage = (snapshot, nowMs) => {
+  const unknown = (state, label) => ({ state, label, counts: null, observedAt: null });
+  const sample = snapshot?.passive_coverage;
+  if (!sample) return unknown("UNAVAILABLE", "暂无覆盖样本");
+  if (sample.schema !== "fleet.snapshot-coverage/v1" || sample.scope !== "PASSIVE_SNAPSHOT_COUNT_ONLY" ||
+      sample.denominator_semantics !== "declared_hosts_not_required_probe_targets" ||
+      sample.business_health !== "UNKNOWN" || sample.execution_authority !== false)
+    return unknown("INVALID", "覆盖样本无效");
+  if (sample.snapshot_state === "STALE") return unknown("STALE", "覆盖样本已过期");
+  if (sample.snapshot_state === "INVALID") return unknown("INVALID", "覆盖样本无效");
+  if (sample.snapshot_state !== "CURRENT" || snapshot.data_state !== "KNOWN")
+    return unknown("UNAVAILABLE", "当前覆盖不可用");
+  const now = nowMs / 1000;
+  const observed = sample.observed_at_epoch;
+  const expiry = sample.expires_at_epoch;
+  const deadline = sample.counts_valid_until_epoch;
+  const ttl = sample.ttl_seconds;
+  if (deadline == null) return unknown("UNAVAILABLE", "覆盖时效未核实");
+  if (![now, observed, expiry, deadline, ttl].every(Number.isFinite) || observed <= 0 ||
+      observed !== snapshot.ts || observed > now || ttl <= 0 || ttl !== snapshot.stale_after_s ||
+      expiry !== observed + ttl || deadline < observed || deadline > expiry)
+    return unknown("INVALID", "覆盖样本时间无效");
+  if (now >= deadline) return unknown("STALE", "覆盖计数已过期");
+  const c = sample.coverage;
+  const count = key => Number.isSafeInteger(c?.[key]) && c[key] >= 0;
+  if (!["snapshot_host_count", "fresh_successful_observations", "fresh_successful_new_round",
+        "fresh_successful_carried_forward", "fresh_attempt_count"].every(count) || c.snapshot_host_count < 1 || c.snapshot_host_count !== snapshot.host_count ||
+      c.fresh_successful_observations > c.snapshot_host_count || c.fresh_attempt_count > c.snapshot_host_count ||
+      c.fresh_successful_new_round + c.fresh_successful_carried_forward !== c.fresh_successful_observations)
+    return unknown("INVALID", "覆盖计数不一致");
+  const inventoryKeys = ["declared_host_count", "declared_hosts_in_snapshot", "declared_missing_count", "unexpected_snapshot_count"];
+  if (sample.inventory_state === "DECLARED") {
+    if (!inventoryKeys.every(count) || c.declared_host_count < 1 ||
+        c.declared_hosts_in_snapshot + c.declared_missing_count !== c.declared_host_count ||
+        c.declared_hosts_in_snapshot + c.unexpected_snapshot_count !== c.snapshot_host_count)
+      return unknown("INVALID", "登记覆盖不一致");
+  } else if (sample.inventory_state !== "UNKNOWN" || !inventoryKeys.every(key => c?.[key] === null)) {
+    return unknown("INVALID", "登记覆盖未核实");
+  }
+  return { state: "CURRENT", label: "当前被动观测", counts: c, observedAt: observed };
+};
 const serviceObservationSummary = reading => {
   const unavailable = nonFreshObservation(reading);
   if (unavailable) return unavailable;
@@ -699,6 +740,8 @@ createApp({
     const fleetSnapshotAt = ref(null);
     const fleetSnapshotAge = ref(null);
     const freshnessClock = ref(Date.now());
+    const coverageSnapshot = ref(null);
+    const fleetCoverage = computed(() => passiveFleetCoverage(coverageSnapshot.value, freshnessClock.value));
     const collectorName = ref("");
     const serviceHealth = ref(null);
     const hosts = ref([]);
@@ -1274,14 +1317,16 @@ createApp({
     function connectWS() {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}/ws`);
-      ws.onopen = () => { wsOk.value = true; };
-      ws.onclose = () => { wsOk.value = false; clearTimeout(wsTimer); wsTimer = setTimeout(connectWS, 2000); };
+      ws.onopen = () => { coverageSnapshot.value = null; wsOk.value = true; };
+      ws.onclose = () => { coverageSnapshot.value = null; wsOk.value = false; clearTimeout(wsTimer); wsTimer = setTimeout(connectWS, 2000); };
       ws.onerror = () => ws.close();
       ws.onmessage = ev => {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot") {
           nodeTypeLabels.value = msg.node_type_labels || {};
           freshnessClock.value = Date.now();
+          coverageSnapshot.value = { passive_coverage: msg.passive_coverage, ts: msg.ts,
+            stale_after_s: msg.stale_after_s, data_state: msg.data_state, host_count: Object.keys(msg.hosts || {}).length };
           const receiptElapsed = Number.isFinite(msg.age_s) ? msg.age_s : 0;
           hosts.value = Object.entries(msg.hosts || {}).map(([id, h]) => ({ id, ...h, snapshot_age_s: h.snapshot_age_s ?? receiptElapsed, snapshot_received_at: freshnessClock.value }));
           age.value = msg.age_s;
@@ -2298,7 +2343,7 @@ createApp({
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       serviceObservation, roleObservation, backupObservation, unitObservation, incidentObservation, unitEndpointObservation,
-      deviceDiscovery, taskHub, resilienceOverview,
+      deviceDiscovery, taskHub, resilienceOverview, fleetCoverage,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
       respireBackup, respireBackupTone, RESPIRE_BACKUP_ARCHIVES, RESPIRE_BACKUP_RECOVERY,
       listenerInventory, listenerNodes, LISTENER_INVENTORY_STATES,

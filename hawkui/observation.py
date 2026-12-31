@@ -170,6 +170,7 @@ def passive_snapshot_coverage(state, hosts, inventory, now, state_error=None):
               'inventory_state': 'DECLARED' if declared is not None else 'UNKNOWN',
               'snapshot_state': 'UNAVAILABLE' if state_error == 'unavailable' else 'INVALID' if state_error or not known else 'STALE' if now > expiry else 'CURRENT',
               'observed_at_epoch': observed_at if known else None, 'expires_at_epoch': expiry,
+              'counts_valid_until_epoch': None,
               'ttl_seconds': STALE_AFTER_S, 'coverage': counts,
               'denominator_semantics': 'declared_hosts_not_required_probe_targets',
               'business_health': 'UNKNOWN', 'execution_authority': False}
@@ -191,5 +192,11 @@ def passive_snapshot_coverage(state, hosts, inventory, now, state_error=None):
     counts['fresh_successful_observations'] = len(successes)
     counts['fresh_successful_new_round'] = sum(row.get('carried_forward') is False for row in successes)
     counts['fresh_successful_carried_forward'] = sum(row.get('carried_forward') is True for row in successes)
-    counts['fresh_attempt_count'] = sum(fresh(row.get('attempted_at')) for row in hosts.values())
+    attempts = [row.get('attempted_at') for row in hosts.values() if fresh(row.get('attempted_at'))]
+    counts['fresh_attempt_count'] = len(attempts)
+    # Counts can change before the snapshot itself expires when a carried-forward
+    # success or an older attempt crosses its own existing freshness threshold.
+    deadlines = [expiry, *(row['observed_at'] + STALE_AFTER_S for row in successes),
+                 *(ts + STALE_AFTER_S for ts in attempts)]
+    result['counts_valid_until_epoch'] = min(deadlines)
     return result

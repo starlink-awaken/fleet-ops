@@ -287,6 +287,8 @@ body {
 /* 背景卡: 数字降一级、去掉左侧竖条 —— 它是参考信息, 不是结论 */
 .sum-card.quiet { border-left-color: var(--border); background: transparent; flex: 0 1 186px; }
 .sum-card.quiet .sum-value { font-size: var(--fs-16); color: var(--ink-2); font-weight: 600; }
+.sum-card.passive-coverage { flex: 1 1 225px; }
+.passive-coverage .sum-label { white-space: normal; }
 .sum-bar {
   margin-top: var(--s2); height: 3px; border-radius: 2px;
   background: var(--surface-3); overflow: hidden;

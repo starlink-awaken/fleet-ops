@@ -107,6 +107,16 @@
         <div class="sum-value" :class="stale ? 'warn' : ''">{{ fmtAge(age) }}</div>
         <div class="sum-sub">来源 {{ collectorName || '—' }}</div>
       </div>
+      <div class="sum-card quiet passive-coverage" aria-label="被动采集覆盖（非业务健康）">
+        <div class="sum-label">被动采集覆盖 · 非业务健康</div>
+        <div class="sum-value">{{ fleetCoverage.counts ? fleetCoverage.counts.fresh_successful_observations + ' 台新鲜成功' : fleetCoverage.label }}</div>
+        <template v-if="fleetCoverage.counts">
+          <div class="sum-sub">新一轮 {{ fleetCoverage.counts.fresh_successful_new_round }} · 沿用 {{ fleetCoverage.counts.fresh_successful_carried_forward }} · 新鲜尝试 {{ fleetCoverage.counts.fresh_attempt_count }}</div>
+          <div class="sum-sub" v-if="fleetCoverage.counts.declared_host_count != null">登记 {{ fleetCoverage.counts.declared_host_count }} · 快照 {{ fleetCoverage.counts.snapshot_host_count }} · 登记未见 {{ fleetCoverage.counts.declared_missing_count }} · 额外 {{ fleetCoverage.counts.unexpected_snapshot_count }}</div>
+          <div class="sum-sub" v-else>快照 {{ fleetCoverage.counts.snapshot_host_count }} · 登记总量未知</div>
+        </template>
+        <div class="sum-sub" v-else>当前计数未知 · 不表示零台或业务健康</div>
+      </div>
       <div class="sum-card quiet" :class="attentionUnknown ? 'idle' : ''">
         <div class="sum-label">{{ attentionUnknown ? 'T0 核心节点（未知）' : 'T0 核心节点' }}</div>
         <div class="sum-value">{{ attentionUnknown ? '—' : countTier('T0') }}</div>

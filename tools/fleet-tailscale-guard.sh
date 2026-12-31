@@ -68,10 +68,11 @@ is_excluded() {
 # 从 SSOT inventory/hosts.toml 提取 host 元数据（仅用标准库，兼容系统 python3.9）
 if [ -f "$REPO/inventory/hosts.toml" ]; then
   "$PY_BIN" - "$REPO/inventory/hosts.toml" > "$TMPD/meta.tsv" <<'PY'
-import re, sys
+import os, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 parts = re.split(r'(?m)^\[\[([A-Za-z0-9_]+)\]\]\s*$', text)
 rows = []
+ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
 for i in range(1, len(parts) - 1, 2):
     if parts[i] != "host":
         continue
@@ -82,9 +83,22 @@ for i in range(1, len(parts) - 1, 2):
     lan = val("lan_ip")
     tnet = val("tailnet_ip")
     user = val("ssh_user") or "xiamingxing"
+    # 按节点 ssh_keys 声明挑本地存在的第一把私钥（如 X99 unit-node-03 仅接受 id_ed25519_um870）。
+    km = re.search(r'(?m)^ssh_keys\s*=\s*\[([^\]]*)\]', body)
+    ks = re.findall(r'"([^"]+)"', km.group(1)) if km else []
+    kfile = ""
+    for cand in ks:
+        p = cand if "/" in cand else os.path.join(ssh_dir, cand)
+        p = os.path.expanduser(p)
+        if os.path.isfile(p):
+            kfile = p
+            break
+    if not kfile and ks:
+        c0 = ks[0]
+        kfile = os.path.expanduser(c0 if "/" in c0 else os.path.join(ssh_dir, c0))
     for key in (val("id"), val("access_name"), val("tailnet_name")):
         if key:
-            rows.append(f"{key}\t{lan}\t{tnet}\t{user}")
+            rows.append(f"{key}\t{lan}\t{tnet}\t{user}\t{kfile}")
 sys.stdout.write("\n".join(rows) + ("\n" if rows else ""))
 PY
 else
@@ -93,7 +107,7 @@ fi
 
 lookup_field() {
   local name="$1" col="$2"
-  awk -F '\t' -v n="$name" -v c="$col" '$1 == n { if (c == 2) print $2; else if (c == 3) print $3; else print $4; exit }' "$TMPD/meta.tsv"
+  awk -F '\t' -v n="$name" -v c="$col" '$1 == n { if (c == 2) print $2; else if (c == 3) print $3; else if (c == 5) print $5; else print $4; exit }' "$TMPD/meta.tsv"
 }
 
 discover_nodes() {
@@ -114,10 +128,10 @@ for peer in (d.get("Peer") or {}).values():
 }
 
 ssh_exec() {
-  local user="$1" ip="$2" jump="$3" script="$4"
+  local user="$1" ip="$2" jump="$3" script="$4" keyf="${5:-$KEY}"
   local opts=(-F /dev/null -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=4 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-  if [ -f "$KEY" ]; then
-    opts+=(-o IdentitiesOnly=yes -i "$KEY")
+  if [ -f "$keyf" ]; then
+    opts+=(-o IdentitiesOnly=yes -i "$keyf")
   fi
   if [ -n "$jump" ]; then
     opts+=(-o "ProxyCommand=$SSH_BIN -F /dev/null -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o ProxyCommand=none -W %h:%p $jump")
@@ -206,22 +220,22 @@ REMOTE_RECOVER
 
 # 返回 0=up/跳过，1=已恢复或需恢复，2=异常/不可达
 check_node() {
-  local name="$1" tnet="$2" lan="$3" user="$4"
+  local name="$1" tnet="$2" lan="$3" user="$4" keyf="${5:-$KEY}"
   local out="" state_line="" ch="" recover_ip="" recover_jump=""
 
   # 通道顺序：LAN 直连 → LAN 经跳板 → tailnet（tailnet 仅探测、不用于重启）
   if [ -n "$lan" ]; then
-    out=$(ssh_exec "$user" "$lan" "" "$PROBE_SCRIPT" 2>/dev/null | tr -d '\000')
+    out=$(ssh_exec "$user" "$lan" "" "$PROBE_SCRIPT" "$keyf" 2>/dev/null | tr -d '\000')
     state_line=$(printf '%s\n' "$out" | grep '^STATE:' | tail -n 1)
     if [ -n "$state_line" ]; then ch="lan"; recover_ip="$lan"; recover_jump=""; fi
   fi
   if [ -z "$state_line" ] && [ -n "$lan" ] && [ -n "$JUMP" ]; then
-    out=$(ssh_exec "$user" "$lan" "$JUMP" "$PROBE_SCRIPT" 2>/dev/null | tr -d '\000')
+    out=$(ssh_exec "$user" "$lan" "$JUMP" "$PROBE_SCRIPT" "$keyf" 2>/dev/null | tr -d '\000')
     state_line=$(printf '%s\n' "$out" | grep '^STATE:' | tail -n 1)
     if [ -n "$state_line" ]; then ch="lan-jump"; recover_ip="$lan"; recover_jump="$JUMP"; fi
   fi
   if [ -z "$state_line" ] && [ -n "$tnet" ]; then
-    out=$(ssh_exec "$user" "$tnet" "" "$PROBE_SCRIPT" 2>/dev/null | tr -d '\000')
+    out=$(ssh_exec "$user" "$tnet" "" "$PROBE_SCRIPT" "$keyf" 2>/dev/null | tr -d '\000')
     state_line=$(printf '%s\n' "$out" | grep '^STATE:' | tail -n 1)
     if [ -n "$state_line" ]; then ch="tailnet"; recover_ip=""; recover_jump=""; fi
   fi
@@ -280,7 +294,7 @@ check_node() {
   # 不额外 emit 中间记录，保持每轮每节点一条最终回执的契约。
   if [ "$kind" = "OFFLINE" ]; then
     sleep "${TS_GUARD_CONFIRM_DELAY:-4}"
-    _out2=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$PROBE_SCRIPT" 2>/dev/null | tr -d '\000')
+    _out2=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$PROBE_SCRIPT" "$keyf" 2>/dev/null | tr -d '\000')
     _sl2=$(printf '%s\n' "$_out2" | grep '^STATE:' | tail -n 1)
     _k2="${_sl2#STATE:}"; _k2="${_k2%%:*}"
     if [ "$_k2" = "RUNNING" ]; then
@@ -290,7 +304,7 @@ check_node() {
   fi
 
   local r
-  r=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$RECOVER_SCRIPT" 2>/dev/null)
+  r=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$RECOVER_SCRIPT" "$keyf" 2>/dev/null)
   if printf '%s\n' "$r" | grep -q "RECOVERED"; then
     touch "$cd_file"
     emit "$name" "\"node\":\"$name\",\"status\":\"recovered\",\"channel\":\"$ch\",\"action\":\"restart-tailscaled\",\"state\":\"$kind\""
@@ -349,7 +363,9 @@ for name in $peers; do
     continue
   fi
   if [ -z "$tnet" ] && [ -n "$lan" ]; then tnet=""; fi
-  check_node "$name" "$tnet" "$lan" "$user"
+  keyf=$(lookup_field "$name" 5)
+  [ -z "$keyf" ] && keyf="$KEY"
+  check_node "$name" "$tnet" "$lan" "$user" "$keyf"
   count=$((count+1))
 done
 

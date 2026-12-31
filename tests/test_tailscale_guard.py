@@ -19,6 +19,7 @@ tailnet_name = "unit-bot-02"
 tailnet_ip = "100.82.35.75"
 lan_ip = "192.168.77.22"
 ssh_user = "root"
+ssh_keys = ["id_ed25519_um870"]
 os = "linux"
 
 [[host]]
@@ -62,7 +63,8 @@ if os.path.exists(log_path):
         except Exception:
             pass
 
-rec = {"user": user, "ip": ip, "is_probe": "STATE:STOPPED" in script, "is_restart": "systemctl restart tailscaled" in script or "launchctl kickstart" in script}
+keyf = args[args.index("-i") + 1] if "-i" in args else ""
+rec = {"user": user, "ip": ip, "key": keyf, "is_probe": "STATE:STOPPED" in script, "is_restart": "systemctl restart tailscaled" in script or "launchctl kickstart" in script}
 with open(log_path, "a") as f:
     f.write(json.dumps(rec) + "\n")
 
@@ -87,6 +89,9 @@ class TailscaleGuardTests(unittest.TestCase):
             t = Path(td)
             (t / "inventory").mkdir()
             (t / "inventory" / "hosts.toml").write_text(HOSTS_TOML)
+            (t / "home" / ".ssh").mkdir(parents=True)
+            for k in ("id_ed25519", "id_ed25519_um870"):
+                (t / "home" / ".ssh" / k).write_text("fake-key", encoding="utf-8")
             ts_bin = t / "fake-ts"
             ts_bin.write_text(FAKE_TS)
             ts_bin.chmod(0o755)
@@ -110,6 +115,7 @@ class TailscaleGuardTests(unittest.TestCase):
                 "FAKE_SCENARIO": str(scen_file),
                 "FAKE_CALLS": str(calls_file),
                 "TS_GUARD_CONFIRM_DELAY": "0",
+                "HOME": str(t / "home"),
             })
             syntax = subprocess.run(["/bin/bash", "-n", str(SCRIPT)], capture_output=True, text=True)
             self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
@@ -225,6 +231,19 @@ class TailscaleGuardTests(unittest.TestCase):
             r = subprocess.run(["/bin/bash", "-c", probe_block], env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertTrue(r.stdout.startswith("STATE:RUNNING:"), f"BackendState=Running 时不得因 Self.Online=False 判 OFFLINE: {r.stdout}")
+
+
+    def test_per_host_ssh_key_selected_from_inventory_and_fallback(self):
+        scen = {
+            "192.168.77.22": {"probe": "STATE:RUNNING:500"},
+            "192.168.77.209": {"probe": "STATE:RUNNING:500"},
+        }
+        logs, calls, _ = self.run_guard(scen)
+        bot_calls = [c for c in calls if c["ip"] == "192.168.77.22"]
+        mac_calls = [c for c in calls if c["ip"] == "192.168.77.209"]
+        self.assertTrue(bot_calls and all(c["key"].endswith("id_ed25519_um870") for c in bot_calls), f"应按台账选 um870 密钥: {bot_calls}")
+        self.assertTrue(mac_calls and all(c["key"].endswith("id_ed25519") and not c["key"].endswith("id_ed25519_um870") for c in mac_calls),
+                        f"未声明 ssh_keys 的节点应回落默认 id_ed25519: {mac_calls}")
 
 
 if __name__ == "__main__":

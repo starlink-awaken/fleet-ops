@@ -15,9 +15,10 @@
       "file": "sink.py",
       "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
       "live_path": "/opt/genesis/monitoring/alerts/sink.py",
-      "sha256": "a2cb44e89f1eb2a67073122d3cec1e2a9cdd4aff2ad05b89d5c59c30feb3110b",
+      "sha256": "b6edb9a2f7e0367c1915a399bbe91410c4eb606150fd203c79f3f4d5d7861541",
       "captured_at_utc": "2026-12-31T04:26:31Z",
-      "status_note": "active-live AM 审计落盘 sink（9099），best-effort 转发中央网关；本地转发失败仍回 200"
+      "status_note": "active-live AM 审计落盘 sink（9099）；v2 ThreadingHTTPServer 防转发阻塞 /health、直连绕代理、fwd_status 写入审计 JSONL、失败写 stderr、静默 /health 日志刷屏",
+      "original_snapshot_sha256": "a2cb44e89f1eb2a67073122d3cec1e2a9cdd4aff2ad05b89d5c59c30feb3110b"
     },
     {
       "file": "alert_gateway.py",

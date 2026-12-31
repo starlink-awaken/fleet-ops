@@ -3,7 +3,7 @@
 and forwards to the central alert gateway (R8 full-chain).
 
 v2 (2026-12-31): ThreadingHTTPServer（转发阻塞不影响 /health），转发绕开环境代理直连，
-转发结果 fwd_status 落盘进审计 JSONL，失败原因写 stderr，静默 /health 访问日志刷屏。
+转发结果 fwd_status 落盘进审计 JSONL，失败原因写 stderr；访问日志仅非 2xx 写 stderr（避免常规 200 把 sink-error.log 撑大）。
 """
 import glob
 import json
@@ -105,8 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
 
     def log_message(self, fmt, *args):
-        req_line = str(args[0]) if args else ""
-        if req_line.startswith("GET /health ") or req_line.startswith("GET / "):
+        code = str(args[1]) if len(args) > 1 else ""
+        if code.startswith("2"):
             return
         super().log_message(fmt, *args)
 

@@ -15,9 +15,9 @@
       "file": "sink.py",
       "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
       "live_path": "/opt/genesis/monitoring/alerts/sink.py",
-      "sha256": "b6edb9a2f7e0367c1915a399bbe91410c4eb606150fd203c79f3f4d5d7861541",
-      "captured_at_utc": "2026-12-31T04:26:31Z",
-      "status_note": "active-live AM 审计落盘 sink（9099）；v2 ThreadingHTTPServer 防转发阻塞 /health、直连绕代理、fwd_status 写入审计 JSONL、失败写 stderr、静默 /health 日志刷屏",
+      "sha256": "c087d2d9bd68719d35327409c4c0940052158cf17b80d7ee40df8eb1abd2be4a",
+      "captured_at_utc": "2026-12-31T11:56:01Z",
+      "status_note": "active-live AM 审计落盘 sink（9099）；v2 ThreadingHTTPServer、直连绕代理、fwd_status 写入审计 JSONL、失败写 stderr；访问日志改为仅非 2xx 写 stderr，防 sink-error.log 被常规 200 访问行无限撑大",
       "original_snapshot_sha256": "a2cb44e89f1eb2a67073122d3cec1e2a9cdd4aff2ad05b89d5c59c30feb3110b"
     },
     {

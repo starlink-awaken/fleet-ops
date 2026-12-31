@@ -159,10 +159,30 @@ check() {
 # cron 驱动的回执（无 launchd job 可 kickstart）：只判新鲜度，连续 2 次陈旧才告警。
 # 支持回执行以 "ts" 或 "checked_at" 作为时间戳字段。
 check_cron_receipt() {
-  local name="$1" file="$2" maxage="$3" age fails
+  local name="$1" file="$2" maxage="$3" age fails sem
   age=$(age_of "$file")
+  # 内容判据：回执最后一行若是含布尔 "ok" 字段的 JSON 对象且为 false，说明定时任务跑通了但结果失败。
+  sem=$(python3 - "$file" <<'PYEOF'
+import json, sys
+try:
+    lines = open(sys.argv[1], errors="ignore").read().splitlines()
+except OSError:
+    lines = []
+found = None
+for line in reversed(lines[-50:]):
+    try:
+        obj = json.loads(line)
+    except Exception:
+        continue
+    if isinstance(obj, dict):
+        found = obj
+        break
+print(0 if (found is not None and found.get("ok") is False) else 1)
+PYEOF
+)
+  [ -z "$sem" ] && sem=1
 
-  if [ "$age" -le "$maxage" ]; then
+  if [ "$age" -le "$maxage" ] && [ "$sem" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age,\"sem_ok\":1"
     sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
     return 0
@@ -175,15 +195,15 @@ check_cron_receipt() {
   mv /tmp/.gw.$$ "$STATE"
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    emit "$name" "\"node\":\"$name\",\"status\":\"would_alert\",\"age\":$age,\"fails\":$fails"
+    emit "$name" "\"node\":\"$name\",\"status\":\"would_alert\",\"age\":$age,\"sem_ok\":$sem,\"fails\":$fails"
     return 1
   fi
 
   if [ "$fails" -ge 2 ]; then
-    emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age"
+    emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age,\"sem_ok\":$sem"
     send_alert "$name" "$age"
   else
-    emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails"
+    emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"sem_ok\":$sem,\"fails\":$fails"
   fi
   return 2
 }

@@ -178,6 +178,29 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertFalse(any(a[0] == "kickstart" for a in calls2), msg=str(calls2))
         self.assertTrue(any("GuardWatchdogStale" in c for c in curl2), msg=str(curl2))
 
+    def test_fresh_but_ok_false_cron_receipt_is_sem_failure_and_debounces(self):
+        bad = json.dumps({"ts": iso_now(), "ok": False}) + "\n"
+        logs, calls, _ = self.run_gw({"lxc-obs-nas-restore-drill": bad})
+        row = [l for l in logs if l.get("node") == "lxc-nas-restore-drill"][0]
+        self.assertEqual(row["status"], "stale", msg=str(row))
+        self.assertEqual(row["sem_ok"], 0, msg=str(row))
+        self.assertEqual(row["fails"], 1)
+        self.assertFalse(any(a[0] == "kickstart" for a in calls))
+
+        logs2, _, curl2 = self.run_gw({"lxc-obs-nas-restore-drill": bad},
+                                      state_init="lxc-nas-restore-drill=1\n")
+        row2 = [l for l in logs2 if l.get("node") == "lxc-nas-restore-drill"][0]
+        self.assertEqual(row2["status"], "alerting", msg=str(row2))
+        self.assertEqual(row2["sem_ok"], 0)
+        self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
+
+    def test_fresh_ok_true_cron_receipt_stays_ok(self):
+        good = json.dumps({"ts": iso_now(), "ok": True}) + "\n"
+        logs, _, _ = self.run_gw({"lxc-obs-nas-restore-drill": good})
+        row = [l for l in logs if l.get("node") == "lxc-nas-restore-drill"][0]
+        self.assertEqual(row["status"], "ok", msg=str(row))
+        self.assertEqual(row["sem_ok"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

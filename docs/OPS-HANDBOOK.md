@@ -516,7 +516,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 **守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，13 项检查）**：
 - launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
-- cron 回执新鲜度（无 launchd job 可拉，只判新鲜度 + 连续 2 次告警）：
+- cron 回执判据（无 launchd job 可拉，只判新鲜度 + 回执显式 `ok` 字段 + 连续 2 次异常告警，不做 kickstart）：最大龄超限，或最新 JSON 回执含 `"ok": false`（如恢复演练失败、脚本漂移不一致）均记为失败（`sem_ok=0`），连续 2 次发 `GuardWatchdogStale`；
   | 检查名 | 周期 / 最大龄 | 回执文件（`~/.local/state/fleet-ops/` 下） |
   |---|---|---|
   | `i9-forensics-health` | 10 min / 30 min | `i9-forensics-health.jsonl` |

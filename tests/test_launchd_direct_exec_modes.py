@@ -17,7 +17,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# LaunchAgent ProgramArguments[0] 直接指向的仓内脚本（当前 MBP 用户域实测清单）
+# 直接经 argv[0] 执行的仓内脚本：
+# 1) LaunchAgent ProgramArguments[0]（MBP 用户域实测清单）
+# 2) notify.py channels.toml 的 argv[0]（实测 push_dual.sh 在 index 100644 时 mac-03 每次推送 OSError(EACCES)
+#    被判 push-error，15 次 critical 推送全部静默失败）
 LAUNCHD_DIRECT_SCRIPTS = [
     "tools/run-rotate-logs.sh",
     "tools/fleet-backup-verify.sh",
@@ -29,6 +32,7 @@ LAUNCHD_DIRECT_SCRIPTS = [
     "tools/fleet-net-heal.sh",
     "tools/fleet-tailscale-guard.sh",
     "tools/fleet-task-audit.sh",
+    "tools/push_dual.sh",
 ]
 
 

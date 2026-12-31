@@ -60,9 +60,25 @@ class RetireZombieTailscaledTests(unittest.TestCase):
                 "backup_dir": tmpdir / "backups"}
 
     def _run(self, env, *args):
-        # ⚠ 必须带 timeout + 断 stdin（台账 §0.53：子进程继承父 stdin 会永久挂死整轮单测）
-        return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,
-                              env=env, check=False, timeout=60, stdin=subprocess.DEVNULL)
+        # ⚠ 必须带 timeout + 断 stdin（台账 §0.53：子进程继承父 stdin 会永久挂死整轮单测）。
+        # 2026-12-31 完整套件下两次 60s 偶发超时（单独重跑恒绿，30+ 次含满载复现均 <2.5s，
+        # 仅出现在整套 2300 tests 的重负载轮次）。超时时转储脚本已产出的部分输出，
+        # 把下一次复发变成可诊断工件（挂在哪一步）而不是裸异常。
+        try:
+            return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,
+                                  env=env, check=False, timeout=60, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as exc:
+            def _text(value):
+                if isinstance(value, bytes):
+                    return value.decode("utf-8", "replace")
+                return value or ""
+            raise AssertionError(
+                f"retire-zombie-tailscaled 超时(60s), args={args}\n"
+                f"--- 脚本部分 stdout ---\n{_text(exc.stdout)}\n"
+                f"--- 脚本部分 stderr ---\n{_text(exc.stderr)}\n"
+                "(用于定位挂死步骤; 单独重跑通过请把本段贴进台账)"
+            ) from exc
+
 
     def test_dry_run_changes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

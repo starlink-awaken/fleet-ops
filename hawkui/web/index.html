@@ -303,7 +303,7 @@
       </div>
       <div class="topo-filters" role="group" aria-label="状态筛选">
         <button class="fchip" :class="{on: topoStatusFilter === ''}" @click="topoStatusFilter = ''">全部 <b>{{ topoTotals.total }}</b></button>
-        <button class="fchip ok" :class="{on: topoStatusFilter === 'up'}" @click="topoStatusFilter = 'up'">在线 <b>{{ topoTotals.up }}</b></button>
+        <button class="fchip ok" :class="{on: topoStatusFilter === 'up'}" @click="topoStatusFilter = 'up'">可达 <b>{{ topoTotals.up }}</b></button>
         <button class="fchip bad" :class="{on: topoStatusFilter === 'bad'}" @click="topoStatusFilter = 'bad'">异常 <b>{{ topoTotals.bad }}</b></button>
         <button class="fchip idle" :class="{on: topoStatusFilter === 'idle'}" @click="topoStatusFilter = 'idle'">未采集 <b>{{ topoTotals.idle }}</b></button>
       </div>
@@ -374,7 +374,7 @@
               <i class="lane-dot"></i>
               <h3>{{ lane.label }}</h3>
               <span class="lane-total">{{ lane.nodes.length }} 台</span>
-              <span class="lane-stat" :class="lane.online ? 'ok' : 'zero'">{{ lane.online }} 在线</span>
+              <span class="lane-stat" :class="lane.online ? 'ok' : 'zero'">{{ lane.online }} 可达</span>
               <span class="lane-stat" :class="lane.bad ? 'bad' : 'zero'">{{ lane.bad }} 异常</span>
               <span class="lane-stat" :class="lane.idle ? 'idle' : 'zero'">{{ lane.idle }} 未采集</span>
               <span class="lane-relay" v-if="lane.relayText">{{ lane.relayText }}</span>
@@ -450,7 +450,7 @@
           <div class="insp-sec">站点构成</div>
           <div class="insp-row" v-for="z in topoZoneStats" :key="z.zone">
             <span><i class="swatch" :style="{background: zoneColor(z.zone)}"></i>{{ zoneName(z.zone) }}</span>
-            <span>{{ z.online }} 在线 · {{ z.bad }} 异常 / {{ z.total }}</span>
+            <span>{{ z.online }} 可达 · {{ z.bad }} 异常 / {{ z.total }}</span>
           </div>
           <div class="insp-sec">中继分布</div>
           <div class="insp-row relay-row" v-for="r in topoRelayStats" :key="r.relay">
@@ -716,7 +716,7 @@
           <template v-else-if="center.prometheus.state === 'NORMAL' && center.prometheus.down.length">
             <span class="cc-down" v-for="d in center.prometheus.down" :key="d.instance">{{ d.instance }}</span>
           </template>
-          <template v-else-if="center.prometheus.total > 0">全部在线</template>
+          <template v-else-if="center.prometheus.total > 0">全部可达</template>
           <template v-else>—</template>
         </div>
       </div>

@@ -246,6 +246,7 @@ class ServiceHealthAPITest(unittest.IsolatedAsyncioTestCase):
         reading = await self.get_projection(client)
         self.assertEqual(reading, {
             "state": "FRESH", "observed_at": observed, "age_seconds": reading["age_seconds"],
+            "ttl_seconds": 660,
             "coverage": {"state": "UNKNOWN", "provenance": "unavailable", "expected_active": None,
                          "observed_unique": 1, "missing_count": None, "unexpected_count": None,
                          "retired_count": None},

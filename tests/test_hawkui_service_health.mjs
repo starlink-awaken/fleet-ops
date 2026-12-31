@@ -56,6 +56,7 @@ function startOverview(serviceFetch) {
     requestsTotal: () => requestCount,
     serviceRequests: () => requests,
     poll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes("loadServiceHealth")); },
+    helpers() { return runInContext("({ expireServiceHealth, passiveFleetCoverage })", context); },
     centerPoll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes('loadCenter')); },
     get centerCallCount() { return setup.centerCalls(); },
     async tab(name) { setup.tab.value = name; await vue.nextTick(); },
@@ -244,4 +245,29 @@ test('mounted setup exposes product-entry staleness so the template can render i
   };
   assert.equal(overview.setup.productEntriesStale.value, true);
   assert.match(overview.setup.entryProbeNote(overview.setup.center.value.productEntries[0]), /观测过期/);
+});
+
+test('service health samples expire locally at observed_at + ttl_seconds', async t => {
+  const overview = startOverview(url => url === "/api/service-health"
+    ? Promise.resolve(response({ state: 'FRESH', age_seconds: 10 }))
+    : Promise.resolve(response({groups: [], thresholds: []})));
+  t.after(overview.stop);
+  const helpers = overview.helpers();
+  const future = { state: "FRESH", observed_at: 1000, ttl_seconds: 60, endpoints: { a: { status: "PASS", checks: {} } } };
+  assert.equal(helpers.expireServiceHealth(future, 1059_999).state, "FRESH");
+  const expired = helpers.expireServiceHealth(future, 1060_000);
+  assert.equal(expired.state, "STALE");
+  assert.equal(expired.age_seconds, 60);
+  assert.equal(expired.endpoints, undefined, "过期后不得继续展示端点结论");
+  assert.deepEqual(helpers.expireServiceHealth({ state: "DISABLED" }, 1060_000), { state: "DISABLED" });
+  assert.equal(helpers.expireServiceHealth({ state: "FRESH", observed_at: 1000 }, 2000_000).state, "FRESH",
+    "缺 ttl 的旧样本不猜过期");
+
+  // 1s 新鲜度 tick 必须在没有新 HTTP 响应时也生效。
+  const tick = [...overview.intervals.values()].find(({ callback }) => callback.toString().includes("expireServiceHealth"));
+  assert.ok(tick, "新鲜度 tick 必须调用样本过期逻辑");
+  overview.setup.serviceHealth.value = { state: "FRESH", observed_at: Math.floor(Date.now() / 1000) - 700,
+    ttl_seconds: 660, endpoints: { a: { status: "PASS", checks: {} } } };
+  tick.callback();
+  assert.equal(overview.setup.serviceHealth.value.state, "STALE");
 });

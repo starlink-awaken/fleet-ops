@@ -171,6 +171,23 @@ class UiContract(unittest.TestCase):
         self.assertIn('status: "unknown"', script)
         self.assertIn("v-if=\"!attentionUnknown\"", text)
 
+    def test_topology_uses_reachable_wording_consistent_with_overview(self):
+        """拓扑页与运维中枢只用「可达」—— 指标越线的主机仍是可达, 不叫在线。"""
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn("REACHABLE_STATUSES.has(n.status)", script)
+        self.assertIn("topoStatusFilter = 'up'\">可达", text)
+        self.assertIn("{{ lane.online }} 可达", text)
+        self.assertIn("{{ z.online }} 可达", text)
+        self.assertIn("全部可达", text)
+        self.assertNotIn("在线 <b>", text)
+        self.assertIn("expireServiceHealth", script)
+
+    def test_service_health_sample_expires_locally_before_next_poll(self):
+        script = (WEB / "app.js").read_text()
+        self.assertIn("const expireServiceHealth = (reading, nowMs) => {", script)
+        self.assertIn("serviceHealth.value = expireServiceHealth(serviceHealth.value, serviceHealthClock.value);", script)
+
     def test_main_tablist_exposes_selection_panels_and_mobile_reflow(self):
         text = html()
         script = (WEB / "app.js").read_text()

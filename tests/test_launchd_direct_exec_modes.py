@@ -36,7 +36,7 @@ class LaunchdDirectScriptExecModeTest(unittest.TestCase):
     def test_git_index_records_exec_bit(self):
         r = subprocess.run(
             ["git", "-C", str(REPO), "ls-files", "-s", "--", *LAUNCHD_DIRECT_SCRIPTS],
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(r.returncode, 0, msg=r.stderr)
         modes = {}

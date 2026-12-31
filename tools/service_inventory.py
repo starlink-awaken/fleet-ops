@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -377,6 +378,23 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
     return in_reg + others
 
 
+TRACKED_SELF_FILES = (
+    "tools/service_inventory.py",
+    "tools/discover_services.py",
+    "inventory/hosts.toml",
+    "config/tailscale-service-registry.toml",
+)
+
+
+def _self_shas() -> dict[str, str | None]:
+    """自报当前脚本与清单文件 SHA-256，供备用可用性采样在不新增 SSH 命令前提下做漂移比对。"""
+    out: dict[str, str | None] = {}
+    for rel in TRACKED_SELF_FILES:
+        p = REPO / rel
+        out[rel] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None
+    return out
+
+
 def _write_inventory_state(state_dir: Path, res: dict) -> Path:
     """同目录写临时文件后原子替换，防读端并发读到半截 JSON。"""
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -435,6 +453,7 @@ def main() -> int:
         disc.append(d)
 
     res = reconcile(disc, registry, alias)
+    res["script_shas"] = _self_shas()
 
     if args.write:
         written = _write_inventory_state(STATE, res)

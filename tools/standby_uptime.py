@@ -67,25 +67,9 @@ TRACKED_REMOTE_FILES = [
 ]
 
 
-def _probe_remote_shas() -> dict[str, str] | None:
-    files = " ".join(TRACKED_REMOTE_FILES)
-    p = sh([
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", STANDBY,
-        f"cd ~/Project/fleet-ops && /usr/bin/shasum -a 256 {files}",
-    ], timeout=25)
-    if p.returncode != 0:
-        return None
-    out = {}
-    for line in (p.stdout or "").splitlines():
-        parts = line.strip().split(None, 1)
-        if len(parts) == 2 and len(parts[0]) == 64:
-            out[parts[1].strip()] = parts[0]
-    return out if out else None
-
-
-def _compute_script_drift(remote_shas: dict[str, str] | None) -> list[str] | None:
-    """返回与中枢本地文件 SHA-256 不一致的路径；远端探测失败返回 None（UNKNOWN）。"""
-    if remote_shas is None:
+def _compute_script_drift(remote_shas) -> list[str] | None:
+    """比对远端自报 script_shas 与本地文件 SHA-256；远端未自报则返回 None（UNKNOWN）。"""
+    if not isinstance(remote_shas, dict):
         return None
     drift = []
     for rel in TRACKED_REMOTE_FILES:
@@ -99,7 +83,6 @@ def _compute_script_drift(remote_shas: dict[str, str] | None) -> list[str] | Non
 
 
 def run_once() -> dict:
-    remote_shas = _probe_remote_shas()
     t0 = time.time()
     p = sh([
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", STANDBY,
@@ -112,7 +95,6 @@ def run_once() -> dict:
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "day": datetime.now().strftime("%Y-%m-%d"),
         "elapsed_s": elapsed,
-        "script_drift": _compute_script_drift(remote_shas),
         "ok": False,
     }
     if not raw.startswith("{"):
@@ -124,6 +106,7 @@ def run_once() -> dict:
         rec["error"] = f"invalid json: {exc}"
         return rec
     rec.update({
+        "script_drift": _compute_script_drift(d.get("script_shas")),
         "ok": True,
         "nodes_scanned": d.get("nodes_scanned"),
         "nodes_total": d.get("nodes_total"),

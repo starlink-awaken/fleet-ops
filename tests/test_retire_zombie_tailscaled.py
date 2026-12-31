@@ -1,9 +1,11 @@
 import os
 import pathlib
 import plistlib
+import signal
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOLS = pathlib.Path(__file__).resolve().parent.parent / "tools"
 SCRIPT = TOOLS / "retire-zombie-tailscaled.sh"
@@ -61,24 +63,70 @@ class RetireZombieTailscaledTests(unittest.TestCase):
 
     def _run(self, env, *args):
         # ⚠ 必须带 timeout + 断 stdin（台账 §0.53：子进程继承父 stdin 会永久挂死整轮单测）。
-        # 2026-12-31 完整套件下两次 60s 偶发超时（单独重跑恒绿，30+ 次含满载复现均 <2.5s，
-        # 仅出现在整套 2300 tests 的重负载轮次）。超时时转储脚本已产出的部分输出，
-        # 把下一次复发变成可诊断工件（挂在哪一步）而不是裸异常。
-        try:
-            return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,
-                                  env=env, check=False, timeout=60, stdin=subprocess.DEVNULL)
-        except subprocess.TimeoutExpired as exc:
-            def _text(value):
-                if isinstance(value, bytes):
-                    return value.decode("utf-8", "replace")
-                return value or ""
-            raise AssertionError(
-                f"retire-zombie-tailscaled 超时(60s), args={args}\n"
-                f"--- 脚本部分 stdout ---\n{_text(exc.stdout)}\n"
-                f"--- 脚本部分 stderr ---\n{_text(exc.stderr)}\n"
-                "(用于定位挂死步骤; 单独重跑通过请把本段贴进台账)"
-            ) from exc
+        #
+        # 2026-12-31 根因定位（复现实验见当日记录）：父进程若存活多线程（整套单测的运行时/
+        # 并发压力即如此），fork+exec 出的脚本 bash 会在 dyld 装载阶段概率性死锁（卡
+        # `_dyld_start`，后续管道全空等），本机复现率约 10%。根因在宿主 OS 的多线程 fork
+        # 语义，不在本仓代码；故此处按「可恢复的瞬时故障」处置：
+        #   ① 独立会话/进程组启动，超时后按记录的 leader PID 连组杀掉 —— 否则只杀父 bash，
+        #      管道里的假 launchctl/awk/ps 会残留成孤儿进程并持续累积（实测一次会话 30+）。
+        #   ② 死锁发生在**任何变更动作之前**（stdout 未出现退役动作标记）才有界重试一次；
+        #      已进入变更阶段绝不重试，直接失败并转储部分输出。
+        outcome, timeout = self._run_once(env, args)
+        if outcome is not None:
+            return outcome
+        stdout, stderr = self._text(timeout.stdout), self._text(timeout.stderr)
+        mutated = "=== 执行退役 ===" in stdout or "[2/4]" in stdout or "[4/4]" in stdout
+        if not mutated:
+            outcome, timeout = self._run_once(env, args)
+            if outcome is not None:
+                return outcome
+            stdout, stderr = self._text(timeout.stdout), self._text(timeout.stderr)
+        raise AssertionError(
+            f"retire-zombie-tailscaled 超时(60s), args={args}\n"
+            f"--- 脚本部分 stdout ---\n{stdout}\n"
+            f"--- 脚本部分 stderr ---\n{stderr}\n"
+            "(用于定位挂死步骤; 单独重跑通过请把本段贴进台账)"
+        )
 
+    def _run_once(self, env, args):
+        """跑一次脚本：成功返回 (CompletedProcess, None)；超时(已连组清理)返回 (None, TimeoutExpired)。
+
+        用 `bash -c 'echo $$ > pidfile; exec bash script ...'`：被追踪的 bash 保持同一 PID，
+        因此 pidfile 里就是独立会话的 leader PID（== PGID），超时后可精确连组杀。
+        """
+        with tempfile.TemporaryDirectory(prefix="rz-pid-") as directory:
+            pidfile = pathlib.Path(directory) / "pid"
+            run_env = dict(env)
+            run_env["TS_TEST_PIDFILE"] = str(pidfile)
+            command = ["bash", "-c", 'echo $$ > "$TS_TEST_PIDFILE"; exec bash "$0" "$@"',
+                       str(SCRIPT), *args]
+            try:
+                completed = subprocess.run(
+                    command, capture_output=True, text=True, env=run_env, check=False,
+                    timeout=60, stdin=subprocess.DEVNULL, start_new_session=True,
+                )
+                return completed, None
+            except subprocess.TimeoutExpired as exc:
+                self._kill_recorded_group(pidfile)
+                return None, exc
+
+    @staticmethod
+    def _kill_recorded_group(pidfile):
+        try:
+            pid = int(pidfile.read_text().strip())
+        except (OSError, ValueError):
+            return
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    @staticmethod
+    def _text(value):
+        if isinstance(value, bytes):
+            return value.decode("utf-8", "replace")
+        return value or ""
 
     def test_dry_run_changes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,3 +230,44 @@ class RetireZombieTailscaledTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertTrue(ctx["plist"].is_file())
             self.assertFalse(retired.exists(), "内容一致的 retired 残留应被清理")
+    # ── 死锁缓解的确定性单元用例(不打真实进程) ──────────────────────────
+
+    def test_timeout_before_mutation_retries_once(self):
+        outcomes = [
+            (None, subprocess.TimeoutExpired(cmd="bash", timeout=60, output="=== 目标 ===\n", stderr="")),
+            (subprocess.CompletedProcess(["bash"], 0, "second-attempt-ok", ""), None),
+        ]
+        with patch.object(RetireZombieTailscaledTests, "_run_once", side_effect=outcomes):
+            out = self._run({"PATH": ""}, "--dry-run")
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(out.stdout, "second-attempt-ok")
+
+    def test_timeout_after_mutation_is_not_retried(self):
+        calls = {"n": 0}
+
+        def only_once(env, args):
+            calls["n"] += 1
+            return (None, subprocess.TimeoutExpired(
+                cmd="bash", timeout=60, output="=== 目标 ===\n=== 执行退役 ===\n", stderr="boom"))
+
+        with patch.object(RetireZombieTailscaledTests, "_run_once", side_effect=only_once):
+            with self.assertRaises(AssertionError) as caught:
+                self._run({"PATH": ""}, "--apply")
+        self.assertEqual(calls["n"], 1, "已进入变更阶段不得重试")
+        self.assertIn("=== 执行退役 ===", str(caught.exception))
+
+    def test_kill_recorded_group_signals_the_recorded_pid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = pathlib.Path(directory) / "pid"
+            pidfile.write_text("424242")
+            with patch.object(os, "killpg", lambda pid, sig: self.assertEqual(
+                    (pid, sig), (424242, signal.SIGKILL))) as _:
+                self._kill_recorded_group(pidfile)
+
+    def test_missing_pidfile_is_a_noop_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self._kill_recorded_group(pathlib.Path(directory) / "absent")
+
+
+if __name__ == "__main__":
+    unittest.main()

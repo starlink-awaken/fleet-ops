@@ -8,7 +8,7 @@
       "live_path": "/Users/xiamingxing/monitoring/bark/bark_bridge.py",
       "sha256": "45bfa307b3d81d8c11b076539a7b5b24491500eac785255629ebe5ca3e69c297",
       "captured_at_utc": "2026-12-31T04:26:30Z",
-      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）；v2 增加瞬时网络异常第2次有界尝试（HTTP 状态码不重试），已同步上线",
+      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）；v2 增加瞬时网络异常第2次有界尝试（HTTP 状态码不重试），已同步上线(2026-12-31T04:29Z实测pid=13257生效)",
       "original_snapshot_sha256": "322c89e2f83c83c9a09bf83663a7bcd0b81c446e026ed104ad572daaa408164b"
     },
     {
@@ -50,6 +50,30 @@
       "sha256": "47b7795035658da809086c07f8be5a9df180a5ff40e30284912d19fb4cf93679",
       "captured_at_utc": "2026-12-31T04:26:32Z",
       "status_note": "broken-legacy 写死旧 IP 100.88.20.78 自 12-15 每日失败；生产异地备份已由 tools/lxc_obs_backup_to_nas.py 承担（仅存档参考，勿当现行链路）"
+    },
+    {
+      "file": "backup.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/backup.py",
+      "sha256": "f28bccded69caabcd2b7df48cdf3586812b45ac8726019499cad6f109a85b381",
+      "captured_at_utc": "2026-12-31T04:40:00Z",
+      "status_note": "active-live mac-04本机oMLX监控栈每日03:30备份；v2 omlx配置增加sshd回环兜底读取+原子打包消除37B空tar与PARTIAL"
+    },
+    {
+      "file": "restore_real.sh",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/restore_real.sh",
+      "sha256": "56ef3523180fea1e1c6597cd146dd0d7468d620b628c221c60d917dce6c23009",
+      "captured_at_utc": "2026-12-31T04:40:00Z",
+      "status_note": "active-live 恢复演练核心；v2 按快照maxTime回溯查询series>0+SQLite integrity_check+动态空闲端口与trap清理，杜绝假绿"
+    },
+    {
+      "file": "restore_drill_scheduled.sh",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/restore_drill_scheduled.sh",
+      "sha256": "bc5168eb13eadc6a6da78f5601e06faf9adb0141da6048843a3f3c0214b211eb",
+      "captured_at_utc": "2026-12-31T04:40:00Z",
+      "status_note": "active-live 月度恢复演练入口；v2 失败返回非零退出码并原子更新latest.json"
     }
   ]
 }

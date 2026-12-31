@@ -122,9 +122,12 @@ is_in_ssh_whitelist() {
 }
 
 # 探测节点 9100
+# 超时 10s 对齐 Prometheus scrape 默认超时：tailnet relay 高峰期单次 9100 请求可耗 3s+
+# （2026-12-31 实测 studio-01 tailnet 请求 3.2s 偶发 >5s 超时，而 Prometheus 端 10s 抓取一直 up），
+# 5s 过紧会把慢路径误判 unreachable。
 probe_9100() {
   local ip="$1"
-  "$CURL_BIN" -s -m 5 "http://$ip:9100/metrics" >/dev/null 2>&1
+  "$CURL_BIN" -s -m 10 "http://$ip:9100/metrics" >/dev/null 2>&1
 }
 
 # 检查远端 node_exporter 进程是否在跑

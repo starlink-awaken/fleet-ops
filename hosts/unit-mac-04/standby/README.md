@@ -48,14 +48,15 @@
 
 `scripts/standby_supervisor.sh`（表驱动、幂等、可重复调用）：
 
-    ops-console|tools/ops_console.py|18634
-    services-api|tools/services_api.py|18636
-    fleet-hub|tools/fleet_hub.py|18637|FLEET_HUB_API_BASE=http://100.106.3.109:18636
+    ops-console|tools/ops_console.py|18634||/healthz
+    services-api|tools/services_api.py|18636|FLEET_HUB_API_BASE=http://100.106.3.109:18636|/v1/healthz
+    fleet-hub|tools/fleet_hub.py|18637|FLEET_HUB_API_BASE=http://100.106.3.109:18636|/healthz
 
 - 第 4 段是**按服务**的环境变量：备用机上 services-api 绑的是 tailnet IP（不是回环），
   而 `fleet_hub.py` 默认只认 `127.0.0.1:18636` ⇒ 用 `FLEET_HUB_API_BASE` 指过去。
-- 幂等：端口在听**且监听者就是本应用** ⇒ 什么都不做（重复调用不会重启健康实例）。
-- 自愈：进程没了 / 端口没在听 ⇒ 拉起来。
+- 第 5 段是可选 HTTP 健康路径（2026-12-31 新增，默认 `/healthz`）。
+- 幂等：端口在听、监听者就是本应用**且 HTTP 健康路径返回 200** ⇒ 什么都不做。
+- 自愈：进程没了 / 端口没在听 / **TCP 在听但 HTTP 不健康（假死）** ⇒ 清理本服务残留后拉起来，且启动后须通过 HTTP 健康检查才算成功。
 - 不误杀：端口被**别的**程序占着时，只动确实是本服务的进程。
 
 本机形态：

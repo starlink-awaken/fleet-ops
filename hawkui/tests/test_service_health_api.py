@@ -29,6 +29,103 @@ def fresh_summary():
     }}
 
 
+class ServiceCoverageProjectionTest(unittest.TestCase):
+    NOW = 1_800_000_000
+    ACTIVE = ["fixture-a", "fixture-b"]
+    PASS = {"status": "PASS", "checks": {"tcp": "PASS"}}
+    FAILED = {"status": "DEGRADED", "checks": {"tcp": "TIMEOUT"}}
+
+    def project(self, endpoints, lifecycle=None, age=0):
+        from hawkui.service_health import project_service_health
+        reading = {"state": "FRESH", "observed_at": self.NOW - age, "endpoints": endpoints}
+        if lifecycle is not None:
+            reading["lifecycle"] = lifecycle
+        return project_service_health({"service_health": reading}, self.NOW)
+
+    def test_coverage_complete_partial_and_observed_failure(self):
+        lifecycle = {"active": self.ACTIVE, "retired": []}
+        for endpoints, state, missing in [
+            ({"fixture-a": self.PASS, "fixture-b": self.PASS}, "COMPLETE", 0),
+            ({"fixture-a": self.PASS}, "PARTIAL", 1),
+            ({}, "PARTIAL", 2),
+            ({"fixture-a": self.PASS, "fixture-b": self.FAILED}, "COMPLETE", 0),
+        ]:
+            with self.subTest(state=state, endpoints=endpoints):
+                reading = self.project(endpoints, lifecycle)
+                self.assertEqual(reading["state"], "FRESH")
+                self.assertEqual(reading["endpoints"], endpoints)
+                coverage = reading["coverage"]
+                self.assertEqual(coverage["state"], state)
+                self.assertEqual(coverage["expected_active"], 2)
+                self.assertEqual(coverage["observed_unique"], len(endpoints))
+                self.assertEqual(coverage["missing_count"], missing)
+                self.assertEqual(coverage["provenance"], "inventory_lifecycle")
+
+    def test_unknown_and_invalid_lifecycle_do_not_claim_denominator(self):
+        rows = {"fixture-a": self.PASS}
+        for lifecycle, state in [
+            (None, "UNKNOWN"),
+            ({"active": ["fixture-a", "fixture-a"], "retired": []}, "INVALID"),
+            ({"active": ["fixture-a"], "retired": ["fixture-a"]}, "INVALID"),
+            ({"active": [], "retired": []}, "INVALID"),
+            ({"active": ["fixture-a"], "retired": "invalid"}, "INVALID"),
+        ]:
+            with self.subTest(lifecycle=lifecycle):
+                reading = self.project(rows, lifecycle)
+                self.assertEqual(reading["state"], "FRESH")
+                self.assertEqual(reading["coverage"]["state"], state)
+                self.assertIsNone(reading["coverage"]["expected_active"])
+                self.assertEqual(reading["coverage"]["observed_unique"], 1)
+
+    def test_unregistered_rows_do_not_count_as_expected(self):
+        reading = self.project({"fixture-a": self.PASS, "fixture-c": self.PASS},
+                               {"active": self.ACTIVE, "retired": []})
+        coverage = reading["coverage"]
+        self.assertEqual(coverage["state"], "INVALID")
+        self.assertEqual(coverage["missing_count"], 1)
+        self.assertEqual(coverage["unexpected_count"], 1)
+        self.assertEqual(coverage["observed_unique"], 2)
+
+    def test_retired_only_and_stale(self):
+        lifecycle = {"active": [], "retired": self.ACTIVE}
+        reading = self.project({}, lifecycle)
+        self.assertEqual(reading["coverage"]["state"], "COMPLETE")
+        self.assertEqual(reading["coverage"]["expected_active"], 0)
+        self.assertEqual(reading["coverage"]["retired_count"], 2)
+        malformed = self.project({}, {"active": [], "retired": []})
+        self.assertEqual(malformed["coverage"]["state"], "INVALID")
+        reading = self.project({}, lifecycle, age=700)
+        self.assertEqual(reading["state"], "STALE")
+        self.assertNotIn("coverage", reading)
+
+    def test_inventory_lifecycle_producer_to_receiver_and_fallback_contract(self):
+        # Use the production lifecycle helper on synthetic declarations. No
+        # observer, probe, SSH or network is invoked.
+        from tools.service_health import endpoint_lifecycle
+        from hawkui.service_health import project_m6_probes
+        declarations = [
+            {"id": "fixture-a", "health": {"type": "dns"}},
+            {"id": "fixture-b", "health": {"type": "dns"}},
+            {"id": "fixture-old", "status": "retired", "health": {"type": "dns"}},
+            {"id": "fixture-planned", "status": "planned", "health": {"type": "dns"}},
+        ]
+        lifecycle = endpoint_lifecycle(declarations)
+        rows = {"fixture-a": {**self.PASS, "observed_at": self.NOW}}
+        snapshot = {"schema": 1, "observer": "mini-home-01", "observed_at": self.NOW,
+                    "endpoints": rows, "lifecycle": lifecycle}
+        result = project_m6_probes(snapshot, self.NOW)
+        self.assertEqual(result["coverage"]["state"], "PARTIAL")
+        self.assertEqual(result["coverage"]["expected_active"], 2)
+        self.assertEqual(result["coverage"]["retired_count"], 1)
+        snapshot.pop("lifecycle")
+        self.assertEqual(project_m6_probes(snapshot, self.NOW)["coverage"]["state"], "UNKNOWN")
+
+    def test_duplicate_endpoint_json_rejected(self):
+        from hawkui.service_health import decode_json
+        with self.assertRaises(ValueError):
+            decode_json(b'{"endpoints":{"fixture-a":{},"fixture-a":{}}}')
+
+
 class ServiceHealthAPITest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -149,6 +246,9 @@ class ServiceHealthAPITest(unittest.IsolatedAsyncioTestCase):
         reading = await self.get_projection(client)
         self.assertEqual(reading, {
             "state": "FRESH", "observed_at": observed, "age_seconds": reading["age_seconds"],
+            "coverage": {"state": "UNKNOWN", "provenance": "unavailable", "expected_active": None,
+                         "observed_unique": 1, "missing_count": None, "unexpected_count": None,
+                         "retired_count": None},
             "endpoints": {
                 ENDPOINT_ID: {"status": "DEGRADED", "checks": {"tcp": "PASS", "udp": "NOT_AUTHORITATIVE"}},
             },

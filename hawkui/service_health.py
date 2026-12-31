@@ -119,6 +119,40 @@ SHADOW_PAIR_SKEW_SECONDS = 360
 SHADOW_MAX_COUNT = 21_000
 
 
+def project_endpoint_coverage(reading: dict, endpoints: dict) -> dict:
+    """Project the existing inventory-derived lifecycle, never infer it from samples."""
+    coverage = {
+        "state": "UNKNOWN", "provenance": "unavailable",
+        "expected_active": None, "observed_unique": len(endpoints),
+        "missing_count": None, "unexpected_count": None, "retired_count": None,
+    }
+    if "lifecycle" not in reading:
+        return coverage
+    lifecycle = reading["lifecycle"]
+    invalid = {**coverage, "state": "INVALID"}
+    if not isinstance(lifecycle, dict) or lifecycle.keys() != {"active", "retired"}:
+        return invalid
+    active, retired = lifecycle["active"], lifecycle["retired"]
+    if not all(isinstance(items, list) for items in (active, retired)):
+        return invalid
+    # Same bounds as tools/service_health.py's inventory lifecycle contract.
+    if not 1 <= len(active) + len(retired) <= 256:
+        return invalid
+    if any(not isinstance(item, str) or not ENDPOINT_ID.fullmatch(item) for item in active + retired):
+        return invalid
+    if len(set(active + retired)) != len(active) + len(retired):
+        return invalid
+    expected, observed = set(active), set(endpoints)
+    missing, unexpected = expected - observed, observed - expected
+    return {
+        "state": "INVALID" if unexpected else "PARTIAL" if missing else "COMPLETE",
+        "provenance": "inventory_lifecycle",
+        "expected_active": len(expected), "observed_unique": len(observed),
+        "missing_count": len(missing), "unexpected_count": len(unexpected),
+        "retired_count": len(retired),
+    }
+
+
 def project_service_health(summary: object, now: float) -> dict:
     reading = summary.get("service_health") if isinstance(summary, dict) else None
     if not isinstance(reading, dict) or reading.get("state") not in ("FRESH", "STALE"):
@@ -136,17 +170,9 @@ def project_service_health(summary: object, now: float) -> dict:
     entries = reading.get("endpoints")
     if not isinstance(entries, dict):
         return {"state": "UNAVAILABLE"}
-    if not entries:
-        count = reading.get("retired_count")
-        if type(count) is not int or not 1 <= count <= 256:
-            return {"state": "UNAVAILABLE"}
-        if age > STALE_AFTER_SECONDS:
-            return {"state": "STALE", **timing}
-        return {"state": "FRESH", **timing, "endpoints": {}, "retired_count": count}
-
     endpoints = {}
     for endpoint_id, entry in entries.items():
-        if not ENDPOINT_ID.fullmatch(endpoint_id) or not isinstance(entry, dict):
+        if not isinstance(endpoint_id, str) or not ENDPOINT_ID.fullmatch(endpoint_id) or not isinstance(entry, dict):
             return {"state": "UNAVAILABLE"}
         checks = entry.get("checks")
         if (
@@ -178,7 +204,21 @@ def project_service_health(summary: object, now: float) -> dict:
 
     if age > STALE_AFTER_SECONDS:
         return {"state": "STALE", **timing}
-    return {"state": "FRESH", **timing, "endpoints": endpoints}
+    coverage = project_endpoint_coverage(reading, endpoints)
+    result = {"state": "FRESH", **timing, "endpoints": endpoints, "coverage": coverage}
+    if not endpoints:
+        # An empty observation with a valid lifecycle is evidence of missing
+        # samples (or a retired-only scope), not an unavailable transport.
+        if coverage["provenance"] == "inventory_lifecycle":
+            if coverage["expected_active"] == 0:
+                result["retired_count"] = coverage["retired_count"]
+        elif "lifecycle" not in reading:
+            count = reading.get("retired_count")
+            if type(count) is not int or not 1 <= count <= 256:
+                return {"state": "UNAVAILABLE"}
+            # Legacy retired-only responses lack coverage provenance.
+            result["retired_count"] = count
+    return result
 
 
 def role_timing(reading: object, timestamp_key: str, now: float) -> dict:
@@ -716,9 +756,10 @@ def project_m6_probes(snapshot: object, now: float) -> dict:
         for entry in entries.values()
     ):
         return {"state": "UNAVAILABLE"}
-    return project_service_health({
-        "service_health": {"state": "FRESH", "observed_at": int(observed), "endpoints": entries},
-    }, now)
+    reading = {"state": "FRESH", "observed_at": int(observed), "endpoints": entries}
+    if "lifecycle" in snapshot:
+        reading["lifecycle"] = snapshot["lifecycle"]
+    return project_service_health({"service_health": reading}, now)
 
 
 async def fetch_service_health(settings: object) -> dict:

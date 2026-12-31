@@ -255,15 +255,30 @@ const serviceObservationSummary = reading => {
   const unavailable = nonFreshObservation(reading);
   if (unavailable) return unavailable;
   const rows = objectRows(reading.endpoints);
-  if (!rows.length) {
-    if (Number.isInteger(reading.retired_count) && reading.retired_count > 0)
-      return observation("RETIRED", "探针均已退役", "idle");
-    return observation("UNAVAILABLE", "无有效端点样本", "idle");
-  }
+  const coverage = reading.coverage;
+  const validCounts = coverage?.provenance === "inventory_lifecycle" &&
+    ["expected_active", "observed_unique", "missing_count", "unexpected_count", "retired_count"]
+      .every(key => Number.isInteger(coverage[key]) && coverage[key] >= 0) &&
+    coverage.observed_unique === rows.length &&
+    coverage.expected_active + coverage.retired_count >= 1 &&
+    coverage.expected_active + coverage.retired_count <= 256 &&
+    coverage.missing_count <= coverage.expected_active &&
+    coverage.unexpected_count <= coverage.observed_unique &&
+    coverage.expected_active - coverage.missing_count === rows.length - coverage.unexpected_count;
+  const complete = validCounts && coverage.state === "COMPLETE" &&
+    coverage.missing_count === 0 && coverage.unexpected_count === 0;
+  if (!rows.length && complete && coverage.expected_active === 0 && coverage.retired_count > 0)
+    return observation("RETIRED", "登记探针均已退役", "idle");
+  if (!rows.length && !validCounts && Number.isInteger(reading.retired_count) && reading.retired_count > 0)
+    return observation("UNCONFIRMED", "探针退役 · 覆盖未核实", "idle");
   const passed = rows.filter(row => row?.status === "PASS").length;
   const incomplete = reading.summary_available === false || reading.access_path === "m6-ssh" || reading.access_path === "a-ssh";
   const suffix = incomplete ? " · 降级入口" : "";
-  return observation("OBSERVED", `${passed}/${rows.length} 已观测通过${suffix}`,
+  if (validCounts && coverage.state === "PARTIAL")
+    return observation("OBSERVED", `${passed}/${coverage.expected_active} 已观测通过 · 缺测 ${coverage.missing_count}${suffix}`, "warn");
+  if (!complete)
+    return observation("UNCONFIRMED", `${passed}/${rows.length} 样本通过 · 覆盖未核实${suffix}`, "warn");
+  return observation("OBSERVED", `${passed}/${coverage.expected_active} 已观测通过${suffix}`,
     passed === rows.length && !incomplete ? "ok" : "warn");
 };
 const roleObservationSummary = reading => {

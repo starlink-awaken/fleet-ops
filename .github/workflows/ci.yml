@@ -38,7 +38,7 @@ jobs:
           PYTHONPATH: ..
         run: uv run --project . --with-requirements ../requirements-dev.txt --python 3.12 python -m pytest ../tests/test_hawkui_ui_contract.py ../tests/test_observation_timestamps.py ../tests/test_product_entries.py ../tests/test_world_observatory_agy.py ../tests/test_federated_config_projection.py -v
       - name: HawkUI browser-independent JavaScript tests
-        run: node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs
+        run: node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs tests/test_hawkui_observation_summary.mjs
       - name: shellcheck
         # probes.d/*.sh 是远端探针片段(POSIX sh)—— 一并纳入检查。
         # 2026-12-05 最终评审 M-11: 这里原先只查 tools/watchdog.sh, 新探针在 CI 上

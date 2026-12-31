@@ -10,6 +10,16 @@
 
 HawkUI 是 Fleet Ops 工作台入口，组织舰队状态、主机详情、运维指标与工具导航。它只聚合既有只读状态，不是清单、配置或运维手册的替代事实源。Prometheus、Grafana、Alertmanager、Loki 仍按各自专业用途使用；World Observatory / Genesis Gap 是独立项目治理观察者，不提供舰队实时健康。入口目录的端点响应只表示端点收到响应，不等同于应用健康；未知/过期显示为未知，而不是健康或零。
 
+### 服务观测覆盖
+
+服务健康的 `FRESH` 仅说明样本时间有效，不证明所有登记探针已观测。现有采集器从库存 SSOT 派生 `lifecycle: {active: [...], retired: [...]}`，随同一观测快照写入。HawkUI 接收端仅投影其合法、唯一、互斥的端点 ID 集合及观察结果的覆盖计数；不新增库存或重采集，也不凭服务样本倒推应有范围。API `coverage` 分开表达：
+
+- `COMPLETE`：所有声明 active ID 都有样本，且无额外 ID；检查本身仍可能失败。
+- `PARTIAL`：缺少 active 样本，未测不等于离线；`INVALID`：生命周期畸形、重复或存在未声明/已退役端点的样本。
+- `UNKNOWN`：旧版上游未传 lifecycle；保留合法已观测样本，但不显示绿色通过，不把缺失分母猜成零。
+
+`expected_active`、`observed_unique`、`missing_count`、`unexpected_count` 与 `retired_count` 是覆盖而非运行指标；未知分母使用 null。全部退役且覆盖完整为中性状态；降级访问路径仍不显示绿色通过。`provenance=inventory_lifecycle` 仅表示收到结构合法的、生产者声明的库存派生生命周期，不是额外的运行时库存版本验证。未传 lifecycle 的历史摘要保持兼容但覆盖未知，不能用已有样本替代其声明。该投影没有改变采集器、运行配置、主机或告警动作。
+
 ## 快速启动
 
 ```bash

@@ -13,7 +13,7 @@ test('fresh service sample is not a success verdict', () => {
   assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: { fixture: { status: 'DEGRADED' } } }).tone, 'warn');
   assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: {}, retired_count: 1 }).tone, 'idle');
   assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: { fixture: { status: 'PASS' } }, summary_available: false }).tone, 'warn');
-  assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: { fixture: { status: 'PASS' } } }).tone, 'ok');
+  assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: { fixture: { status: 'PASS' } } }).tone, 'warn');
 });
 
 test('backup coverage requires exact expected host identities and valid recent evidence', () => {
@@ -47,4 +47,18 @@ test('role health requires exact unit identity', () => {
   assert.equal(summaries.roleObservationSummary(reading).tone, 'ok');
   reading.roles['infra-net-01'] = { ...net, units: { a: 'active', b: 'active', c: 'active' } };
   assert.equal(summaries.roleObservationSummary(reading).tone, 'warn');
+});
+
+test('service coverage must be complete and known, not a passing subset', () => {
+  const endpoints = { a: { status: 'PASS' }, b: { status: 'PASS' } };
+  const complete = { state: 'COMPLETE', provenance: 'inventory_lifecycle', expected_active: 2, observed_unique: 2, missing_count: 0, unexpected_count: 0, retired_count: 0 };
+  const reading = { state: 'FRESH', endpoints, coverage: complete };
+  assert.equal(summaries.serviceObservationSummary(reading).tone, 'ok');
+  assert.equal(summaries.serviceObservationSummary({ ...reading, endpoints: { a: endpoints.a }, coverage: { ...complete, state: 'PARTIAL', observed_unique: 1, missing_count: 1 } }).tone, 'warn');
+  assert.equal(summaries.serviceObservationSummary({ ...reading, coverage: { ...complete, state: 'INVALID' } }).tone, 'warn');
+  assert.equal(summaries.serviceObservationSummary({ ...reading, endpoints: { a: endpoints.a, b: { status: 'DEGRADED' } } }).tone, 'warn');
+  assert.equal(summaries.serviceObservationSummary({ ...reading, summary_available: false }).tone, 'warn');
+  assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: {}, coverage: { ...complete, expected_active: 0, observed_unique: 0, retired_count: 2 } }).tone, 'idle');
+  assert.equal(summaries.serviceObservationSummary({ state: 'FRESH', endpoints: {}, coverage: { ...complete, expected_active: 0, observed_unique: 0 } }).tone, 'warn');
+  assert.equal(summaries.serviceObservationSummary({ ...reading, state: 'STALE' }).tone, 'warn');
 });

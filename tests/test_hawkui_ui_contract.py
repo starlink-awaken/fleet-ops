@@ -216,6 +216,7 @@ class UiContract(unittest.TestCase):
             'evaluate_thresholds': lambda: [],
             'CONFIG': {'thresholds': []},
             'project_host': lambda hid, h, st, now: {'state': 'up', 'status': 'up'},
+            'passive_snapshot_coverage': lambda *_: {},
             'state_age': lambda st, now: 1.0,
             'valid_epoch': lambda ts, now: True,
             'is_stale': lambda st, now: False,

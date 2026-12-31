@@ -184,6 +184,17 @@ class UiContract(unittest.TestCase):
         self.assertIn('!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")', script)
         self.assertIn('@media (max-width: 420px)', style)
 
+    def test_admin_grid_and_form_controls_shrink_at_mobile_width(self):
+        style = css()
+        admin_breakpoint = re.search(
+            r'@media \(max-width: 1180px\)\s*\{\s*\.admin\s*\{([^}]*)\}', style)
+        self.assertIsNotNone(admin_breakpoint)
+        self.assertIn('grid-template-columns: minmax(0, 1fr)', admin_breakpoint.group(1))
+        self.assertRegex(style, r'\.admin-card\s*\{[^}]*min-width:\s*0;')
+        narrow = style.split('@media (max-width: 420px)', 1)[1].split('@media', 1)[0]
+        self.assertRegex(narrow, r'\.form-row\s*\{[^}]*flex-wrap:\s*wrap;')
+        self.assertRegex(narrow, r'\.form-row select, \.form-row input\s*\{[^}]*min-width:\s*0;')
+
     def test_expected_offline_is_projected_from_inventory(self):
         """清单声明 expected_offline 的主机 ⇒ 快照带该标记(离线属预期, 不是故障)。"""
         tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())

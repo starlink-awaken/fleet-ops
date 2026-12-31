@@ -225,3 +225,23 @@ test('center failure after an applied success keeps the latest successful timest
   );
   assert.equal(overview.setup.centerTs.value, 2000);
 });
+
+test('mounted setup exposes product-entry staleness so the template can render its warning', async t => {
+  const overview = startOverview(url => Promise.resolve(response({groups: [], thresholds: []})));
+  t.after(overview.stop);
+  await settle();
+  assert.ok(overview.setup.productEntriesStale, 'productEntriesStale 必须暴露给模板');
+  assert.equal(overview.setup.productEntriesStale.value, false);
+  overview.setup.center.value = {
+    ...overview.setup.center.value,
+    productEntriesState: 'KNOWN',
+    productEntriesReceivedAt: Date.now(),
+    productEntries: [{
+      id: 'hawkui', domain: 'fleet-ops', label: 'HawkUI', role: 'ops', owner_state: 'KNOWN',
+      href: 'http://127.0.0.1:3000', access: 'web', stale_after_s: 60,
+      probe: {state: 'KNOWN', observed_at: 1, reason: 'ok'},
+    }],
+  };
+  assert.equal(overview.setup.productEntriesStale.value, true);
+  assert.match(overview.setup.entryProbeNote(overview.setup.center.value.productEntries[0]), /观测过期/);
+});

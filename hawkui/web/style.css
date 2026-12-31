@@ -244,6 +244,7 @@ body {
 .section-head:first-child { margin-top: 0; }
 /* 区块标题: 2px 竖条 + 字重分级 —— 竖条编码"这是一个结论区", 不是装饰 */
 .section-head h2 {
+  flex-shrink: 0;
   margin: 0; font-size: var(--fs-14); font-weight: 650; letter-spacing: .3px;
   padding-left: var(--s2); border-left: 2px solid var(--border-2);
 }
@@ -895,8 +896,9 @@ body {
    原布局把危险操作拉满整行、右侧列又比左列矮, 底部空出一大片。 */
 .admin { display: grid; grid-template-columns: minmax(340px, 430px) minmax(0, 1fr); gap: var(--s4); align-items: start; }
 .admin-alerts { grid-column: 1 / -1; }
-@media (max-width: 1180px) { .admin { grid-template-columns: 1fr; } }
+@media (max-width: 1180px) { .admin { grid-template-columns: minmax(0, 1fr); } }
 .admin-card {
+  min-width: 0;
   padding: var(--s5);
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1105,6 +1107,10 @@ body {
   .tabs button { flex: 1 1 auto; min-width: 0; padding-inline: var(--s2); }
   .tabs-ext-group { width: 100%; }
   .tabs-ext-group .tabs-ext { flex: 1 1 0; justify-content: center; min-width: 0; padding-inline: var(--s2); }
+  .admin-card { padding: var(--s4); }
+  .form-row { flex-wrap: wrap; }
+  .form-row label { width: 100%; }
+  .form-row select, .form-row input { flex: 1 1 100%; min-width: 0; width: 100%; }
   .topbar { align-items: flex-start; }
 }
 

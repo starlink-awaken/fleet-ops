@@ -996,6 +996,11 @@ createApp({
     const liveReachableCount = computed(() => liveCountBy("up") === null
       ? null : liveSampledHosts.value.filter(host => REACHABLE_STATUSES.has(host.status)).length);
     const liveUpCount = computed(() => liveCountBy("up"));
+    // Only up/warn/crit imply a current system-metric verdict. A reachable node
+    // with an unavailable collection path does not establish healthy or breached metrics.
+    const liveMetricBreachCount = computed(() => stale.value ? null : liveCountBy("warn") + liveCountBy("crit"));
+    const liveMetricUnknownCount = computed(() => stale.value ? null : liveHostCount.value - liveUpCount.value - liveMetricBreachCount.value);
+    const liveRelayOnlyCount = computed(() => liveCountBy("relay_unreachable"));
     const reachableRatio = computed(() => {
       const liveCount = liveHostCount.value;
       if (liveCount === null) return null;
@@ -2438,7 +2443,7 @@ createApp({
       marginText, marginClass,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
       faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
-      countBy, liveCountBy, liveUpCount, liveReachableCount, reachableRatio, liveHostCount, liveSampledHosts, countTier, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      countBy, liveCountBy, liveUpCount, liveMetricBreachCount, liveMetricUnknownCount, liveRelayOnlyCount, liveReachableCount, reachableRatio, liveHostCount, liveSampledHosts, countTier, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
       pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,

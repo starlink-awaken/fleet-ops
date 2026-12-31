@@ -37,6 +37,7 @@ function mountDiscovery() {
   const context = createContext({
     location: { protocol: "http:", host: "127.0.0.1", pathname: "/", search: "" },
     history: { replaceState() {} },
+    document: { createElement: () => makeDecoderElement() },
     window: { addEventListener() {}, removeEventListener() {} },
     AbortController: class { abort() {} },
     WebSocket: class {
@@ -83,6 +84,24 @@ function mountDiscovery() {
     get liveReachableCount() { return context.__mountedSetup.liveReachableCount.value; },
     get liveHostCount() { return context.__mountedSetup.liveHostCount.value; },
     get liveSampledCount() { return context.__mountedSetup.liveSampledHosts.value.length; },
+    metricSummaryText() {
+      const view = context.__mountedSetup;
+      const template = read('index.html').match(/<div class="sum-sub">\{\{ attentionUnknown \? '健康数未知'[^\n]*<\/div>/)?.[0];
+      assert.ok(template, '指标摘要模板必须存在');
+      const render = vue.compile(template);
+      return render.call(null, {attentionUnknown: view.attentionUnknown.value,
+        liveUpCount: view.liveUpCount.value, liveHostCount: view.liveHostCount.value,
+        liveMetricBreachCount: view.liveMetricBreachCount?.value,
+        liveMetricUnknownCount: view.liveMetricUnknownCount?.value}, {}).children;
+    },
+    relaySummaryText() {
+      const view = context.__mountedSetup;
+      const template = read('index.html').match(/<div class="sum-sub" v-if="!attentionUnknown && liveRelayOnlyCount > 0">[^\n]*<\/div>/)?.[0];
+      assert.ok(template);
+      const rendered = vue.compile(template).call(null, {attentionUnknown: view.attentionUnknown.value,
+        liveRelayOnlyCount: view.liveRelayOnlyCount.value}, {});
+      return rendered.type === vue.Comment ? null : rendered.children;
+    },
     get currentSummary() {
       const view = context.__mountedSetup;
       return { attention: Array.from(view.attention.value, host => host.id),
@@ -380,4 +399,21 @@ test('current fault and threshold summaries retire individually aged hosts while
   await discovery.emit({type: 'snapshot', hosts: {...hosts, oldWarn: {...hosts.oldWarn, observation_age_s: 0}},
     ts: (base + 6000) / 1000, age_s: 0, stale_after_s: 900, data_state: 'KNOWN', custom_alerts});
   assert.ok(discovery.currentSummary.attention.includes('oldWarn'));
+});
+
+
+test('rendered metric summary separates breaches from unreachable or unmeasured hosts', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  const statuses = ['up', 'warn', 'crit', 'down', 'timeout', 'noaccess', 'relay_unreachable', 'skipped', 'unknown'];
+  const hosts = Object.fromEntries(statuses.map(status => [status, {status, observation_age_s: 0}]));
+  await discovery.emit({type: 'snapshot', hosts, ts: base / 1000, age_s: 0, stale_after_s: 900, data_state: 'KNOWN'});
+  assert.equal(discovery.liveHostCount, 9);
+  assert.equal(discovery.liveReachableCount, 4, '原节点可达口径保留');
+  assert.equal(discovery.metricSummaryText(), '无越线 1 · 越线 2 · 指标未知 6');
+  assert.equal(discovery.relaySummaryText(), '其中仅节点在线、采集路径不可达 1 台');
+  await discovery.advanceTo(base + 900001);
+  assert.equal(discovery.metricSummaryText(), '健康数未知');
+  assert.equal(discovery.relaySummaryText(), null);
 });

@@ -58,6 +58,9 @@ const STATUS_SEVERITY = {
   relay_unreachable: 1,
 };
 const PROBLEM_STATUSES = new Set(["down", "crit", "warn", "timeout", "noaccess", "relay_unreachable"]);
+/* 可达 = 采到了样本(up/warn/crit)；"在线"不得把有样本但指标越线的主机算成不可达。
+   健康(无越线)与可达是两个口径, 前端分开计数, 不互相冒充。 */
+const REACHABLE_STATUSES = new Set(["up", "warn", "crit", "relay_unreachable"]);
 /* 主机 breaches 的键名 → 指标名 */
 const BREACH_KEY = {
   cpu_used_pct: "cpu", mem_used_pct: "mem", disk_used_pct: "disk",
@@ -938,19 +941,23 @@ createApp({
     const projectedObservationAge = host => typeof host.observation_age_s !== "number"
       ? null
       : Math.max(0, host.observation_age_s + Math.max(0, (freshnessClock.value - host.snapshot_received_at) / 1000));
-    const lastKnownUpCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
-      ? hosts.value.filter(host => host.status === "up").length : null);
-    const lastKnownHostCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
-      ? hosts.value.filter(host => typeof host.status === "string").length : null);
     const liveSampledHosts = computed(() => stale.value ? [] : hosts.value.filter(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= fleetStaleAfter.value && !host.carried_forward));
     const liveCountBy = s => stale.value ? null : liveSampledHosts.value.filter(host => host.status === s).length;
     const countTier = t => dataState.value === "KNOWN" ? hosts.value.filter(h => h.tier === t).length : null;
     const liveHostCount = computed(() => stale.value ? null : liveSampledHosts.value.length);
+    /* 两个口径: 可达(采到样本, 含指标越线) 与 健康(无越线). 同一分母, 不互相冒充。 */
+    const liveReachableCount = computed(() => liveCountBy("up") === null
+      ? null : liveSampledHosts.value.filter(host => REACHABLE_STATUSES.has(host.status)).length);
     const liveUpCount = computed(() => liveCountBy("up"));
     const upRatio = computed(() => {
       const liveCount = liveHostCount.value;
       if (liveCount === null) return null;
       return liveCount ? Math.round((liveUpCount.value / liveCount) * 100) : null;
+    });
+    const reachableRatio = computed(() => {
+      const liveCount = liveHostCount.value;
+      if (liveCount === null) return null;
+      return liveCount ? Math.round((liveReachableCount.value / liveCount) * 100) : null;
     });
     const freshnessAdjustedUp = computed(() => upRatio.value);
     const isFleetSnapshotFresh = (snapshotAt, snapshotAge, samples, now, ttl) => Number.isFinite(snapshotAt)
@@ -2363,13 +2370,13 @@ createApp({
       marginText, marginClass,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
       faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
-      countBy, liveCountBy, liveUpCount, liveHostCount, liveSampledHosts, countTier, upRatio, freshnessAdjustedUp, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      countBy, liveCountBy, liveUpCount, liveReachableCount, reachableRatio, liveHostCount, liveSampledHosts, countTier, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
       pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
       fmt1, fmt0, pct, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,
       observationSummary, observationSourceText, observationResultText,
-      isFleetSnapshotFresh, projectedObservationAge, lastKnownUpCount, lastKnownHostCount,
+      isFleetSnapshotFresh, projectedObservationAge,
     };
   },
 }).mount("#app");

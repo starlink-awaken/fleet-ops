@@ -24,8 +24,8 @@
     <!-- 全局摘要：顶栏直接回答"现在有没有事" —— 大读数形态, 数字是主角 -->
     <div class="headline" v-if="hosts.length">
       <div class="hstat" :class="attentionUnknown ? 'idle' : attention.length ? 'warn' : 'ok'">
-        <span class="hstat-num">{{ attentionUnknown ? '—' : liveCountBy('up') }}<em>/{{ attentionUnknown ? '—' : liveHostCount }}</em></span>
-        <span class="hstat-label">{{ attentionUnknown ? '最近样本未知' : '在线' }}</span>
+        <span class="hstat-num">{{ attentionUnknown ? '—' : liveReachableCount }}<em>/{{ attentionUnknown ? '—' : liveHostCount }}</em></span>
+        <span class="hstat-label">{{ attentionUnknown ? '最近样本未知' : '可达' }}</span>
       </div>
       <div class="hstat" :class="stale ? 'idle' : attention.length ? 'crit' : 'idle'">
         <span class="hstat-num">{{ stale || attentionUnknown ? '—' : attention.length }}</span>
@@ -84,13 +84,14 @@
     <section class="summary" aria-label="舰队摘要">
       <p v-if="stale" class="stale-summary-banner" role="status">当前采样已过期：最近一次成功采集快照仅供历史参考，不代表当前实时健康。请先刷新采集或核验数据源。</p>
       <div class="sum-card sum-online" :class="attentionUnknown ? 'quiet' : 'ok'">
-        <div class="donut" :style="{'--p': attentionUnknown ? 0 : (upRatio ?? 0)}" role="img" :aria-label="attentionUnknown ? '当前在线率未知' : '在线率 ' + (upRatio ?? '未知') + (upRatio == null ? '' : '%')">
+        <div class="donut" :style="{'--p': attentionUnknown ? 0 : (reachableRatio ?? 0)}" role="img" :aria-label="attentionUnknown ? '当前可达率未知' : '可达率 ' + (reachableRatio ?? '未知') + (reachableRatio == null ? '' : '%') + '（采到样本，含指标越线）'">
           <svg viewBox="0 0 44 44"><circle class="donut-bg" cx="22" cy="22" r="19"/><circle class="donut-fg" cx="22" cy="22" r="19"/></svg>
-          <span class="donut-num">{{ attentionUnknown ? '—' : upRatio }}<i v-if="!attentionUnknown">%</i></span>
+          <span class="donut-num">{{ attentionUnknown ? '—' : reachableRatio }}<i v-if="!attentionUnknown">%</i></span>
         </div>
         <div class="sum-online-side">
-          <div class="sum-label">{{ attentionUnknown ? '在线率（当前未知）' : '实时在线' }}</div>
-          <div class="sum-value">{{ attentionUnknown ? '—' : liveUpCount }}<span class="sum-sub" style="display:inline">/{{ attentionUnknown ? '—' : liveHostCount ?? '—' }}</span></div>
+          <div class="sum-label">{{ attentionUnknown ? '可达率（当前未知）' : '当前可达' }}</div>
+          <div class="sum-value">{{ attentionUnknown ? '—' : liveReachableCount }}<span class="sum-sub" style="display:inline">/{{ attentionUnknown ? '—' : liveHostCount ?? '—' }}</span></div>
+          <div class="sum-sub">{{ attentionUnknown ? '健康数未知' : '无越线 ' + liveUpCount + ' · 越线 ' + (liveHostCount - liveUpCount) }}</div>
         </div>
       </div>
       <div class="sum-card" :class="attentionUnknown ? 'idle' : faultCount ? 'crit' : ''">
@@ -101,6 +102,14 @@
           <template v-if="faultStatusCounts.metric"> · 越线 {{ faultStatusCounts.metric }}</template>
         </div>
         <div class="sum-sub" v-else>分类计数未知 · 最近成功快照仅供历史参考</div>
+        <div class="sum-sub" v-if="!attentionUnknown">
+          瞬时抖动 {{ transientCount }}<template v-if="expectedOfflineCount"> · 预期离线 {{ expectedOfflineCount }}</template><template v-if="notCollectedCount"> · 按清单不采集 {{ notCollectedCount }}</template>
+        </div>
+      </div>
+      <div class="sum-card" :class="attentionUnknown ? 'idle' : thresholdHitCount ? 'warn' : ''">
+        <div class="sum-label">{{ attentionUnknown ? '越阈值（未知）' : '越阈值' }}</div>
+        <div class="sum-value">{{ attentionUnknown ? '—' : thresholdHitCount }}</div>
+        <div class="sum-sub">阈值命中主机数 · 健康指无越线，不等于可达</div>
       </div>
       <div class="sum-card">
         <div class="sum-label">{{ stale ? '采集数据过期 · 当前未知' : '采集新鲜度' }}</div>

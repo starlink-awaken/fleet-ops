@@ -177,6 +177,31 @@ class ServiceInventoryTests(unittest.TestCase):
         self.assertFalse(rows[("MISSING", 18999)].get("by_design", False),
                          "没写 expected 的缺失是**真缺失**，不许被当成按设计停服")
 
+    def test_reconcile_normalizes_registry_host_alias(self):
+        alias = {"home-mac-01": "control-01", "control-01": "control-01"}
+        registry = {"service": [
+            {"host": "home-mac-01", "name": "cockpit", "local_port": 8090, "expose": "serve"},
+        ]}
+        discoveries = [{
+            "ok": True, "node": "control-01",
+            "services": [
+                {"port": 8090, "service": "cockpit", "process": "python3",
+                 "exposed_via": "serve", "bind_kind": "loopback"},
+            ],
+        }]
+        res = inventory.reconcile(discoveries, registry, alias)
+        self.assertEqual(res["counts"].get("OK"), 1, f"alias 未归一导致 OK 失配: {res['counts']}")
+        self.assertEqual(res["counts"].get("UNREGISTERED", 0), 0)
+
+    def test_pick_targets_prioritizes_registry_host_alias(self):
+        hosts_cfg = {"host": [
+            {"id": "other-node", "access_name": "other-node", "status": "active"},
+            {"id": "infra-ops-01", "access_name": "ops", "tailnet_name": "unit-ops-01", "status": "active"},
+        ]}
+        registry = {"service": [{"host": "unit-ops-01", "local_port": 18636}]}
+        targets = inventory.pick_targets(hosts_cfg, registry, None)
+        self.assertEqual(targets[0][1], "infra-ops-01")
+
     def test_reconcile_marks_unreachable_node(self):
         res = inventory.reconcile(
             [{"ok": False, "node": "unit-mac-09", "error": "ssh timeout"}], {"service": []})

@@ -248,7 +248,9 @@ def reconcile(discoveries: list[dict], registry: dict,
     # 注册表索引：host -> [(name, port, expose, expected)]
     reg_by_host: dict[str, list[dict]] = {}
     for s in registry.get("service", []):
-        reg_by_host.setdefault(s.get("host"), []).append(s)
+        # registry.host 常写 tailnet/access 名（如 home-mac-01 / unit-ops-01），必须同样归一到
+        # hosts.toml 规范 id（control-01 / infra-ops-01），否则与下方 norm_host(raw_node) 失配全判 UNREGISTERED。
+        reg_by_host.setdefault(norm_host(s.get("host"), alias), []).append(s)
 
     rows: list[dict] = []
     for disc in discoveries:
@@ -349,7 +351,9 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
                 target = h.get("tailnet_ip") or h.get("access_name") or only
                 return [(target, h.get("id") or only, h.get("ssh_user") or "")]
         return [(only, only, "")]
-    reg_hosts = {s.get("host") for s in registry.get("service", []) if s.get("host")}
+    _alias = build_alias_map(hosts_cfg)
+    reg_hosts = {norm_host(s.get("host"), _alias)
+                 for s in registry.get("service", []) if s.get("host")}
     in_reg: list[tuple[str, str, str]] = []
     others: list[tuple[str, str, str]] = []
     for h in hosts_cfg.get("host", []):

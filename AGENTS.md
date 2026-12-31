@@ -22,6 +22,8 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 **Agent 使用方式**：手动跑任意脚本验证（如 `tools/fleet-net-heal.sh`），输出 JSONL 回执到 `~/.local/state/fleet-ops/`。**不要**直接改 LaunchAgent plist——用 `launchctl list | grep fleet-` 查状态。
 
+**MBP 告警状态目录铁律（2026-12-31 实测）**：MBP 上的 `~/.local/state/fleet-ops/alerts.json`（及 state/history 等）是中枢 `unit-mac-03` 的**只读镜像**，由系统守护 `com.fleetops.sync`（每 **60 秒**）运行 `tools/sync_state.sh --sync` rsync 覆盖。在 MBP 本机调用 `tools/notify.py` 或带默认告警的脚本（如 `tools/anycast_http_probe.py`）时，**必须显式指定 `FLEET_OPS_STATE=$HOME/.local/state/fleet-ops-mbp-local`**（不要改 `FLEET_OPS_CONFIG`，保持原通知渠道）。否则刚写入的告警下轮被镜像覆盖抹掉，去重/cooldown/resolve 全失效，表现为每轮巡检都重复发新告警（`events.jsonl` 里反复 `action=sent`）。在 MBP 上手工只读探测请用 `--check`。
+
 **执行位纪律（2026-12-31 实测事故）**：LaunchAgent `ProgramArguments[0]` 直接执行的 `.sh` 脚本，必须在 **git index** 里记录为 `100755`（`chmod +x` 后用 `git update-index --chmod=+x` 入库）。只做本地 `chmod`、或用干净 worktree 里 644 的副本覆盖线上脚本，会让 `git pull`/同步后丢执行位 ⇒ launchd `access(X_OK)` 失败、`exit(78) EX_CONFIG` 卡死在 `spawn scheduled`（`kickstart` 也会挂住），守护静默停摆。恢复：`chmod 755 <脚本>` 后 `launchctl bootout gui/$(id -u)/<label>` + `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist`。防回归测试：`tests/test_launchd_direct_exec_modes.py`。
 
 ## 2. 备份与验证（每日自动）

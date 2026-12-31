@@ -509,6 +509,11 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 **识别方法**：台账中出现 `_guard` 记录即表示该轮因 tailscale 无响应被跳过，
 **不代表**任何节点状态变化；连续多轮 `_guard` 才说明本机 tailscale 本身有故障。
 
+**MBP 本地告警与镜像目录隔离（2026-12-31 实测 C）**：
+- `com.fleetops.sync`（系统守护，`StartInterval=60`）每 60 秒执行 `tools/sync_state.sh --sync`，把 `~/.config/fleet-ops/hub` 指向的中枢（`unit-mac-03`）的 `alerts.json`、`state.json`、`history.jsonl` 等同步覆盖到 MBP 同名路径。
+- 因此 MBP 本机运行的任何 `notify.py` 生产者都不能写默认 `FLEET_OPS_STATE`。MBP crontab 中 `anycast_http_probe.py` 已改为 `FLEET_OPS_STATE=/Users/xiamingxing/.local/state/fleet-ops-mbp-local`（台账 `CHG-20261231T115429Z-1ac5ed18`）；LaunchAgent 巡检脚本经核对均不调用 `notify.py`（`net-heal` 直发 Alertmanager API）。此前 `anycast-http-blackhole-mbp` 每 5 分钟重复 `sent` warn 即由「每分钟镜像覆盖导致 prev 丢失」放大，非纯后端故障。
+- 同期 MBP crontab 中针对 12-30 已退役 SOCKS5 拓扑的 `ts_socks5_tunnel_check.py --notify` 已退役（备份 `~/.local/state/fleet-ops/crontab-backups/crontab.bak-20261231T112224Z`）。
+
 **守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，11 项检查）**：
 - launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
 - cron 回执新鲜度（无 launchd job 可拉，只判新鲜度 + 连续 2 次告警）：

@@ -984,9 +984,10 @@ createApp({
     const tiers = computed(() => [...new Set(hosts.value.map(h => h.tier).filter(Boolean))].sort());
     const zones = computed(() => [...new Set(hosts.value.map(h => h.zone).filter(Boolean))]);
     const countBy = s => hosts.value.filter(h => h.status === s).length;
-    const projectedObservationAge = host => typeof host.observation_age_s !== "number"
+    const projectedObservationAge = host => !Number.isFinite(host.observation_age_s) || host.observation_age_s < 0 ||
+      !Number.isFinite(host.snapshot_received_at) || !Number.isFinite(freshnessClock.value)
       ? null
-      : Math.max(0, host.observation_age_s + Math.max(0, (freshnessClock.value - host.snapshot_received_at) / 1000));
+      : host.observation_age_s + Math.max(0, (freshnessClock.value - host.snapshot_received_at) / 1000);
     const liveSampledHosts = computed(() => stale.value ? [] : hosts.value.filter(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= fleetStaleAfter.value && !host.carried_forward));
     const liveCountBy = s => stale.value ? null : liveSampledHosts.value.filter(host => host.status === s).length;
     const countTier = t => dataState.value === "KNOWN" ? hosts.value.filter(h => h.tier === t).length : null;
@@ -1114,9 +1115,10 @@ createApp({
       }
       return map;
     });
-    const currentAlertSamples = computed(() => hosts.value.filter(host => !host.carried_forward));
-    const attention = computed(() => hosts.value
-      .filter(h => dataState.value === "KNOWN" && !stale.value && !h.carried_forward && !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
+    /* Current summaries share the same per-host freshness boundary as reachability. */
+    const currentAlertSamples = liveSampledHosts;
+    const attention = computed(() => currentAlertSamples.value
+      .filter(h => dataState.value === "KNOWN" && !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
         && (PROBLEM_STATUSES.has(h.status) || alertsByHost.value.has(h.id)))
       .slice()
       .sort((a, b) => (STATUS_SEVERITY[a.status] ?? 9) - (STATUS_SEVERITY[b.status] ?? 9)
@@ -1126,19 +1128,19 @@ createApp({
       ? [...alertsByHost.value.keys()].filter(id => currentAlertSamples.value.some(host => host.id === id)).length
       : null);
     /* 故障分层计数: 持续故障 / 瞬时抖动 / 预期离线 三者互斥, 不重复计入 */
-    const faultCount = computed(() => hosts.value.filter(h => !h.carried_forward && isFault(h)).length);
-    const transientCount = computed(() => hosts.value.filter(h => !h.carried_forward && isTransient(h)).length);
+    const faultCount = computed(() => currentAlertSamples.value.filter(isFault).length);
+    const transientCount = computed(() => currentAlertSamples.value.filter(isTransient).length);
     const expectedOfflineCount = computed(() => hosts.value.filter(isExpectedOffline).length);
     const notCollectedCount = computed(() => hosts.value.filter(isNotCollected).length);
     /* 真实不可达: 持续故障里的采集失败类(不含预期离线) */
-    const realDownCount = computed(() => hosts.value
-      .filter(h => !h.carried_forward && isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
+    const realDownCount = computed(() => currentAlertSamples.value
+      .filter(h => isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
     /* 持续故障的构成(按失败类型拆开, 让摘要卡不必反推) */
     const faultStatusCounts = computed(() => ({
-      down: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "down").length,
-      timeout: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "timeout").length,
-      noaccess: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "noaccess").length,
-      metric: hosts.value.filter(h => !h.carried_forward && isFault(h) && (h.status === "crit" || h.status === "warn")).length,
+      down: currentAlertSamples.value.filter(h => isFault(h) && h.status === "down").length,
+      timeout: currentAlertSamples.value.filter(h => isFault(h) && h.status === "timeout").length,
+      noaccess: currentAlertSamples.value.filter(h => isFault(h) && h.status === "noaccess").length,
+      metric: currentAlertSamples.value.filter(h => isFault(h) && (h.status === "crit" || h.status === "warn")).length,
     }));
     /* 关注区默认只铺最严重的一批，避免异常机器多时把首屏吃光 */
     const ATTENTION_PREVIEW = 6;
@@ -1193,7 +1195,7 @@ createApp({
       { id: "", label: "全部", count: hosts.value.length },
       { id: "up", label: "正常", count: countBy("up") },
       { id: "problem", label: "异常", count: hosts.value.filter(isProblem).length },
-      { id: "transient", label: "抖动", count: transientCount.value },
+      { id: "transient", label: "抖动", count: hosts.value.filter(h => !h.carried_forward && isTransient(h)).length },
       { id: "idle", label: "未采集", count: hosts.value.filter(h => h.status === "skipped" || h.status === "unknown" || isNotCollected(h)).length },
     ]);
     const groupOptions = [{ id: "none", label: "无" }, { id: "zone", label: "站点" }, { id: "tier", label: "层级" }];

@@ -95,7 +95,7 @@
         </div>
       </div>
       <div class="sum-card" :class="attentionUnknown ? 'idle' : faultCount ? 'crit' : ''">
-        <div class="sum-label">{{ attentionUnknown ? '持续故障（未知）' : '持续故障' }}</div>
+        <div class="sum-label">{{ attentionUnknown ? '持续故障（未知）' : '持续故障（当前样本）' }}</div>
         <div class="sum-value">{{ attentionUnknown ? '—' : faultCount }}</div>
         <div class="sum-sub" v-if="!attentionUnknown">
           不可达 {{ faultStatusCounts.down }} · 超时 {{ faultStatusCounts.timeout }} · 无权限 {{ faultStatusCounts.noaccess }}
@@ -107,9 +107,10 @@
         </div>
       </div>
       <div class="sum-card" :class="attentionUnknown ? 'idle' : thresholdHitCount ? 'warn' : ''">
-        <div class="sum-label">{{ attentionUnknown ? '越阈值（未知）' : '越阈值' }}</div>
+        <div class="sum-label">{{ attentionUnknown ? '越阈值（未知）' : '越阈值（当前样本）' }}</div>
         <div class="sum-value">{{ attentionUnknown ? '—' : thresholdHitCount }}</div>
         <div class="sum-sub">阈值命中主机数 · 健康指无越线，不等于可达</div>
+        <div class="sum-sub" v-if="!attentionUnknown">本快照 {{ hosts.length }} 台 · 当前有效样本 {{ liveHostCount }} 台</div>
       </div>
       <div class="sum-card">
         <div class="sum-label">{{ stale ? '采集数据过期 · 当前未知' : '采集新鲜度' }}</div>

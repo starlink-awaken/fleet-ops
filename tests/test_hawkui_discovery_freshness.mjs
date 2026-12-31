@@ -83,6 +83,13 @@ function mountDiscovery() {
     get liveReachableCount() { return context.__mountedSetup.liveReachableCount.value; },
     get liveHostCount() { return context.__mountedSetup.liveHostCount.value; },
     get liveSampledCount() { return context.__mountedSetup.liveSampledHosts.value.length; },
+    get currentSummary() {
+      const view = context.__mountedSetup;
+      return { attention: Array.from(view.attention.value, host => host.id),
+        faults: view.faultCount.value, transient: view.transientCount.value,
+        thresholds: view.thresholdHitCount.value, down: view.realDownCount.value,
+        breakdown: {...view.faultStatusCounts.value} };
+    },
     projectAge(host) { return context.__mountedSetup.projectedObservationAge(host); },
     get fleetSnapshotAt() { return context.__mountedSetup.fleetSnapshotAt?.value ?? null; },
     get stale() { return context.__mountedSetup.stale.value; },
@@ -330,4 +337,47 @@ test('reachable and healthy counts stay distinct for hosts that sampled with bre
   assert.equal(discovery.liveReachableCount, 3, '有样本即算可达, 越线不等于不可达');
   assert.equal(discovery.liveUpCount, 1, '健康口径只数无越线主机');
   assert.equal(discovery.liveUpRatio, 100, '可达率分母是采样主机数');
+});
+
+
+test('current fault and threshold summaries retire individually aged hosts while other hosts stay fresh', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  const hosts = {
+    healthy: {status: 'up', observation_age_s: 0},
+    oldDown: {status: 'down', fault_layer: 'fault', observation_age_s: 895},
+    oldWarn: {status: 'warn', fault_layer: 'fault', observation_age_s: 895},
+    oldTransient: {status: 'timeout', fault_layer: 'transient', observation_age_s: 895},
+    freshDown: {status: 'down', fault_layer: 'fault', observation_age_s: 0},
+    expired: {status: 'down', fault_layer: 'fault', observation_age_s: 901},
+    carried: {status: 'down', fault_layer: 'fault', observation_age_s: 0, carried_forward: true},
+    undated: {status: 'crit', fault_layer: 'fault'},
+    future: {status: 'crit', fault_layer: 'fault', observation_age_s: -1},
+  };
+  const custom_alerts = [{host: 'oldWarn', metric: 'mem_used_pct', severity: 'warn'},
+    {host: 'expired', metric: 'cpu_used_pct', severity: 'crit'}];
+  await discovery.emit({type: 'snapshot', hosts, ts: base / 1000, age_s: 0, stale_after_s: 900,
+    data_state: 'KNOWN', custom_alerts});
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.liveHostCount, 5);
+  assert.deepEqual(discovery.currentSummary.attention.sort(), ['freshDown', 'oldDown', 'oldWarn']);
+  assert.deepEqual(discovery.currentSummary.breakdown, {down: 2, timeout: 0, noaccess: 0, metric: 1});
+  assert.equal(discovery.currentSummary.faults, 3);
+  assert.equal(discovery.currentSummary.transient, 1);
+  assert.equal(discovery.currentSummary.thresholds, 1);
+  assert.equal(discovery.currentSummary.down, 2);
+  await discovery.advanceTo(base + 6000);
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.liveHostCount, 2);
+  assert.deepEqual(discovery.currentSummary.attention, ['freshDown']);
+  assert.equal(discovery.currentSummary.faults, 1);
+  assert.equal(discovery.currentSummary.transient, 0);
+  assert.equal(discovery.currentSummary.thresholds, 0);
+  assert.equal(discovery.currentSummary.down, 1);
+  assert.deepEqual(discovery.currentSummary.breakdown, {down: 1, timeout: 0, noaccess: 0, metric: 0});
+  // The same host may rejoin current counts when a genuinely new sample arrives.
+  await discovery.emit({type: 'snapshot', hosts: {...hosts, oldWarn: {...hosts.oldWarn, observation_age_s: 0}},
+    ts: (base + 6000) / 1000, age_s: 0, stale_after_s: 900, data_state: 'KNOWN', custom_alerts});
+  assert.ok(discovery.currentSummary.attention.includes('oldWarn'));
 });

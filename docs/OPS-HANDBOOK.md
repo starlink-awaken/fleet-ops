@@ -634,6 +634,15 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **修复（不改任何判据/阈值/文案计数口径）**：在汇总循环前先 `wait` 首轮全部完成，对所有命中瞬态签名的节点**并行**执行一次 `sleep 30` 延时复测并落盘 `.rc2`，汇总循环只读取预跑结果与退出码。输出顺序仍严格按 `T0_NODES` 名单顺序；`TRANSIENT`/`UNKNOWN`/`FAILED` 判定与「过半 UNKNOWN 判观测面失效」规则原样保留。`tests/test_audit_tailscaled_parallel.py` 锁定并行墙钟（4×3s sleep 实测 <8.5s 远低于串行 12s）与三种判定分支。
 - **基线**：修复前 `--fleet` 实测约 200–220s；修复后预期为「首轮 max + 30s + 复测 max」≈ 70–100s，单轮 `cycle.sh` 回到 5 分钟预算内。
 
+### 15.5 直连长轮询约 120s 重置节点切回控制面代理的标准工具（2026-12-31）
+
+- **判据（C）**：部分 Linux 节点在 `90-direct-clean.conf` 直连模式下 `BackendState=Running` 但 `Online=False`，journal 每约 110–120s 出现 `control: map response long-poll timed out!` / `read tcp ...192.200.0.x:443: read: connection reset by peer`，`Health` 报 `Tailscale hasn't received a network map ... in 2m..s`（数据面 DERP 仍工作，`tailscale ping` 可走 DERP 但后台标 `offline`）。`fleet-svc-b` 灰度实测切回 `http://192.168.77.10:17890`（`ts-controlplane-proxy`，上游已修复为 `unit-net-01` `192.168.77.237:7890`）后 20/60/125/155s 全部 `Online=True Health=[]`。
+- **标准工具**：`tools/restore-linux-tailscaled-cp-proxy.sh`（`sudo bash ...`，支持 `--dry-run` 与 `--rollback <备份目录>`）：
+  1. 预检本机经该代理访问 `https://controlplane.tailscale.com/key` 必须 HTTP 200，否则不改任何文件直接退出；
+  2. 备份 `tailscaled.service.d/*.conf` 到 `/var/backups/tailscale-cp-proxy-<UTC>`，写入 `40-http-controlplane-proxy.conf`（含 `NO_PROXY` 本机/内网/tailnet 段）并将 `90-direct-clean.conf` 移入备份目录 `moved/`；
+  3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）逐点验收 `Running + Online=true + Health=[]`，任一点失败**立即自动回滚**原 drop-in 并重启恢复。
+- **注意**：`unit-mac-01`（macOS）不适用本工具；`unit-net-01` 自身若需执行，须先确认其经 `.10` 代理预检 200（其上游 `192.168.77.237:7890` 就在本机）。
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

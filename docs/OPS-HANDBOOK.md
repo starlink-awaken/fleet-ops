@@ -322,6 +322,29 @@ sudo launchctl kickstart -k system/com.tailscale.tailscaled
 4. ACL 放行？→ 查 grants
 5. 转发链？→ `tailnet_forward` 目标是否运行
 
+### 8.5 端口监听登记复核（`svc:listener-registration` / LISTENER_REVIEW）
+
+**含义**：被观测节点存在**未在清单中登记的监听端口**（`REVIEW`），不是服务宕机。覆盖节点只有 `infra-ops-01`、`infra-net-01`。
+
+**链路**：infra-ops-01 的事件流（`work-agent-service-incidents.timer` 产出）→ 中枢 `tools/service_alert_feed.py` 消费 → 生成 `host=<节点>`、`check=svc:listener-registration` 告警 → 同步镜像到 ops-01。
+
+**先看证据**（只读）：
+```bash
+ssh ops@100.111.221.105 'python3 /usr/local/libexec/work-agent/fleet-listener-status.py'
+# 明细在 ~/.local/state/work-agent-service-monitor/listener-reconcile.json 的
+# nodes.<node>.unregistered_candidates（transport/address/port）
+```
+该脚本退出码是状态值：`PASS=0 / REVIEW=1 / STALE=2 / UNAVAILABLE=3`（REVIEW 返回 1 属正常，不要误判命令失败）。
+
+**为什么它常显示为 stale**：事件流是**迁移触发**（只在状态变化时发 OPEN/RESOLVE），状态没变就不会重发。因此长期 REVIEW 会让告警 `last_ts` 不更新、进入 `services_api` 的 `stale` 桶；**这不代表上报源断流**。判读时用 `listener-reconcile.json` 的 `observed_at` / 脚本输出的 `FRESH` 确认源端仍在刷新。
+
+**处置原则**：
+- 已核实是属主接受的本机服务/代理端口 → 在 `inventory/hosts.toml` 对应声明（先 `tools/fleet-change-log.sh snapshot`、后 `record`），清单更新了源端 `unregistered_candidates` 才会减少。
+- 是来源不明的监听 → 到节点上查进程归属（`ss -ltnp` / `lsof`），不确认归属不要为它消告警。
+- **不要**直接 `notify.py resolve` 这两条：事件流只在源端发出新事件时再应用，直接 resolve 会把它从 firing/stale 移除、但源端快照仍是 REVIEW —— 等于把未复核项静默掩盖掉。
+
+**当前实测快照（2026-12-31，C）**：`REVIEW (FRESH)`，`infra-ops-01` 未登记候选 23 个、`infra-net-01` 21 个（含 3000/8080/18400/18633–18637/9443/9100 及 7890 代理、17800–17813 等端口）；因 `last_ts` 停在首次 OPEN（12-05 / 12-11），这两条告警长期留在 `stale=2` 桶中。
+
 ## 九、扩展方式
 
 ### 9.1 新增节点

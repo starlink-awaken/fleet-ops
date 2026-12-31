@@ -159,9 +159,9 @@
 |---|---|
 | 脚本 | `fleet-ops/tools/fleet-monitor-heal.sh` |
 | 周期 | 每 5 分钟（`com.genesis.monitor-heal`） |
-| 职责 | Prometheus / Grafana 进程不在时自动拉起 |
-| 边界 | 只拉起进程，不改配置、不改防火墙 |
-| 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl` |
+| 职责 | Prometheus / Grafana 进程缺失或 HTTP 不健康时，通过 `launchctl kickstart -k` 按原托管标签（`com.worldgenesis.prometheus-fleet` / `sh.brew.grafana`）恢复并二次验证 |
+| 边界 | 只经 launchd 按原 plist 参数/包装脚本重启，不改配置、不改防火墙、不拼裸二进制 `nohup` 重复起进程；`--dry-run` 不动作 |
+| 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl`（严格单行 JSON `{"ts","service","status"}`，`status` 为 `up`/`restarted`/`failed`/`would_restart`）；任一服务最终恢复失败时退出码为 1（不假绿）；脚本文件模式已入库为 `100755` |
 
 ### 5.6 采集目标漂移检测
 

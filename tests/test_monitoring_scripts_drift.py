@@ -54,6 +54,16 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual({d["file"] for d in res["drifted"]}, {"bark_bridge.py", "sink.py"})
 
+    def test_custom_manifest_path_supported(self):
+        import tempfile
+        m = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "m.json"
+            mp.write_text(json.dumps(m), encoding="utf-8")
+            with mock.patch.object(self.mod.subprocess, "run", side_effect=self._fake_run_factory()):
+                res = self.mod.run_check(manifest_path=str(mp))
+            self.assertTrue(res["ok"])
+
     def test_unreachable_host_is_never_reported_as_ok(self):
         with mock.patch.object(self.mod.subprocess, "run", side_effect=self._fake_run_factory(fail_host="100.127.82.84")):
             res = self.mod.run_check()

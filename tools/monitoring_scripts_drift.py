@@ -69,8 +69,9 @@ def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
     return result
 
 
-def run_check(only_host: str | None = None) -> dict:
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+def run_check(only_host: str | None = None, manifest_path: str | None = None) -> dict:
+    mpath = Path(manifest_path) if manifest_path else MANIFEST
+    manifest = json.loads(mpath.read_text(encoding="utf-8"))
     by_host: dict[str, list[dict]] = defaultdict(list)
     for item in manifest.get("scripts") or []:
         if only_host and item["live_host"] != only_host:
@@ -111,9 +112,12 @@ def run_check(only_host: str | None = None) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description="核对监控脚本快照清单与线上 SHA-256 漂移")
     ap.add_argument("--host", help="只查指定 manifest.live_host")
+    ap.add_argument("--manifest", help="指定 manifest.json 路径（默认取仓内 deploy/monitoring-scripts/manifest.json）")
+    ap.add_argument("--jsonl", action="store_true", help="以单行紧凑 JSON 输出，便于追加到 .jsonl 回执文件")
     args = ap.parse_args()
-    res = run_check(args.host)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    res = run_check(args.host, args.manifest)
+    print(json.dumps(res, ensure_ascii=False, separators=(",", ":") if args.jsonl else None,
+                     indent=None if args.jsonl else 2))
     return 0 if res["ok"] else 1
 
 

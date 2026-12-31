@@ -36,8 +36,8 @@ I9_CMD = (
 
 LXC_CMD = """pct exec 100 -- python3 -c '
 import glob, json, time, subprocess
-out = {"receiver_active": subprocess.check_output(["systemctl","is-active","i9-forensics-receiver.service"]).decode().strip(),
-       "receiver_enabled": subprocess.check_output(["systemctl","is-enabled","i9-forensics-receiver.service"]).decode().strip(),
+out = {"receiver_active": subprocess.run(["systemctl","is-active","i9-forensics-receiver.service"], capture_output=True, text=True).stdout.strip(),
+       "receiver_enabled": subprocess.run(["systemctl","is-enabled","i9-forensics-receiver.service"], capture_output=True, text=True).stdout.strip(),
        "rows": 0, "last_line": "", "last_ts": None}
 files = sorted(glob.glob("/opt/genesis/monitoring/i9-forensics/data/unit-node-04-*.jsonl"), reverse=True)
 for fp in files[:2]:

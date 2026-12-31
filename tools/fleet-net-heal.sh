@@ -24,6 +24,8 @@ TS_BIN="${NET_HEAL_TS_BIN:-$(command -v tailscale 2>/dev/null || echo /opt/homeb
 SSH_BIN="${NET_HEAL_SSH_BIN:-ssh}"
 CURL_BIN="${NET_HEAL_CURL_BIN:-curl}"
 FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
+# 默认优先使用 Prometheus node-exporter-fleet 的目标清单作为守护范围（只含真正应跑 node_exporter 的节点）。
+TARGETS_JSON="${NET_HEAL_TARGETS_JSON:-$HOME/monitoring/prometheus-fleet/file_sd/node-fleet.json}"
 
 # SSH 免密白名单：只有这些 Linux 节点有免密 SSH，才尝试重启
 SSH_WHITELIST=(
@@ -74,6 +76,31 @@ is_excluded() {
     [[ "$name" == "$prefix"* ]] && return 0
   done
   return 1
+}
+
+# 2026-12-31 修：原先只枚举全部 Tailscale Peer 探 9100（含手机、DERP、无 9100 暴露的云 VPS 等），
+# 把 17 台非 node-exporter 目标长期判 down 并推送 NetHealUnreachable。有 node-fleet.json 时优先按它
+# 圈定守护范围（同时用 Prometheus instance 标签名，与告警/仪表盘面一致）；无清单时回落原发现逻辑。
+discover_targets() {
+  if [ -f "$TARGETS_JSON" ]; then
+    python3 - "$TARGETS_JSON" <<'PYEOF'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    for grp in data:
+        inst = (grp.get("labels") or {}).get("instance") or ""
+        for t in grp.get("targets") or []:
+            ip = t.split(":")[0]
+            name = inst or ip
+            if name and ip:
+                print(f"{name}|{ip}")
+                break
+except Exception:
+    pass
+PYEOF
+  else
+    discover_nodes
+  fi
 }
 
 is_in_ssh_whitelist() {
@@ -178,9 +205,10 @@ FAIL_COUNT=0
 COUNT=0
 while IFS='|' read -r name ip; do
   [ -z "$name" ] && continue
+  if is_excluded "$name"; then continue; fi
   COUNT=$((COUNT+1))
   if ! heal_node "$name" "$ip"; then FAILED+=("$name"); FAIL_COUNT=$((FAIL_COUNT+1)); fi
-done < <(discover_nodes)
+done < <(discover_targets)
 
 # 防呆：发现为空 = tailscale status 无响应（DERP 抖动），不代表全网消失。
 # 跳过本轮，不计 down、不发全网告警、不清上一轮失败记录。
@@ -205,26 +233,37 @@ if [ "$DRY_RUN" -eq 0 ] && [ -f "$LAST_FAILED_FILE" ] && [ -f "$CRED_U_FILE" ] &
       still_failed=0
       for f in ${FAILED[@]+"${FAILED[@]}"}; do [ "$f" = "$node" ] && still_failed=1; done
       if [ $still_failed -eq 0 ]; then
-        payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"startsAt":"%s","endsAt":"%s"}]' \
-          "$node" "$node" "$now" "$now")
-        curl -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+        payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"endsAt":"%s"}]' \
+          "$node" "$node" "$now")
+        "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
           -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
-          emit "_resolve" "\"status\":\"resolved\",\"node\":\"$node\""
+          emit "_resolve" "\"status\":\"resolved\",\"target_node\":\"$node\""
       fi
     done
   fi
 fi
 
 if [ "$DRY_RUN" -eq 0 ] && [ "$FAIL_COUNT" -gt 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
-  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   end=$(date -u -v+30M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ)
   USER_C=$(cat "$CRED_U_FILE"); PASS_C=$(cat "$CRED_P_FILE")
   AUTH=$(printf '%s:%s' "$USER_C" "$PASS_C" | base64)
-  payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点经全部路径不可达: %s"},"startsAt":"%s","endsAt":"%s"}]' \
-    "${FAILED[*]}" "${FAILED[*]}" "$now" "$end")
-  curl -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+  # 每个失败节点一个独立 alert（instance=单节点名），禁止把所有失败节点拼进同一个 instance
+  # （原写法集合一变就产生新 fingerprint，Alertmanager 里多个列表实例并存残留；省略 startsAt
+  #   让 Alertmanager 在刷新时保留首次触发时间）。
+  payload=$(python3 - "$end" "${FAILED[@]}" <<'PYEOF'
+import json, sys
+end = sys.argv[1]
+alerts = [{
+    "labels": {"alertname": "NetHealUnreachable", "instance": n, "severity": "warning", "team": "observability"},
+    "annotations": {"summary": f"网络自愈: node_exporter 不可达: {n}"},
+    "endsAt": end,
+} for n in sys.argv[2:] if n]
+print(json.dumps(alerts, ensure_ascii=False))
+PYEOF
+)
+  "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
     -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
-    emit "_alert" "\"status\":\"sent\",\"failed\":\"${FAILED[*]}\""
+    emit "_alert" "\"status\":\"sent\",\"count\":$FAIL_COUNT,\"failed\":\"${FAILED[*]}\""
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then :; elif [ "$FAIL_COUNT" -gt 0 ]; then printf '%s\n' "${FAILED[*]}" > "$LAST_FAILED_FILE" 2>/dev/null || true; else : > "$LAST_FAILED_FILE"; fi

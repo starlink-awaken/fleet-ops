@@ -131,10 +131,11 @@ class JournalReceiverRetentionTests(unittest.TestCase):
                 import socket
                 with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
                     s.sendall(b'{"m": "keep-alive-line"}\n')
-                    deadline = time.time() + 3
+                    deadline = time.time() + 5
                     while time.time() < deadline:
-                        files = list(Path(td).glob("unit-node-04-*.jsonl"))
-                        if any("keep-alive-line" in f.read_text() for f in files if f.name != oldf.name):
+                        files = [f for f in Path(td).glob("unit-node-04-*.jsonl") if f.name != oldf.name]
+                        line_written = any("keep-alive-line" in f.read_text() for f in files)
+                        if line_written and not oldf.exists():
                             break
                         time.sleep(0.05)
                 self.assertFalse(oldf.exists(), "过期取证文件应在连接保持期间被定期清理")

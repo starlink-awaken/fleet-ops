@@ -201,7 +201,8 @@ say "[info] 本机落后 $BEHIND 个提交 / ahead $AHEAD ⇒ ⇒ 目标 $REMOTE
 TS="$(date -u +%Y%m%d-%H%M%S)"
 BAK="$BACKUP_DIR/wip-$TS"
 mkdir -p "$BAK/files" 2>/dev/null || blocked 4 "建不出备份目录: $BAK"
-ALL_DIRTY="$(git status --porcelain=v1 | sed 's/^...//' | tr '\n' ' ')"
+# -uall: 未跟踪目录展开到文件级，避免 ?? dir/ 既漏备份目录内文件、又在 G3 被整目录误判 KEEP。
+ALL_DIRTY="$(git status --porcelain=v1 -uall | sed 's/^...//' | tr '\n' ' ')"
 # shellcheck disable=SC2086
 for _p in $ALL_DIRTY; do
   [ -e "$_p" ] || continue
@@ -209,7 +210,7 @@ for _p in $ALL_DIRTY; do
   cp -p "$_p" "$BAK/files/$_p" 2>/dev/null || true
 done
 git diff > "$BAK/worktree.patch" 2>/dev/null || true
-git status --porcelain=v1 > "$BAK/status.txt" 2>/dev/null || true
+git status --porcelain=v1 -uall > "$BAK/status.txt" 2>/dev/null || true
 WIP_SHA="$(git stash create "repo-sync wip $TS" 2>/dev/null || true)"
 if [ -n "$WIP_SHA" ]; then
   git branch "wip/repo-sync-$TS" "$WIP_SHA" >/dev/null 2>&1 && \
@@ -239,7 +240,7 @@ is_stale_upstream_version() {
   return 1
 }
 
-git status --porcelain=v1 | while IFS= read -r _line; do
+git status --porcelain=v1 -uall | while IFS= read -r _line; do
   # ⚠ 不用 ${var:0:2}(bashism, dash 上不成立)⇒ ⇒ 用 cut 取状态与路径
   _st="$(printf '%s' "$_line" | cut -c1-2)"; _p="$(printf '%s' "$_line" | cut -c4-)"
   [ -n "$_p" ] || continue

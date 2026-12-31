@@ -259,6 +259,47 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual((self.work / "old.txt").read_text(), "v2\n",
                          "旧版本应被丢弃, 上游版本应被带下来")
 
+    def test_untracked_dir_matching_upstream_expanded_and_synced(self):
+        """未跟踪目录里文件与上游完全一致时，-uall 展开后按文件判 DROP_UNTRACKED，不误判整目录 KEEP。"""
+        self._write(self.seed / "u_pkg" / "a.py", "same-a\n")
+        self._write(self.seed / "u_pkg" / "sub" / "b.py", "same-b\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "add u_pkg files", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        # 节点仓 HEAD 还没有 u_pkg，工作区手工放着同名同内容未跟踪目录
+        self._write(self.work / "u_pkg" / "a.py", "same-a\n")
+        self._write(self.work / "u_pkg" / "sub" / "b.py", "same-b\n")
+        self.assertIn("?? u_pkg/", git("status", "--porcelain", cwd=self.work).stdout,
+                      "前置：默认 porcelain 确实把目录折叠成 ?? u_pkg/")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.work / "u_pkg" / "a.py").read_text(), "same-a\n")
+        self.assertEqual((self.work / "u_pkg" / "sub" / "b.py").read_text(), "same-b\n")
+        self.assertEqual(git("status", "--porcelain", cwd=self.work).stdout.strip(), "")
+        # 备份 files.tar.gz 中也包含了目录内未跟踪文件（原 ?? dir/ 下 cp -p 目录失败会漏掉）
+        import tarfile
+        baks = sorted((self.state / "repo-sync" / "backups").glob("wip-*"), key=lambda p: p.stat().st_mtime)
+        self.assertTrue(baks)
+        with tarfile.open(baks[-1] / "files.tar.gz") as tf:
+            names = tf.getnames()
+        self.assertTrue(any(n.endswith("u_pkg/a.py") for n in names), f"备份漏了 u_pkg/a.py: {names}")
+
+    def test_untracked_dir_partial_local_only_blocks_with_exact_file_path(self):
+        """目录内混入本地独有文件时，KEEP paths 精确到该文件，不污染其它纯上游同内容文件路径。"""
+        self._write(self.seed / "mixed_pkg" / "tracked_like.py", "up\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "add mixed_pkg file", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        self._write(self.work / "mixed_pkg" / "tracked_like.py", "up\n")
+        self._write(self.work / "mixed_pkg" / "local_only.py", "mine\n")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st.get("status"), "blocked")
+        self.assertEqual(st.get("paths"), ["mixed_pkg/local_only.py"])
+        self.assertTrue((self.work / "mixed_pkg" / "local_only.py").exists())
+        self.assertEqual((self.work / "mixed_pkg" / "tracked_like.py").read_text(), "up\n")
+
     # ── ⑨ 写前备份 ───────────────────────────────────────────────────────
     def test_backup_is_written_before_any_change(self):
         self.upstream_commit(text="v2\n")

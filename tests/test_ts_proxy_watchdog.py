@@ -19,11 +19,15 @@ import datetime
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 WATCHDOG = Path(__file__).resolve().parent.parent / "tools" / "ts_proxy_watchdog.sh"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 STATE_DIR_LITERAL = 'STATE_DIR="/run/ts-proxy-watchdog"'
 
@@ -307,11 +311,10 @@ class _FakeWatchdogEnv(unittest.TestCase):
         script.chmod(0o755)
         # ⚠ stdin=subprocess.DEVNULL: 与仓内 §0.53 已加固写法一致 —— 子进程继承父进程
         #   stdin 是本仓 §0.53 记录过的整轮挂死成因(脚本某条路径去读 stdin ⇒ 永久阻塞)。
-        result = subprocess.run(
+        result = _run_guard.run(
             ["bash", str(script)],
             capture_output=True,
             text=True,
-            stdin=subprocess.DEVNULL,
             env=env,
             timeout=120,
         )

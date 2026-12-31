@@ -25,9 +25,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "sync_derp_dns_pin.sh"
@@ -113,7 +117,7 @@ class DerpDnsPinScriptTests(unittest.TestCase):
         return path.read_text(encoding="utf-8") if path.exists() else None
 
     def _run(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(SCRIPT), *args], capture_output=True, text=True,
+        return _run_guard.run([str(SCRIPT), *args], capture_output=True, text=True,
                               env=self.env, cwd=str(REPO), timeout=180)
 
     # ---- 用例 ----

@@ -22,6 +22,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import derp_map_check
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
+
 # 切换**前**的生效值(2026-12-05 实测; 2026-12-09 控制台改完之后, 它就是现成的漂移样本)
 EFFECTIVE = {
     "Regions": {
@@ -333,7 +336,7 @@ class DerpMapCliExitCodeTests(unittest.TestCase):
         return script
 
     def _run_cli(self, config_path, tailscale):
-        proc = subprocess.run(
+        proc = _run_guard.run(
             [sys.executable, str(self.SCRIPT), "--config", str(config_path),
              "--tailscale", str(tailscale)],
             capture_output=True, text=True, timeout=60)

@@ -68,20 +68,82 @@ def validate_alert_payload(raw) -> str | None:
     return None
 
 
+DEFAULT_MAX_LOG_BYTES = 20 * 1024 * 1024
+
+
+def default_log_file() -> str:
+    env_path = os.environ.get("OBS_GATEWAY_LOG_FILE")
+    if env_path:
+        return env_path
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "alerts.jsonl")
+
+
 class Store:
-    def __init__(self, log_file: str | None):
+    """内存环形 + jsonl 追加持久化；重启回填最近 RING 条并延续计数；写加锁、超限单代轮转。"""
+
+    def __init__(self, log_file: str | None, max_bytes: int | None = None):
         self.deque: collections.deque = collections.deque(maxlen=RING)
         self.total = 0
         self.started = time.time()
-        self.log_file = log_file
+        self.log_file = log_file or None
+        self.max_bytes = max_bytes if max_bytes is not None else int(
+            os.environ.get("OBS_GATEWAY_LOG_MAX_BYTES", str(DEFAULT_MAX_LOG_BYTES)))
+        self._lock = threading.Lock()
+        self._load_existing()
+
+    def _load_existing(self) -> None:
+        if not self.log_file or not os.path.exists(self.log_file):
+            return
+        try:
+            with open(self.log_file, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(item, dict):
+                        self.deque.append(item)
+                        self.total += 1
+        except OSError as exc:
+            print(f"[gateway] load existing log failed: {type(exc).__name__}", file=sys.stderr)
+
+    def _rotate_if_needed(self) -> None:
+        try:
+            if os.path.getsize(self.log_file) > self.max_bytes:
+                os.replace(self.log_file, self.log_file + ".1")
+        except OSError as exc:
+            print(f"[gateway] rotate log failed: {type(exc).__name__}", file=sys.stderr)
 
     def add(self, alerts: list[dict]) -> None:
-        for a in alerts:
-            self.deque.append(a)
-            self.total += 1
+        if not alerts:
+            return
+        with self._lock:
+            for a in alerts:
+                self.deque.append(a)
+                self.total += 1
             if self.log_file:
-                with open(self.log_file, "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(a, ensure_ascii=False) + "\n")
+                try:
+                    lines = "".join(json.dumps(a, ensure_ascii=False) + "\n" for a in alerts)
+                    with open(self.log_file, "a", encoding="utf-8") as fh:
+                        fh.write(lines)
+                    self._rotate_if_needed()
+                except OSError as exc:
+                    print(f"[gateway] append log failed: {type(exc).__name__}", file=sys.stderr)
+
+    def list_alerts(self, limit: int = 50, since: str | None = None) -> tuple[int, list[dict]]:
+        with self._lock:
+            total = self.total
+            items = list(self.deque)
+        if since:
+            items = [a for a in items if str(a.get("created_at", "")) > since]
+        return total, items[-limit:] if limit >= 0 else []
+
+    def stats(self) -> int:
+        with self._lock:
+            return self.total
 
 
 def build_handler(store: Store, token: str | None, on_alert=None):
@@ -104,7 +166,7 @@ def build_handler(store: Store, token: str | None, on_alert=None):
         def do_GET(self):
             u = urlparse(self.path)
             if u.path == "/healthz":
-                self._json(200, {"gateway": "up", "alerts_total": store.total})
+                self._json(200, {"gateway": "up", "alerts_total": store.stats()})
             elif u.path == "/alerts":
                 if not self._auth():
                     self._json(401, {"error": "token required"})
@@ -112,16 +174,14 @@ def build_handler(store: Store, token: str | None, on_alert=None):
                 q = parse_qs(u.query)
                 limit = int(q.get("limit", ["50"])[0])
                 since = q.get("since", [None])[0]
-                items = list(store.deque)
-                if since:
-                    items = [a for a in items if str(a.get("created_at", "")) > since]
-                self._json(200, {"schema": "alerts/1", "total": store.total,
-                                 "alerts": items[-limit:], "authorization_disclaimer": DISCLAIMER})
+                total, items = store.list_alerts(limit, since)
+                self._json(200, {"schema": "alerts/1", "total": total,
+                                 "alerts": items, "authorization_disclaimer": DISCLAIMER})
             elif u.path == "/metrics":
                 lines = [
                     "# HELP obs_gateway_alerts_total alerts accepted",
                     "# TYPE obs_gateway_alerts_total counter",
-                    f"obs_gateway_alerts_total {store.total}",
+                    f"obs_gateway_alerts_total {store.stats()}",
                     "# HELP obs_gateway_uptime_seconds gateway uptime",
                     "# TYPE obs_gateway_uptime_seconds gauge",
                     f"obs_gateway_uptime_seconds {round(time.time() - store.started, 1)}",
@@ -169,12 +229,20 @@ def build_handler(store: Store, token: str | None, on_alert=None):
     return Handler
 
 
-def main() -> int:
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=9210)
     ap.add_argument("--bind", default="127.0.0.1")
-    ap.add_argument("--log-file", default=None, help="append alerts jsonl here")
-    args = ap.parse_args()
+    ap.add_argument("--log-file", default=None,
+                    help="append alerts jsonl here (default: OBS_GATEWAY_LOG_FILE or alerts.jsonl next to script)")
+    args = ap.parse_args(argv)
+    if args.log_file is None:
+        args.log_file = default_log_file()
+    return args
+
+
+def main() -> int:
+    args = parse_args()
     token = os.environ.get("OBS_GATEWAY_TOKEN") or None
     store = Store(args.log_file)
 

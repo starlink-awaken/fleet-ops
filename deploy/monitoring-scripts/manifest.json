@@ -23,9 +23,10 @@
       "file": "alert_gateway.py",
       "live_host": "infra-net-01 (unit-net-01)",
       "live_path": "/home/ops/genesis-observability/alert_gateway.py",
-      "sha256": "f358099ccf210f7d6f3a9474d20b1de1cd1fdde6f6bdc70c1c939a9923f39050",
+      "sha256": "47b5dc6bc9dc56e8bccef3d124a10a35ce503241c57fd570e8bda4f4f3e3407a",
       "captured_at_utc": "2026-12-31T04:26:31Z",
-      "status_note": "active-live 中央告警网关（svc:alerts 后端 9210，支持 OBS_PUSH/ntfy/TG 人通道；当前未传 --log-file 仅内存 ring）"
+      "status_note": "active-live 中央告警网关（svc:alerts 后端 9210）；v2 默认开启 alerts.jsonl 追加持久化、重启回填最近1000条并延续计数、写锁与20MB单代轮转",
+      "original_snapshot_sha256": "f358099ccf210f7d6f3a9474d20b1de1cd1fdde6f6bdc70c1c939a9923f39050"
     },
     {
       "file": "push.py",

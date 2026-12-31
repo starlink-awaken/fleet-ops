@@ -19,6 +19,7 @@ DD="/etc/systemd/system/tailscaled.service.d"
 BACKUP_ROOT="/var/backups"
 DROPIN="40-http-controlplane-proxy.conf"
 CLEAR_DROPIN="90-direct-clean.conf"
+STEADY_AFTER=100
 DRY_RUN=0
 MOCK_DIR=""
 ROLLBACK=""
@@ -27,6 +28,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --proxy) PROXY="${2:-}"; shift 2 ;;
     --schedule) SCHEDULE="${2:-}"; shift 2 ;;
+    --steady-after) STEADY_AFTER="${2:-100}"; shift 2 ;;
     --dropin-dir) DD="${2:-}"; shift 2 ;;
     --backup-root) BACKUP_ROOT="${2:-}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -127,8 +129,8 @@ systemctl restart tailscaled
 echo "== 4. 跨长轮询窗口验收（schedule=$SCHEDULE）=="
 prev=0
 ok_all=1
-online_blips=0
-last_ok=0
+steady_cnt=0
+steady_ok=0
 for point in $SCHEDULE; do
   delta=$((point - prev))
   prev=$point
@@ -137,22 +139,20 @@ for point in $SCHEDULE; do
   read -r b o hc <<< "$st"
   if healthy "$b" "$o" "$hc"; then
     echo "t=${point}s OK ($st)"
-    last_ok=1
+    [ "$point" -ge "$STEADY_AFTER" ] && steady_ok=$((steady_ok + 1))
   elif [ "$b" != "Running" ] || [ "$hc" != "0" ]; then
     echo "t=${point}s HARD_FAIL ($st)" >&2
     ok_all=0
-    last_ok=0
     break
   else
-    # Online 瞬时值抖动但 Health 为空：记录一次软抖动，允许孤立一次且末点必须恢复；连续/末点未恢复判失败
     echo "t=${point}s SOFT_ONLINE_BLIP ($st)"
-    online_blips=$((online_blips + 1))
-    last_ok=0
   fi
+  [ "$point" -ge "$STEADY_AFTER" ] && steady_cnt=$((steady_cnt + 1))
 done
 
-if [ "$ok_all" -ne 1 ] || [ "$last_ok" -ne 1 ] || [ "$online_blips" -gt 1 ]; then
-  echo "验收未通过，自动回滚..." >&2
+# 判据：进入长轮询故障窗口后（t >= STEADY_AFTER，默认 100s）的采样点必须全部健康；
+# 之前的点属于重启初始收敛期只记录软抖动；任何 HARD_FAIL 立即失败。schedule 未覆盖稳态段则拒绝判过。
+if [ "$ok_all" -ne 1 ] || [ "$steady_cnt" -eq 0 ] || [ "$steady_ok" -ne "$steady_cnt" ]; then  echo "验收未通过，自动回滚..." >&2
   restore_from "$bak"
   exit 1
 fi

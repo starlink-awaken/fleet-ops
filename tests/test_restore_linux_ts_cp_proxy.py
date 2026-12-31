@@ -90,6 +90,7 @@ class RestoreTsCpProxyTest(unittest.TestCase):
 
     def test_persistent_online_blip_at_end_auto_rolls_back(self):
         with TemporaryDirectory() as td:
+            # 125/155 稳态段连续软抖动 → 稳态段未全 OK → 回滚
             env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(120, 999, "0"))
             r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
                                  "--backup-root", str(bak_root)], env)
@@ -98,9 +99,19 @@ class RestoreTsCpProxyTest(unittest.TestCase):
             self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
             self.assertFalse((dd / "40-http-controlplane-proxy.conf").exists())
 
-    def test_single_isolated_online_blip_recovers_and_passes(self):
+    def test_initial_convergence_blips_but_tail3_ok_passes(self):
         with TemporaryDirectory() as td:
-            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(120, 130, "0"))
+            # 复刻 i9 实测曲线：20s/60s 初始收敛软抖动，125/155 及以后全 OK → 通过
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(10, 65, "0"))
+            r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 0, msg=r.stderr + r.stdout)
+            self.assertIn("RESULT: PASS", r.stdout)
+            self.assertTrue((dd / "40-http-controlplane-proxy.conf").exists())
+
+    def test_initial_window_blip_recovers_and_passes(self):
+        with TemporaryDirectory() as td:
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(40, 70, "0"))
             r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
                                  "--backup-root", str(bak_root)], env)
             self.assertEqual(r.returncode, 0, msg=r.stderr)

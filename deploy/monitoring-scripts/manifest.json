@@ -76,6 +76,22 @@
       "sha256": "bc5168eb13eadc6a6da78f5601e06faf9adb0141da6048843a3f3c0214b211eb",
       "captured_at_utc": "2026-12-31T04:40:00Z",
       "status_note": "active-live 月度恢复演练入口；v2 失败返回非零退出码并原子更新latest.json"
+    },
+    {
+      "file": "../../tools/i9_journal_forwarder.py",
+      "live_host": "unit-node-04 (i9)",
+      "live_path": "/usr/local/sbin/i9-journal-forwarder.py",
+      "sha256": "aaa9c29b31688b34828dfd5d45acb0d8ca0469f4109e026ec7b4d9ab6f2151d6",
+      "captured_at_utc": "2026-12-31T06:25:00Z",
+      "status_note": "active-live i9 journal 实时外发转发端（systemd i9-journal-forwarder.service，128M/10%CPU 上限、2000 行有界队列+断流重连补发）"
+    },
+    {
+      "file": "../../tools/i9_journal_receiver.py",
+      "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
+      "live_path": "/opt/genesis/monitoring/i9-forensics/receiver.py",
+      "sha256": "073242164d3e4a85bab01f4da0f427dfc71281e46d3cf88a8a1421f326d45c60",
+      "captured_at_utc": "2026-12-31T06:25:00Z",
+      "status_note": "active-live i9 journal 取证接收端（systemd i9-forensics-receiver.service，LAN 192.168.77.214:15140 仅放行 i9，0600 落盘保留 3 天）"
     }
   ]
 }

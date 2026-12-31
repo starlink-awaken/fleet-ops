@@ -33,6 +33,11 @@ HOST_TRANSPORTS = {
          "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"), "-o", "IdentitiesOnly=yes",
          "root@192.168.77.33"], "python3", True,
     ),
+    "unit-node-04 (i9)": (
+        ["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=8", "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"),
+         "-o", "IdentitiesOnly=yes", "root@192.168.77.215"], "python3", False,
+    ),
 }
 
 REMOTE_PY = (

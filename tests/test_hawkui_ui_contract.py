@@ -182,6 +182,17 @@ class UiContract(unittest.TestCase):
         self.assertIn("全部可达", text)
         self.assertNotIn("在线 <b>", text)
         self.assertIn("expireServiceHealth", script)
+        self.assertIn('up: "正常"', script)
+        self.assertIn('label: "正常"', script)
+        self.assertNotIn("在线 <b>", text)
+
+    def test_topology_shows_degraded_banner_when_read_fails_or_snapshot_unknown(self):
+        script = (WEB / "app.js").read_text()
+        text = html()
+        self.assertIn('v-if="topoStale" class="topo-stale-banner"', text)
+        self.assertIn("topoUnavailable.value = true", script)
+        self.assertIn("topoObservedAt.value = Date.now() / 1000", script)
+        self.assertIn("const topoStale = computed(() => overviewSnapshotUnknown.value", script)
 
     def test_service_health_sample_expires_locally_before_next_poll(self):
         script = (WEB / "app.js").read_text()

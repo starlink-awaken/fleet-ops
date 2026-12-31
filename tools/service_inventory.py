@@ -393,14 +393,12 @@ TRACKED_SELF_FILES = (
 
 def _discover_with_via_fallback(target: str, cid: str, ssh_user: str | None,
                                 legacy: bool, meta: dict):
-    """先直连；若主机声明 reach=via（ShieldsUp 沙箱等阻断入站）且仓内有 ssh_config.fleet，回退用别名走配置内 ProxyJump。"""
+    """先按 tailnet_ip 直连；若主机声明 reach=via（ShieldsUp 阻断入站），回退用规范别名走本机默认 ssh config 中的 ProxyJump 入口。"""
     d = discover_on(target, user=ssh_user, legacy_py36=legacy)
     if not d.get("ok") and meta.get("reach") == "via" and meta.get("via"):
-        cfg = REPO / "generated" / "ssh_config.fleet"
-        if cfg.is_file():
-            d2 = discover_on(cid, user=ssh_user, legacy_py36=legacy, ssh_config=str(cfg))
-            if d2.get("ok"):
-                return d2
+        d2 = discover_on(cid, user=ssh_user, legacy_py36=legacy)
+        if d2.get("ok"):
+            return d2
     return d
 
 

@@ -91,7 +91,7 @@ class ServiceInventoryViaFallbackTests(unittest.TestCase):
             self.assertTrue(r.get("ok"))
             self.assertEqual(m_disc.call_count, 2)
             self.assertEqual(m_disc.call_args_list[1].args[0], "vm-browser-01")
-            self.assertIn("ssh_config.fleet", m_disc.call_args_list[1].kwargs["ssh_config"])
+            self.assertIsNone(m_disc.call_args_list[1].kwargs.get("ssh_config"))
 
             m_disc.reset_mock()
             m_disc.side_effect = None

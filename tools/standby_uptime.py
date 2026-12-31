@@ -35,6 +35,7 @@ F4 完整接管演练要停主中枢，而 T01 三十日观察窗（12-12→01-1
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -57,7 +58,48 @@ def sh(cmd: list[str] | str, timeout: int = 600) -> subprocess.CompletedProcess:
                           errors="replace")
 
 
+REPO = Path(__file__).resolve().parent.parent
+TRACKED_REMOTE_FILES = [
+    "tools/service_inventory.py",
+    "tools/discover_services.py",
+    "inventory/hosts.toml",
+    "config/tailscale-service-registry.toml",
+]
+
+
+def _probe_remote_shas() -> dict[str, str] | None:
+    files = " ".join(TRACKED_REMOTE_FILES)
+    p = sh([
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", STANDBY,
+        f"cd ~/Project/fleet-ops && /usr/bin/shasum -a 256 {files}",
+    ], timeout=25)
+    if p.returncode != 0:
+        return None
+    out = {}
+    for line in (p.stdout or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and len(parts[0]) == 64:
+            out[parts[1].strip()] = parts[0]
+    return out if out else None
+
+
+def _compute_script_drift(remote_shas: dict[str, str] | None) -> list[str] | None:
+    """返回与中枢本地文件 SHA-256 不一致的路径；远端探测失败返回 None（UNKNOWN）。"""
+    if remote_shas is None:
+        return None
+    drift = []
+    for rel in TRACKED_REMOTE_FILES:
+        lp = REPO / rel
+        if not lp.is_file():
+            continue
+        local_sha = hashlib.sha256(lp.read_bytes()).hexdigest()
+        if remote_shas.get(rel) != local_sha:
+            drift.append(rel)
+    return drift
+
+
 def run_once() -> dict:
+    remote_shas = _probe_remote_shas()
     t0 = time.time()
     p = sh([
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", STANDBY,
@@ -70,6 +112,7 @@ def run_once() -> dict:
         "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "day": datetime.now().strftime("%Y-%m-%d"),
         "elapsed_s": elapsed,
+        "script_drift": _compute_script_drift(remote_shas),
         "ok": False,
     }
     if not raw.startswith("{"):
@@ -155,6 +198,11 @@ def main() -> int:
               f"  服务 {rec['service_rows']} 项  耗时 {rec['elapsed_s']}s")
         if rec.get("error_nodes"):
             print(f"  未采到: {', '.join(rec['error_nodes'])}")
+        drift = rec.get("script_drift")
+        if drift:
+            print(f"  ⚠ 备用机脚本/清单与中枢不一致 {len(drift)} 项: {', '.join(drift)}")
+        elif drift is None:
+            print("  脚本/清单漂移探测失败（UNKNOWN）")
     else:
         print(f"  FAIL  {rec['day']}  {rec.get('error','')[:120]}")
     print(f"  已追加到 {HIST}")

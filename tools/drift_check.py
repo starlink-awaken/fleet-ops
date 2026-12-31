@@ -347,6 +347,16 @@ def reset_suspicion(hosts: list[dict], state: dict) -> dict:
     return out
 
 
+def reset_suspect_findings(hosts: list[dict], state: dict) -> list[dict]:
+    """重置哨兵 findings；expected_offline 宿主按 info 呈现（属主已知并接受该离线）。"""
+    offline = {str(h.get("id")) for h in hosts if h.get("expected_offline")}
+    return [
+        {"kind": "reset-suspect", "key": hid,
+         "severity": "info" if hid in offline else "warn", "msg": msg}
+        for hid, msg in reset_suspicion(hosts, state).items()
+    ]
+
+
 def parse_calendar_rows(text: str) -> tuple[list[dict], list[dict]]:
     """解析人读日历里的两张到期表: 一次性到期行 与 周期事件行。
 
@@ -1252,8 +1262,7 @@ def run(*, notify_on: bool = False) -> dict:
         findings += repo_sync_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
-    for hid, msg in reset_suspicion(hosts, state).items():
-        findings.append({"kind": "reset-suspect", "key": hid, "severity": "warn", "msg": msg})
+    findings += reset_suspect_findings(hosts, state)
     # swap 残留判定(2026-12-10): swap 占用高位 ≠ 当前内存压力 ⇒ ⇒ 只报警不抑制。
     # 只有中枢的 state.json 里有全队指标 ⇒ ⇒ 这条只在中枢上查(同 collect-launch)。
     swap_cov: dict = {}

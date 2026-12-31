@@ -26,6 +26,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import derp_tls_check  # noqa: E402
+import fleetlib  # noqa: E402
 
 # 告警主机固定值: run() 默认取 local_host_id()/主机名, 随机器变 ⇒ 断言不可复现。
 MAP_HOST = "test-derp-host"
@@ -164,10 +165,13 @@ class DerpTlsCheckTests(unittest.TestCase):
             self.assertEqual(out["ok_count"], 0)
             self.assertEqual(sorted(seen), EXPECTED_TARGETS)
             # 每个物理 host 各发一条聚合告警，不按 region 重复发送。
+            # 清单中 expected_offline 的宿主（属主已知并接受离线）按 info 呈现。
+            offline_hosts = {str(h["id"]) for h in fleetlib.load_inventory() if h.get("expected_offline")}
             sent = [(c.args[0], c.args[1], c.args[2]) for c in m_send.call_args_list]
             self.assertEqual(
                 {(host, check, sev) for host, check, sev in sent},
-                {(host, "derp-tls", "crit") for host in EXPECTED_HOSTS},
+                {(host, "derp-tls", "info" if host in offline_hosts else "crit")
+                 for host in EXPECTED_HOSTS},
             )
             # 地图本身健康 ⇒ 解 derp-map；失败端点的 derp-tls/derp-cert 不得被解。
             resolved_pairs = [c.args for c in m_resolve.call_args_list]
@@ -667,3 +671,42 @@ class DerpEgressGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExpectedOfflineSeverityTest(unittest.TestCase):
+    """清单 expected_offline 的宿主：拨测失败按 info 呈现（与 reach_severity 口径一致）。"""
+
+    def test_expected_offline_host_downgrades_derp_tls_to_info(self):
+        out = {
+            "ts": 0.0, "ok_count": 6, "failed_count": 1, "total": 7, "probe_count": 7,
+            "map_status": "OK", "missing_regions": [], "unsupported_regions": [],
+            "endpoints": [
+                {"host_id": "bwg3", "label": "derp-bwg3", "hostname": "176.122.177.208",
+                 "port": 8443, "region_id": 903, "ok": False, "latency_ms": 21.0,
+                 "cert_days_left": None, "error": "TimeoutError: timed out", "phase": "TCP",
+                 "http_status": None},
+            ],
+        }
+        with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+             mock.patch.object(derp_tls_check.notify, "resolve"):
+            derp_tls_check.update_alerts(out, MAP_HOST, 14.0, expected_offline={"bwg3"})
+
+        hid, check, sev, _msg = m_send.call_args.args
+        self.assertEqual((hid, check, sev), ("bwg3", "derp-tls", "info"))
+
+    def test_without_expected_offline_stays_warn(self):
+        out = {
+            "ts": 0.0, "ok_count": 6, "failed_count": 1, "total": 7, "probe_count": 7,
+            "map_status": "OK", "missing_regions": [], "unsupported_regions": [],
+            "endpoints": [
+                {"host_id": "bwg3", "label": "derp-bwg3", "hostname": "176.122.177.208",
+                 "port": 8443, "region_id": 903, "ok": False, "latency_ms": 21.0,
+                 "cert_days_left": None, "error": "TimeoutError: timed out", "phase": "TCP",
+                 "http_status": None},
+            ],
+        }
+        with mock.patch.object(derp_tls_check.notify, "send") as m_send, \
+             mock.patch.object(derp_tls_check.notify, "resolve"):
+            derp_tls_check.update_alerts(out, MAP_HOST, 14.0)
+        hid, check, sev, _msg = m_send.call_args.args
+        self.assertEqual((hid, check, sev), ("bwg3", "derp-tls", "warn"))

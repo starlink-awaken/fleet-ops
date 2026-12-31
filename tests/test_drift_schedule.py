@@ -52,6 +52,16 @@ class ResetSuspicionTests(unittest.TestCase):
                                         {"hosts": {"x": {"state": "down"}}})
         self.assertIn("x", r)
 
+    def test_expected_offline_host_is_info_not_warn(self):
+        self._freeze(1)
+        hosts = [{"id": "bwg3", "reset_day": 2, "expected_offline": True},
+                 {"id": "bwg2", "reset_day": 2}]
+        findings = drift_check.reset_suspect_findings(
+            hosts, {"hosts": {"bwg3": {"state": "down"}, "bwg2": {"state": "down"}}})
+        by_key = {f["key"]: f for f in findings}
+        self.assertEqual(by_key["bwg3"]["severity"], "info")
+        self.assertEqual(by_key["bwg2"]["severity"], "warn")
+
 
 class ScheduleCheckTests(unittest.TestCase):
     """声明 vs plist 对账: 一致/缺失/漂移三态 + parse_kind 语法。"""

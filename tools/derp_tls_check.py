@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Callable
 
 import notify
-from fleetlib import local_host_id, state_dir as default_state_dir
+from fleetlib import load_inventory, local_host_id, state_dir as default_state_dir
 
 # 在册 DERP 中继(按 region 登记) —— **由 config/derp_map.toml 派生, 不再手抄第二份**。
 #
@@ -441,7 +441,8 @@ def write_result(directory: Path, out: dict[str, object]) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
+def update_alerts(out: dict, map_host: str, cert_warn_days: float,
+                  expected_offline: set[str] | None = None) -> None:
     """告警按**物理 host** 聚合: 同一台机上的多个 region 共用一条告警键。
 
     为什么必须聚合: 2026-12-09 region 901 切到 derp.fshwjw.top 之后, 900 与 901 是
@@ -462,10 +463,14 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
     else:
         notify.resolve(map_host, "derp-map")
     fail_sev = "crit" if out["failed_count"] >= 2 else "warn"
+    # 清单里标了 expected_offline 的宿主（属主已知并接受的临时离线）⇒ 按 info 呈现，
+    # 与 collect.reach_severity 的口径一致（expected = info），不再按故障 warn/crit。
+    offline = set(expected_offline or ())
     by_host: dict[str, list[dict]] = {}
     for item in results:
         by_host.setdefault(str(item["host_id"]), []).append(item)
     for hid, items in by_host.items():
+        host_fail_sev = "info" if hid in offline else fail_sev
         # ⚠ "不适用"**不算失败**(2026-12-11 §0.77): 本机没有直连出口时, 拨测压根
         #   测不到中继 ⇒ ⇒ 把它算成失败 = 构造性假阴性 ⇒ ⇒ 这里把它排除在失败集之外,
         #   并把 derp-tls / derp-cert 解掉(它们从未在本机成立过)。
@@ -477,7 +482,7 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
                 for item in failed
             )
             notify.send(
-                hid, "derp-tls", fail_sev,
+                hid, "derp-tls", host_fail_sev,
                 f"DERP 拨测失败: {detail} (通过 {out['ok_count']}/{out['total']})",
             )
         else:
@@ -501,7 +506,7 @@ def update_alerts(out: dict, map_host: str, cert_warn_days: float) -> None:
         days = min(days_values)
         if days < cert_warn_days:
             labels = ", ".join(str(item["label"]) for item in items)
-            notify.send(hid, "derp-cert", "warn",
+            notify.send(hid, "derp-cert", "info" if hid in offline else "warn",
                         f"{labels} ({items[0]['hostname']}) 证书将在 {days:.1f} 天后过期")
         else:
             notify.resolve(hid, "derp-cert")
@@ -589,7 +594,12 @@ def run(
     }
     write_result(state_dir if state_dir is not None else default_state_dir(), out)
     if notify_on:
-        update_alerts(out, map_alert_host or local_host_id() or socket.gethostname().split(".")[0], cert_warn_days)
+        try:
+            offline_ids = {str(h["id"]) for h in load_inventory() if h.get("expected_offline")}
+        except Exception:  # noqa: BLE001 清单读不到时不改变既有告警口径
+            offline_ids = set()
+        update_alerts(out, map_alert_host or local_host_id() or socket.gethostname().split(".")[0], cert_warn_days,
+                      expected_offline=offline_ids)
     return out
 
 

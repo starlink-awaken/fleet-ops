@@ -1618,7 +1618,7 @@ service = "ts-controlplane-proxy"
 transport = "tcp"
 api = "none"
 bind = "127.0.0.1"
-status = "active"
+status = "retired"
 note = "Tailscale 控制面代理回环前端，仅供本机使用。"
 
 [[endpoint]]
@@ -1629,7 +1629,7 @@ service = "ts-controlplane-proxy"
 transport = "tcp"
 api = "none"
 bind = "192.168.77.31"
-status = "active"
+status = "retired"
 note = "Tailscale 控制面代理单位 LAN 前端，按现役来源白名单限制访问。"
 
 [[endpoint]]
@@ -1640,7 +1640,7 @@ service = "ts-proxy-tunnel-sv"
 transport = "tcp"
 api = "none"
 bind = "127.0.0.1"
-status = "active"
+status = "retired"
 note = "控制面代理的本机回环隧道，由 ts-proxy-tunnel-sv.service 管理。"
 
 [[endpoint]]
@@ -1651,7 +1651,7 @@ service = "ts-proxy-tunnel-wg-hk"
 transport = "tcp"
 api = "none"
 bind = "127.0.0.1"
-status = "active"
+status = "retired"
 note = "控制面代理的本机回环隧道，由 ts-proxy-tunnel-wg-hk.service 管理。"
 
 [[endpoint]]
@@ -1673,7 +1673,7 @@ service = "wireguard"
 transport = "udp"
 api = "none"
 bind = "0.0.0.0"
-status = "active"
+status = "retired"
 note = "A 现有 WireGuard 的 IPv4 UDP 监听，由本机监听审计核对。"
 
 [[endpoint]]
@@ -1684,7 +1684,7 @@ service = "wireguard"
 transport = "udp"
 api = "none"
 bind = "::"
-status = "active"
+status = "retired"
 note = "A 现有 WireGuard 的 IPv6 UDP 监听，由本机监听审计核对。"
 
 [[endpoint]]
@@ -1991,3 +1991,214 @@ function = "单位 77 段接入交换机(8 口网管, 无 PoE, 32 VLAN, 4 聚合
 verified_at = "2026-12-04"
 evidence = "设备自身 /js/libs/macro_config.js 自报 PRODUCT_MODEL=TEG2208D / MAX_SWITCH_PORTS=8 / TLS_COPPER_PORT_COUNT=8 / SUPPORT_POE=n / MAX_SWITCH_VLANS=32 / TLS_AGG_PORT_COUNT=4 / THEME_NAME=TENDA; 登录页为 Vue+EasyUI SPA; OUI 0c:85:09 = SHEN ZHEN TENDA TECHNOLOGY"
 notes = "⚠ 地址已从 .102 漂到 .201(docs/NETWORK-ARCHITECTURE.md 原记 .102 已过期, 同步订正); ⚠ 历史上 7 口有 2550 接收错误, 现端口状态需登入复核 —— 未登录, 不臆测端口状态"
+
+[[endpoint]]
+id = "infra-ops-01-loopback-tcp-18080"
+host = "infra-ops-01"
+port = 18080
+service = "ops-origin"
+transport = "http"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-ops-01-loopback-tcp-18500"
+host = "infra-ops-01"
+port = 18500
+service = "loopback-tcp-18500"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-ops-01-loopback-tcp-18690"
+host = "infra-ops-01"
+port = 18690
+service = "loopback-tcp-18690"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-6053"
+host = "infra-net-01"
+port = 6053
+service = "loopback-tcp-6053"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-9090"
+host = "infra-net-01"
+port = 9090
+service = "loopback-tcp-9090"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-9210"
+host = "infra-net-01"
+port = 9210
+service = "loopback-tcp-9210"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17800"
+host = "infra-net-01"
+port = 17800
+service = "loopback-tcp-17800"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17801"
+host = "infra-net-01"
+port = 17801
+service = "loopback-tcp-17801"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17802"
+host = "infra-net-01"
+port = 17802
+service = "loopback-tcp-17802"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17803"
+host = "infra-net-01"
+port = 17803
+service = "loopback-tcp-17803"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17804"
+host = "infra-net-01"
+port = 17804
+service = "loopback-tcp-17804"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17805"
+host = "infra-net-01"
+port = 17805
+service = "loopback-tcp-17805"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17806"
+host = "infra-net-01"
+port = 17806
+service = "loopback-tcp-17806"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17807"
+host = "infra-net-01"
+port = 17807
+service = "loopback-tcp-17807"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17808"
+host = "infra-net-01"
+port = 17808
+service = "loopback-tcp-17808"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17809"
+host = "infra-net-01"
+port = 17809
+service = "loopback-tcp-17809"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17810"
+host = "infra-net-01"
+port = 17810
+service = "loopback-tcp-17810"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17811"
+host = "infra-net-01"
+port = 17811
+service = "loopback-tcp-17811"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17812"
+host = "infra-net-01"
+port = 17812
+service = "loopback-tcp-17812"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-17813"
+host = "infra-net-01"
+port = 17813
+service = "loopback-tcp-17813"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"
+[[endpoint]]
+id = "infra-net-01-loopback-tcp-18640"
+host = "infra-net-01"
+port = 18640
+service = "loopback-tcp-18640"
+transport = "tcp"
+api = "none"
+bind = "127.0.0.1"
+status = "active"
+note = "2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。"

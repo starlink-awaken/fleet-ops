@@ -4,7 +4,7 @@
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 > UDP 通配监听按地址族登记。全部接口描述绑定范围，实际可达性由网络策略决定。
 
-共 **71** 条端点。
+共 **92** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -38,6 +38,26 @@
 | `compute-i9-01-lm-studio` | `compute-i9-01` | 1234 | lm-studio | `100.99.19.109` | 跨网(tailnet) | lm-studio-native | planned |
 | `y7000p-lm-studio` | `y7000p` | 1234 | lm-studio | `100.64.43.36` | 跨网(tailnet) | lm-studio-native | active |
 | `infer-01-lmlink-co` | `infer-01` | 39855 | lmlink-co | `*` | 全部接口 | none | active |
+| `infra-net-01-loopback-tcp-17800` | `infra-net-01` | 17800 | loopback-tcp-17800 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17801` | `infra-net-01` | 17801 | loopback-tcp-17801 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17802` | `infra-net-01` | 17802 | loopback-tcp-17802 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17803` | `infra-net-01` | 17803 | loopback-tcp-17803 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17804` | `infra-net-01` | 17804 | loopback-tcp-17804 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17805` | `infra-net-01` | 17805 | loopback-tcp-17805 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17806` | `infra-net-01` | 17806 | loopback-tcp-17806 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17807` | `infra-net-01` | 17807 | loopback-tcp-17807 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17808` | `infra-net-01` | 17808 | loopback-tcp-17808 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17809` | `infra-net-01` | 17809 | loopback-tcp-17809 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17810` | `infra-net-01` | 17810 | loopback-tcp-17810 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17811` | `infra-net-01` | 17811 | loopback-tcp-17811 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17812` | `infra-net-01` | 17812 | loopback-tcp-17812 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-17813` | `infra-net-01` | 17813 | loopback-tcp-17813 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-ops-01-loopback-tcp-18500` | `infra-ops-01` | 18500 | loopback-tcp-18500 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-18640` | `infra-net-01` | 18640 | loopback-tcp-18640 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-ops-01-loopback-tcp-18690` | `infra-ops-01` | 18690 | loopback-tcp-18690 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-6053` | `infra-net-01` | 6053 | loopback-tcp-6053 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-9090` | `infra-net-01` | 9090 | loopback-tcp-9090 | `127.0.0.1` | 仅本机 | none | active |
+| `infra-net-01-loopback-tcp-9210` | `infra-net-01` | 9210 | loopback-tcp-9210 | `127.0.0.1` | 仅本机 | none | active |
 | `control-01-magpie` | `control-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-magpie` | `infer-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
 | `studio-01-magpie` | `studio-01` | 3425 | magpie | `*` | 全部接口 | openai-v1 | active |
@@ -61,6 +81,7 @@
 | `infra-net-01-ops-https` | `infra-net-01` | 9443 | ops-https | `*` | 全部接口 | none | active |
 | `infra-ops-01-ops-origin` | `infra-ops-01` | 18080 | ops-origin | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `infra-ops-01-ops-origin-lan` | `infra-ops-01` | 18080 | ops-origin | `192.168.77.31` | 同网段 | none | active |
+| `infra-ops-01-loopback-tcp-18080` | `infra-ops-01` | 18080 | ops-origin | `127.0.0.1` | 仅本机 | none | active |
 | `bot-05-pbs` | `bot-05` | 8007 | pbs-api | `*` | 全部接口 | none | active |
 | `infer-01-preseed-http` | `infer-01` | 8088 | preseed-http | `192.168.77.2` | 同网段 | none | active |
 | `exec-host-01-pve-web-ui` | `exec-host-01` | 8006 | pve-web-ui | `192.168.77.10` | 同网段 | none | active |
@@ -70,12 +91,12 @@
 | `studio-01-splash-8002` | `studio-01` | 8002 | splash | `*` | 全部接口 | openai-v1 | active |
 | `unit-studio-01-splash-8002` | `unit-studio-01` | 8002 | splash | `100.124.50.75` | 跨网(tailnet) | openai-v1 | active |
 | `bot-01-ssh` | `bot-01` | 22 | ssh | `100.99.63.14` | 跨网(tailnet) | none | active |
-| `infra-ops-01-controlplane-proxy-local` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `127.0.0.1` | 仅本机 | none | active |
-| `infra-ops-01-controlplane-proxy-lan` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `192.168.77.31` | 同网段 | none | active |
-| `infra-ops-01-proxy-tunnel-sv` | `infra-ops-01` | 17891 | ts-proxy-tunnel-sv | `127.0.0.1` | 仅本机 | none | active |
-| `infra-ops-01-proxy-tunnel-wg-hk` | `infra-ops-01` | 17893 | ts-proxy-tunnel-wg-hk | `127.0.0.1` | 仅本机 | none | active |
-| `infra-ops-01-wireguard-v4` | `infra-ops-01` | 52513 | wireguard | `0.0.0.0` | 全部接口 | none | active |
-| `infra-ops-01-wireguard-v6` | `infra-ops-01` | 52513 | wireguard | `::` | 全部接口 | none | active |
+| `infra-ops-01-controlplane-proxy-local` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `127.0.0.1` | 仅本机 | none | retired |
+| `infra-ops-01-controlplane-proxy-lan` | `infra-ops-01` | 17890 | ts-controlplane-proxy | `192.168.77.31` | 同网段 | none | retired |
+| `infra-ops-01-proxy-tunnel-sv` | `infra-ops-01` | 17891 | ts-proxy-tunnel-sv | `127.0.0.1` | 仅本机 | none | retired |
+| `infra-ops-01-proxy-tunnel-wg-hk` | `infra-ops-01` | 17893 | ts-proxy-tunnel-wg-hk | `127.0.0.1` | 仅本机 | none | retired |
+| `infra-ops-01-wireguard-v4` | `infra-ops-01` | 52513 | wireguard | `0.0.0.0` | 全部接口 | none | retired |
+| `infra-ops-01-wireguard-v6` | `infra-ops-01` | 52513 | wireguard | `::` | 全部接口 | none | retired |
 | `unit-mac-03-world-observatory` | `unit-mac-03` | 18633 | world-observatory | `127.0.0.1` | 仅本机 | dash | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-zg-server` | `infer-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
@@ -217,3 +238,24 @@
 - **`infra-net-01-ops-https`** —— 235H 私有运维入口。健康检查校验系统解析、登记证书、网关存活、中央采集就绪和摘要来源 unit-mac-03。
 - **`unit-mac-03-hawkui-fleet`** —— HawkUI-Fleet 多机运维面板宿主。unit-mac-03 是 fleet-ops 采集中枢(state.json 真源写方), 本端点与采集同源, 面板读数不跨机复制。2026-12-09 实测绑定 127.0.0.1:3000, 对外经 Tailscale Serve 以 svc:hawkui-fleet 发布(tailnet only), 不开公网端口。⚠ 面板自带 /api/exec 写端点, Serve 发布面沿用该鉴权边界, 后续如需收口须另做决策。
 - **`unit-mac-03-world-observatory`** —— 世界观察台 V0.1(只读战略驾驶舱)宿主。unit-mac-03 上有 genesis-collaboration 工作区副本, 观察台直接读取本机 mailbox/evidence/status, 不经跨机拉取。2026-12-09 实测绑定 127.0.0.1:18633, GET-ONLY + Host 白名单(仅 127.0.0.1/localhost); 对外经 Tailscale Serve 以 svc:world-observatory 发布时由 Serve 按 MagicDNS 名回写 Host 以通过白名单。⚠ 观察台无写端点, 符合只读边界。
+- **`infra-ops-01-loopback-tcp-18080`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-ops-01-loopback-tcp-18500`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-ops-01-loopback-tcp-18690`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-6053`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-9090`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-9210`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17800`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17801`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17802`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17803`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17804`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17805`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17806`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17807`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17808`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17809`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17810`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17811`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17812`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-17813`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-net-01-loopback-tcp-18640`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。

@@ -200,7 +200,9 @@ def read_state() -> dict:
                 for host_id, host in candidate["hosts"].items()
             ):
                 raise ValueError("invalid_snapshot_shape")
-            if not isinstance(candidate.get("ts"), (int, float)) or isinstance(candidate.get("ts"), bool) or not math.isfinite(candidate["ts"]) or candidate["ts"] <= 0:
+            # Reuse the same strict chronology as the observation projection. Comparing a
+            # large JSON integer before a float conversion also avoids OverflowError.
+            if not valid_epoch(candidate.get("ts"), time.time()):
                 raise ValueError("invalid_snapshot_timestamp")
             if candidate.get("selected_host_ids") is not None and not isinstance(candidate.get("selected_host_ids"), list):
                 raise ValueError("invalid_snapshot_selected_hosts")
@@ -213,6 +215,10 @@ def read_state() -> dict:
             _cache["state_error"] = None
         except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError):
             _cache["state_error"] = "invalid_snapshot"
+    # An unchanged cache can become temporally invalid after a clock correction.
+    # Retain it as historical input, but revalidate on the next read before trusting it.
+    if _cache["state"] is not None and not valid_epoch(_cache["state"].get("ts"), time.time()):
+        _cache["state_error"] = _cache["state_error"] or "invalid_snapshot"
     return _cache["state"] or {"ts": 0, "hosts": {}}
 
 
@@ -474,6 +480,10 @@ def build_snapshot() -> dict:
     state_error = _cache.get("state_error")
     now = time.time()
     age = state_age(state, now)
+    # Preserve the distinction between an invalid observation and ordinary stale history,
+    # including a clock change between read_state() and this projection.
+    if not valid_epoch(state.get("ts"), now):
+        state_error = state_error or "invalid_snapshot"
     confirm = reach_confirm()
     hosts = {}
     for hid, h in state.get("hosts", {}).items():

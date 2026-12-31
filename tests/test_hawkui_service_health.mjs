@@ -310,3 +310,75 @@ test('topology goes stale when its sample is older than the freshness clock', as
   assert.equal(overview.setup.topoUnavailable.value, false);
   assert.ok(overview.setup.topoStale, 'topoStale 必须暴露给模板');
 });
+
+test('independent service sections survive core expiry only until their own reviewed deadline', async t => {
+  const overview = startOverview(url => Promise.resolve(response({groups: [], thresholds: []})));
+  t.after(overview.stop);
+  await settle();
+  const {expireServiceHealth} = overview.helpers();
+  const source = { state: "FRESH", observed_at: 1000, ttl_seconds: 660, endpoints: { a: {status: "PASS"} },
+    coverage: { observed: 1 }, access_path: "a-ssh",
+    role_health: {state: "FRESH", published_at: 1060, roles: {}},
+    unit_service_health: {state: "FRESH", observed_at: 1060, hosts: {}},
+    listener_inventory: {state: "FRESH", observed_at: 1060, nodes: {}},
+    section_valid_until_epoch: {role_health: 1720, unit_service_health: 1720, listener_inventory: 1720} };
+  assert.equal(expireServiceHealth(source, 1659999).endpoints.a.status, "PASS");
+  const atCoreBoundary = expireServiceHealth(source, 1660000);
+  assert.equal(atCoreBoundary.state, "STALE");
+  assert.equal(atCoreBoundary.endpoints, undefined);
+  assert.equal(atCoreBoundary.coverage, undefined);
+  assert.equal(atCoreBoundary.access_path, "a-ssh");
+  for (const key of ["role_health", "unit_service_health", "listener_inventory"]) {
+    assert.equal(atCoreBoundary[key].state, "FRESH", key);
+    assert.equal(expireServiceHealth(atCoreBoundary, 1719999)[key].state, "FRESH", key);
+    assert.equal(expireServiceHealth(atCoreBoundary, 1720000)[key].state, "STALE", key);
+  }
+  const ended = expireServiceHealth(atCoreBoundary, 1720000);
+  assert.equal(ended.role_health.roles, undefined);
+  assert.equal(ended.unit_service_health.hosts, undefined);
+  assert.equal(ended.listener_inventory.nodes, undefined);
+  const legacy = {...source};
+  delete legacy.section_valid_until_epoch;
+  assert.equal(expireServiceHealth(legacy, 1660000).role_health.state, "UNAVAILABLE");
+});
+
+test('section earlier expiry does not retire a still current core, and delayed fresh response is retired on receipt', async t => {
+  let finish;
+  const overview = startOverview(url => url === "/api/service-health"
+    ? new Promise(resolve => {finish = resolve;})
+    : Promise.resolve(response({groups: [], thresholds: []})));
+  t.after(overview.stop);
+  await settle();
+  const {expireServiceHealth} = overview.helpers();
+  const early = {state: "FRESH", observed_at: 1000, ttl_seconds: 660, endpoints: {a: {status: "PASS"}},
+    role_health: {state: "FRESH", published_at: 900, roles: {}},
+    section_valid_until_epoch: {role_health: 1560}};
+  const observed = expireServiceHealth(early, 1560000);
+  assert.equal(observed.endpoints.a.status, "PASS");
+  assert.equal(observed.role_health.state, "STALE");
+  const now = Math.floor(Date.now()/1000);
+  finish(response({state: "FRESH", observed_at: now-700, ttl_seconds: 660, endpoints: {a: {status: "PASS"}},
+    listener_inventory: {state: "FRESH", observed_at: now-60, nodes: {}},
+    section_valid_until_epoch: {listener_inventory: now+600}}));
+  await settle();
+  assert.equal(overview.setup.serviceHealth.value.state, "STALE");
+  assert.equal(overview.setup.serviceHealth.value.endpoints, undefined);
+  assert.equal(overview.setup.serviceHealth.value.listener_inventory.state, "FRESH");
+});
+
+test('section freshness metadata fails closed and does not promote fallback evidence', async t => {
+  const overview = startOverview(url => Promise.resolve(response({groups: [], thresholds: []})));
+  t.after(overview.stop);
+  await settle();
+  const {expireServiceHealth} = overview.helpers();
+  const core = {state: "FRESH", observed_at: 1000, ttl_seconds: 660, endpoints: {a: {status: "PASS"}},
+    listener_inventory: {state:"FRESH", observed_at: 1060, nodes:{}}, section_valid_until_epoch: {}};
+  assert.equal(expireServiceHealth(core, 1600000).listener_inventory.state, "UNAVAILABLE");
+  const fallback = {...core, access_path:"m6-ssh", section_valid_until_epoch:{listener_inventory:1720}};
+  assert.equal(expireServiceHealth(fallback, 1660001).access_path, "m6-ssh");
+  assert.equal(expireServiceHealth(fallback, 1660001).listener_inventory.state, "UNAVAILABLE");
+  const independent = {...core, state:"STALE", section_valid_until_epoch:{listener_inventory:1720}};
+  delete independent.endpoints;
+  assert.equal(expireServiceHealth(independent, 1660001).listener_inventory.state, "FRESH");
+  assert.equal(expireServiceHealth(independent, 1720001).listener_inventory.state, "STALE");
+});

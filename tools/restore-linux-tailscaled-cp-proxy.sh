@@ -140,6 +140,9 @@ for point in $SCHEDULE; do
   if healthy "$b" "$o" "$hc"; then
     echo "t=${point}s OK ($st)"
     [ "$point" -ge "$STEADY_AFTER" ] && steady_ok=$((steady_ok + 1))
+  elif [ "$b" = "Starting" ]; then
+    # Starting 是 tailscaled 拉取初始 netmap 的正常中间态（非故障），记为软启动观察；稳态段仍须 Running+Online+Health=[] 全过
+    echo "t=${point}s SOFT_STARTING ($st)"
   elif [ "$b" != "Running" ] || [ "$hc" != "0" ]; then
     echo "t=${point}s HARD_FAIL ($st)" >&2
     ok_all=0

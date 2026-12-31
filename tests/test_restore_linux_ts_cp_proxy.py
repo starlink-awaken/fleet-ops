@@ -31,9 +31,16 @@ class RestoreTsCpProxyTest(unittest.TestCase):
         body = "502" if proxy_fail else "200"
         (bindir / "curl").write_text(f"#!/bin/sh\nprintf '%s' '{body}'\nexit 0\n")
 
-        has_health = fail_window and fail_window[2] == "1"
-        bad_json = json.dumps({"BackendState": "Running", "Self": {"Online": False},
-                               "Health": ["map timeout"] if has_health else []})
+        mode = fail_window[2] if fail_window else "0"
+        if mode == "starting":
+            bad_json = json.dumps({"BackendState": "Starting", "Self": {"Online": False},
+                                   "Health": ["Tailscale is starting. Please wait."]})
+        elif mode == "needslogin":
+            bad_json = json.dumps({"BackendState": "NeedsLogin", "Self": {"Online": False}, "Health": []})
+        else:
+            has_health = mode == "1"
+            bad_json = json.dumps({"BackendState": "Running", "Self": {"Online": False},
+                                   "Health": ["map timeout"] if has_health else []})
         good_json = json.dumps({"BackendState": "Running", "Self": {"Online": True}, "Health": []})
         fw_s, fw_e = (str(fail_window[0]), str(fail_window[1])) if fail_window else ("", "0")
         lines = [
@@ -125,6 +132,27 @@ class RestoreTsCpProxyTest(unittest.TestCase):
                                  "--backup-root", str(bak_root)], env)
             self.assertEqual(r.returncode, 1)
             self.assertIn("HARD_FAIL", r.stderr)
+            self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
+
+    def test_starting_state_is_soft_not_hard_fail(self):
+        with TemporaryDirectory() as td:
+            # 重启后前 20s 处于 Starting 且带 warming-up Health，60s 后全恢复 → 通过不回滚
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(1, 25, "starting"))
+            r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 0, msg=r.stderr + r.stdout)
+            self.assertIn("t=20s SOFT_STARTING", r.stdout)
+            self.assertIn("RESULT: PASS", r.stdout)
+            self.assertTrue((dd / "40-http-controlplane-proxy.conf").exists())
+
+    def test_needs_login_is_hard_fail_immediate_rollback(self):
+        with TemporaryDirectory() as td:
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(1, 999, "needslogin"))
+            r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("t=20s HARD_FAIL", r.stderr)
+            self.assertNotIn("t=60s", r.stdout, "NeedsLogin 应立即中止并回滚，不等后续采样")
             self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
 
     def test_dry_run_makes_no_changes(self):

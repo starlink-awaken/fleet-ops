@@ -78,8 +78,9 @@ function mountDiscovery() {
   runInContext(read('app.js'), context);
   return {
     get view() { return context.__mountedSetup.deviceDiscovery.value; },
-    get liveUpRatio() { return context.__mountedSetup.freshnessAdjustedUp.value; },
+    get liveUpRatio() { return context.__mountedSetup.reachableRatio.value; },
     get liveUpCount() { return context.__mountedSetup.liveUpCount.value; },
+    get liveReachableCount() { return context.__mountedSetup.liveReachableCount.value; },
     get liveHostCount() { return context.__mountedSetup.liveHostCount.value; },
     get liveSampledCount() { return context.__mountedSetup.liveSampledHosts.value.length; },
     projectAge(host) { return context.__mountedSetup.projectedObservationAge(host); },
@@ -97,6 +98,7 @@ function mountDiscovery() {
       context.__wsInstances.at(-1).emit({type: "snapshot", hosts, ts: value.ts, age_s: snapshotAge, stale_after_s: 900});
       return vue.nextTick();
     },
+    emit(message) { message.ts = message.ts ?? base / 1000; context.__wsInstances.at(-1).emit(message); return vue.nextTick(); },
     push(value) {
       const host = { ...value, id: 'infra-ops-01', tailnet_device_discovery: value, observation_age_s: 0 };
       const message = { type: "snapshot", hosts: { "infra-ops-01": host }, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "full", selected_host_ids: ["infra-ops-01"], collector: "test" };
@@ -168,6 +170,7 @@ test('mounted WebSocket unknown snapshot preserves prior alerts but gates live c
   assert.equal(discovery.projectAge({observation_age_s: 480, snapshot_age_s: 240, snapshot_received_at: base + 240 * 1000}), 480);
   assert.equal(discovery.liveSampledCount, 1);
   assert.equal(discovery.liveUpCount, 1);
+  assert.equal(discovery.liveReachableCount, 1);
   const previousAlerts = discovery.alertCount;
   await discovery.pushMalformedState({dataState: "KNOWN", ts: base / 1000});
   assert.equal(discovery.stale, false);
@@ -176,6 +179,7 @@ test('mounted WebSocket unknown snapshot preserves prior alerts but gates live c
   assert.equal(discovery.stale, true);
   assert.equal(discovery.liveUpRatio, null);
   assert.equal(discovery.liveUpCount, null);
+  assert.equal(discovery.liveReachableCount, null);
   assert.equal(discovery.liveHostCount, null);
   assert.equal(discovery.liveSampledCount, 0);
   await discovery.pushMalformedState();
@@ -308,4 +312,22 @@ test('unknown or errored product-entry catalog never renders unverified links', 
     assert.equal(rendered.anchors, 0, `${productEntriesState} 不得渲染入口链接`);
     assert.equal(rendered.notes, 1);
   }
+});
+
+test('reachable and healthy counts stay distinct for hosts that sampled with breaches', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  // 一台无越线(up) + 两台有样本但越线(crit/warn): 可达 3 台, 健康(无越线) 1 台。
+  const hosts = {
+    "infra-ops-01": { id: "infra-ops-01", status: "up", observation_age_s: 0 },
+    "infra-ops-02": { id: "infra-ops-02", status: "crit", breaches: { cpu_used_pct: "crit" }, observation_age_s: 0 },
+    "infra-ops-03": { id: "infra-ops-03", status: "warn", breaches: { mem_used_pct: "warn" }, observation_age_s: 0 },
+  };
+  await discovery.emit({ type: "snapshot", hosts, ts: base / 1000, age_s: 0, stale_after_s: 900,
+    collection_scope: "full", selected_host_ids: Object.keys(hosts), collector: "test" });
+  assert.equal(discovery.liveSampledCount, 3);
+  assert.equal(discovery.liveReachableCount, 3, '有样本即算可达, 越线不等于不可达');
+  assert.equal(discovery.liveUpCount, 1, '健康口径只数无越线主机');
+  assert.equal(discovery.liveUpRatio, 100, '可达率分母是采样主机数');
 });

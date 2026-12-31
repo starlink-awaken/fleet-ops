@@ -1,8 +1,8 @@
 #!/bin/bash
 # fleet-guard-watchdog.sh — 守护的守护（P1-3）
 #
-# 监控三个自愈守护是否正常工作，异常时：
-#   1. 尝试自动拉起（launchctl kickstart）
+# 监控自愈守护与关键回执是否正常工作，异常时：
+#   1. launchd 守护尝试自动拉起（launchctl kickstart）
 #   2. 连续 2 次失败 → 发告警到 alert-sink
 #
 # 被监控对象：
@@ -11,6 +11,9 @@
 #   com.local.fleet-tailscale-guard （每 5 分钟）
 #   com.genesis.grafana-backup      （每日 04:30）
 #   sh.brew.grafana                 （常驻）
+#   cron 回执新鲜度（无 launchd job，只判新鲜度 + 告警）：
+#     i9-forensics-health（每 10 分钟）、monitoring-scripts-drift（每日）、
+#     lxc-obs-nas-backup（每日）
 set -uo pipefail
 
 DRY_RUN=0
@@ -28,12 +31,15 @@ MAX_AGE_NETHEAL=1200      # 20 分钟（周期 5 分钟）
 MAX_AGE_TASKAUDIT=6000    # 100 分钟（周期 30 分钟）
 MAX_AGE_TSGUARD=1200      # 20 分钟
 MAX_AGE_BACKUP=108000     # 30 小时（周期 24 小时，容忍一次漏跑）
+MAX_AGE_I9FORENSICS=1800  # 30 分钟（周期 10 分钟 ×3）
 
 age_of() {
   local f="$1"
   [ -f "$f" ] || { echo 999999; return; }
-  local last
-  last=$(grep '"ts"' "$f" 2>/dev/null | tail -n 1 | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  local line last
+  line=$(grep -E '"(ts|checked_at)"' "$f" 2>/dev/null | tail -n 1)
+  last=$(printf '%s\n' "$line" | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  [ -z "$last" ] && last=$(printf '%s\n' "$line" | sed -n 's/.*"checked_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   [ -z "$last" ] && { echo 999999; return; }
   local t
   t=$(python3 -c "
@@ -149,6 +155,38 @@ check() {
   return 2
 }
 
+# cron 驱动的回执（无 launchd job 可 kickstart）：只判新鲜度，连续 2 次陈旧才告警。
+# 支持回执行以 "ts" 或 "checked_at" 作为时间戳字段。
+check_cron_receipt() {
+  local name="$1" file="$2" maxage="$3" age fails
+  age=$(age_of "$file")
+
+  if [ "$age" -le "$maxage" ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age,\"sem_ok\":1"
+    sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
+    return 0
+  fi
+
+  fails=$(grep "^$name=" "$STATE" 2>/dev/null | cut -d= -f2 || echo 0)
+  fails=$((fails + 1))
+  echo "$name=$fails" > /tmp/.gw.$$
+  grep -v "^$name=" "$STATE" 2>/dev/null >> /tmp/.gw.$$ || true
+  mv /tmp/.gw.$$ "$STATE"
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"would_alert\",\"age\":$age,\"fails\":$fails"
+    return 1
+  fi
+
+  if [ "$fails" -ge 2 ]; then
+    emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age"
+    send_alert "$name" "$age"
+  else
+    emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails"
+  fi
+  return 2
+}
+
 send_alert() {
   local name="$1" age="$2"
   [ "$DRY_RUN" -eq 1 ] && return 0
@@ -212,6 +250,9 @@ run_check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$
 run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
 run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify"
 run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$HOME/.local/state/fleet-ops/i9-forensics-health.jsonl" "$MAX_AGE_I9FORENSICS"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-backup" "$HOME/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_service "sh.brew.grafana" "grafana"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_tailscale_health
 

@@ -32,7 +32,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | 配置同步 obs-01 | `com.genesis.config-sync` | 05:30 | `tools/fleet-config-sync.sh` | `config-sync.jsonl` |
 | 本地备份验证 | `com.genesis.backup-verify` | 05:40 | `tools/fleet-backup-verify.sh` | `backup-verify.jsonl`（**5/5 必须通过**） |
 | 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh` | `offsite-verify.jsonl`（**3/3 必须通过**） |
-| 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `tools/lxc_obs_backup_to_nas.py`（源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（`status=ok/already-verified` 且 `nas_verified=true`）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
+| 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`（源 `tools/lxc_obs_backup_to_nas.py`；安装到工作区外防 `git clean` 清理，源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（`status=ok/already-verified` 且 `nas_verified=true`）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
 
 **Agent 使用方式**：任何备份声称"可用"前，先跑 `tools/fleet-backup-verify.sh` 和 `tools/fleet-offsite-verify.sh`，以回执 JSONL 为准，不以文件存在为准。
 

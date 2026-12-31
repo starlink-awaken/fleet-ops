@@ -4,7 +4,7 @@
 > 端口的唯一登记处；改端口请改清单再 `make gen`。
 > UDP 通配监听按地址族登记。全部接口描述绑定范围，实际可达性由网络策略决定。
 
-共 **92** 条端点。
+共 **98** 条端点。
 
 | 端点 | 机器 | 端口 | 服务 | 绑定地址 | 可达面 | 协议面 | 状态 |
 |---|---|---|---|---|---|---|---|
@@ -65,8 +65,12 @@
 | `infer-01-magpie-bun` | `infer-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `studio-01-magpie-plugin-host` | `studio-01` | 3437 | magpie-bun | `127.0.0.1` | 仅本机 | none | active |
 | `control-01-magpie-webdav` | `control-01` | 8090 | magpie-webdav | `100.64.110.118` | 跨网(tailnet) | none | active |
+| `infra-net-01-loopback-mixed-7890` | `infra-net-01` | 7890 | mihomo | `127.0.0.1` | 仅本机 | none | active |
 | `nas-admin-api` | `nas` | 5000 | nas-admin-api | `192.168.31.180` | 同网段 | none | planned |
 | `nas-web` | `nas` | 80 | nas-web | `192.168.31.180` | 同网段 | none | planned |
+| `infra-net-01-lan-tcp-7890` | `infra-net-01` | 7890 | net01-lan-forward | `192.168.77.237` | 同网段 | none | active |
+| `infra-ops-01-lan-tcp-9443` | `infra-ops-01` | 9443 | nginx | `192.168.77.31` | 同网段 | none | active |
+| `infra-ops-01-tailnet-tcp-8080` | `infra-ops-01` | 8080 | ntfy | `100.111.221.105` | 跨网(tailnet) | none | active |
 | `control-01-ollama` | `control-01` | 11434 | ollama | `*` | 全部接口 | openai-v1 | active |
 | `infer-01-ollama` | `infer-01` | 11434 | ollama | `127.0.0.1` | 仅本机 | openai-v1 | active |
 | `infer-01-omlx-server` | `infer-01` | 8000 | omlx | `127.0.0.1` | 仅本机 | omlx-app | active |
@@ -97,6 +101,8 @@
 | `infra-ops-01-proxy-tunnel-wg-hk` | `infra-ops-01` | 17893 | ts-proxy-tunnel-wg-hk | `127.0.0.1` | 仅本机 | none | retired |
 | `infra-ops-01-wireguard-v4` | `infra-ops-01` | 52513 | wireguard | `0.0.0.0` | 全部接口 | none | retired |
 | `infra-ops-01-wireguard-v6` | `infra-ops-01` | 52513 | wireguard | `::` | 全部接口 | none | retired |
+| `infra-ops-01-udp-43432-v4` | `infra-ops-01` | 43432 | wireguard-wg-tsproxy | `0.0.0.0` | 全部接口 | none | active |
+| `infra-ops-01-udp-43432-v6` | `infra-ops-01` | 43432 | wireguard-wg-tsproxy | `::` | 全部接口 | none | active |
 | `unit-mac-03-world-observatory` | `unit-mac-03` | 18633 | world-observatory | `127.0.0.1` | 仅本机 | dash | active |
 | `control-01-zg-server` | `control-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
 | `infer-01-zg-server` | `infer-01` | 7999 | zg | `127.0.0.1` | 仅本机 | none | active |
@@ -259,3 +265,9 @@
 - **`infra-net-01-loopback-tcp-17812`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
 - **`infra-net-01-loopback-tcp-17813`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
 - **`infra-net-01-loopback-tcp-18640`** —— 2026-12-30 listener 对账补登：本机已在听的纯回环 TCP 端口（仅 127.0.0.1，不新增任何对外暴露；A 实验安全补登）。service 参考同端口已登记项。
+- **`infra-ops-01-tailnet-tcp-8080`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。
+- **`infra-ops-01-lan-tcp-9443`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。
+- **`infra-ops-01-udp-43432-v4`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。
+- **`infra-ops-01-udp-43432-v6`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。
+- **`infra-net-01-lan-tcp-7890`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。
+- **`infra-net-01-loopback-mixed-7890`** —— 2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。

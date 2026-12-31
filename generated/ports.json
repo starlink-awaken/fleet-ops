@@ -538,7 +538,33 @@
       "reach": "local",
       "service": "loopback-tcp-6053",
       "status": "active",
+      "transport": "tcp+udp"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.77.237",
+      "host": "infra-net-01",
+      "id": "infra-net-01-lan-tcp-7890",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 7890,
+      "reach": "lan",
+      "service": "net01-lan-forward",
+      "status": "active",
       "transport": "tcp"
+    },
+    {
+      "api": "none",
+      "bind": "127.0.0.1",
+      "host": "infra-net-01",
+      "id": "infra-net-01-loopback-mixed-7890",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 7890,
+      "reach": "local",
+      "service": "mihomo",
+      "status": "active",
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -603,7 +629,7 @@
       "reach": "local",
       "service": "loopback-tcp-17800",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -616,7 +642,7 @@
       "reach": "local",
       "service": "loopback-tcp-17801",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -629,7 +655,7 @@
       "reach": "local",
       "service": "loopback-tcp-17802",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -642,7 +668,7 @@
       "reach": "local",
       "service": "loopback-tcp-17803",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -655,7 +681,7 @@
       "reach": "local",
       "service": "loopback-tcp-17804",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -668,7 +694,7 @@
       "reach": "local",
       "service": "loopback-tcp-17805",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -681,7 +707,7 @@
       "reach": "local",
       "service": "loopback-tcp-17806",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -694,7 +720,7 @@
       "reach": "local",
       "service": "loopback-tcp-17807",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -707,7 +733,7 @@
       "reach": "local",
       "service": "loopback-tcp-17808",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -720,7 +746,7 @@
       "reach": "local",
       "service": "loopback-tcp-17809",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -733,7 +759,7 @@
       "reach": "local",
       "service": "loopback-tcp-17810",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -746,7 +772,7 @@
       "reach": "local",
       "service": "loopback-tcp-17811",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -759,7 +785,7 @@
       "reach": "local",
       "service": "loopback-tcp-17812",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -772,7 +798,7 @@
       "reach": "local",
       "service": "loopback-tcp-17813",
       "status": "active",
-      "transport": "tcp"
+      "transport": "tcp+udp"
     },
     {
       "api": "none",
@@ -806,6 +832,32 @@
       "service": "coredns",
       "status": "active",
       "transport": "tcp+udp"
+    },
+    {
+      "api": "none",
+      "bind": "100.111.221.105",
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-tailnet-tcp-8080",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 8080,
+      "reach": "tailnet",
+      "service": "ntfy",
+      "status": "active",
+      "transport": "tcp"
+    },
+    {
+      "api": "none",
+      "bind": "192.168.77.31",
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-lan-tcp-9443",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 9443,
+      "reach": "lan",
+      "service": "nginx",
+      "status": "active",
+      "transport": "tcp"
     },
     {
       "api": "none",
@@ -923,6 +975,32 @@
       "service": "loopback-tcp-18690",
       "status": "active",
       "transport": "tcp"
+    },
+    {
+      "api": "none",
+      "bind": "0.0.0.0",
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-udp-43432-v4",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 43432,
+      "reach": "any",
+      "service": "wireguard-wg-tsproxy",
+      "status": "active",
+      "transport": "udp"
+    },
+    {
+      "api": "none",
+      "bind": "::",
+      "host": "infra-ops-01",
+      "id": "infra-ops-01-udp-43432-v6",
+      "kind": null,
+      "note": "2026-12-31 listener 对账补登：经 ss 核实进程归属后的本机已监听绑定（不新增暴露，仅补齐清单声明）。",
+      "port": 43432,
+      "reach": "any",
+      "service": "wireguard-wg-tsproxy",
+      "status": "active",
+      "transport": "udp"
     },
     {
       "api": "none",

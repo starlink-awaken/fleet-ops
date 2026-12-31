@@ -377,7 +377,12 @@ ssh ops@100.111.221.105 'python3 /usr/local/libexec/work-agent/fleet-listener-st
 - 是来源不明的监听 → 到节点上查进程归属（`ss -ltnp` / `lsof`），不确认归属不要为它消告警。
 - **不要**直接 `notify.py resolve` 这两条：事件流只在源端发出新事件时再应用，直接 resolve 会把它从 firing/stale 移除、但源端快照仍是 REVIEW —— 等于把未复核项静默掩盖掉。
 
-**当前实测快照（2026-12-31，C）**：`REVIEW (FRESH)`，`infra-ops-01` 未登记候选 23 个、`infra-net-01` 21 个（含 3000/8080/18400/18633–18637/9443/9100 及 7890 代理、17800–17813 等端口）；因 `last_ts` 停在首次 OPEN（12-05 / 12-11），这两条告警长期留在 `stale=2` 桶中。
+**当前实测快照（2026-12-31 早前，C）**：`REVIEW (FRESH)`，`infra-ops-01` 未登记候选 23 个、`infra-net-01` 21 个（含 3000/8080/18400/18633–18637/9443/9100 及 7890 代理、17800–17813 等端口）；因 `last_ts` 停在首次 OPEN（12-05 / 12-11），这两条告警长期留在 `stale=2` 桶中。
+
+**归属核查与部分补登（2026-12-31 晚，C）**：已逐个用 `ss -lntup` / `lsof` 核实进程归属并做诚实补登（`hosts.toml` 新增 6 个精确 IPv4/UDP 端点，并将 `infra-net-01` 既有 `127.0.0.1:6053` 与 `17800–17813` 共 15 个已核实 TCP/UDP 双协议同绑的回环条目 `transport` 从 `tcp` 改为 `tcp+udp`；未改任何阈值、未直接 resolve）。用真实 `listener_reconcile.py` 与线上探针预演：全部新增/修改及既有行均 `PASS`（`nonpass={}`、无 `BIND_MISMATCH`），`infra-ops-01` 未登记候选 **23→19**、`infra-net-01` **21→3**。由于剩余项涉及清单规范暂不表达的 IPv6 `fd7a`/`::` 或 TCP 通配 `0.0.0.0` 绑定（`validate_endpoints` 刻意禁写 IPv6 `bind`、`expected_listeners` 对非 `IPV4_WILDCARD` 白名单的 `*` 返回空），节点状态仍为 `REVIEW`、告警保留 firing 不掩盖。剩余归属已全部查明：
+- `infra-ops-01`（19 项）：3000/18400/18633/18634/18636/18637 六个端口各自的 `tailscale serve` 监听（`tailscaled` 绑在 tailnet IPv4/IPv6）与同端口 IPv4 回环后端（python3 面板/ntfy）组合，外加 node_exporter `[::]:9100`（均因同端口含未声明 IPv6 socket，单登 IPv4 会触发 `BIND_MISMATCH` 而按兵不动）。
+- `infra-net-01`（3 项）：nginx `0.0.0.0:80` 与 `0.0.0.0:8443`（IPv4 通配 TCP）及 node_exporter `[::]:9100`（IPv6 通配 TCP）。
+- 另查明 `infra-ops-01` UDP `43432` 为内核 WireGuard `wg-tsproxy` 接口 socket（已补登 v4/v6 UDP 绑定）。
 
 ### 8.6 `push` 推送通道失败码排查（`alerts.json` 的 `delivery_status` / `delivered`）
 

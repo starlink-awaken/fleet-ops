@@ -10,7 +10,7 @@ SCRIPT = REPO / "tools" / "restore-linux-tailscaled-cp-proxy.sh"
 
 
 class RestoreTsCpProxyTest(unittest.TestCase):
-    def setup_env(self, root, proxy_fail=False, fail_at=None):
+    def setup_env(self, root, proxy_fail=False, fail_window=None):
         root.mkdir(parents=True, exist_ok=True)
         bindir = root / "bin"
         bindir.mkdir()
@@ -35,12 +35,13 @@ class RestoreTsCpProxyTest(unittest.TestCase):
         )
         curl_exit_body = "502" if proxy_fail else "200"
         (bindir / "curl").write_text(f"#!/bin/sh\nprintf '%s' '{curl_exit_body}'\nexit 0\n")
-        fail_at_val = "" if fail_at is None else str(fail_at)
+        # fail_window: (start, end, with_health_bool) 在该时钟区间返回 Online=false
+        fw_start, fw_end, fw_health = (str(fail_window[0]), str(fail_window[1]), fail_window[2]) if fail_window else ("", "", "0")
         (bindir / "tailscale").write_text(
             "#!/bin/sh\n"
             f'c=$(cat "{clock}")\n'
-            'if [ "' + fail_at_val + '" != "" ] && [ "$c" -ge ' + (fail_at_val or "0") + ' ]; then\n'
-            '  echo \'{"BackendState":"Running","Self":{"Online":false},"Health":["map timeout"]}\'\n'
+            'if [ "' + fw_start + '" != "" ] && [ "$c" -ge ' + (fw_start or "0") + ' ] && [ "$c" -lt ' + (fw_end or "0") + ' ]; then\n'
+            f'  echo \'{{"BackendState":"Running","Self":{{"Online":false}},"Health":' + ('["map timeout"]' if fw_health == "1" else '[]') + '}}\'\n'
             'else\n'
             '  echo \'{"BackendState":"Running","Self":{"Online":true},"Health":[]}\'\n'
             'fi\n'
@@ -88,15 +89,35 @@ class RestoreTsCpProxyTest(unittest.TestCase):
             self.assertFalse((dd / "40-http-controlplane-proxy.conf").exists())
             self.assertEqual(list(bak_root.glob("tailscale-cp-proxy-*")), [])
 
-    def test_failure_at_120s_window_auto_rolls_back(self):
+    def test_persistent_online_blip_at_end_auto_rolls_back(self):
         with TemporaryDirectory() as td:
-            env, dd, bak_root, direct = self.setup_env(Path(td), fail_at=120)
+            # 120 之后持续 Online=false：125s 与 155s 连续软抖动且末点未恢复 → 回滚
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(120, 999, "0"))
             r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
                                  "--backup-root", str(bak_root)], env)
             self.assertEqual(r.returncode, 1)
-            self.assertIn("t=125s FAIL", r.stderr)
+            self.assertIn("t=155s SOFT_ONLINE_BLIP", r.stdout)
             self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
             self.assertFalse((dd / "40-http-controlplane-proxy.conf").exists())
+
+    def test_single_isolated_online_blip_recovers_and_passes(self):
+        with TemporaryDirectory() as td:
+            # 120~130 之间一次孤立 Online=false(Health=[])，60s 后 155s 已恢复 → 通过
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(120, 130, "0"))
+            r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            self.assertIn("RESULT: PASS", r.stdout)
+            self.assertTrue((dd / "40-http-controlplane-proxy.conf").exists())
+
+    def test_health_warning_triggers_immediate_rollback(self):
+        with TemporaryDirectory() as td:
+            env, dd, bak_root, direct = self.setup_env(Path(td), fail_window=(55, 999, "1"))
+            r = self.run_script(["--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("HARD_FAIL", r.stderr)
+            self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
 
     def test_dry_run_makes_no_changes(self):
         with TemporaryDirectory() as td:

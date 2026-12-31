@@ -237,6 +237,89 @@ const roleAttemptText = attempt => {
   return roleStateText(attempt.state, attempt.age_seconds);
 };
 
+/* Snapshot freshness is not a verdict on the resources in that snapshot.
+ * These summaries consume the existing projected evidence only: no probe,
+ * threshold change, remote action, or inference of unregistered coverage. */
+const observation = (state, label, tone) => ({ state, label, tone });
+const nonFreshObservation = reading => {
+  const state = reading?.state || "UNAVAILABLE";
+  if (state === "FRESH") return null;
+  const label = HEALTH_STATE_TEXT[state] || ROLE_HEALTH_STATES[state] || "未核实";
+  const tone = ["STALE", "DEGRADED", "CLOCK_SKEW"].includes(state) ? "warn" : "idle";
+  return observation(state, label, tone);
+};
+const objectRows = value => value && typeof value === "object" && !Array.isArray(value) ? Object.values(value) : [];
+const hasExactKeys = (value, expected) => value && typeof value === "object" && !Array.isArray(value) &&
+  Object.keys(value).length === Object.keys(expected).length && Object.keys(expected).every(key => Object.hasOwn(value, key));
+const serviceObservationSummary = reading => {
+  const unavailable = nonFreshObservation(reading);
+  if (unavailable) return unavailable;
+  const rows = objectRows(reading.endpoints);
+  if (!rows.length) {
+    if (Number.isInteger(reading.retired_count) && reading.retired_count > 0)
+      return observation("RETIRED", "探针均已退役", "idle");
+    return observation("UNAVAILABLE", "无有效端点样本", "idle");
+  }
+  const passed = rows.filter(row => row?.status === "PASS").length;
+  const incomplete = reading.summary_available === false || reading.access_path === "m6-ssh" || reading.access_path === "a-ssh";
+  const suffix = incomplete ? " · 降级入口" : "";
+  return observation("OBSERVED", `${passed}/${rows.length} 已观测通过${suffix}`,
+    passed === rows.length && !incomplete ? "ok" : "warn");
+};
+const roleObservationSummary = reading => {
+  const unavailable = nonFreshObservation(reading);
+  if (unavailable) return unavailable;
+  const ops = reading.roles?.["infra-ops-01"];
+  const net = reading.roles?.["infra-net-01"];
+  const units = objectRows(net?.units);
+  const opsObserved = ops?.state === "FRESH" &&
+    ["cpu_used_pct", "mem_used_pct", "disk_used_pct"].every(key => Number.isFinite(ops.metrics?.[key]));
+  const netObserved = net?.last_successful_sample?.state === "FRESH" && net?.latest_attempt?.state === "FRESH" &&
+    net?.latest_attempt?.result === "PASS" && Object.hasOwn(ROLE_PATHS, net.current_path) &&
+    net.clock_synchronized === true && hasExactKeys(net.units, ROLE_UNIT_NAMES) &&
+    units.every(state => state === "active");
+  return observation("OBSERVED", opsObserved && netObserved ? "双角色当前观测齐全" : "角色证据不完整或异常",
+    opsObserved && netObserved ? "ok" : "warn");
+};
+const configBackupObservationSummary = reading => {
+  const unavailable = nonFreshObservation(reading);
+  if (unavailable) return unavailable;
+  const rows = objectRows(reading.hosts);
+  if (!rows.length) return observation("UNAVAILABLE", "无备份样本", "idle");
+  const verified = rows.filter(row => row?.attempt === "PASS" && row.archive === "VERIFIED" && row.late === false).length;
+  const all = verified === rows.length && hasExactKeys(reading.hosts, CONFIG_BACKUP_HOSTS);
+  return observation("OBSERVED", `${verified}/${rows.length} 最近尝试与归档正常`, all ? "ok" : "warn");
+};
+const unitServiceObservationSummary = reading => {
+  const unavailable = nonFreshObservation(reading);
+  if (unavailable) return unavailable;
+  const rows = objectRows(reading.hosts);
+  if (!rows.length) return observation("UNAVAILABLE", "无应用样本", "idle");
+  const up = rows.filter(row => row?.state === "UP").length;
+  const all = up === rows.length && hasExactKeys(reading.hosts, UNIT_SERVICE_NAMES);
+  return observation("OBSERVED", `${up}/${rows.length} 已观测正常`, all ? "ok" : "warn");
+};
+const unitEndpointObservationSummary = (reading, alerts) => {
+  const unavailable = nonFreshObservation(reading);
+  if (unavailable) return unavailable;
+  const rows = objectRows(reading.endpoints);
+  if (!rows.length) return observation("UNAVAILABLE", "无端点样本", "idle");
+  const up = rows.filter(row => row?.state === "UP").length;
+  const alertsCurrent = alerts?.state === "FRESH" && Array.isArray(alerts.firing);
+  const all = up === rows.length && hasExactKeys(reading.endpoints, UNIT_ENDPOINT_NAMES) &&
+    alertsCurrent && alerts.firing.length === 0;
+  return observation("OBSERVED", `${up}/${rows.length} 已观测端点正常`, all ? "ok" : "warn");
+};
+const incidentObservationSummary = reading => {
+  const count = reading?.counts?.open_service;
+  const countValid = Number.isInteger(count) && count >= 0;
+  const current = reading?.ledger_status === "FRESH" && reading?.source?.status === "FRESH" &&
+    reading?.counts?.open_source === 0 && countValid;
+  if (current)
+    return observation("OBSERVED", count > 0 ? `${count} 条未恢复` : "当前账本无未恢复", count > 0 ? "warn" : "ok");
+  return observation("UNCONFIRMED", countValid && count > 0 ? `上次 ${count} 条未恢复 · 待复核` : "事件状态未核实", "warn");
+};
+
 /* ── 观测语义（新鲜度 / 来源 / 结果 / 沿用 / 失败原因） ── */
 const observationText = h => {
   const source = h.observation_source || {};
@@ -941,6 +1024,12 @@ createApp({
       filter.nodeType = "all"; filter.q = "";
     };
 
+    const serviceObservation = computed(() => serviceObservationSummary(serviceHealth.value));
+    const roleObservation = computed(() => roleObservationSummary(roleHealth.value));
+    const backupObservation = computed(() => configBackupObservationSummary(configBackup.value));
+    const unitObservation = computed(() => unitServiceObservationSummary(unitServiceHealth.value));
+    const incidentObservation = computed(() => incidentObservationSummary(serviceIncidents.value));
+    const unitEndpointObservation = computed(() => unitEndpointObservationSummary(unitEndpointHealth.value, unitEndpointAlerts.value));
     /* ── 观测链路状态带（8 段 chip，明细在抽屉） ── */
     const obsTone = state => {
       if (state === "FRESH" || state === "PASS" || state === "OK") return "ok";
@@ -953,31 +1042,30 @@ createApp({
       const chips = [];
       const add = (id, name, state, tone, age) => chips.push({ id, name, state, tone, age });
       const ageText = v => (v == null ? "无样本" : fmtAge(v));
-      const s1 = sh.state || "UNAVAILABLE";
-      add("svc", "服务健康", HEALTH_STATE_TEXT[s1] || s1, obsTone(s1), ageText(sh.age_seconds));
+      add("svc", "服务健康", serviceObservation.value.label, serviceObservation.value.tone, ageText(sh.age_seconds));
       const rh = roleHealth.value;
-      const s2 = rh?.state || "UNAVAILABLE";
-      add("role", "235H 中枢", HEALTH_STATE_TEXT[s2] || s2, obsTone(s2), ageText(rh?.age_seconds));
+      add("role", "235H 中枢", roleObservation.value.label, roleObservation.value.tone, ageText(rh?.age_seconds));
       const cb = configBackup.value;
-      const s3 = cb?.state || "UNAVAILABLE";
       // 新鲜度看【样本】年龄(observed_at)；"最近一次备份尝试"是另一件事，放在抽屉里。
       const backupAge = cb?.observed_at != null ? Math.max(0, Date.now() / 1000 - cb.observed_at) : null;
-      add("backup", "配置备份", HEALTH_STATE_TEXT[s3] || s3, obsTone(s3), ageText(backupAge));
+      add("backup", "配置备份", backupObservation.value.label, backupObservation.value.tone, ageText(backupAge));
       const li = listenerInventory.value;
       const s4 = li?.state || "UNAVAILABLE";
-      add("listener", "监听对账", li?.state === "FRESH" ? (LISTENER_INVENTORY_STATES[li.verdict] || "已对齐") : (HEALTH_STATE_TEXT[s4] || s4),
+      add("listener", "监听对账", li?.state === "FRESH" ? (LISTENER_INVENTORY_STATES[li.verdict] || "无法判定") : (HEALTH_STATE_TEXT[s4] || s4),
         li?.state === "FRESH" ? (li.verdict === "PASS" ? "ok" : "warn") : obsTone(s4), ageText(li?.age_seconds));
       const sc = shadowCoverage.value;
       const s5 = sc?.state || "UNAVAILABLE";
-      add("shadow", "站点采样", HEALTH_STATE_TEXT[s5] || s5, obsTone(s5), ageText(sc?.age_seconds));
+      add("shadow", "站点采样", s5 === "FRESH" && sc?.scope === "partial" ? "部分范围采样新鲜" : (HEALTH_STATE_TEXT[s5] || s5),
+        s5 === "FRESH" && sc?.scope === "partial" ? "warn" : obsTone(s5), ageText(sc?.age_seconds));
       const us = unitServiceHealth.value;
-      const s6 = us?.state || "UNAVAILABLE";
-      add("unit", "单位应用", HEALTH_STATE_TEXT[s6] || s6, obsTone(s6), ageText(us?.age_seconds));
+      add("unit", "单位应用", unitObservation.value.label, unitObservation.value.tone, ageText(us?.age_seconds));
       const si = serviceIncidents.value;
-      const open = si?.counts?.open_service || 0;
-      add("incident", "服务事件", open ? `${open} 条未恢复` : "无未恢复", open ? "warn" : "ok", ageText(si?.age_seconds));
+      add("incident", "服务事件", incidentObservation.value.label, incidentObservation.value.tone, ageText(si?.age_seconds));
       const s7 = si?.ledger_status || "UNAVAILABLE";
-      add("ledger", "事件账本", HEALTH_STATE_TEXT[s7] || s7, obsTone(s7), ageText(si?.age_seconds));
+      const currentSource = s7 === "FRESH" && si?.source?.status === "FRESH" && si?.counts?.open_source === 0 &&
+        Number.isInteger(si?.counts?.open_service) && si.counts.open_service >= 0;
+      add("ledger", "事件账本", s7 === "FRESH" && !currentSource ? "账本新鲜 · 来源未核实" : (HEALTH_STATE_TEXT[s7] || s7),
+        s7 === "FRESH" && !currentSource ? "warn" : obsTone(s7), ageText(si?.age_seconds));
       return chips;
     });
 
@@ -2030,6 +2118,7 @@ createApp({
       domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
+      serviceObservation, roleObservation, backupObservation, unitObservation, incidentObservation, unitEndpointObservation,
       deviceDiscovery, taskHub, resilienceOverview,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,
       respireBackup, respireBackupTone, RESPIRE_BACKUP_ARCHIVES, RESPIRE_BACKUP_RECOVERY,

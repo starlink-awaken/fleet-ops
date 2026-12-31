@@ -118,7 +118,7 @@ python3 tools/monitoring_scripts_drift.py
 
 | 症状 | 处理 | 詳见 |
 |---|---|---|
-| 节点 9100 不可达但在线 | net-heal 自动重启；查 `pgrep -f node_exporter` | OPS-HANDBOOK §8.2 |
+| 节点 9100 不可达但在线 | net-heal 自动重启；告警防抖：连续两轮失败才发 `NetHealUnreachable`（单轮瞬断不告警）；查 `pgrep -f node_exporter` | OPS-HANDBOOK §8.2 |
 | tailscaled 掉线 | tailscale-guard 自动恢复（LAN 通道）；`launchctl kickstart -k system/com.tailscale.tailscaled` | §8.1 |
 | Prometheus/Grafana 进程不在 | monitor-heal 自动拉起；手动 `tools/fleet-monitor-heal.sh` | §5.5 |
 | 备份验证失败 | 查 `backup-verify.jsonl` 明细；TSDB meta.json 路径修正已内置 | §5.3 |

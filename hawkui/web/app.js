@@ -252,18 +252,50 @@ const nonFreshObservation = reading => {
   return observation(state, label, tone);
 };
 const objectRows = value => value && typeof value === "object" && !Array.isArray(value) ? Object.values(value) : [];
-/* 服务健康样本的客户端过期: 服务端只在被请求时才重算 STALE, 30s 轮询间隔内样本会悄悄
-   越过自己的 ttl 而仍以 FRESH 呈现。这里按 observed_at + ttl_seconds 在本地即时降级,
-   形状与服务端 STALE 一致(丢掉 endpoints), 不把过期样本当当前结论展示。 */
+/* Core and independently projected sibling samples have different lifetimes.
+ * Deadline metadata is derived from the server's validated sibling timestamps,
+ * not copied from core. Legacy siblings cannot outlive a retired core. */
+const independentServiceSections = ["role_health", "unit_service_health", "listener_inventory"];
 const expireServiceHealth = (reading, nowMs) => {
-  if (!reading || reading.state !== "FRESH") return reading;
+  if (!reading || reading.state === "DISABLED") return reading;
+  const now = nowMs / 1000;
   const observed = reading.observed_at;
   const ttl = reading.ttl_seconds;
-  if (!Number.isFinite(observed) || observed <= 0 || !Number.isFinite(ttl) || ttl <= 0) return reading;
-  const now = nowMs / 1000;
-  if (now < observed + ttl) return reading;
-  return { state: "STALE", observed_at: observed, age_seconds: Math.max(0, Math.floor(now - observed)),
-           ttl_seconds: ttl };
+  const expireCore = reading.state === "FRESH" && Number.isFinite(now) &&
+    Number.isFinite(observed) && observed > 0 && Number.isFinite(ttl) && ttl > 0 && now >= observed + ttl;
+  let result = reading;
+  if (expireCore) {
+    result = { state: "STALE", observed_at: observed, age_seconds: Math.max(0, Math.floor(now - observed)),
+      ttl_seconds: ttl };
+    if (["a-ssh", "m6-ssh"].includes(reading.access_path)) result.access_path = reading.access_path;
+    if (Object.hasOwn(reading, "section_valid_until_epoch"))
+      result.section_valid_until_epoch = reading.section_valid_until_epoch;
+  }
+  const deadlines = reading.section_valid_until_epoch;
+  const versioned = Object.hasOwn(reading, "section_valid_until_epoch");
+  for (const key of independentServiceSections) {
+    const section = reading[key];
+    if (!section) continue;
+    let projected = section;
+    if (section.state === "FRESH") {
+      const stampKey = key === "role_health" ? "published_at" : "observed_at";
+      const stamp = section[stampKey];
+      const deadline = deadlines?.[key];
+      if (reading.access_path === "m6-ssh" || (versioned && (!Number.isFinite(deadline) ||
+          deadline <= 0 || !Number.isFinite(stamp) || stamp <= 0 || !Number.isFinite(now)))) {
+        projected = { state: "UNAVAILABLE" };
+      } else if (!versioned && (expireCore || reading.state !== "FRESH")) {
+        projected = { state: "UNAVAILABLE" };
+      } else if (versioned && now >= deadline) {
+        projected = { state: "STALE", [stampKey]: stamp, age_seconds: Math.max(0, Math.floor(now - stamp)) };
+      }
+    }
+    if (projected !== section || expireCore) {
+      if (result === reading) result = { ...reading };
+      result[key] = projected;
+    }
+  }
+  return result;
 };
 const hasExactKeys = (value, expected) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === Object.keys(expected).length && Object.keys(expected).every(key => Object.hasOwn(value, key));
@@ -2165,13 +2197,15 @@ createApp({
         if (snapshot?.config_backup) configBackupSeen = true;
         if (snapshot?.listener_inventory) listenerInventorySeen = true;
         if (snapshot?.service_incidents) serviceIncidentsSeen = true;
-        serviceHealth.value = ["FRESH", "STALE", "DISABLED"].includes(snapshot?.state)
+        const nextServiceHealth = ["FRESH", "STALE", "DISABLED"].includes(snapshot?.state)
           || (snapshot?.state === "UNAVAILABLE"
             && (snapshot.role_health || snapshot.service_incidents || snapshot.unit_service_health
               || snapshot.shadow_coverage || snapshot.config_backup || snapshot.listener_inventory
               || snapshot.unit_endpoint_health || snapshot.unit_endpoint_alerts || snapshot.m4_shadow_diagnostics
               || snapshot.derp_relay_health || snapshot.respire_backup || snapshot.x99_pve_endpoint || snapshot.x99_storage))
           ? snapshot : unavailableServiceHealth();
+        serviceHealthClock.value = Date.now();
+        serviceHealth.value = expireServiceHealth(nextServiceHealth, serviceHealthClock.value);
         if (x99EndpointSeen && !serviceHealth.value.x99_pve_endpoint) {
           serviceHealth.value = { ...serviceHealth.value, x99_pve_endpoint: { state: "UNAVAILABLE" } };
         }

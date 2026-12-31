@@ -610,6 +610,36 @@ def project_listener_inventory(reading: object, now: float) -> dict:
     return {"state": "FRESH", **timing, "verdict": verdict, "nodes": projected}
 
 
+def section_valid_until(result: dict) -> dict:
+    """Conservative independent deadlines for projected read-only sections.
+
+    Use only validated FRESH projection timestamps, never the core sample's
+    time. A role report's earliest current child deadline bounds the report.
+    """
+    deadlines = {}
+    for key in ("role_health", "unit_service_health", "listener_inventory"):
+        section = result.get(key)
+        if not isinstance(section, dict) or section.get("state") != "FRESH":
+            continue
+        if key == "role_health":
+            stamps = [section.get("published_at")]
+            roles = section.get("roles", {})
+            ops = roles.get("infra-ops-01", {})
+            network = roles.get("infra-net-01", {})
+            for child, field in (
+                (ops, "sampled_at"),
+                (network.get("latest_attempt", {}), "attempted_at"),
+                (network.get("last_successful_sample", {}), "sampled_at"),
+            ):
+                if child.get("state") == "FRESH":
+                    stamps.append(child.get(field))
+        else:
+            stamps = [section.get("observed_at")]
+        if all(type(stamp) is int and stamp > 0 for stamp in stamps):
+            deadlines[key] = min(stamps) + STALE_AFTER_SECONDS
+    return deadlines
+
+
 def project_summary(summary: object, now: float, service_available: bool = True) -> dict:
     result = project_service_health(summary, now)
     if not service_available:
@@ -630,6 +660,8 @@ def project_summary(summary: object, now: float, service_available: bool = True)
     service_health = summary.get("service_health") if isinstance(summary, dict) else None
     if isinstance(service_health, dict) and "config_backup" in service_health:
         result["config_backup"] = project_config_backup(service_health["config_backup"], now)
+    if any(key in result for key in ("role_health", "unit_service_health", "listener_inventory")):
+        result["section_valid_until_epoch"] = section_valid_until(result)
     return result
 
 

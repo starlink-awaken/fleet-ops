@@ -205,7 +205,8 @@ def project_service_health(summary: object, now: float) -> dict:
     if age > STALE_AFTER_SECONDS:
         return {"state": "STALE", **timing}
     coverage = project_endpoint_coverage(reading, endpoints)
-    result = {"state": "FRESH", **timing, "endpoints": endpoints, "coverage": coverage}
+    result = {"state": "FRESH", **timing, "endpoints": endpoints, "coverage": coverage,
+              "ttl_seconds": STALE_AFTER_SECONDS}
     if not endpoints:
         # An empty observation with a valid lifecycle is evidence of missing
         # samples (or a retired-only scope), not an unavailable transport.

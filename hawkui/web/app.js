@@ -252,6 +252,19 @@ const nonFreshObservation = reading => {
   return observation(state, label, tone);
 };
 const objectRows = value => value && typeof value === "object" && !Array.isArray(value) ? Object.values(value) : [];
+/* 服务健康样本的客户端过期: 服务端只在被请求时才重算 STALE, 30s 轮询间隔内样本会悄悄
+   越过自己的 ttl 而仍以 FRESH 呈现。这里按 observed_at + ttl_seconds 在本地即时降级,
+   形状与服务端 STALE 一致(丢掉 endpoints), 不把过期样本当当前结论展示。 */
+const expireServiceHealth = (reading, nowMs) => {
+  if (!reading || reading.state !== "FRESH") return reading;
+  const observed = reading.observed_at;
+  const ttl = reading.ttl_seconds;
+  if (!Number.isFinite(observed) || observed <= 0 || !Number.isFinite(ttl) || ttl <= 0) return reading;
+  const now = nowMs / 1000;
+  if (now < observed + ttl) return reading;
+  return { state: "STALE", observed_at: observed, age_seconds: Math.max(0, Math.floor(now - observed)),
+           ttl_seconds: ttl };
+};
 const hasExactKeys = (value, expected) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === Object.keys(expected).length && Object.keys(expected).every(key => Object.hasOwn(value, key));
 const passiveFleetCoverage = (snapshot, nowMs) => {
@@ -747,6 +760,7 @@ createApp({
     const fleetCoverage = computed(() => passiveFleetCoverage(coverageSnapshot.value, freshnessClock.value));
     const collectorName = ref("");
     const serviceHealth = ref(null);
+    const serviceHealthClock = ref(Date.now());
     const hosts = ref([]);
     const deviceDiscoveryClock = ref(0);
     const deviceDiscovery = computed(() => {
@@ -1492,7 +1506,7 @@ createApp({
       for (const z of topoZones.value) {
         const items = (lastTopo.value?.nodes || []).filter(n =>
           (n.zone in ZONE_RING ? n.zone : "unmanaged") === z.zone);
-        const online = items.filter(n => n.status === "up").length;
+        const online = items.filter(n => REACHABLE_STATUSES.has(n.status)).length;
         const bad = items.filter(n => PROBLEM_STATUSES.has(n.status)).length;
         rows.push({ zone: z.zone, total: items.length, online, bad, count: z.count });
       }
@@ -1538,7 +1552,7 @@ createApp({
         const zone = n.zone in ZONE_RING ? n.zone : "unmanaged";
         if (topoZoneFilter.value && zone !== topoZoneFilter.value) return false;
         const pill = statusPill(n);
-        if (topoStatusFilter.value === "up" && pill !== "ok") return false;
+        if (topoStatusFilter.value === "up" && !REACHABLE_STATUSES.has(n.status)) return false;
         if (topoStatusFilter.value === "bad" && pill !== "crit" && pill !== "warn") return false;
         if (topoStatusFilter.value === "idle" && pill !== "idle") return false;
         if (q) {
@@ -1552,7 +1566,7 @@ createApp({
       const nodes = lastTopo.value?.nodes || [];
       return {
         total: nodes.length,
-        up: nodes.filter(n => statusPill(n) === "ok").length,
+        up: nodes.filter(n => REACHABLE_STATUSES.has(n.status)).length,
         bad: nodes.filter(n => ["crit", "warn"].includes(statusPill(n))).length,
         idle: nodes.filter(n => statusPill(n) === "idle").length,
       };
@@ -1701,7 +1715,7 @@ createApp({
         }
         return {
           zone, label: zoneName(zone), color: zoneColor(zone), nodes,
-          online: nodes.filter(n => statusPill(n) === "ok").length,
+          online: nodes.filter(n => REACHABLE_STATUSES.has(n.status)).length,
           bad: nodes.filter(n => ["crit", "warn"].includes(statusPill(n))).length,
           idle: nodes.filter(n => statusPill(n) === "idle").length,
           relayText: [...relays.entries()].map(([r, c]) => `${topoRelayLabel(r)} ${c}`).join(" · "),
@@ -2120,6 +2134,7 @@ createApp({
     }
     async function loadServiceHealth() {
       if (tab.value !== "overview" || serviceHealthRequest) return;
+      serviceHealthClock.value = Date.now();
       const request = new AbortController();
       serviceHealthRequest = request;
       const timeout = setTimeout(() => request.abort(), 10000);
@@ -2267,6 +2282,9 @@ createApp({
       centerFreshnessTimer = setInterval(() => { centerFreshnessClock.value = Date.now(); }, 1000);
       freshnessTimer = setInterval(() => {
         freshnessClock.value = Date.now();
+        /* 服务健康样本按自身 ttl 在本地即时过期, 不等下一次轮询覆盖成 STALE。 */
+        serviceHealthClock.value = freshnessClock.value;
+        serviceHealth.value = expireServiceHealth(serviceHealth.value, serviceHealthClock.value);
         const elapsed = fleetSnapshotAt.value === null ? null : Math.max(0, Date.now() / 1000 - fleetSnapshotAt.value / 1000);
         age.value = elapsed;
         const currentAge = host => projectedObservationAge(host);
@@ -2348,7 +2366,7 @@ createApp({
       netSegmentText, netGatewayText, netUnregisteredCount,
       domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
-      serviceHealth, serviceCheckName, serviceCheckResult, obsTone, obsChips,
+      serviceHealth, serviceHealthClock, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       serviceObservation, roleObservation, backupObservation, unitObservation, incidentObservation, unitEndpointObservation,
       deviceDiscovery, taskHub, resilienceOverview, fleetCoverage,
       configBackup, fmtBackupTs, CONFIG_BACKUP_HOSTS, CONFIG_BACKUP_ATTEMPTS, CONFIG_BACKUP_ARCHIVES,

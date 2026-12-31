@@ -20,6 +20,8 @@ HawkUI 是 Fleet Ops 工作台入口，组织舰队状态、主机详情、运�
 
 `expected_active`、`observed_unique`、`missing_count`、`unexpected_count` 与 `retired_count` 是覆盖而非运行指标；未知分母使用 null。全部退役且覆盖完整为中性状态；降级访问路径仍不显示绿色通过。`provenance=inventory_lifecycle` 仅表示收到结构合法的、生产者声明的库存派生生命周期，不是额外的运行时库存版本验证。未传 lifecycle 的历史摘要保持兼容但覆盖未知，不能用已有样本替代其声明。该投影没有改变采集器、运行配置、主机或告警动作。
 
+**客户端过期**：`/api/service-health` 的 FRESH 响应带 `observed_at` 与 `ttl_seconds`（当前 660s）。页面每 1s 用 `observed_at + ttl_seconds` 在本地把样本降级为 `STALE`（丢弃 endpoints），不等下一次 30s 轮询才覆盖 —— 过期样本不继续以「当前通过」呈现。
+
 ## 快速启动
 
 ```bash

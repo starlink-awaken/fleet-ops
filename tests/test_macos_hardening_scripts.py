@@ -2,8 +2,12 @@ import os
 import pathlib
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent.parent / "tools"
 
@@ -23,7 +27,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
         for name in scripts:
             path = TOOLS_DIR / name
             self.assertTrue(path.is_file(), f"missing script: {path}")
-            proc = subprocess.run(
+            proc = _run_guard.run(
                 ["bash", "-n", str(path)], capture_output=True, text=True,
                 stdin=subprocess.DEVNULL, timeout=30,
             )
@@ -82,7 +86,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
                 with plist_path.open("wb") as fh:
                     plistlib.dump(payload, fh, fmt=plistlib.FMT_XML)
 
-                proc = subprocess.run(
+                proc = _run_guard.run(
                     ["bash", str(script), "--apply-plist-only", str(plist_path), proxy_url],
                     capture_output=True,
                     text=True,
@@ -142,7 +146,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
             with plist_path.open("wb") as fh:
                 plistlib.dump(fixture, fh, fmt=plistlib.FMT_XML)
 
-            proc = subprocess.run(
+            proc = _run_guard.run(
                 ["bash", str(script), "--apply-plist-only", str(plist_path)],
                 capture_output=True,
                 text=True,
@@ -170,7 +174,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
         script = TOOLS_DIR / "deploy-unit-nas-tailscale.sh"
         with tempfile.TemporaryDirectory() as tmpdir:
             base_dir = pathlib.Path(tmpdir) / "ts-nas"
-            proc = subprocess.run(
+            proc = _run_guard.run(
                 ["bash", str(script), "--stage-only", "--base-dir", str(base_dir), "http://192.168.77.10:17890"],
                 capture_output=True,
                 text=True,
@@ -201,7 +205,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
             fw_script = base_dir / "ensure-tailscale-ssh-fw.sh"
             self.assertTrue(fw_script.is_file())
             self.assertEqual(fw_script.stat().st_mode & 0o111, 0o111)
-            fw_syntax = subprocess.run(
+            fw_syntax = _run_guard.run(
                 ["bash", "-n", str(fw_script)], capture_output=True, text=True,
                 stdin=subprocess.DEVNULL, timeout=30,
             )
@@ -222,7 +226,7 @@ class MacosHardeningScriptsTests(unittest.TestCase):
 
     def test_onboard_unit_linux_dry_run(self) -> None:
         script = TOOLS_DIR / "onboard-unit-linux.sh"
-        proc = subprocess.run(
+        proc = _run_guard.run(
             [
                 "bash",
                 str(script),
@@ -338,7 +342,7 @@ class EnableMacosTailscaleProxyBootstrapRetryTests(unittest.TestCase):
             fakes = self._write_fakes(tmpdir, [5, 5, 0])
             plist_path = self._fixture_plist(tmpdir)
 
-            proc = subprocess.run(
+            proc = _run_guard.run(
                 ["bash", str(script), "--plist", str(plist_path), self.PROXY_URL],
                 check=False,
                 capture_output=True,
@@ -368,7 +372,7 @@ class EnableMacosTailscaleProxyBootstrapRetryTests(unittest.TestCase):
             fakes = self._write_fakes(tmpdir, [5, 5, 5, 5, 5, 6])
             plist_path = self._fixture_plist(tmpdir)
 
-            proc = subprocess.run(
+            proc = _run_guard.run(
                 ["bash", str(script), "--plist", str(plist_path), self.PROXY_URL],
                 check=False,
                 capture_output=True,

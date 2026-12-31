@@ -91,7 +91,8 @@
         <div class="sum-online-side">
           <div class="sum-label">{{ attentionUnknown ? '可达率（当前未知）' : '当前可达' }}</div>
           <div class="sum-value">{{ attentionUnknown ? '—' : liveReachableCount }}<span class="sum-sub" style="display:inline">/{{ attentionUnknown ? '—' : liveHostCount ?? '—' }}</span></div>
-          <div class="sum-sub">{{ attentionUnknown ? '健康数未知' : '无越线 ' + liveUpCount + ' · 越线 ' + (liveHostCount - liveUpCount) }}</div>
+          <div class="sum-sub">{{ attentionUnknown ? '健康数未知' : '无越线 ' + liveUpCount + ' · 越线 ' + liveMetricBreachCount + ' · 指标未知 ' + liveMetricUnknownCount }}</div>
+          <div class="sum-sub" v-if="!attentionUnknown && liveRelayOnlyCount > 0">其中仅节点在线、采集路径不可达 {{ liveRelayOnlyCount }} 台</div>
         </div>
       </div>
       <div class="sum-card" :class="attentionUnknown ? 'idle' : faultCount ? 'crit' : ''">

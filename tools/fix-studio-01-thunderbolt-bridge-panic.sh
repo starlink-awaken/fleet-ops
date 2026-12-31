@@ -112,7 +112,7 @@ if [ -n "$ROLLBACK_DIR" ]; then
   exit 0
 fi
 
-if [ "$(id -u)" -ne 0 ] && [ -z "$MOCK_DIR" ]; then
+if [ "$(id -u)" -ne 0 ] && [ -z "$MOCK_DIR" ] && [ "$DRY_RUN" -eq 0 ]; then
   echo "应用变更需 root 执行（只读预览请加 --dry-run）" >&2
   exit 2
 fi
@@ -167,6 +167,13 @@ if [ "$DRY_RUN" -eq 0 ]; then
   if [ -n "$MOCK_DIR" ] && [ "${MOCK_LINK_BRIDGE_UP:-1}" = "1" ]; then
     printf '0\n' > "$MOCK_DIR/bridge_up"
   fi
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "[dry-run] 模拟验收通过（未做任何真实变更）"
+  rm -rf "$bak"
+  echo "DRY-RUN OK — 加 sudo 去掉 --dry-run 后正式执行"
+  exit 0
 fi
 
 echo "== 3. 验收（最长 15 秒）=="

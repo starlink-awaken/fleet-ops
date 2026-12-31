@@ -253,6 +253,16 @@ class ProbeHangTimeoutTests(unittest.TestCase):
         self.assertEqual(r2.stdout, "OK123\n")
         self.assertLess(time.monotonic() - t1, 2.0)
 
+    def test_sigterm_trapped_exit_255_still_counts_as_timeout(self):
+        """OpenSSH 客户端收到 SIGTERM 会捕获并以 255 退出（非 143）——必须仍识别为超时 124。"""
+        block = self.body[self.body.index("run_capped() {"):self.body.index("run_remote_audit() {")]
+        py_prog = "import signal,sys,time; signal.signal(signal.SIGTERM, lambda s,f: sys.exit(255)); time.sleep(30)"
+        import shlex
+        cmd = block + "\nrun_capped 1 python3 -c " + shlex.quote(py_prog) + "\n"
+        r = subprocess.run(["/bin/bash", "-c", cmd], capture_output=True, text=True, timeout=8)
+        self.assertEqual(r.returncode, 124, msg=r.stderr)
+        self.assertIn("Operation timed out", r.stderr)
+
     def test_stdin_script_delivered_and_empty_rc0_rejected(self):
         import os
         import tempfile
@@ -294,7 +304,11 @@ class ProbeHangTimeoutTests(unittest.TestCase):
         self.assertNotIn("command ssh -o BatchMode=yes", self.body, "所有远端 SSH 调用都必须经 run_capped 封顶")
         with tempfile.TemporaryDirectory() as td:
             fake_ssh = Path(td) / "ssh"
-            fake_ssh.write_text("#!/bin/sh\nexec sleep 30\n")
+            # 模拟真实 OpenSSH：收到 SIGTERM 后捕获并以 255 退出
+            fake_ssh.write_text(
+                "#!/bin/sh\nexec python3 -c 'import signal,time,sys; "
+                "signal.signal(signal.SIGTERM, lambda s,f: sys.exit(255)); time.sleep(30)'\n"
+            )
             fake_ssh.chmod(0o755)
             dummy = Path(td) / "script.sh"
             dummy.write_text("# dummy\n")

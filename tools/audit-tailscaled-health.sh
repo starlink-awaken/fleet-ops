@@ -93,12 +93,17 @@ run_capped() {
   local _cap_s="$1"; shift
   # 用外层子 shell 的 3<&0 重定向把真实 stdin 交给 fd3（不用 exec 3<&0 内建：实测在部分 Linux bash 的
   # 命令替换里 exec 改 fd 会导致子 shell 异常退出 139）；内层后台任务显式 <&3 避免 bash 把 & 的 fd0 改成 /dev/null。
+  # 超时判据用标记文件而非子进程退出码：OpenSSH 客户端收到 SIGTERM 会捕获并以 255 退出（非 143），
+  # 仅靠退出码会把「SSH 超时被截断」漏判成远端失败(255 → FAILED)。标记文件与退出码解耦后统一判 124 超时。
+  local _flag
+  _flag="$(mktemp "${TMPDIR:-/tmp}/ts-audit-cap.XXXXXX")" || return 1
   (
     ( exec "$@" <&3 3>&- ) &
     _pid=$!
     (
       sleep "$_cap_s"
       if kill -0 "$_pid" 2>/dev/null; then
+        printf '1\n' > "$_flag" 2>/dev/null || true
         kill -TERM "$_pid" 2>/dev/null
         sleep 2
         kill -KILL "$_pid" 2>/dev/null || true
@@ -109,10 +114,12 @@ run_capped() {
     _rc=$?
     kill -TERM "$_watch" 2>/dev/null
     wait "$_watch" 2>/dev/null
-    if [ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ]; then
+    if [ -s "$_flag" ]; then
       printf 'Operation timed out (capped after %ss)\n' "$_cap_s" >&2
+      /bin/rm -f "$_flag"
       exit 124
     fi
+    /bin/rm -f "$_flag"
     exit "$_rc"
   ) 3<&0
 }
@@ -411,7 +418,8 @@ printf "  plist 有代理       : "; if command -v plutil >/dev/null 2>&1; then
 else
   echo "N/A (非 macOS)"
 fi
-printf "  DNS->controlplane : "; python3 -c '
+# getaddrinfo 在 C 层阻塞时 Python 自身无超时约束（2026-12-31 studio-ts 实测卡 15~40s），必须外套 run_capped 5s 硬上限。
+printf "  DNS->controlplane : "; run_capped 5 python3 -c '
 import socket
 try:
     infos = socket.getaddrinfo("controlplane.tailscale.com", 443)

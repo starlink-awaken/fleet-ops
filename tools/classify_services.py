@@ -97,7 +97,12 @@ def classify(svc):
     elif ok == 1:
         cat, detail = 'flaky', '1/3 成功（网络抖动）'
     else:
-        if node is False:
+        is_vip = svc.get('vip', '').startswith('svc:') and bool(svc.get('vip_port'))
+        if node is False and is_vip:
+            # 探的是 VIP 端口而非宿主端口，宿主 TCP 22 不通不能归因成「宿主宕机」：
+            # tag:hub 等观测点常被 ACL 拦截 VIP 或 22 端口（ops_selfcheck 亦有同类观测受限处理）。
+            cat, detail = 'dead', 'VIP 端口不可达，且宿主 22 亦不可达（可能 ACL/尾网路径受限或后端故障；请从成员侧复核，勿直接判宿主宕机）'
+        elif node is False:
             cat, detail = 'node_down', '节点 22 端口不可达'
         else:
             cat, detail = 'dead', '节点存活但服务端口不可达'

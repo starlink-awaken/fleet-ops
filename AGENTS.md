@@ -92,7 +92,7 @@ curl -s http://100.108.26.53:3010/api/ops-center  # obs-01 备份中枢
 ## 5. 服务覆盖与漂移
 
 ```bash
-# 服务可达性分类（healthy/flaky/dead/node_down/by_design；expose=none 或 expected=stopped 归 by_design 不计故障）
+# 服务可达性分类（healthy/flaky/dead/node_down/by_design；expose=none/stopped 归 by_design；VIP 探不通不再因宿主 22 不通误标 node_down，建议从成员侧跑）
 python3 tools/classify_services.py
 
 # 注册表一致性

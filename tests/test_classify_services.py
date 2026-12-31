@@ -42,6 +42,23 @@ class ClassifyServicesTests(unittest.TestCase):
             r = self.mod.classify(svc)
         self.assertEqual(r["category"], "dead")
 
+    def test_vip_probe_failure_with_node22_unreachable_is_not_mislabeled_node_down(self):
+        svc = {"name": "vip-svc", "expose": "serve", "expected": "",
+               "address": "100.1.1.2", "local_port": 9090, "vip": "svc:genesis-x", "vip_port": 9090}
+        with mock.patch.object(self.mod, "probe_once", return_value=False), \
+             mock.patch.object(self.mod, "probe_node", return_value=False):
+            r = self.mod.classify(svc)
+        self.assertEqual(r["category"], "dead", "VIP 探不通+宿主22不通不得误判宿主宕机(node_down)")
+        self.assertIn("ACL", r["detail"])
+
+    def test_native_failure_with_node22_unreachable_remains_node_down(self):
+        svc = {"name": "native-svc", "expose": "native", "expected": "",
+               "address": "100.1.1.3", "local_port": 8080, "vip": "", "vip_port": None}
+        with mock.patch.object(self.mod, "probe_once", return_value=False), \
+             mock.patch.object(self.mod, "probe_node", return_value=False):
+            r = self.mod.classify(svc)
+        self.assertEqual(r["category"], "node_down")
+
 
 if __name__ == "__main__":
     unittest.main()

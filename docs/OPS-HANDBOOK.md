@@ -640,7 +640,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **标准工具**：`tools/restore-linux-tailscaled-cp-proxy.sh`（`sudo bash ...`，支持 `--dry-run` 与 `--rollback <备份目录>`）：
   1. 预检本机经该代理访问 `https://controlplane.tailscale.com/key` 必须 HTTP 200，否则不改任何文件直接退出；
   2. 备份 `tailscaled.service.d/*.conf` 到 `/var/backups/tailscale-cp-proxy-<UTC>`，写入 `40-http-controlplane-proxy.conf`（含 `NO_PROXY` 本机/内网/tailnet 段）并将 `90-direct-clean.conf` 移入备份目录 `moved/`；
-  3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）逐点验收 `Running + Online=true + Health=[]`，任一点失败**立即自动回滚**原 drop-in 并重启恢复。
+  3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）`Running + Online=true + Health=[]` 验收：`BackendState` 非 Running 或 `Health` 非空立即判败并**自动回滚**；`Health=[]` 下的孤立 `Online` 瞬时值抖动允许 1 次但末点必须恢复，连续/末点未恢复同样**自动回滚**。
 - **注意**：`unit-mac-01`（macOS）不适用本工具；`unit-net-01` 自身若需执行，须先确认其经 `.10` 代理预检 200（其上游 `192.168.77.237:7890` 就在本机）。
 
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）

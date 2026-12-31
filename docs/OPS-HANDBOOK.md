@@ -101,6 +101,25 @@
 - `group_wait: 0s`（critical）/ `5s`（其他）
 - `group_interval: 1m`
 
+### 3.4 Prometheus / Alertmanager / Grafana 两套栈与 VIP 归属（2026-12-31 实测，C）
+
+| 组件 | 入口 / 承载 | 规模与内容 | 正确凭据（密码不打印，只读文件） |
+|---|---|---|---|
+| 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；jobs：`node-exporter-fleet`(24)、`hub-domain-observability`、`fleet-service-probe`、`obs-board/evidence/hub-exporter`、`obs-stack-federation`、`grafana-fleet` 等 | `admin` + `~/.config/genesis/prometheus-admin-password.txt` |
+| obs 栈 Prometheus | VIP `genesis-prometheus`（LXC `genesis-obs-01` 发布 → LXC `127.0.0.1:9090`） | `count(up)`=14；jobs：`blackbox`(7)、`blackbox-auth`(2)、`alertmanager`、`grafana`、`loki`、`omlx-metrics`、`prometheus`；自身 firing 仅 `Watchdog` | `~/.config/genesis/obs-prometheus-auth.txt`（整行 `user:pass` 传给 `curl -u`） |
+| Alertmanager（共用） | VIP `genesis-alertmanager` → LXC `127.0.0.1:9093` | MBP 主 Prometheus 告警发往 `http://100.75.140.191:9093/api/v2/alerts`（AM VIP，实测累计 sent=21587）；LXC 自身 Prometheus 发 `127.0.0.1:9093`（同一台 AM） | `prometheus-am.username` + `prometheus-am.password` |
+| Grafana | VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2） | obs 栈 Grafana；MBP 本地 Grafana 在 `127.0.0.1:3300`（用 `grafana-admin.txt`） | `admin` + `~/.config/genesis/grafana-obs01-admin.txt` |
+
+**凭据防踩坑（实测 401）**：
+- VIP `genesis-prometheus`（LXC）用 `admin + prometheus-admin-password.txt` 或 `service-auth.txt` 均 **401**，那是 MBP 本地 9091 的凭据。
+- `obs-prometheus-auth.txt` 是 `user:pass` 整行格式，要 `-u "$(cat ...)"`，不要再加 `admin:` 前缀或 `admin` 账号。
+- MBP 主 Prometheus 通过 job `obs-stack-federation` 联邦拉取 `100.96.80.6:9090`（obs 栈）指标；在 MBP 9091 查 `up` 看到的 32 个目标里包含 obs 栈拉取目标。
+
+**`genesis-metrics-exporter` VIP 与 `omlx-metrics` 名称错位（重要）**：
+- `svc:genesis-metrics-exporter`（端口 9100）由 **unit-ops-01** 发布 → `unit-ops-01:9100` 的 **node_exporter**（实测 `node_uname_info.nodename="unit-ops-01"`，Linux x86_64）。
+- LXC Prometheus 里 job 名叫 `omlx-metrics` 的 target 就是这个 VIP ⇒ **`up{job="omlx-metrics"}==1` 不代表 oMLX 自定义 exporter 已被采集**，它实际证明的是 ops-01 的 node_exporter 在线。
+- 真正的 oMLX/launchd/备份自定义指标脚本在 unit-mac-04 `~/monitoring/metrics_exporter.py`（只绑 mac-04 `127.0.0.1:9100`，KeepAlive 常驻、已纳入 16 项脚本漂移清单），**但当前两套 Prometheus 都没有抓它**（LXC 14 个 job 与 MBP 32 个 target 均无指向 mac-04 9100 的抓取配置）⇒ oMLX/备份自定义指标目前未入库。要纳入采集需先规划独立 target（本机绑定限制 + 与 ops-01 的 9100 区分），改 Prometheus 配置须走 §3 变更纪律与 `promtool check config`。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

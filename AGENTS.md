@@ -65,7 +65,8 @@ tools/fleet-change-log.sh rollback <CHG-ID>
 ## 4. 监控与告警查询
 
 ```bash
-# Prometheus（唯一查询入口，含 obs-01 联邦；Web/API 需 Basic Auth：127.0.0.1:9091 用 admin + ~/.config/genesis/prometheus-admin-password.txt）
+# 主 fleet Prometheus（32 targets，含 obs-01 联邦；Basic Auth：127.0.0.1:9091 用 admin + ~/.config/genesis/prometheus-admin-password.txt）
+# 注意 VIP genesis-prometheus 是 LXC 的另一套 Prometheus（14 targets），用 ~/.config/genesis/obs-prometheus-auth.txt（整行 user:pass），手册 §3.4
 curl -s http://127.0.0.1:9091/api/v1/query?query=up | python3 -m json.tool
 
 # 告警规则与 firing

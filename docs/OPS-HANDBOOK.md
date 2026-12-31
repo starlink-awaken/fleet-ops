@@ -589,6 +589,14 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   - `exec-host-01`：属于已知的**飞鱼星网关 `192.168.77.1` 丢特定源 IP**问题（见 §十四 第 5 条；实测其到网关/公网 TCP 全超时、LAN 内正常）。tailscaled 只能依赖本机 `ts-controlplane-proxy`，而代理对自建 DERP 因 VPS `permitopen` 限制不能走 SOCKS（只能走 HTTP 上游 `192.168.77.2` 或直连，两者都不通）。根治需属主在飞鱼星后台处理或重启网关；不在此机上强切直连。
   - `studio-01`（`unit-mac-01`）：`/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 的 `EnvironmentVariables` 写死代理 `192.168.77.10:17890`。`xiamingxing` 无免密 sudo 且 root SSH 关闭 ⇒ 需属主在 `unit-mac-01` 上执行一条 sudo 命令：`sudo bash /Users/xiamingxing/fix-mac-tailscaled-plist.sh`（脚本已放到该机主目录并与仓内 `tools/fix-mac-tailscaled-plist.sh` SHA-256 一致，内置 90s 验收 + 失败自动回滚原 plist；因该机直连控制面曾测超时，若直连仍被重置会自动恢复）。
 
+### 15.2 2026-12-31 20:01 收尾：`ts-controlplane-proxy` 上游修复使 `exec-host-01` 与 `studio-01` 无 sudo 自愈
+
+- **根因闭环**：`192.168.77.10:17890`（`ts-controlplane-proxy`）对 DERP 不走 SSH SOCKS（VPS `permitopen` 限制，见 §十五），只走 HTTP 上游或直连；其 HTTP 上游 `192.168.77.2:17890` 是 MBP 旧办公 LAN 地址（MBP 离开后失效），而 `exec-host-01` 本机直连公网又因飞鱼星策略异常不通 ⇒ 代理 DERP 全断，把指向它的 `exec-host-01` 与 `unit-mac-01`（`studio-01`）tailscaled DERP 一起拖坏。
+- **修复**：在内网找到 `unit-net-01` 常驻 LAN 代理转发 `192.168.77.237:7890`（`net01-lan-forward.service` → `land-proxy.service` mihomo，systemd 托管，实测经它 `controlplane=302`、`Tencent-Light DERP=204` 且仅 0.1s）。在 `exec-host-01` 写入 `/etc/systemd/system/ts-controlplane-proxy.service.d/40-http-upstream-net01.conf`：`--http-upstream 192.168.77.237:7890 --upstream 127.0.0.1:17893 --no-controlplane-direct-first`（替换失效的 `192.168.77.2:17890` 与已死的 `17891/17892`，代理自检不过会自动删除该 drop-in 回滚；备份 `/var/backups/ts-cp-proxy-20261231T130101Z`）。重启 `ts-controlplane-proxy.service` 与 `exec-host-01` 的 `tailscaled`（台账 `CHG-20261231T130251Z-a1333a19`）。
+- **实测结果（C）**：`127.0.0.1:17890` 代理自检 `controlplane=302`、`derp-light=204`；`exec-host-01` `Online=True Health=[]`；`unit-mac-01` 的 DERP 也走同一 `192.168.77.10:17890`，**未执行任何 sudo 便自动恢复 `Online=True Health=[]`**；两机 tailnet `9100` 从 MBP 均返回 200，`mac-03` 到两者 22/8000/8006 TCP 均 OPEN，MBP Prometheus **`count(up)=32`、`up==0` 为空、非 SLO 告警清零**。
+- **后续可选**：`studio-01` 若要改为直连（少一层代理依赖）可再跑 `/Users/xiamingxing/fix-mac-tailscaled-plist.sh`（当前已非紧急）；`svc:omlx-studio-01` 若需恢复双后端可按 §14.4 的 `set-config` 恢复备份（当前 `unit-mac-02` 单后端健康运行，不急于改动）。
+
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

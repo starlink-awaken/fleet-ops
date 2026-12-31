@@ -88,7 +88,7 @@ curl -s http://100.108.26.53:3010/api/ops-center  # obs-01 备份中枢
 **当前已知告警基线（2026-12-31 晚实测更新）**：
 - **非故障/历史窗口类（勿反复排查，未改阈值）**：`SLO_FleetAvailabilityLow`（critical）与 `SLO_NodeAvailabilityLow`（warning）为 24 小时滑动窗口残留（先前停电/断网时段滑出窗口后自行消退）；`HubDomainMemoryFixtureOnly`（info，MOS 仍处 fixture 模式，待 D-4/记忆小样授权后切换，不属运维故障）；`Watchdog`（none 心跳）。`compute-i9-01`（i9）已复机在线且取证链健康（自然 cron `ok=true`）。
 - **已知凭据降级（非服务故障）**：Tailscale API key（`TSKEY`）过期/401，`vip_health` 自动降级读本地注册表端口清单探测（结果带 `source=registry-fallback`，`ops_selfcheck` 会注明降级来源）；`vip_health` / `ops_selfcheck` 手动跑请用 `/opt/homebrew/bin/python3.13`。
-- **仍待属主的故障项（勿当基线忽略，也勿盲目重启）**：① `studio-01`（`unit-mac-01`）tailscaled plist 代理未清 → `9100` 不在线；需属主在该机执行 `sudo bash /Users/xiamingxing/fix-mac-tailscaled-plist.sh`（`svc:omlx-studio-01` VIP 已按 §14.4 摘除该机，恢复命令见手册）。② `exec-host-01` 与 120s 控制面长轮询重置：受飞鱼星网关源 IP 丢弃/会话老化影响（§15.1）；已对齐看门狗 `30/3600` 防误重启，数据面 `up`/`9100` 才是可达判据（瞬时 `Online=False` 不等于业务断）。
+- **网络恢复状态（2026-12-31 20:03 更新）**：`ts-controlplane-proxy`（`192.168.77.10:17890`）上游已由失效的 `192.168.77.2` 改为内网 `unit-net-01` 的 `192.168.77.237:7890`（§15.1 末条），`exec-host-01` 与 `studio-01` 的 tailscaled DERP 同步恢复（两者均 `Online=True Health=[]`、tailnet `9100` 200），MBP Prometheus `up==0` 已清零、非 SLO 告警清零。120s 控制面长轮询周期仍存在（飞鱼星/NAT 会话老化，§15.1），看门狗已按 `30/3600` 防误重启，判据仍以 `up`/`9100` 为准。`studio-01` 的 `fix-mac-tailscaled-plist.sh` 降为**可选直连加固**（非紧急）；`studio-01/panic` 为 24h 计数窗口告警，随窗口自然消退。
 
 ## 5. 服务覆盖与漂移
 

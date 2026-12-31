@@ -96,14 +96,16 @@ def pull(pull_hosts: list[str], ssh_alias: dict[str, str]) -> dict[str, int]:
     got: dict[str, int] = {}
     for hid in pull_hosts:
         alias = ssh_alias.get(hid, hid)
-        start = int(offs.get(hid, 0)) + 1
+        prev_consumed = int(offs.get(hid, 0))
+        start = prev_consumed + 1
         # 远端单次往返同时输出 FLEET_META <size> <start_byte_1based> 与尾部字节。
-        # 当远端 jobs.jsonl 被 copytruncate/重建导致 size < start 时，直接把读取起点重置为 1
-        # （截断后的新文件只含截断后的新行，从 1 重读不会重发历史），hub 侧偏移随之重置为实际推进量。
+        # 当远端 jobs.jsonl 被 copytruncate/重建导致 size < 已消费字节数(prev_consumed) 时，把读取起点重置为 1
+        # （截断后的新文件只含截断后的新行，从 1 重读不会重发历史）；注意追平时 size == prev_consumed、
+        # start == size+1 是正常 EOF，严禁按 start 判小于（否则每次追平都整文件重读，实测已复现并修正）。
         cmd = (
             'f=~/.local/state/fleet-ops/jobs.jsonl; if [ -f "$f" ]; then '
             'sz=$(wc -c < "$f" | tr -d " "); '
-            f'st={start}; if [ "$sz" -lt "$st" ]; then st=1; fi; '
+            f'st={start}; if [ "$sz" -lt {prev_consumed} ]; then st=1; fi; '
             'printf "FLEET_META %s %s\\n" "$sz" "$st"; '
             'tail -c +"$st" "$f"; fi'
         )

@@ -129,6 +129,48 @@ class StandbySupervisorBehaviour(unittest.TestCase):
         self.assertNotEqual(second, first, "实例死了却没被拉起来（自愈失效）")
         self.assertTrue(self._alive(second))
 
+    def test_restarts_wedged_process_with_listening_port(self):
+        """TCP 仍在监听但 /healthz 持续 503 的假死进程必须被替换。"""
+        wedge_app = """
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(503)
+        self.end_headers()
+    def log_message(self, *_a):
+        pass
+port = int(sys.argv[sys.argv.index("--port") + 1])
+host = sys.argv[sys.argv.index("--host") + 1]
+ThreadingHTTPServer((host, port), H).serve_forever()
+"""
+        self.app.write_text(wedge_app, encoding="utf-8")
+        r0 = subprocess.run(
+            ["bash", "-c", f'nohup python3 "{self.app}" --port {self.port} --host 127.0.0.1 </dev/null >/dev/null 2>&1 & echo $!'],
+            capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        wedged_pid = int(r0.stdout.strip().splitlines()[-1])
+        try:
+            for _ in range(40):
+                try:
+                    with socket.create_connection(("127.0.0.1", self.port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            # 重写磁盘脚本为健康版，供监督器拉起的新实例使用
+            self.app.write_text(FAKE_APP, encoding="utf-8")
+            r = self._run()
+            self.assertEqual(r.returncode, 0, f"{r.stdout}\n{r.stderr}")
+            for _ in range(30):
+                if not self._alive(wedged_pid):
+                    break
+                time.sleep(0.2)
+            self.assertEqual(self._alive(wedged_pid), False, "假死旧进程未被清理")
+            self.assertNotEqual(self._pid(), wedged_pid)
+            self.assertTrue(self._alive(self._pid()))
+        finally:
+            subprocess.run(["pkill", "-f", str(self.app)], check=False,
+                           timeout=10, stdin=subprocess.DEVNULL)
+
     def test_does_not_kill_foreign_process_on_same_port(self):
         """端口被**别的**程序占着时，不能乱杀它。"""
         import http.server

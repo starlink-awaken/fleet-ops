@@ -46,13 +46,19 @@ PY="${STANDBY_PY:-/usr/bin/python3}"
 BIND_IP="${STANDBY_BIND_IP:-100.106.3.109}"
 STATE="${STANDBY_STATE:-$HOME/.local/state/fleet-ops}"
 LOGDIR="${STANDBY_LOGDIR:-$HOME/Library/Logs}"
-LSOF_BIN="${STANDBY_LSOF:-$(command -v lsof 2>/dev/null || true)}"
+if [ -n "${STANDBY_LSOF:-}" ]; then
+  LSOF_BIN="$STANDBY_LSOF"
+else
+  LSOF_BIN="$(command -v lsof 2>/dev/null || true)"
+  if [ -z "$LSOF_BIN" ] && [ -x /usr/sbin/lsof ]; then LSOF_BIN=/usr/sbin/lsof; fi
+fi
 
-# 服务表；可用 STANDBY_SERVICES 覆盖（名称|脚本|端口[|ENV=VAL,ENV2=VAL2]，分号分隔）⇒ 便于自动化测试。
+# 服务表；可用 STANDBY_SERVICES 覆盖（名称|脚本|端口[|ENV=VAL,...[|health_path]]，分号分隔）⇒ 便于自动化测试。
 # ⚠ 第 4 段是**按服务**的环境变量。
 #   fleet-hub 需要它：备用机上 services-api 绑的是**自己的 tailnet IP**（不是回环），
 #   而 fleet_hub.py 默认只认 127.0.0.1:18636 ⇒ 必须显式指过去（FLEET_HUB_API_BASE）。
-DEFAULT_SERVICES="ops-console|tools/ops_console.py|18634;services-api|tools/services_api.py|18636;fleet-hub|tools/fleet_hub.py|18637|FLEET_HUB_API_BASE=http://100.106.3.109:18636"
+# ⚠ 第 5 段为可选 HTTP 健康路径（默认 /healthz）：TCP 在听但 HTTP 假死的进程也要重启。
+DEFAULT_SERVICES="ops-console|tools/ops_console.py|18634||/healthz;services-api|tools/services_api.py|18636|FLEET_HUB_API_BASE=http://100.106.3.109:18636|/v1/healthz;fleet-hub|tools/fleet_hub.py|18637|FLEET_HUB_API_BASE=http://100.106.3.109:18636|/healthz"
 SERVICES="${STANDBY_SERVICES:-$DEFAULT_SERVICES}"
 
 mkdir -p "$STATE" "$LOGDIR"
@@ -103,25 +109,51 @@ kill_stale() {
       *) log "  [$name] pid=$p 不是本服务（$cmd），不处理" ;;
     esac
   done
+  sleep 1
+  for p in $(app_pids "$rel"); do
+    [ -n "$p" ] || continue
+    cmd="$(ps -p "$p" -o command= 2>/dev/null || true)"
+    case "$cmd" in
+      *"$rel"*) kill -9 "$p" 2>/dev/null || true ;;
+    esac
+  done
+}
+
+http_healthy() {
+  port="$1"; hpath="$2"
+  "$PY" - "$BIND_IP" "$port" "$hpath" <<'PYEOF'
+import sys, urllib.request
+host, port, path = sys.argv[1], sys.argv[2], sys.argv[3]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(f"http://{host}:{port}{path}", timeout=5) as r:
+        sys.exit(0 if r.status == 200 else 1)
+except Exception:
+    sys.exit(1)
+PYEOF
 }
 
 supervise_one() {
-  name="$1"; rel="$2"; port="$3"; envs="${4:-}"
+  name="$1"; rel="$2"; port="$3"; envs="${4:-}"; hpath="${5:-/healthz}"
+  [ -n "$hpath" ] || hpath="/healthz"
   app="$APP_ROOT/$rel"
   pidfile="$STATE/$name-standby.pid"
   logfile="$LOGDIR/$name-standby.log"
 
   pids="$(app_pids "$rel")"
   if [ -n "$pids" ] && port_listening "$port" && port_owned_by_us "$port" "$rel"; then
-    # 已经在跑 ⇒ 什么都不做（幂等）；顺手把 pidfile 对齐（换监督者也不会丢）
-    echo "$(echo "$pids" | head -1)" > "$pidfile"
-    return 0
+    if http_healthy "$port" "$hpath"; then
+      # 已经在跑且 HTTP 健康 ⇒ 什么都不做（幂等）；顺手把 pidfile 对齐
+      printf '%s\n' "$pids" | head -n 1 > "$pidfile"
+      return 0
+    fi
+    log "[$name] TCP $port 在听但 HTTP $hpath 不健康（疑似假死）⇒ 重启本服务"
+  elif [ -n "$pids" ]; then
+    log "[$name] 进程在但端口 $port 没在听 ⇒ 清理残留后重拉"
   fi
 
   if [ -n "$pids" ]; then
-    log "[$name] 进程在但端口 $port 没在听 ⇒ 清理残留后重拉"
     kill_stale "$rel" "$name"
-    sleep 1
   fi
 
   if [ ! -f "$app" ]; then
@@ -152,21 +184,21 @@ supervise_one() {
       log "[$name] 进程已退出（pid=$pid）⇒ 应用起不来，或端口被别的进程占着"
       break
     fi
-    if port_listening "$port" && port_owned_by_us "$port" "$rel"; then
-      log "[$name] ✓ $BIND_IP:$port 已监听"
+    if port_listening "$port" && port_owned_by_us "$port" "$rel" && http_healthy "$port" "$hpath"; then
+      log "[$name] ✓ $BIND_IP:$port 已监听且 HTTP 健康"
       return 0
     fi
     sleep 1
   done
-  log "[$name] ⚠ 未能确认 $BIND_IP:$port 在听（pid=$pid）"
+  log "[$name] ⚠ 未能确认 $BIND_IP:$port HTTP 健康（pid=$pid）"
   return 1
 }
 
 rc=0
-while IFS='|' read -r s_name s_rel s_port s_envs; do
+while IFS='|' read -r s_name s_rel s_port s_envs s_health; do
   [ -n "${s_name:-}" ] || continue
   [ -n "${s_rel:-}" ] || continue
   [ -n "${s_port:-}" ] || continue
-  supervise_one "$s_name" "$s_rel" "$s_port" "${s_envs:-}" || rc=1
+  supervise_one "$s_name" "$s_rel" "$s_port" "${s_envs:-}" "${s_health:-/healthz}" || rc=1
 done < <(echo "$SERVICES" | tr ';' '\n')
 exit $rc

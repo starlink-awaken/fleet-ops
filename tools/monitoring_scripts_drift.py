@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""只读核对 deploy/monitoring-scripts/ 快照清单与各线上文件 SHA-256 是否一致。
+
+用于发现「线上服务器被直接热改、未回写 git 快照」的漂移。
+退出码 0：全部在管文件 SHA-256 与清单一致且所有目标主机可达；
+退出码 1：存在哈希不一致（含线上缺文件）或目标主机不可达（不可达 ≠ 已验证）。
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import json
+import shlex
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "deploy" / "monitoring-scripts" / "manifest.json"
+
+HOST_TRANSPORTS = {
+    "unit-mac-04": (
+        ["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=8", "xiamingxing@192.168.77.204"], "/usr/bin/python3", False,
+    ),
+    "infra-net-01 (unit-net-01)": (
+        ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=8", "ops@100.127.82.84"], "python3", False,
+    ),
+    "genesis-obs-01 (LXC 100 on 285h-01)": (
+        ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+         "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"), "-o", "IdentitiesOnly=yes",
+         "root@192.168.77.33"], "python3", True,
+    ),
+}
+
+REMOTE_PY = (
+    "import hashlib,sys\n"
+    "for p in sys.argv[1:]:\n"
+    "    try:\n"
+    "        h=hashlib.sha256(open(p,'rb').read()).hexdigest()\n"
+    "    except OSError:\n"
+    "        h='MISSING'\n"
+    "    print(h+' '+p)\n"
+)
+
+
+def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
+    """返回 {live_path: sha256}；主机或探针不可达时抛 RuntimeError。"""
+    if live_host not in HOST_TRANSPORTS:
+        raise RuntimeError(f"manifest live_host 未配置传输映射: {live_host}")
+    ssh_prefix, py_bin, via_pct = HOST_TRANSPORTS[live_host]
+    b64 = base64.b64encode(REMOTE_PY.encode()).decode()
+    remote_expr = f'import base64;exec(base64.b64decode("{b64}"))'
+    inner = f"{py_bin} -c {shlex.quote(remote_expr)} " + " ".join(shlex.quote(p) for p in paths)
+    remote_cmd = f"pct exec 100 -- {inner}" if via_pct else inner
+    cmd = list(ssh_prefix) + [remote_cmd]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=40, errors="replace")
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout or f"rc={p.returncode}").strip()[:200])
+    result: dict[str, str] = {}
+    for line in (p.stdout or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2:
+            result[parts[1].strip()] = parts[0]
+    if not result:
+        raise RuntimeError("远端哈希探针返回空输出")
+    return result
+
+
+def run_check(only_host: str | None = None) -> dict:
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    by_host: dict[str, list[dict]] = defaultdict(list)
+    for item in manifest.get("scripts") or []:
+        if only_host and item["live_host"] != only_host:
+            continue
+        by_host[item["live_host"]].append(item)
+
+    in_sync = 0
+    drifted: list[dict] = []
+    unreachable: list[dict] = []
+    for live_host, items in sorted(by_host.items()):
+        paths = [x["live_path"] for x in items]
+        try:
+            remote_hashes = probe_host(live_host, paths)
+        except Exception as exc:
+            unreachable.append({"live_host": live_host, "error": str(exc)[:200],
+                                "files": [x["file"] for x in items]})
+            continue
+        for item in items:
+            expected = item["sha256"]
+            actual = remote_hashes.get(item["live_path"])
+            if actual == expected:
+                in_sync += 1
+            else:
+                drifted.append({
+                    "file": item["file"], "live_host": live_host,
+                    "live_path": item["live_path"],
+                    "expected_sha256": expected, "actual_sha256": actual,
+                })
+    ok = not drifted and not unreachable
+    return {
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "ok": ok, "in_sync": in_sync,
+        "total_selected": in_sync + len(drifted) + sum(len(u["files"]) for u in unreachable),
+        "drifted": drifted, "unreachable_hosts": unreachable,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="核对监控脚本快照清单与线上 SHA-256 漂移")
+    ap.add_argument("--host", help="只查指定 manifest.live_host")
+    args = ap.parse_args()
+    res = run_check(args.host)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

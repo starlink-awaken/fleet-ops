@@ -178,6 +178,8 @@
 - **实测回执**：2026-12-31 手工实跑 `backup.py` 输出 `OK`（RC=0，`omlx-gateway.tar.gz` 32,466B 含 4 文件、20 处密钥全脱敏、0 未脱敏行）；恢复演练 `latest.json` `ok=true`（`series_count=14.0`、`db_integrity_ok=1`、prom/grafana RTO 均 1s、无残留临时目录）。
 - **遗留属主 sudo 事项**：`com.genesis.restore-drill` LaunchDaemon plist 在 `/Library/LaunchDaemons/` 但状态为 `uninitialized`（12-18 迁移后未装载），需属主执行 `sudo launchctl bootstrap system /Library/LaunchDaemons/com.genesis.restore-drill.plist` 恢复每月 1 日 04:30 自动触发。
 
+- **快照与线上热改漂移核对**：`python3 tools/monitoring_scripts_drift.py` 按 `manifest.json` 分组只读比对全部在管脚本线上 SHA-256（`--host` 可单查一组）；全一致且主机均可达退出码 0（不可达视同未验证退出 1），发现线上热改不回写 git 时退出码 1 并列明 `drifted`/`unreachable_hosts`。2026-12-31 实测 3 组主机 9/9 全部 `in_sync`（另提供 4 项 hermetic 测试）。
+
 ### 5.6 采集目标漂移检测
 
 | 项 | 值 |

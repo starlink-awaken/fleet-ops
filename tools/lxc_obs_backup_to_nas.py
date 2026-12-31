@@ -37,11 +37,47 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name, default)
 
 
-def pve_ssh_args() -> list[str]:
+_PVE_SSH_CACHE: list[str] | None = None
+_PVE_TARGET_USED: str | None = None
+
+
+def _pve_ssh_for_target(target: str) -> list[str]:
     key = _env("LXC_BK_PVE_KEY", str(Path.home() / ".ssh/id_ed25519_um870"))
-    target = f"{_env('LXC_BK_PVE_USER', 'root')}@{_env('LXC_BK_PVE_HOST', '192.168.77.33')}"
     return [_env("LXC_BK_SSH_BIN", "ssh"), "-F", "/dev/null", "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=8", "-o", "IdentitiesOnly=yes", "-i", key, target]
+
+
+def _select_pve_ssh() -> list[str]:
+    """源端 PVE 通道选择：主地址（默认 LAN）不通时回退 PVE tailnet 地址（默认 100.101.117.120）。
+
+    两者都是同一台 PVE 宿主，命令形态均为 `pct exec 100 -- ...`，只替换 ssh 目标。
+    每次进程运行只探测一次并缓存，回执通过 pve_target 记录实际选中的通道。
+    """
+    global _PVE_SSH_CACHE, _PVE_TARGET_USED
+    if _PVE_SSH_CACHE is not None:
+        return list(_PVE_SSH_CACHE)
+    user = _env("LXC_BK_PVE_USER", "root")
+    prim_host = _env("LXC_BK_PVE_HOST", "192.168.77.33")
+    fallbacks = [h.strip() for h in _env("LXC_BK_PVE_FALLBACK_HOSTS", "100.101.117.120").split(",") if h.strip()]
+    hosts = [prim_host] + [h for h in fallbacks if h != prim_host]
+    for h in hosts:
+        target = f"{user}@{h}"
+        cand = _pve_ssh_for_target(target)
+        try:
+            r = run_cap(cand + ["true"], timeout=15)
+        except Exception:
+            continue
+        if r.returncode == 0:
+            _PVE_SSH_CACHE = cand
+            _PVE_TARGET_USED = target
+            return list(cand)
+    _PVE_SSH_CACHE = _pve_ssh_for_target(f"{user}@{prim_host}")
+    _PVE_TARGET_USED = f"{user}@{prim_host}"
+    return list(_PVE_SSH_CACHE)
+
+
+def pve_ssh_args() -> list[str]:
+    return _select_pve_ssh()
 
 
 def nas_ssh_args() -> list[str]:
@@ -168,7 +204,8 @@ def prune_remote(rdir: str, keep: int) -> None:
 def append_receipt(rec: dict) -> Path:
     state = Path(_env("LXC_BK_STATE_DIR", str(Path.home() / ".local/state/fleet-ops")))
     state.mkdir(parents=True, exist_ok=True)
-    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **rec}
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+           "pve_target": _PVE_TARGET_USED, **rec}
     with (state / "lxc-obs-nas-backup.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return state / "lxc-obs-nas-backup.jsonl"

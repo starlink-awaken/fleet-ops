@@ -112,3 +112,28 @@ else:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PveTransportFallbackTest(unittest.TestCase):
+    def test_fallback_tailnet_target_used_when_primary_unreachable(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lxc_bk_fb", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def fake_run_cap(cmd, timeout=30):
+            target = cmd[-2]
+            if target.endswith("@192.168.77.33"):
+                return subprocess.CompletedProcess(cmd, 255, b"", b"Connection timed out")
+            return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+        mod._PVE_SSH_CACHE = None
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"LXC_BK_PVE_HOST": "192.168.77.33",
+                                          "LXC_BK_PVE_FALLBACK_HOSTS": "100.101.117.120"}), \
+             mock.patch.object(mod, "run_cap", side_effect=fake_run_cap):
+            args1 = mod.pve_ssh_args()
+            args2 = mod.pve_ssh_args()
+        self.assertTrue(args1[-1].endswith("@100.101.117.120"), args1)
+        self.assertEqual(args1, args2, "缓存后第二次不应切换目标")
+        self.assertEqual(mod._PVE_TARGET_USED, "root@100.101.117.120")

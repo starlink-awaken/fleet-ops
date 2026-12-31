@@ -22,6 +22,8 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 **Agent 使用方式**：手动跑任意脚本验证（如 `tools/fleet-net-heal.sh`），输出 JSONL 回执到 `~/.local/state/fleet-ops/`。**不要**直接改 LaunchAgent plist——用 `launchctl list | grep fleet-` 查状态。
 
+**执行位纪律（2026-12-31 实测事故）**：LaunchAgent `ProgramArguments[0]` 直接执行的 `.sh` 脚本，必须在 **git index** 里记录为 `100755`（`chmod +x` 后用 `git update-index --chmod=+x` 入库）。只做本地 `chmod`、或用干净 worktree 里 644 的副本覆盖线上脚本，会让 `git pull`/同步后丢执行位 ⇒ launchd `access(X_OK)` 失败、`exit(78) EX_CONFIG` 卡死在 `spawn scheduled`（`kickstart` 也会挂住），守护静默停摆。恢复：`chmod 755 <脚本>` 后 `launchctl bootout gui/$(id -u)/<label>` + `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist`。防回归测试：`tests/test_launchd_direct_exec_modes.py`。
+
 ## 2. 备份与验证（每日自动）
 
 | 项 | Label | 周期 | 脚本 | 回执 |

@@ -573,6 +573,8 @@ notes = "有 v6 路由(出站未测)。Rocky 9.4; 校验现役 sshd 须用 /usr/
 id = "tencent-light-01"
 ssh_user = "root"
 access_name = "cloud-vps-09"
+# 未接入 Tailnet，通用 service_inventory SSH 扫描无可用入口（域名占位不可解析）；官方监控走 probe_official_vps。
+collect = "skip"
 display_name = "云端 VPS 09（DERP 906）"
 aliases = []
 role = "vps"
@@ -687,6 +689,8 @@ notes = "2026-12-26 属主确认 bwg3 临时离线、将于 1月2日（2027-01-0
 id = "bwg4"
 ssh_user = "root"
 access_name = "cloud-vps-10"
+# 未接入 Tailnet，通用 service_inventory SSH 扫描无可用入口（域名占位不可解析）；官方监控走 probe_official_vps。
+collect = "skip"
 display_name = "云端 VPS 10"
 aliases = []
 role = "vps"

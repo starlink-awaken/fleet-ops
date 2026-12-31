@@ -561,6 +561,20 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **VIP 注册补齐**：`svc:aetherforge` 正式登记为 `aetherforge-control-01`（`host=home-mac-01`、`local_port=4000`、`expose="serve"`），`config/vip_ip_map.json` 补齐至 **21 个 VIP**（`svc:aetherforge=100.83.100.1`）。
 - **观测读数口径提醒**：`SLO_NodeAvailabilityLow` 表达式为 `avg_over_time(up[1d]) < 0.99`（`for: 30m`），属 24 小时滑动均值欠账——网络恢复后告警仍需等待历史离线时段逐步滚出窗口才消退，**不代表节点现时不可达**（现时可达性看 `up` 或 `FleetTargetDown`）。按纪律未修改告警阈值。
 
+### 15.1 2026-12-31 晚间实测更新：代理上游失效与 6 台回切直连
+
+- **背景（事实变化）**：本节 §十五 的 12-30 口径基于「单位直连控制面每 ~90–150s 被重置、MBP 在办公 LAN（`192.168.77.2:17890`）作代理上游」。2026-12-31 晚间 MBP 已不在办公 LAN，而 `ts-controlplane-proxy`（`192.168.77.10:17890`）的 HTTP 上游仍写死 `192.168.77.2:17890`（连接超时 `Errno 113`）；同时 12-30 21:57 下发的 `20-clean-noproxy.conf` 又把 `controlplane.tailscale.com` 从 `NO_PROXY` 里删掉了，导致多台节点 tailscaled **把控制面和 DERP 都送进失效代理**，`Health` 报 `could not connect to the 'Tencent-Light' relay server`、relay 只有 `tx` 无 `rx`，`tailnet:9100` 超时但 **LAN:9100 全部 200**。
+- **当时实测直连恢复**：`285h-01`、`285h-03` 等用 `curl --noproxy '*'` 直连控制面连续 3/3 返回 302、直连 DERP 204（办公网直连出口此时是通的）。对上述代理 drop-in 做备份移除并清代理环境后，以下 **6 台** 验收 `Online=True` 且 `Health=[]`，并连续 **15 分钟** 稳定（MBP 从外网 tailnet 测各机 `9100` 全部 `200`）：
+  `285h-01`(.33)、`285h-02`(.34)、`285h-03`(.35)、`bot-07`（`unit-bot-07` .27）、`infra-ops-01`（`unit-ops-01` .31）、`infra-net-01`（`unit-net-01` .237）。其中 `unit-ops-01` 直连 UDP DNS 虽不通，但 tailscaled 自带 DoH/兜底解析正常连上控制面。
+  台账记录：`CHG-20261231T112405Z-7a1d4d6e`。各机原 drop-in 备份在 `/var/backups/tailscale-direct-<UTC>`（用脚本 `--rollback <目录>` 回滚）。
+- **与 §十五 旧硬约束的关系**：「`NO_PROXY` 严禁含 `controlplane.tailscale.com`」是当时直连被周期重置背景下的历史救援约束，**不是永恒真理**。12-31 晚已证明直连路径可用时应以实测为准；要判断某台是否适合切直连，一律跑带备份 + 90 秒健康验收（不过自动回滚）的工具，不要徒手 `rm` drop-in：
+  - Linux：`tools/fix-linux-tailscaled-direct.sh`（`sudo bash ...`，回滚 `--rollback <备份目录>`）
+  - macOS：`tools/fix-mac-tailscaled-plist.sh`（`sudo bash ...`；编辑 `com.tailscale.tailscaled.plist` 的 `EnvironmentVariables` 并 `launchctl bootout/bootstrap` 重载；`--dry-run` 可离线测试，回滚 `--rollback <目录>`）
+- **退役 MBP 旧 SOCKS5 巡检 cron**：`ts_socks5_tunnel_check.py` 检查的 SOCKS5 `11080` 拓扑已于 12-30 退役（脚本头也写明生产运行会报预期内不匹配），但 MBP crontab 仍每 5 分钟 `--notify` 发 3 条 warn（`ts-socks5:relay`，事件累计 970 条，仅走 log/swiftbar 未推手机）。2026-12-31 已备份 crontab 至 `~/.local/state/fleet-ops/crontab-backups/crontab.bak-20261231T112224Z` 并注释这一条（台账 `CHG-20261231T112405Z-3df232fb`）。脚本文件保留仅供历史/回滚核对。
+- **剩余未通节点（2 台，如实标注原因）**：
+  - `exec-host-01`：属于已知的**飞鱼星网关 `192.168.77.1` 丢特定源 IP**问题（见 §十四 第 5 条；实测其到网关/公网 TCP 全超时、LAN 内正常）。tailscaled 只能依赖本机 `ts-controlplane-proxy`，而代理对自建 DERP 因 VPS `permitopen` 限制不能走 SOCKS（只能走 HTTP 上游 `192.168.77.2` 或直连，两者都不通）。根治需属主在飞鱼星后台处理或重启网关；不在此机上强切直连。
+  - `studio-01`（`unit-mac-01`）：`/Library/LaunchDaemons/com.tailscale.tailscaled.plist` 的 `EnvironmentVariables` 写死代理 `192.168.77.10:17890`。`xiamingxing` 无免密 sudo 且 root SSH 关闭 ⇒ 需属主在 `unit-mac-01` 上执行一条 sudo 命令（脚本内置 90s 验收 + 失败自动回滚，因该机直连控制面曾测超时，若直连仍被重置会自动恢复原代理配置）。
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

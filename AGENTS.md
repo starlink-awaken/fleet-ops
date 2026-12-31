@@ -128,6 +128,7 @@ python3 tools/monitoring_scripts_drift.py
 | 服务 dead 但节点活 | 查节点侧服务进程；注册表 `expose` 是否与事实一致 | §8.4 |
 | Loki 保留策略不生效 | 需 `retention_enabled: true` + `delete_request_store: filesystem` | §2 |
 | i9 再次硬停机/失联 | 到 LXC `genesis-obs-01` 查 `/opt/genesis/monitoring/i9-forensics/data/unit-node-04-*.jsonl` 断流前尾部（`kernel:`/`unknown:`） | §5.5.3 |
+| tailscale `Health` 报 `could not connect to ... relay`，节点 tailnet `9100` 超时但 LAN `9100` 200 | 多半是 drop-in 代理指到失效上游；查 `systemctl show tailscaled -p Environment`，用带备份/自动回滚的 `tools/fix-linux-tailscaled-direct.sh`（macOS 用 `fix-mac-tailscaled-plist.sh`）切直连或 `--rollback` | §15.1 |
 | `svc:listener-registration` / LISTENER_REVIEW（常显示 stale） | 端口未登记复核，非宕机；在 ops-01 跑 `python3 /usr/local/libexec/work-agent/fleet-listener-status.py`（REVIEW 退出码 1 属正常）看 `unregistered_candidates`；迁移触发故 `last_ts` 不更新≠断流；不要直接 resolve 掩盖 | §8.5 |
 
 ## 8. 权威文档索引

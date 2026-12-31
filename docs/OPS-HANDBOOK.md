@@ -130,7 +130,10 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - 实测：② LXC 的 9 个探针（blackbox 7 + blackbox-auth 2）`probe_success` 全为 1。
 - 本机 ③ 的清理记录：③ 原先还保留已退役 Grafana 的 `grafana` job（`127.0.0.1:3000`）与 blackbox 探针 `http://127.0.0.1:3000/api/health`，导致 `InstanceDown`（critical）与 `BlackboxProbeFailing`（warning）本机 firing（因无 `alerting` 未外发）。2026-12-31 已备份（`prometheus.yml.bak-20261231T080709Z`）、`promtool check config` 通过后 SIGHUP 移除这两处退役 target（变更台账 `CHG-20261231T080742Z-cf0c1416`，未改任何告警阈值/规则）。
 
-**遗留观察（P，待属主决策，未改）**：③ mac-04 本地 Prometheus 有 `OMLXServerDown`/`GenesisServiceDown`/`BackupAgeHigh` 等告警规则却没有 `alerting` 配置，告警不会外发。如要接入通知，需先核实其 AM（mac-04 `127.0.0.1:9093`）的路由配置与接收通道，避免把沉睡告警直接打通到手机/外部渠道。
+**遗留观察（P，待属主决策，未改，切勿随手接通）**：③ mac-04 本地 Prometheus 有 `OMLXServerDown`/`GenesisServiceDown`/`BackupAgeHigh` 等告警规则却没有 `alerting` 配置，告警不会外发。**2026-12-31 只读核查其下游链路（mac-04 本地 AM `127.0.0.1:9093`）发现接通会真实外发**：
+- AM `alertmanager.yml` 路由：`critical` → `genesis-critical` 同时 webhook 到 `127.0.0.1:9099/alerts` 和 **`127.0.0.1:9098/alerts`**（实测 9098 监听进程是 `~/monitoring/bark/bark_bridge.py`，**Bark 手机推送桥**）；`default`/`governance`/`Watchdog` → `9099`（`Watchdog` 规则 `repeat_interval: 5m`）。
+- mac-04 的 `alerts/sink.py`（9099，代码见 `deploy/monitoring-scripts/mac04_alert_sink.py`）把收到的 payload **不做过滤**原样落盘后转发到 `OBS_ALERT_FORWARD_URL`（默认 `http://alerts.starling-lungfish.ts.net/alert`）。
+- 结论：若直接给 ③ 加上指向 9093 的 `alerting`，`Watchdog` 会每 5 分钟被转发进中央告警网关、critical 会直推 Bark 手机。接通前必须先由属主裁定路由过滤（如排除 Watchdog、确认是否走中央网关与 Bark）并做演练验证，不得视为无害自修复。
 
 ## 四、服务覆盖
 

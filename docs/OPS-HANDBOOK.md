@@ -657,6 +657,21 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）`Running + Online=true + Health=[]` 验收：`BackendState` 为 `Starting`（拉取初始 netmap 的正常中间态）只记软观察不中断；`BackendState` 非 `Running/Starting` 或 `Health` 非空（且非 Starting）立即判败并**自动回滚**；`Health=[]` 下的 `Online` 瞬时值抖动在 `t < steady-after`（默认 100s，重启初始收敛期）只记录不判败，**`t >= steady-after` 的稳态采样点必须全部健康**且非空（确保跨过 120s 长轮询窗口后持续在线）。
 - **注意**：`unit-mac-01`（macOS）不适用本工具；`unit-net-01` 自身若需执行，须先确认其经 `.10` 代理预检 200（其上游 `192.168.77.237:7890` 就在本机）。
 
+### 15.6 2.5G 网卡降 1G 物理链路隔离诊断工具（2026-12-31，仅人工显式执行）
+
+- **适用判据**：网卡链路 UP 在 2500/10000Mb/s，但 TCP SYN 间歇无应答/需重传，而本机 conntrack、iptables、ARP、错包计数均正常（如 `unit-net-01` `enp171s0` `igc` 案例：连网关 `192.168.77.1` TCP 也偶发需重传，同网段其他机器同时段正常）。
+- **工具**：`tools/test-linux-1g-link.py`（标准库 Python3，只临时执行 `ethtool -s` 不写任何持久化配置）。
+  - 安全设计：测试前后完整备份 `ethtool` 输出到 `/var/backups/nic-1g-test-<UTC>/`；`try/finally` 恢复原 `Auto-negotiation` 与原始 `Speed`（自动剥 `Mb/s` 单位传纯数字）；**另有独立会话 Python 看门狗**每 0.2s 轮询恢复标记，若父进程被杀/SSH 断开导致标记未写，在 `hold+60s` 后兜底恢复原设置（脚本进程崩溃/挂死也会轮询后立即退出，不卡正常收尾）；若 1G 下 15 秒未 Link Up 立即恢复原设置。
+  - 非 root 与 `--dry-run` 只读：`--dry-run` 绝不调用 `ethtool -s`。
+  - 用法（在目标 Linux 机器本机终端或带 sudo 执行，不建议在唯一远程跳板口上盲目跑）：
+    ```bash
+    # 只读基线：
+    python3 test-linux-1g-link.py --iface enp171s0 --dry-run
+    # 正式对照（默认 1G 下测 40s 后自动恢复 2.5G）：
+    sudo python3 test-linux-1g-link.py --iface enp171s0 --hold 40 --probe-port 443
+    ```
+  - 判读：对比返回 JSON 中 `baseline.success_pct`（2.5G）与 `test_1g.success_pct`（1G）及 `avg_ms`/`max_ms`——若 2.5G 掉包明显而 1G 全通，支持物理层 2.5G 信号裕量问题（换线/换交换机口或固定 1G 方案交属主决定）；若 1G 仍掉包，则更偏向上游网关/交换策略问题（H）。测试结束已自动恢复原网卡配置。
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

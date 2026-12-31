@@ -10,6 +10,9 @@
 口径：
   - i9 在线时：转发端 service 必须 active+enabled，接收端必须 active+enabled，且落盘最后一条距今 < stale_sec。
   - i9 已掉线/无法 SSH 时：不算 ok，但照常在结果里给出 LXC 最后收到的时间（供事后判断取证中断点）。
+  - 传输回退（MBP 离开办公 LAN 时自动生效）：i9 主地址失败回退 `I9_FALLBACK_HOSTS`（默认 tailnet
+    `100.99.19.109`）；LXC 依次尝试 PVE `pct exec` → LXC tailnet 直连（`100.108.26.53`）→ 经 mac-03 `nc` 代理到 PVE。
+    结果用 `i9_target` / `lxc_via` 如实记录实际走的通道。
 """
 from __future__ import annotations
 
@@ -22,11 +25,16 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import shlex
+
 I9_HOST = os.environ.get("FLEET_I9_HOST", "192.168.77.215")
+I9_FALLBACK_HOSTS = [x.strip() for x in os.environ.get("FLEET_I9_FALLBACK_HOSTS", "100.99.19.109").split(",") if x.strip()]
 I9_KEY = os.path.expanduser(os.environ.get("FLEET_I9_KEY", "~/.ssh/id_ed25519_um870"))
 PVE_HOST = os.environ.get("FLEET_PVE_HOST", "192.168.77.33")
-SSH_BASE = ["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=8", "-i", I9_KEY, "-o", "IdentitiesOnly=yes"]
+LXC_FALLBACK_HOST = os.environ.get("FLEET_LXC_FALLBACK_HOST", "100.108.26.53")
+LXC_KEY = os.path.expanduser(os.environ.get("FLEET_LXC_KEY", "~/.ssh/id_ed25519"))
+MAC03_JUMP = os.environ.get("FLEET_MAC03_JUMP", "xiamingxing@100.93.88.38")
+MAC03_PROXY_OPTS = ["-o", f"ProxyCommand=ssh -o BatchMode=yes {MAC03_JUMP} nc %h %p"]
 
 I9_CMD = (
     "systemctl is-active i9-journal-forwarder.service; "
@@ -34,8 +42,7 @@ I9_CMD = (
     "uptime -p"
 )
 
-LXC_CMD = """pct exec 100 -- python3 -c '
-import glob, json, time, subprocess
+LXC_PY = r"""import glob, json, time, subprocess
 out = {"receiver_active": subprocess.run(["systemctl","is-active","i9-forensics-receiver.service"], capture_output=True, text=True).stdout.strip(),
        "receiver_enabled": subprocess.run(["systemctl","is-enabled","i9-forensics-receiver.service"], capture_output=True, text=True).stdout.strip(),
        "rows": 0, "last_line": "", "last_ts": None}
@@ -52,17 +59,51 @@ try:
         out["last_ts"] = json.loads(out["last_line"]).get("received_at")
 except Exception:
     pass
-print(json.dumps(out))
-'"""
+print(json.dumps(out))"""
+
+LXC_CMD_PCT = "pct exec 100 -- python3 -c " + shlex.quote(LXC_PY)
+LXC_CMD_ON_LXC = "python3 -c " + shlex.quote(LXC_PY)
 
 
-def _ssh(host: str, cmd: str, timeout: int = 25) -> tuple[int, str]:
+def _ssh(host: str, cmd: str, timeout: int = 25, key: str | None = None,
+         extra_opts: list[str] | None = None) -> tuple[int, str]:
+    proxy_part = list(extra_opts) if extra_opts is not None else ["-o", "ProxyCommand=none"]
+    argv = (["ssh", "-F", "/dev/null"] + proxy_part + ["-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=8", "-i", key or I9_KEY, "-o", "IdentitiesOnly=yes",
+            host, cmd])
     try:
-        p = subprocess.run(list(SSH_BASE) + [host, cmd], capture_output=True, text=True,
+        p = subprocess.run(argv, capture_output=True, text=True,
                            timeout=timeout, errors="replace")
         return p.returncode, p.stdout.strip()
     except Exception:
         return 1, ""
+
+
+def _ssh_i9(cmd: str, timeout: int = 25) -> tuple[int, str, str]:
+    dests = [I9_HOST] + [h for h in I9_FALLBACK_HOSTS if h != I9_HOST]
+    last_rc, last_out = 1, ""
+    for h in dests:
+        rc, out = _ssh(f"root@{h}", cmd, timeout=timeout)
+        if rc == 0 and out:
+            return rc, out, f"root@{h}"
+        last_rc, last_out = rc, out
+    return last_rc, last_out, f"root@{dests[-1]}"
+
+
+def _ssh_lxc(cmd_on_lxc: str, timeout: int = 30) -> tuple[int, str, str | None]:
+    attempts = [
+        ("pve-pct", f"root@{PVE_HOST}", "pct exec 100 -- " + cmd_on_lxc, {}),
+        ("lxc-tailnet-direct", f"root@{LXC_FALLBACK_HOST}", cmd_on_lxc, {"key": LXC_KEY}),
+        ("pve-via-mac03", f"root@{PVE_HOST}", "pct exec 100 -- " + cmd_on_lxc,
+         {"extra_opts": MAC03_PROXY_OPTS}),
+    ]
+    last_rc, last_out = 1, ""
+    for via, dest, remote_cmd, kw in attempts:
+        rc, out = _ssh(dest, remote_cmd, timeout=timeout, **kw)
+        if rc == 0 and out:
+            return rc, out, via
+        last_rc, last_out = rc, out
+    return last_rc, last_out, None
 
 
 def _parse_iso(ts: str | None) -> float | None:
@@ -79,8 +120,9 @@ def check(stale_sec: float = 600.0) -> dict:
     out: dict = {"checked_at": datetime.now(timezone.utc).isoformat(),
                  "i9_host": I9_HOST, "ok": False}
 
-    # 1) i9 转发端
-    rc, text = _ssh(f"root@{I9_HOST}", I9_CMD)
+    # 1) i9 转发端（LAN 不通时回退 tailnet）
+    rc, text, i9_dest = _ssh_i9(I9_CMD)
+    out["i9_target"] = i9_dest
     out["i9_reachable"] = (rc == 0 and bool(text))
     out["forwarder_active"] = out["forwarder_enabled"] = None
     if out["i9_reachable"]:
@@ -88,8 +130,9 @@ def check(stale_sec: float = 600.0) -> dict:
         out["forwarder_active"] = lines[0] if len(lines) > 0 else None
         out["forwarder_enabled"] = lines[1] if len(lines) > 1 else None
 
-    # 2) LXC 接收端 + 落盘新鲜度
-    rc2, text2 = _ssh(f"root@{PVE_HOST}", LXC_CMD, timeout=30)
+    # 2) LXC 接收端 + 落盘新鲜度（PVE 不通时回退 LXC tailnet 直连 / 经 mac-03 代理）
+    rc2, text2, lxc_via = _ssh_lxc(LXC_CMD_ON_LXC, timeout=30)
+    out["lxc_via"] = lxc_via
     # pct exec 里 python 自带多行输出；取最后一行 JSON
     parsed = None
     for line in reversed((text2 or "").splitlines()):
@@ -134,11 +177,21 @@ def repair(res: dict) -> list[str]:
     """只在对应服务非 active 时重启一次，返回动作列表（供自愈与审计）。"""
     actions: list[str] = []
     if res.get("i9_reachable") and res.get("forwarder_active") != "active":
-        rc, _ = _ssh(f"root@{I9_HOST}", "systemctl restart i9-journal-forwarder.service")
-        actions.append(f"restart i9-journal-forwarder.service rc={rc}")
+        dest = res.get("i9_target") or f"root@{I9_HOST}"
+        rc, _ = _ssh(dest, "systemctl restart i9-journal-forwarder.service")
+        actions.append(f"restart i9-journal-forwarder.service ({dest}) rc={rc}")
     if res.get("lxc_reachable") and res.get("receiver_active") != "active":
-        rc, _ = _ssh(f"root@{PVE_HOST}",
-                     "pct exec 100 -- systemctl restart i9-forensics-receiver.service")
+        via = res.get("lxc_via")
+        if via == "lxc-tailnet-direct":
+            rc, _ = _ssh(f"root@{LXC_FALLBACK_HOST}",
+                         "systemctl restart i9-forensics-receiver.service", key=LXC_KEY)
+        elif via == "pve-via-mac03":
+            rc, _ = _ssh(f"root@{PVE_HOST}",
+                         "pct exec 100 -- systemctl restart i9-forensics-receiver.service",
+                         extra_opts=MAC03_PROXY_OPTS)
+        else:
+            rc, _ = _ssh(f"root@{PVE_HOST}",
+                         "pct exec 100 -- systemctl restart i9-forensics-receiver.service")
         actions.append(f"restart i9-forensics-receiver.service rc={rc}")
     return actions
 

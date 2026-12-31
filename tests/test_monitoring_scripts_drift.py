@@ -86,3 +86,28 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MonitoringScriptsDriftFallbackTest(unittest.TestCase):
+    def test_fallback_transport_reaches_i9_when_lan_unreachable(self):
+        spec = importlib.util.spec_from_file_location(
+            "ms_drift_fb", ROOT / "tools" / "monitoring_scripts_drift.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        paths_to_item = {x["live_path"]: x for x in manifest["scripts"]}
+
+        def fake_run(cmd, **kw):
+            s = " ".join(cmd)
+            if "192.168.77.215" in s:
+                return subprocess.CompletedProcess(cmd, 255, "", "Connection timed out")
+            lines = []
+            for p, item in paths_to_item.items():
+                if p in s:
+                    lines.append(f"{item['sha256']} {p}")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
+
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run):
+            res = mod.run_check()
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["unreachable_hosts"], [])

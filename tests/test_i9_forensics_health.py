@@ -128,3 +128,64 @@ class I9ForensicsRepairTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class I9ForensicsFallbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load()
+
+    def test_fallback_i9_tailnet_and_lxc_tailnet_when_lan_unreachable(self):
+        from datetime import datetime, timezone
+        now = 1_800_000_000.0
+        ts = datetime.fromtimestamp(now - 20, timezone.utc).isoformat()
+        lxc_obj = json.dumps({"receiver_active": "active", "receiver_enabled": "enabled",
+                              "rows": 99, "last_ts": ts})
+
+        def fake_ssh(host, cmd, timeout=25, **kw):
+            if host == f"root@{self.mod.I9_HOST}":
+                return 255, ""
+            if host == f"root@{self.mod.I9_FALLBACK_HOSTS[0]}":
+                return 0, "active\nenabled\nup 3 h"
+            if "pct exec 100" in cmd and host == f"root@{self.mod.PVE_HOST}":
+                return 255, ""
+            if host == f"root@{self.mod.LXC_FALLBACK_HOST}":
+                return 0, lxc_obj + "\n"
+            return 255, ""
+
+        with mock.patch.object(self.mod, "_ssh", side_effect=fake_ssh), \
+             mock.patch.object(self.mod.time, "time", return_value=now):
+            res = self.mod.check(stale_sec=600.0)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["i9_reachable"])
+        self.assertEqual(res["i9_target"], f"root@{self.mod.I9_FALLBACK_HOSTS[0]}")
+        self.assertEqual(res["lxc_via"], "lxc-tailnet-direct")
+        self.assertEqual(res["rows"], 99)
+
+
+class I9ForensicsRealSshSignatureTest(unittest.TestCase):
+    """不经 mock _ssh，直接打桩 subprocess.run 验证真实 _ssh 的 key/extra_opts 参数拼装与调用。"""
+
+    def test_real_ssh_accepts_key_and_extra_opts(self):
+        mod = I9ForensicsFallbackTests.mod
+        captured = {}
+
+        class R:
+            returncode = 0
+            stdout = "ok"
+            stderr = ""
+
+        def fake_run(argv, **kw):
+            captured["argv"] = argv
+            captured["kw"] = kw
+            return R()
+
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run):
+            rc, out = mod._ssh("root@1.2.3.4", "echo ok", key="/tmp/k1",
+                               extra_opts=["-o", "ProxyCommand=ssh -o BatchMode=yes x nc %h %p"])
+        self.assertEqual((rc, out), (0, "ok"))
+        argv = captured["argv"]
+        self.assertIn("ProxyCommand=ssh -o BatchMode=yes x nc %h %p", " ".join(argv))
+        self.assertNotIn("ProxyCommand=none", argv, "显式传 extra_opts 时不得残留 ProxyCommand=none 覆盖")
+        self.assertIn("/tmp/k1", argv)
+        self.assertEqual(captured["kw"].get("timeout"), 25)

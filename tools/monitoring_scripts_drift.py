@@ -51,11 +51,31 @@ REMOTE_PY = (
 )
 
 
-def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
-    """返回 {live_path: sha256}；主机或探针不可达时抛 RuntimeError。"""
-    if live_host not in HOST_TRANSPORTS:
-        raise RuntimeError(f"manifest live_host 未配置传输映射: {live_host}")
-    ssh_prefix, py_bin, via_pct = HOST_TRANSPORTS[live_host]
+FALLBACK_TRANSPORTS = {
+    "unit-mac-04": [
+        (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=ssh -o BatchMode=yes xiamingxing@100.93.88.38 nc %h %p",
+          "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "xiamingxing@192.168.77.204"],
+         "/usr/bin/python3", False),
+    ],
+    "infra-net-01 (unit-net-01)": [
+        (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=ssh -o BatchMode=yes xiamingxing@100.93.88.38 nc %h %p",
+          "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "ops@100.127.82.84"], "python3", False),
+    ],
+    "genesis-obs-01 (LXC 100 on 285h-01)": [
+        (["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+          "-i", str(Path.home() / ".ssh" / "id_ed25519"), "-o", "IdentitiesOnly=yes",
+          "root@100.108.26.53"], "python3", False),
+    ],
+    "unit-node-04 (i9)": [
+        (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
+          "-o", "ConnectTimeout=8", "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"),
+          "-o", "IdentitiesOnly=yes", "root@100.99.19.109"], "python3", False),
+    ],
+}
+
+
+def _probe_once(transport: tuple, paths: list[str]) -> dict[str, str]:
+    ssh_prefix, py_bin, via_pct = transport
     b64 = base64.b64encode(REMOTE_PY.encode()).decode()
     remote_expr = f'import base64;exec(base64.b64decode("{b64}"))'
     inner = f"{py_bin} -c {shlex.quote(remote_expr)} " + " ".join(shlex.quote(p) for p in paths)
@@ -72,6 +92,19 @@ def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
     if not result:
         raise RuntimeError("远端哈希探针返回空输出")
     return result
+
+
+def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
+    """返回 {live_path: sha256}；主通道失败时依次尝试备用通道（跨地点/LAN 不可达场景）。"""
+    if live_host not in HOST_TRANSPORTS:
+        raise RuntimeError(f"manifest live_host 未配置传输映射: {live_host}")
+    last_err: Exception | None = None
+    for transport in [HOST_TRANSPORTS[live_host]] + FALLBACK_TRANSPORTS.get(live_host, []):
+        try:
+            return _probe_once(transport, paths)
+        except Exception as exc:
+            last_err = exc
+    raise RuntimeError(str(last_err or "所有传输通道均失败")[:200])
 
 
 def load_manifest(manifest_path: str | None = None, git_repo: str | None = None) -> dict:

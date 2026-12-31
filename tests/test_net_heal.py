@@ -130,6 +130,7 @@ class NetHealScopeAlertTests(unittest.TestCase):
                 targets_json.write_text(json.dumps([
                     {"targets": ["100.99.19.109:9100"], "labels": {"instance": "compute-i9-01"}},
                     {"targets": ["100.82.35.75:9100"], "labels": {"instance": "bot-02"}},
+                    {"targets": ["100.82.35.75:9100"], "labels": {"instance": "vm-browser-01"}},
                 ]), encoding="utf-8")
             env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
                        NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
@@ -155,7 +156,8 @@ class NetHealScopeAlertTests(unittest.TestCase):
         self.assertNotIn(" ", batch[0]["labels"]["instance"])
         self.assertIn("endsAt", batch[0])
         summary = [e for e in ev if e.get("node") == "_summary"]
-        self.assertEqual(summary[-1]["checked"], 2)
+        self.assertIn("vm-browser-01", ev_nodes, "策展清单内的目标不应被旧前缀黑名单剔除")
+        self.assertEqual(summary[-1]["checked"], 3)
 
     def test_fallback_discovery_applies_is_excluded_and_emits_clean_resolve_json(self):
         ev, posts = self._run(with_targets_json=False)

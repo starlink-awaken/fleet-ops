@@ -99,7 +99,12 @@ except Exception:
     pass
 PYEOF
   else
-    discover_nodes
+    # EXCLUDE_PREFIXES 只用于未策展的 Tailscale 全量自动发现回落；node-fleet.json 本身是策展清单，
+    # 不应把其中合法的 exporter 目标（如 control-01/unit-nas-01/studio-01/vm-*）再按前缀剔除。
+    discover_nodes | while IFS='|' read -r _n _i; do
+      [ -n "$_n" ] || continue
+      if ! is_excluded "$_n"; then printf '%s|%s\n' "$_n" "$_i"; fi
+    done
   fi
 }
 
@@ -205,7 +210,6 @@ FAIL_COUNT=0
 COUNT=0
 while IFS='|' read -r name ip; do
   [ -z "$name" ] && continue
-  if is_excluded "$name"; then continue; fi
   COUNT=$((COUNT+1))
   if ! heal_node "$name" "$ip"; then FAILED+=("$name"); FAIL_COUNT=$((FAIL_COUNT+1)); fi
 done < <(discover_targets)

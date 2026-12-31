@@ -29,7 +29,7 @@ class RestoreTsCpProxyTest(unittest.TestCase):
         (bindir / "sleep").write_text(f'#!/bin/sh\nc=$(cat "{clock}"); echo $((c + $1)) > "{clock}"\n')
         (bindir / "systemctl").write_text(f'#!/bin/sh\nif [ "$1" = "restart" ]; then echo 0 > "{clock}"; fi\nexit 0\n')
         body = "502" if proxy_fail else "200"
-        (bindir / "curl").write_text(f"#!/bin/sh\nprintf '%s' '{body}'\nexit 0\n")
+        (bindir / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{root / "curl_args.log"}"\nprintf "%s" "{body}"\nexit 0\n')
 
         mode = fail_window[2] if fail_window else "0"
         if mode == "starting":
@@ -164,6 +164,18 @@ class RestoreTsCpProxyTest(unittest.TestCase):
             self.assertEqual((dd / "90-direct-clean.conf").read_text(), direct)
             self.assertEqual(list(bak_root.glob("tailscale-cp-proxy-*")), [])
 
+
+    def test_precheck_curl_never_passes_noproxy_star(self):
+        with TemporaryDirectory() as td:
+            env, dd, bak_root, _ = self.setup_env(Path(td))
+            r = self.run_script(["--dry-run", "--mock-dir", str(Path(td)), "--dropin-dir", str(dd),
+                                 "--backup-root", str(bak_root)], env)
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            args = (Path(td) / "curl_args.log").read_text().splitlines()
+            np_vals = [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--noproxy"]
+            self.assertNotIn("*", np_vals)
+            self.assertIn("", np_vals)
+            self.assertIn("-x", args)
 
 if __name__ == "__main__":
     unittest.main()

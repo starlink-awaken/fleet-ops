@@ -660,7 +660,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 - **判据（C）**：部分 Linux 节点在 `90-direct-clean.conf` 直连模式下 `BackendState=Running` 但 `Online=False`，journal 每约 110–120s 出现 `control: map response long-poll timed out!` / `read tcp ...192.200.0.x:443: read: connection reset by peer`，`Health` 报 `Tailscale hasn't received a network map ... in 2m..s`（数据面 DERP 仍工作，`tailscale ping` 可走 DERP 但后台标 `offline`）。`fleet-svc-b` 灰度实测切回 `http://192.168.77.10:17890`（`ts-controlplane-proxy`，上游已修复为 `unit-net-01` `192.168.77.237:7890`）后 20/60/125/155s 全部 `Online=True Health=[]`。
 - **标准工具**：`tools/restore-linux-tailscaled-cp-proxy.sh`（`sudo bash ...`，支持 `--dry-run` 与 `--rollback <备份目录>`）：
-  1. 预检本机经该代理访问 `https://controlplane.tailscale.com/key` 必须 HTTP 200，否则不改任何文件直接退出；
+  1. 预检本机经该代理访问 `https://controlplane.tailscale.com/key` 必须 HTTP 200，否则不改任何文件直接退出（注意：curl 的 `--noproxy '*'` 会连 `-x` 显式代理一并绕过导致误测直连，预检必须用 `env -u` 清代理环境变量 + `--noproxy ""` + `-x`，已有回归测试锁定）；
   2. 备份 `tailscaled.service.d/*.conf` 到 `/var/backups/tailscale-cp-proxy-<UTC>`，写入 `40-http-controlplane-proxy.conf`（含 `NO_PROXY` 本机/内网/tailnet 段）并将 `90-direct-clean.conf` 移入备份目录 `moved/`；
   3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）`Running + Online=true + Health=[]` 验收：`BackendState` 为 `Starting`（拉取初始 netmap 的正常中间态）只记软观察不中断；`BackendState` 非 `Running/Starting` 或 `Health` 非空（且非 Starting）立即判败并**自动回滚**；`Health=[]` 下的 `Online` 瞬时值抖动在 `t < steady-after`（默认 100s，重启初始收敛期）只记录不判败，**`t >= steady-after` 的稳态采样点必须全部健康**且非空（确保跨过 120s 长轮询窗口后持续在线）。
 - **注意**：`unit-mac-01`（macOS）不适用本工具；`unit-net-01` 自身若需执行，须先确认其经 `.10` 代理预检 200（其上游 `192.168.77.237:7890` 就在本机）。

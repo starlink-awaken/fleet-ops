@@ -92,7 +92,10 @@ if [ "$(id -u)" -ne 0 ] && [ -z "$MOCK_DIR" ] && [ "$DRY_RUN" -eq 0 ]; then
 fi
 
 echo "== 1. 代理连通性预检 =="
-code=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' -m 8 -x "$PROXY" https://controlplane.tailscale.com/key 2>/dev/null || true)
+# ⚠ curl 的 --noproxy '*' 会连显式 -x 代理一并绕过（实测 curl 行为），导致预检误测成直连；
+# 必须清空代理环境变量且用 --noproxy "" 保证强制走 -x 指定的代理。
+code=$(env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
+  curl --noproxy "" -s -o /dev/null -w '%{http_code}' -m 8 -x "$PROXY" https://controlplane.tailscale.com/key 2>/dev/null || true)
 echo "经 $PROXY 访问 controlplane /key HTTP=$code"
 if [ "$code" != "200" ]; then
   echo "代理不可达，拒绝变更（未做任何改动）" >&2

@@ -116,12 +116,18 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
             stdin_data: str | None = None) -> tuple[int, str, str]:
     """在远端执行命令。stdin_data 非空时作为远端 stdin（用于推送脚本）。"""
     dest = f"{user}@{node}" if user else node
+    # accept-new：非交互 BatchMode 下首次连接的 tailnet 新节点不因 ask 提示失败；已登记主机换钥仍拒绝。
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+           "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR"]
+    # 调用方（standby_uptime / f4-dataplane-drill / collector-guard）契约传入 FLEET_SSH_IDENTITY；
+    # 此前未实现导致备用机退回默认私钥大量 Permission denied（2026-12-31 实测备用机仅 1/35 节点可达）。
+    identity = (os.environ.get("FLEET_SSH_IDENTITY") or "").strip()
+    if identity:
+        cmd += ["-i", os.path.expanduser(identity), "-o", "IdentitiesOnly=yes"]
+    cmd += [dest, remote_cmd]
     try:
         p = subprocess.run(
-            # LogLevel=ERROR：抑制 "Permanently added ..." 之类，避免污染 stdout JSON
-            # （早前在 ops_selfcheck 踩过同一坑）
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-             "-o", "LogLevel=ERROR", dest, remote_cmd],
+            cmd,
             # errors="replace"：Windows 节点（y7000p）的 ssh 输出是 GBK/CP936，
             #   默认 UTF-8 严格解码会抛 UnicodeDecodeError ⇒ 整台被判不可达（实测）。
             #   替换非法字节即可继续解析（JSON 本身是 ASCII/UTF-8）。

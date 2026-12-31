@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Thunderbolt Bridge IP 激活时的 ACIO 固件重启速率（内核 panic 前兆，只读，无 exit）。
 # 口径（2026-12-31 实测）：仅当 bridge0 为 UP 且绑定了非 169.254 的 IPv4 时才统计近 2m
 # `ACIO FW IS READY` 次数并输出 tb_ip_acio_fw_2m；否则输出 0（不发网桥 IP 流量 ⇒ 无 NHI MMIO 风险，

@@ -40,6 +40,16 @@ class ProbesTemplateContractTests(unittest.TestCase):
                 r = subprocess.run(["sh", "-n", str(p)], capture_output=True, text=True, timeout=10)
                 self.assertEqual(r.returncode, 0, f"{p.name} sh -n 失败: {r.stderr}")
 
+    def test_every_fragment_declares_shell_directive_for_shellcheck(self):
+        # 防 SC2148：shellcheck 把 probes.d 片段当独立文件扫，无 shebang 时必须有 shell=sh 注释指令
+        for p in _active_probe_files():
+            with self.subTest(probe=p.name):
+                first_lines = p.read_text(encoding="utf-8").splitlines()[:5]
+                self.assertTrue(
+                    any(l.startswith("#!") or l.strip() == "# shellcheck shell=sh" for l in first_lines),
+                    f"{p.name} 前 5 行缺少 # shellcheck shell=sh（CI shellcheck 会报 SC2148）",
+                )
+
     def test_no_bare_exit_swallowing_later_fragments(self):
         for p in _active_probe_files():
             with self.subTest(probe=p.name):

@@ -163,6 +163,12 @@
 | 边界 | 只经 launchd 按原 plist 参数/包装脚本重启，不改配置、不改防火墙、不拼裸二进制 `nohup` 重复起进程；`--dry-run` 不动作 |
 | 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl`（严格单行 JSON `{"ts","service","status"}`，`status` 为 `up`/`restarted`/`failed`/`would_restart`）；任一服务最终恢复失败时退出码为 1（不假绿）；脚本文件模式已入库为 `100755` |
 
+### 5.5.1 生产观测 LXC（genesis-obs-01）异地 NAS 备份（2026-12-31 补建，实测验证 C）
+
+- **背景**：LXC 本地 `03:30` 备份（`backup.py`）每日正常 `ok=true`，但原温备推送 `sync_backup_to_standby.sh` 写死旧地址 `100.88.20.78` 自 12-15 每日失败（目标宿主已无 `genesis` 用户与目录、主机密钥已变）；NAS 上 `monitoring/` 每日 04:15 的 `.tgz` 实为 `unit-mac-04` 本机旧链备份（且 `omlx-gateway.tar.gz` 因 TCC `Operation not permitted` 为 37B 空包、日志每日 `PARTIAL`），不是生产 LXC 备份。
+- **新链路**：`tools/lxc_obs_backup_to_nas.py` 由 MBP cron 每日 **04:45** 执行（行尾标记 `# fleetops-lxc-obs-nas-backup`）：只选 LXC `backup.log` 中该 `stamp` 最新记录为 `ok=true` 的目录，经 PVE `root@192.168.77.33` `pct exec 100` 只读 `tar -czf -` 直接 SSH 管道流式写入 NAS `xiamingxing@100.78.228.91:/home/xiamingxing/backups/lxc-obs-monitoring/` 的 `.part` 后原子 `mv`，写 `.sha256` 并回读 `sha256sum -c` + `tar tzf` 核对核心成员；保留最近 7 份。
+- **验收与回执**：回执 `~/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl`（成功为 `status="ok"` 或 `"already-verified"` 且 `nas_verified=true`），脚本失败退出码 1；脚本对源 `ok=false` 拒绝归档。首跑 `20261231-033004`（236MB）已在 NAS 独立复核 `sha256sum -c OK` 与 6 个内层包清单齐全。
+
 ### 5.6 采集目标漂移检测
 
 | 项 | 值 |

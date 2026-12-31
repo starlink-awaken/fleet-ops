@@ -101,7 +101,7 @@ python3 ~/monitoring/service_drift_check.py
 # VIP 定义端口健康（TSKEY 失效/缺失时降级本地注册表端口清单，结果带 source 字段）
 python3 tools/vip_health.py --json
 
-# 监控脚本快照与线上热改漂移核对（4 主机 11 脚本 SHA-256；一致且全可达退出码 0，否则 1）
+# 监控脚本快照与线上热改漂移核对（4 主机 16 脚本 SHA-256；一致且全可达退出码 0，否则 1）
 python3 tools/monitoring_scripts_drift.py
 ```
 

@@ -92,6 +92,51 @@
       "sha256": "073242164d3e4a85bab01f4da0f427dfc71281e46d3cf88a8a1421f326d45c60",
       "captured_at_utc": "2026-12-31T06:25:00Z",
       "status_note": "active-live i9 journal 取证接收端（systemd i9-forensics-receiver.service，LAN 192.168.77.214:15140 仅放行 i9，0600 落盘保留 3 天）"
+    },
+    {
+      "file": "healthcheck.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/healthcheck.py",
+      "sha256": "fe911da85e755bd44ad0e76da5128ad5ea4438b875800fee73fbe5dbb848331c",
+      "captured_at_utc": "2026-12-31T07:57:25Z",
+      "status_note": "active-live unit-mac-04 每日健康检查（端点认证感知、authorized_keys、launchd、observations 与保留期），com.genesis.healthcheck 周期触发",
+      "original_snapshot_sha256": "fe911da85e755bd44ad0e76da5128ad5ea4438b875800fee73fbe5dbb848331c"
+    },
+    {
+      "file": "metrics_exporter.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/metrics_exporter.py",
+      "sha256": "e9fee29d308a8e584f25d5a2962a1b8dc5731371f9d4835c6538d2c3c4b55ad9",
+      "captured_at_utc": "2026-12-31T07:57:25Z",
+      "status_note": "active-live unit-mac-04 自定义指标 exporter（node + oMLX + launchd + 备份指标），KeepAlive 常驻 127.0.0.1:9100（svc:genesis-metrics-exporter 后端）",
+      "original_snapshot_sha256": "e9fee29d308a8e584f25d5a2962a1b8dc5731371f9d4835c6538d2c3c4b55ad9"
+    },
+    {
+      "file": "logship.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/logship/logship.py",
+      "sha256": "49c2c25039a867ba6ea645248cca9784752f3d8ac18d8ab10c6da95c536d1107",
+      "captured_at_utc": "2026-12-31T07:57:25Z",
+      "status_note": "active-live unit-mac-04 日志尾部推送到 Loki 的 logship，com.genesis.logship 每 60s 周期执行",
+      "original_snapshot_sha256": "49c2c25039a867ba6ea645248cca9784752f3d8ac18d8ab10c6da95c536d1107"
+    },
+    {
+      "file": "mac04_alert_sink.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/alerts/sink.py",
+      "sha256": "9071e06aa3dfb86c08177b09c653a0b16eab796daa27add8f91a6b300215f87c",
+      "captured_at_utc": "2026-12-31T07:57:25Z",
+      "status_note": "active-live unit-mac-04 告警审计 sink（Alertmanager webhook 落 JSONL 并转发中央网关），KeepAlive 常驻 127.0.0.1:9099；快照文件名加 mac04_ 前缀以区别 LXC 的 sink.py",
+      "original_snapshot_sha256": "9071e06aa3dfb86c08177b09c653a0b16eab796daa27add8f91a6b300215f87c"
+    },
+    {
+      "file": "observation_sampler.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/observations/sampler.py",
+      "sha256": "0a85c62d58b9048a5864238c661d32ee89a2acef1db11d72e5a1097ee6bb79d8",
+      "captured_at_utc": "2026-12-31T07:57:25Z",
+      "status_note": "active-live unit-mac-04 T01 observation 采样器（小时级 JSONL 追加），com.genesis.observation-sampler 每 3600s 触发",
+      "original_snapshot_sha256": "0a85c62d58b9048a5864238c661d32ee89a2acef1db11d72e5a1097ee6bb79d8"
     }
   ]
 }

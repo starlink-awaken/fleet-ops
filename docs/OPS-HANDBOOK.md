@@ -53,7 +53,7 @@
 |---|---|---|---|
 | `com.local.fleet-net-heal` | 5 min | node_exporter 僵死重启 | `fleet-ops/tools/fleet-net-heal.sh` |
 | `com.local.fleet-tailscale-guard` | 5 min | tailscaled 掉线恢复 | `fleet-ops/tools/fleet-tailscale-guard.sh` |
-| `com.local.fleet-guard-watchdog` | 10 min | 守护自身健康 | `fleet-ops/tools/fleet-guard-watchdog.sh` |
+| `com.local.fleet-guard-watchdog` | 10 min | 守护自身健康 + cron 回执新鲜度（11 项） | `fleet-ops/tools/fleet-guard-watchdog.sh` |
 | `com.local.fleet-task-audit` | 30 min | 任务面巡检 + 注册表校验 | `fleet-ops/tools/fleet-task-audit.sh` |
 | `com.local.fleet-service-probe` | 5 min（自检） | 服务存活探测 | `fleet-ops/tools/fleet-service-probe.sh` |
 | `com.genesis.grafana-backup` | 每日 04:30 | Grafana 备份 + 异机 | `~/.local/bin/grafana-backup.sh` |
@@ -474,6 +474,16 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 **识别方法**：台账中出现 `_guard` 记录即表示该轮因 tailscale 无响应被跳过，
 **不代表**任何节点状态变化；连续多轮 `_guard` 才说明本机 tailscale 本身有故障。
+
+**守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，11 项检查）**：
+- launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
+- cron 回执新鲜度（无 launchd job 可拉，只判新鲜度 + 连续 2 次告警）：
+  | 检查名 | 周期 / 最大龄 | 回执文件（`~/.local/state/fleet-ops/` 下） |
+  |---|---|---|
+  | `i9-forensics-health` | 10 min / 30 min | `i9-forensics-health.jsonl` |
+  | `scripts-drift` | 每日 05:23 / 30 h | `monitoring-scripts-drift.jsonl` |
+  | `lxc-nas-backup` | 每日 04:45 / 30 h | `lxc-obs-nas-backup.jsonl` |
+- 时间戳字段同时兼容 `ts` 与 `checked_at`（i9 取证与脚本漂移回执用后者）。
 
 ## 十四、GitHub Actions self-hosted Runner 代理与安全重启（2026-12-27 新增）
 

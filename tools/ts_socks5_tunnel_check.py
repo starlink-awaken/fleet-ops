@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """只读巡检 Tailscale 控制面 SOCKS5 中转链路与依赖它的三台 Linux tailscaled。
 
+⚠ 历史拓扑工具（2026-12-31 标注）：本工具钉住的 SOCKS5 隧道拓扑（期望 ALL_PROXY=socks5://...:11080、
+ts-relay-tunnel.service active）已于 2026-12-30 退役——三台依赖节点已改走 HTTP 控制面代理
+192.168.77.10:17890（40-http-controlplane-proxy.conf，NO_PROXY 不含 controlplane/login），
+infra-ops-01 上 ts-relay-tunnel.service 已 stop+disable。对当前生产直接运行本脚本会报预期内不匹配。
+现行拓扑与回滚方法以 docs/OPS-HANDBOOK.md §15 为准；本脚本保留用于历史核查或回滚 SOCKS5 后的验收。
+
 背景与拓扑真源：deploy/ts-socks5-relay/README.md。
 - unit-ops-01 上常驻 ts-relay-tunnel.service（ssh -D 到云 VPS），监听 127.0.0.1:11080 与 LAN 192.168.77.31:11080；
 - unit-ops-01 的 tailscaled 使用 ALL_PROXY=socks5://127.0.0.1:11080；

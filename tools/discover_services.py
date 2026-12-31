@@ -147,11 +147,26 @@ def scan_serve() -> dict[int, str]:
     return {}
 
 
+def _resolve_tool(name: str, extra_dirs: tuple = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")) -> str | None:
+    import shutil
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in extra_dirs:
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
 def _scan_lsof() -> list[dict] | None:
     """lsof 枚举。lsof 不存在时返回 None，交由调用方回退。"""
+    lsof_bin = _resolve_tool("lsof")
+    if not lsof_bin:
+        return None
     try:
         out = subprocess.run(
-            ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
+            [lsof_bin, "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
             capture_output=True, text=True, timeout=25,
         ).stdout
     except (OSError, subprocess.SubprocessError):
@@ -198,7 +213,10 @@ def _scan_ss() -> list[dict] | None:
       LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1234,fd=3))
     """
     try:
-        out = subprocess.run(["ss", "-Htlnp"], capture_output=True, text=True, timeout=25).stdout
+        ss_bin = _resolve_tool("ss")
+        if not ss_bin:
+            return None
+        out = subprocess.run([ss_bin, "-Htlnp"], capture_output=True, text=True, timeout=25).stdout
     except (OSError, subprocess.SubprocessError):
         return None
     entries: list[dict] = []

@@ -183,10 +183,10 @@ note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/se
 
 [[entry]]
 name = "fleet-log-rotate"
-schedule = "17 4 * * *"
-command = "/opt/homebrew/bin/python3.13 -B $REPO/tools/fleet_log_rotate.py --dir $HOME/Library/Logs/fleet-ops --file $HOME/Library/Logs/omlxc/daemon-error.log --file $HOME/Library/Logs/ollama-launchd.log --max-mb 20 --keep-mb 5"
-redirect = ">> $HOME/Library/Logs/fleet-ops/log-rotate.log 2>&1"
-note = "每日日志原地截断轮转(2026-12-30 上线并补登记): 超20MB原地保留5MB尾部并落单份 .1 快照，保 inode 兼容 O_APPEND/launchd；工具 fleet_log_rotate.py 已入仓。"
+schedule = "40 3 * * *"
+command = "$REPO/tools/run-rotate-logs.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/logrotate.log 2>&1"
+note = "每日 03:40 按 config/logs.toml SSOT 统一 copytruncate+gzip 轮转(2026-12-31 由临时 fleet_log_rotate.py cron 收敛至标准 rotate_logs.py 路径，unit-mac-03 四块声明已入库，run-rotate-logs.sh 已改 100755)。"
 
 [[entry]]
 name = "sync-fleet-repo"

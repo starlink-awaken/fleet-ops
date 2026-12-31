@@ -77,6 +77,13 @@ class Manifest(unittest.TestCase):
                      "fleet-log-rotate", "sync-fleet-repo"):
             self.assertIn(must, names, f"{must} 没有在清单里 ⇒ ⇒ 它的 cron 条目没人管")
 
+    def test_fleet_log_rotate_uses_single_standard_rotate_logs_entry(self):
+        entries = hc.load_entries()
+        rot = [e for e in entries if e["name"] == "fleet-log-rotate"]
+        self.assertEqual(len(rot), 1)
+        self.assertIn("run-rotate-logs.sh", rot[0]["command"])
+        self.assertNotIn("fleet_log_rotate.py", rot[0]["command"])
+
     def test_missing_field_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "m.toml"

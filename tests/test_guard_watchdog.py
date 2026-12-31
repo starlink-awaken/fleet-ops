@@ -58,13 +58,14 @@ def healthy_round(ts: str | None = None) -> str:
 
 
 class GuardWatchdogTests(unittest.TestCase):
-    def run_gw(self, files: dict[str, str], extra_args=None, kick_map=None, state_init: str = ""):
+    def run_gw(self, files: dict[str, str], extra_args=None, kick_map=None, state_init: str = "",
+               pre_lock_age=None, explicit_paths=True, launchctl_body=None, extra_env=None):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             bin_dir = t / "bin"
             bin_dir.mkdir()
             lc = bin_dir / "fake-launchctl"
-            lc.write_text(FAKE_LAUNCHCTL)
+            lc.write_text(launchctl_body if launchctl_body is not None else FAKE_LAUNCHCTL)
             lc.chmod(0o755)
             sl = bin_dir / "sleep"
             sl.write_text(FAKE_SLEEP)
@@ -98,6 +99,11 @@ class GuardWatchdogTests(unittest.TestCase):
                 key = rel.split("/")[-1].replace(".jsonl", "")
                 content = files.get(key) or healthy_round()
                 p.write_text(content)
+            lock_dir = home / ".local/state/fleet-ops/guard-watchdog.lock.d"
+            if pre_lock_age is not None:
+                lock_dir.mkdir(parents=True, exist_ok=True)
+                ts_lock = time.time() - pre_lock_age
+                os.utime(lock_dir, (ts_lock, ts_lock))
             lc_calls = t / "lc_calls.jsonl"
             km = t / "kick_map.json"
             km.write_text(json.dumps(kick_map or {
@@ -116,12 +122,19 @@ class GuardWatchdogTests(unittest.TestCase):
                 "FAKE_KICK_MAP": str(km),
                 "FAKE_CURL_LOG": str(t / "curl_calls.txt"),
             })
+            if not explicit_paths:
+                env.pop("GW_LOG", None)
+                env.pop("GW_STATE", None)
+            if extra_env:
+                env.update(extra_env)
             r = subprocess.run(["/bin/bash", str(SCRIPT)] + (extra_args or []),
-                               env=env, capture_output=True, text=True, timeout=20)
+                               env=env, capture_output=True, text=True, timeout=45)
             self.assertEqual(r.returncode, 0, msg=r.stderr)
-            logs = [json.loads(l) for l in (t / "gw.jsonl").read_text().splitlines()]
+            logs = [json.loads(l) for l in (t / "gw.jsonl").read_text().splitlines()] if (t / "gw.jsonl").exists() else []
             calls = [json.loads(l) for l in lc_calls.read_text().splitlines()] if lc_calls.exists() else []
             curl_calls = (t / "curl_calls.txt").read_text().splitlines() if (t / "curl_calls.txt").exists() else []
+            self._last_home = home
+            self._lock_exists_after_run = lock_dir.exists()
             return logs, calls, curl_calls
 
     def test_all_healthy_ok_and_no_kickstart(self):
@@ -222,6 +235,65 @@ class GuardWatchdogTests(unittest.TestCase):
         row = [l for l in logs if l.get("node") == "lxc-nas-restore-drill"][0]
         self.assertEqual(row["status"], "ok", msg=str(row))
         self.assertEqual(row["sem_ok"], 1)
+
+
+class GuardWatchdogHardeningTests(GuardWatchdogTests):
+    def test_fresh_lock_skips_without_writing_or_kickstarting(self):
+        logs, calls, _ = self.run_gw({}, pre_lock_age=10)
+        self.assertEqual(logs, [])
+        self.assertFalse(any(a and a[0] == "kickstart" for a in calls))
+        self.assertTrue(self._lock_exists_after_run, "未获取到锁时不得删除他人持有的锁")
+
+    def test_stale_lock_taken_over_and_released_after_run(self):
+        logs, _, _ = self.run_gw({}, pre_lock_age=1200)
+        summaries = [l for l in logs if l.get("node") == "_summary"]
+        self.assertTrue(summaries and summaries[-1]["checked"] == 13)
+        self.assertFalse(self._lock_exists_after_run, "跑完后必须释放自己持有的锁")
+
+    def test_dry_run_without_explicit_paths_leaves_prod_files_untouched(self):
+        import subprocess as sp
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            prod_log = home / ".local/state/fleet-ops/guard-watchdog.jsonl"
+            prod_state = home / ".local/state/fleet-ops/guard-watchdog.state"
+            prod_log.parent.mkdir(parents=True)
+            prod_log.write_text('{"prod":"sentinel"}\n')
+            prod_state.write_text("backup-verify=5\n")
+            for rel in ("net-heal.jsonl", "task-audit.jsonl", "tailscale-guard.jsonl", "backup-verify.jsonl",
+                        "offsite-verify.jsonl", "i9-forensics-health.jsonl", "monitoring-scripts-drift.jsonl",
+                        "lxc-obs-nas-backup.jsonl"):
+                (home / ".local/state/fleet-ops" / rel).write_text(healthy_round())
+            (home / ".local/state/grafana-backup").mkdir(parents=True)
+            (home / ".local/state/grafana-backup/backup.jsonl").write_text(healthy_round())
+            (home / ".local/state/prometheus-backup").mkdir(parents=True)
+            (home / ".local/state/prometheus-backup/backup.jsonl").write_text(healthy_round())
+            (home / ".local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl").write_text(healthy_round())
+            env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
+                       GW_LAUNCHCTL_BIN="/usr/bin/true")
+            r = sp.run(["/bin/bash", str(SCRIPT), "--dry-run"], env=env, capture_output=True, text=True,
+                       timeout=30, stdin=sp.DEVNULL)
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            self.assertEqual(prod_log.read_text(), '{"prod":"sentinel"}\n', "默认 dry-run 不得写生产日志")
+            self.assertEqual(prod_state.read_text(), "backup-verify=5\n", "默认 dry-run 不得清生产失败计数")
+
+    def test_hung_launchctl_kickstart_capped_and_completes(self):
+        import time as _t
+        hang_lc = (
+            "#!/bin/bash\n"
+            "if [ \"$1\" = \"list\" ]; then echo '1\t0\tsh.brew.grafana'; exit 0; fi\n"
+            "if [ \"$1\" = \"kickstart\" ]; then /bin/sleep 30; exit 0; fi\n"
+            "exit 0\n"
+        )
+        stale = json.dumps({"ts": iso_now(-3600), "node": "x"}) + "\n"
+        t0 = _t.monotonic()
+        logs, _, _ = self.run_gw(
+            {"net-heal": stale},
+            launchctl_body=hang_lc,
+            extra_env={"GW_LC_TIMEOUT_SEC": "1"},
+        )
+        dt = _t.monotonic() - t0
+        self.assertLess(dt, 30, f"挂死 launchctl 未被封顶（耗时 {dt:.1f}s）")
+        self.assertTrue(any(l.get("node") == "_summary" for l in logs), "超时后仍须完成整轮检查")
 
 
 if __name__ == "__main__":

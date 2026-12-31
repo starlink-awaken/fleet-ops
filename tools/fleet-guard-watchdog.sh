@@ -19,10 +19,136 @@ set -uo pipefail
 
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
+LC_TIMEOUT="${GW_LC_TIMEOUT_SEC:-12}"
+
+# --dry-run 在未显式指定 GW_LOG/GW_STATE 时落临时文件，绝不污染生产回执或删除生产失败计数
+DRY_TMP_LOG=""
+DRY_TMP_STATE=""
+if [ "$DRY_RUN" -eq 1 ]; then
+  if [ -z "${GW_LOG+x}" ]; then
+    GW_LOG="${TMPDIR:-/tmp}/gw-dryrun-$$.jsonl"
+    DRY_TMP_LOG="$GW_LOG"
+  fi
+  if [ -z "${GW_STATE+x}" ]; then
+    GW_STATE="${TMPDIR:-/tmp}/gw-dryrun-state-$$"
+    DRY_TMP_STATE="$GW_STATE"
+  fi
+fi
 LAUNCHCTL_BIN="${GW_LAUNCHCTL_BIN:-launchctl}"
 CURL_BIN="${GW_CURL_BIN:-curl}"
 LOG="${GW_LOG:-$HOME/.local/state/fleet-ops/guard-watchdog.jsonl}"
 STATE="${GW_STATE:-$HOME/.local/state/fleet-ops/guard-watchdog.state}"
+LOCKDIR="${GW_LOCKDIR:-$HOME/.local/state/fleet-ops/guard-watchdog.lock.d}"
+LOCK_MAX_AGE="${GW_LOCK_MAX_AGE:-900}"
+
+# 单实例锁（2026-12-31 加固）：防止 launchd 周期重叠时多实例并发改 STATE/LOG。
+# 陈旧锁（默认 >15 分钟）mv 到唯一墓碑后接管，绝不 kill 旧持锁进程。
+OWN_LOCK=0
+acquire_lock() {
+  mkdir -p "$(dirname "$LOCKDIR")" 2>/dev/null || true
+  if mkdir "$LOCKDIR" 2>/dev/null; then
+    OWN_LOCK=1
+    return 0
+  fi
+  local now mt age tomb
+  now=$(date +%s)
+  mt=$(stat -f %m "$LOCKDIR" 2>/dev/null || stat -c %Y "$LOCKDIR" 2>/dev/null || echo "$now")
+  age=$((now - mt))
+  if [ "$age" -gt "$LOCK_MAX_AGE" ]; then
+    tomb="${LOCKDIR}.stale.$$.${age}"
+    if mv "$LOCKDIR" "$tomb" 2>/dev/null; then
+      rm -rf "$tomb" 2>/dev/null || true
+      if mkdir "$LOCKDIR" 2>/dev/null; then
+        OWN_LOCK=1
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+# shellcheck disable=SC2329  # 由 EXIT trap 回调
+on_exit() {
+  local rc=$?
+  if [ "$OWN_LOCK" -eq 1 ]; then
+    rm -rf "$LOCKDIR" 2>/dev/null || true
+  fi
+  if [ -n "$DRY_TMP_LOG" ]; then
+    rm -f "$DRY_TMP_LOG" 2>/dev/null || true
+  fi
+  if [ -n "$DRY_TMP_STATE" ]; then
+    rm -f "$DRY_TMP_STATE" 2>/dev/null || true
+  fi
+  return "$rc"
+}
+trap on_exit EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+if ! acquire_lock; then
+  echo "guard-watchdog: 上一轮仍在运行，跳过本次重叠触发 (skip)"
+  exit 0
+fi
+
+# 纯 bash 有界执行（看门狗用 /bin/sleep 防 PATH 测试桩干扰，超时写标记文件判 124）
+run_capped() {
+  local _cap_s="$1"; shift
+  local _flag _out
+  _flag="$(mktemp "${TMPDIR:-/tmp}/gw-cap.XXXXXX")" || return 1
+  _out="$(mktemp "${TMPDIR:-/tmp}/gw-out.XXXXXX")" || { /bin/rm -f "$_flag"; return 1; }
+  (
+    ( exec "$@" <&3 3>&- >"$_out" 2>&1 ) &
+    _pid=$!
+    (
+      /bin/sleep "$_cap_s"
+      if kill -0 "$_pid" 2>/dev/null; then
+        printf '1\n' > "$_flag" 2>/dev/null || true
+        kill -TERM "$_pid" 2>/dev/null
+        /bin/sleep 2
+        kill -KILL "$_pid" 2>/dev/null || true
+      fi
+    ) >/dev/null 2>&1 &
+    _watch=$!
+    wait "$_pid" 2>/dev/null
+    _rc=$?
+    kill -TERM "$_watch" 2>/dev/null
+    wait "$_watch" 2>/dev/null
+    if [ -s "$_flag" ]; then
+      /bin/rm -f "$_flag" "$_out"
+      exit 124
+    fi
+    cat "$_out" 2>/dev/null
+    /bin/rm -f "$_flag" "$_out"
+    exit "$_rc"
+  ) 3<&0
+}
+
+lc_call() {
+  local cap="$1"; shift
+  run_capped "$cap" "$LAUNCHCTL_BIN" "$@" 2>/dev/null
+}
+
+# 状态文件原子读写（与 STATE 同目录 mktemp 后 rename，单实例锁内无并发）
+clear_fail_count() {
+  local name="$1" stmp
+  [ -f "$STATE" ] || return 0
+  stmp=$(mktemp "${STATE}.tmp.XXXXXX" 2>/dev/null) || return 0
+  grep -v "^$name=" "$STATE" > "$stmp" 2>/dev/null || true
+  mv -f "$stmp" "$STATE"
+}
+
+bump_fail_count() {
+  local name="$1" stmp fails
+  fails=$(grep "^$name=" "$STATE" 2>/dev/null | head -1 | cut -d= -f2 || true)
+  case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
+  fails=$((fails + 1))
+  stmp=$(mktemp "${STATE}.tmp.XXXXXX") || { echo "$fails"; return; }
+  grep -v "^$name=" "$STATE" > "$stmp" 2>/dev/null || true
+  printf '%s=%s\n' "$name" "$fails" >> "$stmp"
+  mv -f "$stmp" "$STATE"
+  echo "$fails"
+}
+
 mkdir -p "$(dirname "$LOG")"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 emit() { local extra=""; [ "$DRY_RUN" -eq 1 ] && extra=',"dry_run":true'; echo "{\"ts\":\"$(ts)\",$2$extra}" >> "$LOG"; }
@@ -112,26 +238,21 @@ check() {
 
   if [ "$age" -le "$maxage" ] && [ "$sem_ok" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age,\"sem_ok\":1"
-    # 重置失败计数
-    sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
+    clear_fail_count "$name"
     return 0
   fi
 
   # 陈旧或空转轮 → 记失败计数并尝试 kickstart
   local fails=0
-  fails=$(grep "^$name=" "$STATE" 2>/dev/null | cut -d= -f2 || echo 0)
-  fails=$((fails + 1))
-  echo "$name=$fails" > /tmp/.gw.$$
-  grep -v "^$name=" "$STATE" 2>/dev/null >> /tmp/.gw.$$ || true
-  mv /tmp/.gw.$$ "$STATE"
+  fails=$(bump_fail_count "$name")
 
   if [ "$DRY_RUN" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"would_recover\",\"age\":$age,\"sem_ok\":$sem_ok,\"fails\":$fails"
     return 1
   fi
 
-  "$LAUNCHCTL_BIN" kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
-    "$LAUNCHCTL_BIN" kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  lc_call "$LC_TIMEOUT" kickstart -k "gui/$(id -u)/$label" || \
+    lc_call "$LC_TIMEOUT" kickstart "gui/$(id -u)/$label" || true
   sleep 8
 
   # 复查
@@ -142,7 +263,7 @@ check() {
   fi
   if [ "$age2" -le "$maxage" ] && [ "$sem2" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"recovered\",\"age_before\":$age,\"age_after\":$age2"
-    sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
+    clear_fail_count "$name"
     return 1
   fi
 
@@ -191,15 +312,11 @@ PYEOF
 
   if [ "$age" -le "$maxage" ] && [ "$sem" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"ok\",\"age_sec\":$age,\"sem_ok\":1"
-    sed -i '' "/^$name=/d" "$STATE" 2>/dev/null || true
+    clear_fail_count "$name"
     return 0
   fi
 
-  fails=$(grep "^$name=" "$STATE" 2>/dev/null | cut -d= -f2 || echo 0)
-  fails=$((fails + 1))
-  echo "$name=$fails" > /tmp/.gw.$$
-  grep -v "^$name=" "$STATE" 2>/dev/null >> /tmp/.gw.$$ || true
-  mv /tmp/.gw.$$ "$STATE"
+  fails=$(bump_fail_count "$name")
 
   if [ "$DRY_RUN" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"would_alert\",\"age\":$age,\"sem_ok\":$sem,\"fails\":$fails"
@@ -231,16 +348,18 @@ send_alert() {
 
 # ---- 常驻服务检查 ----
 check_service() {
-  local label="$1" name="$2"
-  if "$LAUNCHCTL_BIN" list 2>/dev/null | grep -q "$label"; then
+  local label="$1" name="$2" lout
+  lout=$(lc_call "$LC_TIMEOUT" list || true)
+  if grep -q "$label" <<<"$lout"; then
     emit "$name" "\"node\":\"$name\",\"status\":\"running\""
   elif [ "$DRY_RUN" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"would_recover\""
   else
-    "$LAUNCHCTL_BIN" kickstart -k "gui/$(id -u)/$label" >/dev/null 2>&1 || \
-      "$LAUNCHCTL_BIN" kickstart "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+    lc_call "$LC_TIMEOUT" kickstart -k "gui/$(id -u)/$label" || \
+      lc_call "$LC_TIMEOUT" kickstart "gui/$(id -u)/$label" || true
     sleep 6
-    if "$LAUNCHCTL_BIN" list 2>/dev/null | grep -q "$label"; then
+    lout=$(lc_call "$LC_TIMEOUT" list || true)
+    if grep -q "$label" <<<"$lout"; then
       emit "$name" "\"node\":\"$name\",\"status\":\"recovered\""
     else
       emit "$name" "\"node\":\"$name\",\"status\":\"down\""

@@ -542,6 +542,15 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   | `lxc-nas-restore-drill` | 每日 05:52 / 30 h | `lxc-obs-nas-restore-drill.jsonl`（NAS 恢复演练回执，`ok=true` 才算通过；守护判新鲜度，演练本身判内容） |
 - 时间戳字段同时兼容 `ts` 与 `checked_at`（i9 取证与脚本漂移回执用后者）。
 
+### 13.1 `guard-watchdog` 自身加固与回执防假绿（2026-12-31 深夜，commit `685fa701` / 本轮加固）
+
+- **LXC NAS 备份防假绿（`685fa701`）**：`lxc_obs_backup_to_nas.py` `--dry-run` 不再写生产回执；成功/失败回执补 `ok=true/false`。`check_cron_receipt` 对 `ok=false`、`status=failed/error/dry-run-ok` 或 `dry_run=true` 一律判语义失败（修掉干跑冒充成功与 `status=failed` 缺 `ok` 字段两类假绿）。已在生产实测干跑前后回执 SHA 不变、真实备份 `already-verified` 核验通过。
+- **守护自身四项加固**：
+  1. **单实例 `mkdir` 锁**（`guard-watchdog.lock.d`，默认 900s 陈旧上限，mv 墓碑接管、绝不 kill 持锁进程，EXIT trap 释放）：修掉重叠实例并发改 `STATE`/回执的风险。抢不到锁时输出 `skip` 退出 0 且不动任何生产文件或锁。
+  2. **launchctl 12s 有界封顶**（`lc_call` → `run_capped`，可用 `GW_LC_TIMEOUT_SEC` 覆盖测试）：子进程输出落临时文件而非继承 stdout 管道，避免被 TERM 后孙进程残留管道句柄把外层拖住 30s+；`list` 输出先收变量再用 here-string `grep` 判（避 SC2337 pipefail 竞态）。
+  3. **`--dry-run` 默认零生产副作用**：未显式指定 `GW_LOG`/`GW_STATE` 时自动落临时文件并在 EXIT 清理；测试显式传路径时仍写到指定路径供断言。
+  4. **状态文件同目录 `mktemp` + `mv` 原子写**（`clear_fail_count` / `bump_fail_count`），替换原先 `sed -i` 与固定 `/tmp/.gw.$$` 的非原子写法。测试覆盖新鲜锁跳过、陈旧锁接管并释放、dry-run 生产文件逐字节不变、挂死 launchctl 超时内完成整轮（29 项全过）。
+
 ## 十四、GitHub Actions self-hosted Runner 代理与安全重启（2026-12-27 新增）
 
 - **运行实例与守护**：world-genesis 仓的 `Read-only Validation` 跑在本机 self-hosted runner `genesis-mac-01`（根目录 `~/actions-runner-genesis`），launchd 标签为 `com.github.actions.runner-genesis`（`KeepAlive=true`，plist 位于 `~/Library/LaunchAgents/com.github.actions.runner-genesis.plist`，直跑 `run.sh`）。**注意**：目录内自带 `svc.sh` 写的是旧标签 `actions.runner.starlink-awaken-world-genesis.genesis-mac-01`，不要拿 `svc.sh stop/start` 管本实例。

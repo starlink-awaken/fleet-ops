@@ -185,7 +185,7 @@
 - **背景**：i9 曾多次低负载硬停机（12-29 19:19、12-30 17:12 日志戛然而止且无 poweroff 收尾、wtmp 无 shutdown 记录，现场灯亮 WOL 不醒），断线后本机 `journalctl` 读不到死机前瞬时内核输出。本组件把 i9 内核/系统 journal 实时外发到异机 LXC，断电/死机不影响已到达 LXC 的日志。
 - **组件**：仓内 `tools/i9_journal_forwarder.py`（装于 i9 `/usr/local/sbin/`，systemd `i9-journal-forwarder.service`）与 `tools/i9_journal_receiver.py`（装于 LXC `/opt/genesis/monitoring/i9-forensics/`，systemd `i9-forensics-receiver.service`）。TCP 端口 **15140**，接收端仅绑定 LXC LAN `192.168.77.214`（非 `0.0.0.0`）且应用层仅放行 i9 `192.168.77.215`。
 - **保护**：发送端有界队列（2000 行，满丢最旧）绝不阻塞 journald，发送成功才弹队列；断流指数退避重连并补发队列内缓存。接收端 `umask 077` 写 `unit-node-04-YYYYMMDD.jsonl` 于 LXC `/opt/genesis/monitoring/i9-forensics/data/`，每行 `O_APPEND` + 关闭落页缓存，自动保留 3 天。
-- **排查用法**：i9 掉线时直接在 LXC 查断线前尾部：`tail -n 60 /opt/genesis/monitoring/i9-forensics/data/unit-node-04-$(date +%Y%m%d).jsonl`，或过滤内核告警 `grep -iE "kernel:.*(error|mce|panic|thermal|watchdog|BUG)" ...`。
+- **排查用法**：i9 掉线时直接在 LXC 查断线前尾部：`tail -n 60 /opt/genesis/monitoring/i9-forensics/data/unit-node-04-$(date +%Y%m%d).jsonl`，或过滤内核告警 `grep -iE "(kernel:|unknown:).*(error|mce|panic|thermal|watchdog|BUG)" ...`（`/dev/kmsg` 写入的内核日志在 `short-iso` 下前缀显示为 `unknown:`）。
 
 ### 5.5.4 vip_health 降级、HawkUI Prometheus 认证与 service 分类口径（2026-12-31 实测入库）
 

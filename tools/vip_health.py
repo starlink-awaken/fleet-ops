@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VIP 服务健康巡检 —— 用侧车 API 拿真实端口，不再假设 80。
+"""VIP 服务健康巡检 —— 优先按官方 API 的 VIP 定义端口探，API 不可用时降级用本地注册表端口清单。
 
 ## 为什么需要这个工具（2026-12-13 血的教训）
 本轨曾按 `http://<vip-name>.ts.net/`（默认 80 端口）探 17 个 VIP，
@@ -7,8 +7,10 @@
 它们的 VIP 定义端口是 3000/9090/3100/9093/9100/9099，从来不用 80。
 改成按 VIP 定义里的 `ports` 逐个探之后，**全部活着**。
 
-⇒ 又一次「观测方法错误」。判据必须来自权威定义（VIP 的 ports 字段），
-   不能凭"web 服务就默认 80"的直觉。
+⇒ 判据必须来自权威定义（VIP 的 `ports` / `vip_port` 字段），不能凭"web 服务就默认 80"的直觉。
+⇒ 2026-12-31 补充：TSKEY 过期/401 时不再直接报错退 1 让自检变成 UNKNOWN，
+   而是如实 stderr 提示并降级用仓内 `tailscale-service-registry.toml` 的 `vip_port`
+   做真实探测；结果项带 `source` 字段标明 `tailscale-api` 或 `registry-fallback`。
 
 ## 用法
     python3 tools/vip_health.py            # 全部
@@ -23,6 +25,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 API = "https://api.tailscale.com/api/v2/tailnet/-"
 KEY_ENV = "TSKEY"
@@ -41,8 +44,27 @@ def _http(url: str, headers: dict, timeout: float = 15.0) -> tuple[int, bytes]:
 def fetch_vips(key: str) -> list[dict]:
     st, body = _http(f"{API}/vip-services", {"Authorization": f"Bearer {key}"})
     if st != 200:
-        raise SystemExit(f"取 vipServices 失败 HTTP {st}（key 无效或过期？）")
+        raise RuntimeError(f"HTTP {st}（key 无效或过期？）")
     return json.loads(body).get("vipServices") or []
+
+
+def load_vips_from_registry(registry_path: str) -> list[dict]:
+    """从本地注册表汇总去重后的 VIP 真实端口（降级数据源）。"""
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        import tomli as tomllib  # type: ignore
+    doc = tomllib.loads(Path(registry_path).read_text(encoding="utf-8"))
+    by_vip: dict[str, list[str]] = {}
+    for s in doc.get("service", []) or []:
+        name = s.get("vip") or ""
+        vp = s.get("vip_port")
+        if not name.startswith("svc:") or not isinstance(vp, int):
+            continue
+        port_spec = f"tcp:{vp}"
+        if port_spec not in by_vip.setdefault(name, []):
+            by_vip[name].append(port_spec)
+    return [{"name": k, "ports": v} for k, v in sorted(by_vip.items())]
 
 
 def probe(name: str, ports: list[str], timeout: float = 8.0) -> dict:
@@ -62,8 +84,7 @@ def probe(name: str, ports: list[str], timeout: float = 8.0) -> dict:
             # 401/403/404/302 都说明**服务在应答** ⇒ alive
             out["tries"].append({"port": port, "http": exc.code, "alive": True})
         except Exception as exc:  # noqa: BLE001
-            # ★ 单次失败不判死：实测 genesis-alert-sink 偶发 000 但重试即 404。
-            #   VPN 隧道上的瞬时抖动很常见，判死会制造假阳性告警。
+            # ★ 单次失败不判死：VPN 隧道上的瞬时抖动很常见，重试后再判
             retry_ok, retry_http = False, 0
             for _ in range(2):
                 try:
@@ -89,6 +110,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--only", default="")
+    ap.add_argument("--registry",
+                    default=str(Path(__file__).resolve().parent.parent / "config" / "tailscale-service-registry.toml"))
     args = ap.parse_args()
 
     # key 来源优先级：环境变量 > ~/.config/fleet-ops/tskey（600）
@@ -101,19 +124,36 @@ def main() -> int:
                 key = fh.read().strip()
         except OSError:
             key = ""
-    if not key:
-        print(f"需要 {KEY_ENV} 环境变量或 ~/.config/fleet-ops/tskey", file=sys.stderr)
-        return 2
-    vips = fetch_vips(key)
+
+    source = "tailscale-api"
+    vips: list[dict] = []
+    err_note = ""
+    if key:
+        try:
+            vips = fetch_vips(key)
+            if not vips:
+                err_note = "API 返回空 vipServices"
+        except Exception as exc:  # noqa: BLE001
+            err_note = str(exc)
+    else:
+        err_note = f"缺少 {KEY_ENV} 或 tskey 文件"
+
+    if not vips:
+        source = "registry-fallback"
+        print(f"[warn] 官方 API 取数不可用（{err_note}），降级使用本地注册表 VIP 端口清单探测",
+              file=sys.stderr)
+        vips = load_vips_from_registry(args.registry)
+
     if args.only:
         vips = [v for v in vips if args.only in (v.get("name") or "")]
-    results = [probe(v.get("name") or "", v.get("ports") or []) for v in vips]
+    results = [{**probe(v.get("name") or "", v.get("ports") or []), "source": source} for v in vips]
 
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
         dead = [r for r in results if not r["alive"]]
-        print(f"=== VIP 健康（{len(results)} 个，按 VIP 定义端口探测）===")
+        src_cn = "官方 API" if source == "tailscale-api" else "本地注册表降级（TSKEY 不可用）"
+        print(f"=== VIP 健康（{len(results)} 个，端口来源：{src_cn}）===")
         for r in results:
             mark = "OK  " if r["alive"] else "DEAD"
             detail = " ".join(

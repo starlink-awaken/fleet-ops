@@ -1,0 +1,98 @@
+"""lxc_obs_backup_to_nas.py 端到端 hermetic 测试（真实 tar/sha256 流，假 ssh 本地执行）。"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "tools" / "lxc_obs_backup_to_nas.py"
+
+# 假 ssh：区分 PVE 目标与 NAS 目标，把远端命令映射到本机临时目录执行。
+# PVE 侧剥掉 `pct exec 100 --` 前缀，并把 LXC 源路径映射到 FAKE_LXC_SRC；
+# NAS 侧把 NAS 目标目录映射到 FAKE_NAS_DIR，用本机真实 tar / sha256sum（macOS 用 shim）执行。
+class LxcObsBackupToNasTests(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.addCleanup(self.td.cleanup)
+        self.d = Path(self.td.name)
+        self.src = self.d / "lxc_src"
+        self.nas = self.d / "nas_dst"
+        (self.src / "20261231-033004").mkdir(parents=True)
+        self.nas.mkdir()
+        # 造 3 个真实的内层 tar.gz 文件
+        inner = self.d / "inner"
+        inner.mkdir()
+        (inner / "a.txt").write_text("hello world " * 200)
+        for name in ("prometheus-snapshot.tar.gz", "grafana.tar.gz", "configs.tar.gz"):
+            subprocess.run(["tar", "-czf", str(self.src / "20261231-033004" / name), "-C", str(inner), "a.txt"],
+                           check=True, timeout=15)
+        (self.src / "backup.log").write_text('{"stamp": "20261231-033004", "ok": true}\n')
+        (self.src / "20261230-030000").mkdir()  # 干扰项非目录匹配? 用非标准名
+        (self.src / "README.txt").write_text("not a backup dir")
+
+        fake_ssh_clean = '''#!/usr/bin/env python3
+import os, subprocess, sys
+cmd = sys.argv[-1]
+src_dir = os.environ["FAKE_LXC_SRC"]
+nas_dir = os.environ["FAKE_NAS_DIR"]
+mode = os.environ.get("FAKE_MODE", "ok")
+if "pct exec" in cmd:
+    inner = cmd.split("pct exec 100 --", 1)[1].strip()
+    if "backup.log" in inner:
+        ok_val = "true" if mode == "ok" else "false"
+        sys.stdout.write('{"stamp": "20261231-033004", "ok": ' + ok_val + '}\\n')
+        sys.exit(0)
+    inner = inner.replace("/opt/genesis/monitoring/backups", src_dir)
+    sys.exit(subprocess.run(["/bin/bash", "-c", inner], env=dict(os.environ, PATH=os.environ["FAKE_PATH"])).returncode)
+else:
+    mapped = cmd.replace("/home/xiamingxing/backups/lxc-obs-monitoring", nas_dir)
+    sys.exit(subprocess.run(["/bin/bash", "-c", mapped], stdin=sys.stdin, env=dict(os.environ, PATH=os.environ["FAKE_PATH"])).returncode)
+'''
+        self.fake_ssh = self.d / "fake-ssh"
+        self.fake_ssh.write_text(fake_ssh_clean, encoding="utf-8")
+        self.fake_ssh.chmod(0o755)
+
+        shim = self.d / "shim"
+        shim.mkdir()
+        # macOS 无 sha256sum 时提供 shim（Linux CI 若已有真 sha256sum 亦兼容）
+        sa = shim / "sha256sum"
+        sa.write_text('#!/bin/sh\nif command -v /usr/bin/shasum >/dev/null 2>&1; then exec /usr/bin/shasum -a 256 "$@"; else exec /usr/bin/sha256sum "$@"; fi\n')
+        sa.chmod(0o755)
+        self.shim = shim
+
+    def run_bk(self, mode="ok"):
+        env = dict(os.environ, LXC_BK_SSH_BIN=str(self.fake_ssh), FAKE_LXC_SRC=str(self.src),
+                   FAKE_NAS_DIR=str(self.nas), FAKE_MODE=mode, FAKE_PATH=str(self.shim) + ":/usr/bin:/bin",
+                   LXC_BK_STATE_DIR=str(self.d / "state"), PATH="/usr/bin:/bin")
+        r = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        lines = (self.d / "state" / "lxc-obs-nas-backup.jsonl").read_text().splitlines()
+        import json
+        last = json.loads(lines[-1])
+        return r.returncode, last
+
+    def test_real_stream_sha256_and_members_verified_and_idempotent(self):
+        rc, rec = self.run_bk()
+        self.assertEqual(rc, 0, rec)
+        self.assertEqual(rec["status"], "ok")
+        self.assertTrue(rec["nas_verified"])
+        tgz = self.nas / "20261231-033004.tgz"
+        self.assertTrue(tgz.exists() and tgz.stat().st_size > 0)
+        self.assertTrue((self.nas / "20261231-033004.tgz.sha256").exists())
+
+        # 第二次跑应命中幂等 already-verified，不重复传输
+        rc2, rec2 = self.run_bk()
+        self.assertEqual(rc2, 0)
+        self.assertEqual(rec2["status"], "already-verified")
+
+    def test_failed_source_backup_log_is_refused(self):
+        rc, rec = self.run_bk(mode="bad_src")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(rec["status"], "failed")
+        self.assertEqual(list(self.nas.glob("*.tgz")), [], "源备份未通过时不得写入任何 NAS 归档")
+
+
+if __name__ == "__main__":
+    unittest.main()

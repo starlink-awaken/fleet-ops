@@ -235,7 +235,7 @@ class EndpointLedger(unittest.TestCase):
 
     def test_infer_01_lan_ips_registered(self):
         by_id = {h["id"]: h for h in load_inventory()}
-        self.assertEqual(by_id["infer-01"]["lan_ip"], "192.168.77.100")
+        self.assertEqual(by_id["infer-01"]["lan_ip"], "192.168.77.2")
         self.assertEqual(by_id["infer-01"]["lan_ips"], ["192.168.77.2"])
 
     def test_unknown_host_rejected(self):

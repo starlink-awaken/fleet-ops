@@ -114,7 +114,7 @@
       ],
       "display_name": "随身 MacBook Pro",
       "id": "infer-01",
-      "lan_ip": "192.168.77.100",
+      "lan_ip": "192.168.77.2",
       "node_types": [
         "compute",
         "ops",
@@ -423,6 +423,8 @@
       "reach": "lan",
       "role": "hypervisor",
       "status": "active",
+      "tailnet_ip": "100.100.127.9",
+      "tailnet_name": "unit-node-03",
       "tier": "T2",
       "zone": "lab"
     },

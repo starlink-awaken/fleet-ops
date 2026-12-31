@@ -96,8 +96,19 @@ def pull(pull_hosts: list[str], ssh_alias: dict[str, str]) -> dict[str, int]:
     got: dict[str, int] = {}
     for hid in pull_hosts:
         alias = ssh_alias.get(hid, hid)
-        start = int(offs.get(hid, 0)) + 1
-        cmd = f"f=~/.local/state/fleet-ops/jobs.jsonl; [ -f \"$f\" ] && tail -c +{start} \"$f\" || true"
+        prev_consumed = int(offs.get(hid, 0))
+        start = prev_consumed + 1
+        # 远端单次往返同时输出 FLEET_META <size> <start_byte_1based> 与尾部字节。
+        # 当远端 jobs.jsonl 被 copytruncate/重建导致 size < 已消费字节数(prev_consumed) 时，把读取起点重置为 1
+        # （截断后的新文件只含截断后的新行，从 1 重读不会重发历史）；注意追平时 size == prev_consumed、
+        # start == size+1 是正常 EOF，严禁按 start 判小于（否则每次追平都整文件重读，实测已复现并修正）。
+        cmd = (
+            'f=~/.local/state/fleet-ops/jobs.jsonl; if [ -f "$f" ]; then '
+            'sz=$(wc -c < "$f" | tr -d " "); '
+            f'st={start}; if [ "$sz" -lt {prev_consumed} ]; then st=1; fi; '
+            'printf "FLEET_META %s %s\\n" "$sz" "$st"; '
+            'tail -c +"$st" "$f"; fi'
+        )
         try:
             r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", alias, cmd],
                                capture_output=True, timeout=30)
@@ -107,7 +118,27 @@ def pull(pull_hosts: list[str], ssh_alias: dict[str, str]) -> dict[str, int]:
         if r.returncode != 0:
             got[hid] = -1
             continue
-        data = r.stdout
+        raw = r.stdout or b""
+        new_base: int | None = None
+        if raw.startswith(b"FLEET_META "):
+            nl = raw.find(b"\n")
+            if nl == -1:
+                got[hid] = -1
+                continue
+            try:
+                _tag, _sz_s, st_s = raw[:nl].decode("ascii").split()
+                st_val = int(st_s)
+            except (ValueError, UnicodeDecodeError):
+                got[hid] = -1
+                continue
+            if st_val < 1:
+                got[hid] = -1
+                continue
+            new_base = st_val - 1
+            data = raw[nl + 1:]
+        else:
+            # 兼容无 META 头的测试桩/旧输出：保持原有偏移语义
+            data = raw
         # 只收完整的行;不完整的尾巴留到下次(偏移只推进到最后一个换行)
         cut = data.rfind(b"\n") + 1
         chunk, n = data[:cut], 0
@@ -120,9 +151,14 @@ def pull(pull_hosts: list[str], ssh_alias: dict[str, str]) -> dict[str, int]:
                 rec["host"] = rec.get("host") or hid
                 fh.write((json.dumps(rec, ensure_ascii=False) + "\n").encode())
                 n += 1
-        offs[hid] = int(offs.get(hid, 0)) + cut
+        if new_base is not None:
+            offs[hid] = new_base + cut
+        else:
+            offs[hid] = int(offs.get(hid, 0)) + cut
         got[hid] = n
-    offs_file.write_text(json.dumps(offs))
+    tmp_offs = offs_file.with_name(offs_file.name + ".tmp")
+    tmp_offs.write_text(json.dumps(offs))
+    tmp_offs.replace(offs_file)
     return got
 
 

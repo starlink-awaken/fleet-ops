@@ -15,13 +15,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import glob
 import gzip
 import os
 import shutil
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import events
@@ -48,23 +49,21 @@ def rotate(path: Path, max_bytes: int, keep: int) -> bool:
             src = path.with_name(f"{path.name}.{i}.gz")
             if src.exists():
                 src.rename(path.with_name(f"{path.name}.{i + 1}.gz"))
-        tmp = path.with_name(f"{path.name}.1.gz.tmp")
-        # ⚠ gzip 默认把**当前时间**写进 header 的 MTIME 字段 ⇒ 同样内容
-        #   每次压出的字节都不同，sha256 永远对不上（codex 复核抓出：
-        #   我声称"可一键复现"但复跑 sha 不一致）。
-        # 固定 mtime=0 + 不写文件名 ⇒ 压缩输出**字节级确定**，
-        # 产物 sha256 才真正可复现。
-        # 注意：`fileobj=open(...)` 这种写法不会关闭内层文件 ⇒ 缓冲区可能
-        # 未 flush 就 replace，导致产物内容不完整、sha 每次不同（实测踩到）。
-        # 必须用两层 with 显式管理。
-        with open(path, "rb") as fin, open(tmp, "wb") as fraw:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=fraw, mtime=0,
-                                compresslevel=6) as fout:
-                shutil.copyfileobj(fin, fout)
-        if alert_log:
-            with open(tmp, "rb") as archive:
-                os.fsync(archive.fileno())
-        tmp.replace(path.with_name(f"{path.name}.1.gz"))
+        # 临时文件名带 PID 唯一化（2026-12-30）：原固定 `.1.gz.tmp` 在两个实例并发时互相 replace 导致 FileNotFoundError。
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.1.gz.tmp")
+        try:
+            # 固定 mtime=0 + 不写文件名 ⇒ 压缩输出字节级确定（不随运行时刻漂移）。
+            # 两层 with 显式 flush/close 后再原子 replace。
+            with open(path, "rb") as fin, open(tmp, "wb") as fraw:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=fraw, mtime=0,
+                                    compresslevel=6) as fout:
+                    shutil.copyfileobj(fin, fout)
+            if alert_log:
+                with open(tmp, "rb") as archive:
+                    os.fsync(archive.fileno())
+            tmp.replace(path.with_name(f"{path.name}.1.gz"))
+        finally:
+            tmp.unlink(missing_ok=True)
         if alert_log:
             sync_directory(path.parent)
         with open(path, "r+b") as fh:  # copytruncate:持有者继续写同一个文件
@@ -121,10 +120,39 @@ def targets(entries: list[dict], me: str | None) -> list[Path]:
     return [path for path, _, _ in target_specs(entries, me)]
 
 
+@contextmanager
+def _rotation_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lf:
+        try:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if a.dry_run:
+        return _run(a)
+    lock_path = Path(os.environ.get(
+        "FLEET_ROTATE_LOCK",
+        str(Path.home() / ".local/state/fleet-ops/logrotate.lock"),
+    ))
+    with _rotation_lock(lock_path) as acquired:
+        if not acquired:
+            print("另一 logrotate 实例正在运行，本轮安全跳过")
+            return 0
+        return _run(a)
+
+
+def _run(a: argparse.Namespace) -> int:
     cfg = load_toml(CONFIG / "logs.toml")
     d = cfg.get("defaults", {})
     max_bytes, keep = int(d.get("max_mb", 5) * 1024 * 1024), int(d.get("keep", 3))

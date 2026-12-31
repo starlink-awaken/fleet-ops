@@ -180,3 +180,17 @@ command = "/bin/sh /Users/xiamingxing/Project/fleet-ops/tools/run-selfcheck.sh"
 redirect = ">> $HOME/Library/Logs/fleet-ops/selfcheck.log 2>&1"
 note = "中枢健康自检(2026-12-13 增补): 聚成 8 项检查(cron 脚本/serve/VIP/网关/告警/永久噪声/**备用机健康**)。**只在 ISSUES 时告警**, 正常不吵。为什么从每小时改为每 15 分钟: 新增的备用机检查若一小时才跑一次, 备用机挂了最长 1 小时无人知 —— 而那时中枢一旦也挂就彻底无兜底。"
 
+
+[[entry]]
+name = "fleet-log-rotate"
+schedule = "40 3 * * *"
+command = "$REPO/tools/run-rotate-logs.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/logrotate.log 2>&1"
+note = "每日 03:40 按 config/logs.toml SSOT 统一 copytruncate+gzip 轮转(2026-12-31 由临时 fleet_log_rotate.py cron 收敛至标准 rotate_logs.py 路径，unit-mac-03 四块声明已入库，run-rotate-logs.sh 已改 100755)。"
+
+[[entry]]
+name = "sync-fleet-repo"
+schedule = "*/30 * * * *"
+command = "/bin/sh $REPO/tools/sync-fleet-repo.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/repo-sync.log 2>&1"
+note = "全仓周期同步(2026-12-30 补登记并接线): 此前 sync-fleet-repo.sh 从未在中枢有周期调度入口，HEAD 曾停滞 13 天而无人知；每30min fetch+G1-G7门禁快进，所有非 dry-run 结果写 repo-sync/state.json 供 drift_check 巡检。"

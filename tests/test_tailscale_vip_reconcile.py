@@ -13,9 +13,20 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 class VipReconcileTests(unittest.TestCase):
-    def test_load_targets_19_vips(self):
+    def test_load_targets_matches_declared_vip_entries(self):
+        import tomllib
+        cfg = tomllib.loads(mod.REGISTRY.read_text(encoding="utf-8"))
+        expected = sum(
+            1 for s in cfg.get("service", [])
+            if s.get("expose") == "serve" and str(s.get("vip") or "").startswith("svc:")
+        )
         targets = mod.load_targets()
-        self.assertEqual(len(targets), 19)
+        self.assertEqual(len(targets), expected)
+        self.assertGreaterEqual(expected, 19, "VIP 目标数异常缩水，先查注册表")
+        names = {t["name"] for t in targets}
+        self.assertIn("cockpit-home-mac-01", names)
+        self.assertIn("aetherforge-control-01", names)
+        self.assertIn("genesis-alert-sink", names)
         self.assertTrue(all(t["vip"].startswith("svc:") for t in targets))
         self.assertTrue(all(t["url"].startswith("http://") for t in targets))
 

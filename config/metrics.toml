@@ -258,12 +258,12 @@ history = true
 
 [metrics.vol_DATA_used_pct]
 type = "float"
-render = ""           # /Volumes/Data —— studio-01-weights
+render = ""           # /Volumes/Data —— 现 host=unit-studio-01（studio-01-weights，2026-12-30 迁机）
 history = true
 
 [metrics.vol_MODEL_STORE_used_pct]
 type = "float"
-render = ""           # /Volumes/MODEL-STORE —— infer-01-store
+render = ""           # /Volumes/MODEL-STORE —— 现 host=unit-studio-01（infer-01-store，2026-12-30 迁机）
 history = true
 
 [metrics.vol_USBDISPLAY_used_pct]
@@ -273,7 +273,22 @@ history = true
 
 [metrics.vol_SHAREDMODEL_used_pct]
 type = "float"
-render = ""           # /Volumes/SHAREDMODEL —— studio-01-models
+render = ""           # /Volumes/SHAREDMODEL —— 现 host=unit-studio-01（model-archive 角色）
+history = true
+
+[metrics.vol_MOVESPEED_used_pct]
+type = "float"
+render = ""           # /Volumes/MOVESPEED —— unit-studio-01-models（2026-12-30 补登）
+history = true
+
+[metrics.vol_MEDIA_used_pct]
+type = "float"
+render = ""           # /Volumes/MEDIA —— unit-studio-01-media（2026-12-30 补登）
+history = true
+
+[metrics.vol_SHAREDWORK_used_pct]
+type = "float"
+render = ""           # /Volumes/SHAREDWORK —— unit-studio-01-work（2026-12-30 补登）
 history = true
 
 # ---- SSH 授权层健康(2026-12-05 probes.d/ssh_auth_guard.sh 采集) ----

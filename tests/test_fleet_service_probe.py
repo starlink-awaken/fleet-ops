@@ -9,7 +9,6 @@ SPEC = importlib.util.spec_from_file_location("fleet_service_probe_under_test", 
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
 
-
 class FleetServiceProbeTests(unittest.TestCase):
     def setUp(self):
         self.original_cache = probe.CACHE.copy()
@@ -101,7 +100,6 @@ class FleetServiceProbeTests(unittest.TestCase):
     def test_metrics_report_unknown_timestamp_before_first_success(self):
         self.assertIn("fleet_service_probe_last_success_timestamp_seconds NaN", probe.render_metrics())
 
-
     def test_daemon_startup_survives_first_refresh_failure_and_keeps_listener(self):
         """常驻模式首轮 refresh 失败（如注册表不可读）不得让进程退出：
         监听必须先建立并活着，后台线程继续重试。"""
@@ -135,6 +133,46 @@ class FleetServiceProbeTests(unittest.TestCase):
         self.assertGreaterEqual(calls["refresh"], 0)
         self.assertGreaterEqual(calls.get("started", 0), 1, "后台刷新线程必须已启动")
 
+class FleetServiceProbeRegistryTest(unittest.TestCase):
+    def test_expose_none_is_not_probed_and_active_services_are(self):
+        body = '''
+[[service]]
+name = "retired-service"
+expose = "none"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 11434
+protocol = "http"
+health_path = "/api/tags"
 
+[[service]]
+name = "active-native"
+expose = "native"
+host = "infer-01"
+address = "100.68.80.44"
+local_port = 1234
+protocol = "http"
+health_path = "/v1/models"
+'''
+        with tempfile.TemporaryDirectory() as td:
+            reg = Path(td) / "registry.toml"
+            reg.write_text(body, encoding="utf-8")
+            probed = []
+
+            def fake_probe(svc):
+                probed.append(svc["name"])
+                return True, 0.001
+
+            with patch.object(probe, "REGISTRY", str(reg)), \
+                 patch.object(probe, "probe_service", fake_probe):
+                try:
+                    count = probe.refresh()
+                finally:
+                    pass
+            self.assertEqual(probed, ["active-native"])
+            self.assertEqual(count, 1)
+            with probe.CACHE_LOCK:
+                names = list(probe.CACHE.keys())
+            self.assertEqual(names, ["active-native"])
 if __name__ == "__main__":
     unittest.main()

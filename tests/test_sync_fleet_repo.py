@@ -19,18 +19,21 @@
   ⑩ **写前探依赖**: 生成器/解释器不可用 ⇒ ⇒ 写入前就拒绝(不留错位)。
   ⑪ **合并只快进**: 只 ff-only ⇒ ⇒ 不在本机造提交。
   ⑫ **合并后自检**: 派生工件不一致 ⇒ ⇒ 回滚到合并前 ⇒ ⇒ 绝不留「清单新、工件旧」。
-  ⑬ **远端不可达 = 瞬时跳过**(退出码 0)⇒ ⇒ 但**没配远端 = 阻断**(退出码 4)⇒ ⇒ 两者不可混。
+  ⑬ **远端不可达 = 阈值内瞬时跳过**(退出码 0)⇒ ⇒ 超阈值(默认 24h)持续不可达升级为阻断(退出码 4)⇒
+    **没配远端 = 阻断**(退出码 4)；所有非 dry-run 结果均落 `state.json` 供巡检读时间戳。
   ⑭ **幂等**: 同步后再跑一次 ⇒ ⇒ 无变更、退出码 0。
 
 用例 hermetic: 全部在临时目录里造 git 世界(裸仓当远端 + 克隆当节点仓)⇒ ⇒
 不连任何真机、不读任何真机状态、不碰真实仓。真机行为只在合入后由 launchd 作业驱动。
 """
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -256,6 +259,47 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual((self.work / "old.txt").read_text(), "v2\n",
                          "旧版本应被丢弃, 上游版本应被带下来")
 
+    def test_untracked_dir_matching_upstream_expanded_and_synced(self):
+        """未跟踪目录里文件与上游完全一致时，-uall 展开后按文件判 DROP_UNTRACKED，不误判整目录 KEEP。"""
+        self._write(self.seed / "u_pkg" / "a.py", "same-a\n")
+        self._write(self.seed / "u_pkg" / "sub" / "b.py", "same-b\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "add u_pkg files", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        # 节点仓 HEAD 还没有 u_pkg，工作区手工放着同名同内容未跟踪目录
+        self._write(self.work / "u_pkg" / "a.py", "same-a\n")
+        self._write(self.work / "u_pkg" / "sub" / "b.py", "same-b\n")
+        self.assertIn("?? u_pkg/", git("status", "--porcelain", cwd=self.work).stdout,
+                      "前置：默认 porcelain 确实把目录折叠成 ?? u_pkg/")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.work / "u_pkg" / "a.py").read_text(), "same-a\n")
+        self.assertEqual((self.work / "u_pkg" / "sub" / "b.py").read_text(), "same-b\n")
+        self.assertEqual(git("status", "--porcelain", cwd=self.work).stdout.strip(), "")
+        # 备份 files.tar.gz 中也包含了目录内未跟踪文件（原 ?? dir/ 下 cp -p 目录失败会漏掉）
+        import tarfile
+        baks = sorted((self.state / "repo-sync" / "backups").glob("wip-*"), key=lambda p: p.stat().st_mtime)
+        self.assertTrue(baks)
+        with tarfile.open(baks[-1] / "files.tar.gz") as tf:
+            names = tf.getnames()
+        self.assertTrue(any(n.endswith("u_pkg/a.py") for n in names), f"备份漏了 u_pkg/a.py: {names}")
+
+    def test_untracked_dir_partial_local_only_blocks_with_exact_file_path(self):
+        """目录内混入本地独有文件时，KEEP paths 精确到该文件，不污染其它纯上游同内容文件路径。"""
+        self._write(self.seed / "mixed_pkg" / "tracked_like.py", "up\n")
+        git("add", "-A", cwd=self.seed)
+        git("commit", "--quiet", "-m", "add mixed_pkg file", cwd=self.seed)
+        git("push", "--quiet", "origin", "main", cwd=self.seed)
+        self._write(self.work / "mixed_pkg" / "tracked_like.py", "up\n")
+        self._write(self.work / "mixed_pkg" / "local_only.py", "mine\n")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st.get("status"), "blocked")
+        self.assertEqual(st.get("paths"), ["mixed_pkg/local_only.py"])
+        self.assertTrue((self.work / "mixed_pkg" / "local_only.py").exists())
+        self.assertEqual((self.work / "mixed_pkg" / "tracked_like.py").read_text(), "up\n")
+
     # ── ⑨ 写前备份 ───────────────────────────────────────────────────────
     def test_backup_is_written_before_any_change(self):
         self.upstream_commit(text="v2\n")
@@ -353,6 +397,73 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[skip]", result.stdout)
 
+    def test_transient_unreachable_writes_valid_skipped_state_json(self):
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync("--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        stdout_last = [l for l in result.stdout.splitlines() if l.strip()][-1]
+        receipt = json.loads(stdout_last)
+        self.assertEqual(receipt["status"], "skipped")
+        self.assertEqual(receipt["reason"], "remote unreachable")
+        self.assertIn("unreachable_age_s", receipt)
+        state_path = self.state / "repo-sync" / "state.json"
+        self.assertTrue(state_path.exists(), "skip 分支也必须写 state.json，否则巡检看不到失联时长")
+        st = json.loads(state_path.read_text())
+        self.assertEqual(st["status"], "skipped")
+        self.assertIn("last_fetch_ok", st)
+
+    def test_persistent_unreachable_beyond_threshold_blocks_with_exit_4(self):
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        lfo = self.state / "repo-sync" / "last-fetch-ok.epoch"
+        self.assertTrue(lfo.exists(), "成功 fetch 后必须落 last-fetch-ok 标记")
+        lfo.write_text(str(int(time.time()) - 4000) + "\n")
+        head_before = self.head()
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync("--json", env={"FLEET_REPO_SYNC_STALE_SEC": "3600"})
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        out_receipt = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(out_receipt["status"], "blocked")
+        self.assertEqual(out_receipt["rc"], 4)
+        self.assertEqual(self.head(), head_before, "超阈值阻断不得改动本地 HEAD")
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st["status"], "blocked")
+        self.assertIn("持续不可达", st["reason"])
+
+    def test_persistent_unreachable_below_custom_threshold_still_skips(self):
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        lfo = self.state / "repo-sync" / "last-fetch-ok.epoch"
+        lfo.write_text(str(int(time.time()) - 100) + "\n")
+        git("remote", "set-url", "origin", str(self.tmp / "nope.git"), cwd=self.work)
+        result = self.run_sync(env={"FLEET_REPO_SYNC_STALE_SEC": "3600"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[skip]", result.stdout)
+
+    def test_in_sync_path_writes_state_json(self):
+        self.upstream_commit()
+        first = self.run_sync()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        second = self.run_sync()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st["status"], "in-sync")
+        self.assertEqual(st["behind"], 0)
+        self.assertGreater(st["last_fetch_ok"], 0)
+
+    def test_g3_in_flight_block_writes_blocked_state_with_paths(self):
+        self.upstream_commit(text="v2\n")
+        self._write(self.work / "notes.txt", "# 本地独有在途改动\n")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        state_path = self.state / "repo-sync" / "state.json"
+        self.assertTrue(state_path.exists(), "G3 在途阻断必须写 state.json")
+        st = json.loads(state_path.read_text())
+        self.assertEqual(st["status"], "blocked")
+        self.assertEqual(st["reason"], "in-flight local changes protected")
+        self.assertIn("notes.txt", st.get("paths", []))
+        self.assertEqual(st["head"], self.head())
+
     def test_missing_remote_configuration_blocks(self):
         git("remote", "remove", "origin", cwd=self.work)
         result = self.run_sync()
@@ -368,6 +479,75 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertEqual(self.head(), head_after_first)
         self.assertIn("无需同步", second.stdout)
+
+    def test_concurrent_live_lock_skips_without_touching_head_or_removing_lock(self):
+        self.upstream_commit()
+        lock_dir = self.state / "repo-sync" / "sync.lock.d"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "pid").write_text(str(os.getpid()), encoding="utf-8")  # 测试进程自身存活
+        head_before = self.head()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("锁", result.stdout)
+        self.assertEqual(self.head(), head_before, "持锁冲突时不得快进")
+        self.assertTrue((lock_dir / "pid").exists(), "非持锁者绝不能删别人的锁")
+        self.assertFalse((self.state / "repo-sync" / "state.json").exists())
+
+    def test_dead_pid_lock_is_replaced_and_released_after_sync(self):
+        dead_pid = int(subprocess.run(["/bin/sh", "-c", "echo $$"], capture_output=True, text=True,
+                                      timeout=10, stdin=subprocess.DEVNULL).stdout.strip())
+        lock_dir = self.state / "repo-sync" / "sync.lock.d"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "pid").write_text(str(dead_pid), encoding="utf-8")
+        self.upstream_commit()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(lock_dir.exists(), "同步完成后 EXIT trap 必须释放锁目录")
+
+    def test_fetch_timeout_kills_whole_ssh_process_group(self):
+        # 伪造一个卡死的 ssh：派生孙进程 2s 后落标记文件，自身 sleep 30s。
+        # 若超时只杀直接子进程，孙进程 2s 后仍会写出 MARKER；整组 killpg 则 MARKER 永不出现。
+        marker = self.tmp / "grandchild_survived.marker"
+        fake_ssh = self.tmp / "fake-ssh-hang.sh"
+        fake_ssh.write_text(
+            "#!/bin/sh\n( sleep 2; echo survived > '" + str(marker) + "' ) &\nsleep 30\n",
+            encoding="utf-8",
+        )
+        fake_ssh.chmod(0o755)
+        git("remote", "set-url", "origin", "ssh://git@unreachable.invalid/repo.git", cwd=self.work)
+        t0 = time.time()
+        result = self.run_sync(env={
+            "GIT_SSH_COMMAND": str(fake_ssh),
+            "FLEET_REPO_SYNC_FETCH_TIMEOUT": "1",
+        })
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 25, f"fetch 超时未及时返回: {elapsed:.1f}s")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[skip]", result.stdout)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st.get("status"), "skipped")
+        self.assertFalse((self.state / "repo-sync" / "sync.lock.d").exists(), "超时跳过后锁也应释放")
+        time.sleep(2.8)
+        self.assertFalse(marker.exists(), "孙进程在 fetch 超时后存活并执行了后续写操作(killpg 未生效)")
+
+    def test_fetch_retry_attempts_count_is_honored(self):
+        cnt_file = self.tmp / "ssh-attempts.count"
+        fake_ssh = self.tmp / "fake-ssh-count.sh"
+        fake_ssh.write_text(
+            "#!/bin/sh\necho x >> '" + str(cnt_file) + "'\nsleep 30\n",
+            encoding="utf-8",
+        )
+        fake_ssh.chmod(0o755)
+        git("remote", "set-url", "origin", "ssh://git@unreachable.invalid/repo.git", cwd=self.work)
+        result = self.run_sync(env={
+            "GIT_SSH_COMMAND": str(fake_ssh),
+            "FLEET_REPO_SYNC_FETCH_TIMEOUT": "1",
+            "FLEET_REPO_SYNC_FETCH_ATTEMPTS": "3",
+        })
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = cnt_file.read_text().splitlines() if cnt_file.exists() else []
+        self.assertEqual(len(lines), 3, f"期望恰好 3 次 fetch 尝试，实际 {len(lines)}")
+        self.assertFalse((self.state / "repo-sync" / "sync.lock.d").exists())
 
     def test_dry_run_changes_nothing(self):
         self.upstream_commit()

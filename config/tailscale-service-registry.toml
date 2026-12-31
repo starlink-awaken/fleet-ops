@@ -167,11 +167,11 @@ owner = "UNKNOWN"
 host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 11434
-expose = "native"
+expose = "none"
 protocol = "http"
 health_path = "/api/tags"
 tier = "T1"
-note = "直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠"
+note = "2026-12-30 订正（AGENTS.md §5 诚实声明纪律）：实测 MBP 上 Ollama 进程不存在、无 Ollama LaunchAgent/plist 自启项（ollama 二进制残留 /usr/local/bin/ollama），仅共享 tailnet-forward 残留转发端口 11434 监听（后端 127.0.0.1:11434 无服务应答）⇒ 由 expose=native 改为 none，不再把停止的 Ollama 当在役暴露服务探测（fleet_service_probe 对 expose=none 自动跳过）。若后续重新启用 Ollama 再改回 native 并恢复 tailnet-forward 映射；原 note：直绑 tailnet IPv4(经 com.local.tailnet-forward 转发到 127.0.0.1)；serve 在本机不可靠。"
 
 [[service]]
 
@@ -278,7 +278,23 @@ expose = "native"
 protocol = "http"
 health_path = "/health"
 tier = "T1"
-note = "Aetherforge Gateway（infer-01/mobile-mac-01 本地实例）；已绑 tailnet。对外 VIP svc:aetherforge 当前由 home-mac-01 serve（见 cockpit/lm-studio 同批订正，2026-12-22）。"
+note = "Aetherforge Gateway（infer-01/mobile-mac-01 本地实例）；已绑 tailnet。对外 VIP svc:aetherforge 当前由 home-mac-01 serve（见 aetherforge-control-01，2026-12-30 正式补登）。"
+
+[[service]]
+
+name = "aetherforge-control-01"
+owner = "aetherforge"
+vip = "svc:aetherforge"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 4000
+expose = "serve"
+protocol = "http"
+health_path = "/"
+serve_target = "http://127.0.0.1:4000"
+tier = "T1"
+note = "AetherForge 模型代理门面 VIP（2026-12-30 补登）：home-mac-01 实测 tailscale serve svc:aetherforge -> http://127.0.0.1:4000（serve status --json Services 段在位），本机 127.0.0.1:4000 与 VIP 均实测 HTTP 200；此前仅在其它条目 note 提及该 VIP 未正式登记，补齐 L3 暴露策略与 vip_ip_map 覆盖。"
 
 [[service]]
 
@@ -614,10 +630,27 @@ host = "mobile-mac-01"
 address = "100.68.80.44"
 local_port = 8090
 expose = "serve"
+serve_target = "http://127.0.0.1:8090"
 protocol = "http"
 health_path = "/healthz"
 tier = "T1"
-note = "cockpit L3 入口层（实测 2026-12-22：home-mac-01 serve -> 127.0.0.1:8090，VIP http://cockpit.starling-lungfish.ts.net/ = 200；home-mac-01 本地 /healthz=200）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
+note = "cockpit L3 入口层 VIP 后端之一（mobile-mac-01 侧，2026-12-30 核实）：本机 serve Services 含 svc:cockpit -> 127.0.0.1:8090，本机 :8090 /healthz=200；另一后端见 cockpit-home-mac-01（home-mac-01），构成双宿主 Active-Active VIP（控制台 2 online）。旧登记 unit-mac-04 已漂移；fleet-svc-a 上 omo-cockpit 重复副本已 stop+disable（保留可回滚）。"
+
+[[service]]
+
+name = "cockpit-home-mac-01"
+owner = "UNKNOWN"
+vip = "svc:cockpit"
+vip_port = 80
+host = "home-mac-01"
+address = "100.64.110.118"
+local_port = 8090
+expose = "serve"
+serve_target = "http://127.0.0.1:8090"
+protocol = "http"
+health_path = "/healthz"
+tier = "T1"
+note = "cockpit L3 入口层 VIP 第二后端（home-mac-01 侧，2026-12-30 补登）：本机 serve Services 含 svc:cockpit -> 127.0.0.1:8090，本机 :8090 /healthz=200；与 cockpit（mobile-mac-01）共同构成 svc:cockpit 双在线宿主，此前注册表漏登 home-mac-01 后端。"
 
 # ── Genesis 监控栈（unit-mac-04，2026-12-12 登记）────────────────────────
 # L2 实现：Tailscale Services（svc:VIP）→ 以 expose="serve" 语义登记（单入口、后端绑回环），

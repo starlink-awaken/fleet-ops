@@ -63,5 +63,59 @@ class RotateTests(unittest.TestCase):
             rotate_logs.target_specs(entries, "me")
 
 
+
+    def test_unit_mac03_declares_state_and_log_rotation(self):
+        import tomllib
+        root = Path(__file__).resolve().parent.parent
+        cfg = tomllib.loads((root / "config" / "logs.toml").read_text(encoding="utf-8"))
+        entries = [e for e in cfg["log"] if e.get("host") == "unit-mac-03" and "paths" in e]
+        all_paths = [pat for e in entries for pat in e["paths"]]
+        for required in [
+            "~/.local/state/fleet-ops/events.jsonl",
+            "~/.local/state/fleet-ops/history.jsonl",
+            "~/.local/state/fleet-ops/jobs.jsonl",
+            "~/.local/state/fleet-ops/jobs-all.jsonl",
+            "~/Library/Logs/fleet-ops/*.log",
+            "~/Library/Logs/omlxc/daemon-error.log",
+            "~/Library/Logs/ollama-launchd.log",
+        ]:
+            self.assertIn(required, all_paths)
+        for e in entries:
+            self.assertLessEqual(float(e.get("max_mb", 5)), 20.0)
+
+    def test_logrotate_runner_is_executable_for_cron_and_launchd(self):
+        import os
+        runner = Path(__file__).resolve().parent.parent / "tools" / "run-rotate-logs.sh"
+        self.assertTrue(os.access(runner, os.X_OK), "run-rotate-logs.sh 必须带可执行位(100755)，cron/plist 直接执行它")
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class RotateConcurrencyTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def test_tmp_files_cleaned_after_rotations(self):
+        f = self.d / "big.log"
+        f.write_text("abc\n" * 100)
+        self.assertTrue(rotate_logs.rotate(f, 10, 2))
+        self.assertEqual(list(self.d.glob("*.tmp")), [], "成功轮转后不得残留 .tmp 文件")
+
+    def test_locked_second_instance_skips_cleanly_without_running(self):
+        import fcntl
+        from unittest import mock
+        lock_file = self.d / "rotate.lock"
+        with mock.patch.dict("os.environ", {"FLEET_ROTATE_LOCK": str(lock_file)}), \
+                mock.patch.object(rotate_logs, "_run", return_value=0) as run_mock:
+            with open(lock_file, "w") as holder:
+                fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+                with mock.patch("sys.argv", ["rotate_logs.py"]):
+                    rc_busy = rotate_logs.main()
+                self.assertEqual(rc_busy, 0, "有实例持锁时并发触发应返回 0 安全跳过而非报错")
+                self.assertFalse(run_mock.called, "持锁时不得执行 _run")
+            # 锁释放后再次调用应真正执行
+            with mock.patch("sys.argv", ["rotate_logs.py"]):
+                rc_free = rotate_logs.main()
+            self.assertEqual(rc_free, 0)
+            self.assertTrue(run_mock.called)

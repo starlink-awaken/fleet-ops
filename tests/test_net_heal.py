@@ -1,0 +1,175 @@
+"""Tests for tools/fleet-net-heal.sh under mocked commands and minimal PATH."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / "tools" / "fleet-net-heal.sh"
+
+FAKE_TS = """#!/usr/bin/env python3
+import json
+peers = [
+    {"DNSName": "unit-bot-02.starling-lungfish.ts.net", "TailscaleIPs": ["100.82.35.75"]},
+    {"DNSName": "unit-unknown-9.starling-lungfish.ts.net", "TailscaleIPs": ["100.99.99.99"]},
+]
+print(json.dumps({"Peer": {"a": peers[0], "b": peers[1]}}))
+"""
+
+FAKE_CURL = """#!/bin/bash
+# curl down for .22 probe, down elsewhere -> simulate metrics check failure for test target
+exit 1
+"""
+
+FAKE_SSH = r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+target = next(a for a in args if "@" in a and not a.startswith("ProxyCommand"))
+user, ip = target.split("@", 1)
+script = sys.argv[-1]
+with open(os.environ["FAKE_CALLS"], "a") as f:
+    f.write(json.dumps({"user": user, "ip": ip, "restart": "nohup" in script}) + "\n")
+if "pgrep" in script:
+    sys.exit(1)  # process not running
+if "nohup" in script:
+    print("# HELP node_up Node exporter alive")
+    sys.exit(0)
+sys.exit(0)
+"""
+
+
+class NetHealTests(unittest.TestCase):
+    def run_heal(self, extra_args=None):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            ts = t / "ts"; ts.write_text(FAKE_TS); ts.chmod(0o755)
+            cu = t / "curl"; cu.write_text(FAKE_CURL); cu.chmod(0o755)
+            ss = t / "ssh"; ss.write_text(FAKE_SSH); ss.chmod(0o755)
+            log_dir = t / "state"
+            env = dict(os.environ)
+            env["PATH"] = "/usr/bin:/bin"  # LaunchAgent minimal PATH
+            env.update({
+                "NET_HEAL_TS_BIN": str(ts),
+                "NET_HEAL_CURL_BIN": str(cu),
+                "NET_HEAL_SSH_BIN": str(ss),
+                "NET_HEAL_LOG_DIR": str(log_dir),
+                "FLEET_OPS_REPO": str(t),  # nonexistent tools dir -> chlog no-op safely
+                "NET_HEAL_JUMP": "",
+                "FAKE_CALLS": str(t / "calls.jsonl"),
+            })
+            # ensure no cred files path issues by letting defaults point to nonexistent in test HOME
+            env["HOME"] = str(t)
+            r = subprocess.run(["/bin/bash", str(SCRIPT)] + (extra_args or []),
+                               env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, msg=f"stdout={r.stdout}\nstderr={r.stderr}")
+            ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
+            calls = [json.loads(l) for l in (t / "calls.jsonl").read_text().splitlines()] if (t / "calls.jsonl").exists() else []
+            return ev, calls
+
+    def test_discovers_under_minimal_path_and_whitelist_unit_prefix_matches(self):
+        ev, calls = self.run_heal(["--dry-run"])
+        # bot-02 matched whitelist via unit- prefix -> would_restart via root@, not no_ssh_whitelist
+        bot2 = [e for e in ev if e.get("node") == "unit-bot-02"]
+        self.assertTrue(bot2, msg=str(ev))
+        self.assertEqual(bot2[0]["status"], "would_restart", msg=str(bot2))
+        self.assertTrue(any(c["user"] == "root" for c in calls), msg=str(calls))
+
+    def test_non_whitelist_node_never_restarted(self):
+        ev, calls = self.run_heal([])
+        unk = [e for e in ev if e.get("node") == "unit-unknown-9"]
+        self.assertTrue(unk)
+        self.assertEqual(unk[0]["reason"], "no_ssh_whitelist")
+        self.assertFalse(any("99.99.99.99" in c["ip"] for c in calls))
+
+
+POST_CURL = """#!/bin/bash
+set -u
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-d" ]; then printf '%s\\n' "$a" >> "$FAKE_POSTS"; fi
+  prev="$a"
+done
+is_post=0
+for a in "$@"; do [ "$a" = "-X" ] && is_post=1; done
+if [ "$is_post" = "1" ]; then exit 0; fi
+case "$*" in
+  *100.82.35.75*) exit 0 ;;
+  *) exit 1 ;;
+esac
+"""
+
+FAKE_TS_EXTRA = """#!/usr/bin/env python3
+import json
+peers = [
+    {"DNSName": "cloud-vps-01.starling-lungfish.ts.net", "TailscaleIPs": ["100.74.71.119"]},
+    {"DNSName": "genesis-obs-01.starling-lungfish.ts.net", "TailscaleIPs": ["100.108.26.53"]},
+    {"DNSName": "unit-unknown-9.starling-lungfish.ts.net", "TailscaleIPs": ["100.99.99.99"]},
+]
+print(json.dumps({"Peer": {str(i): p for i, p in enumerate(peers)}}))
+"""
+
+
+class NetHealScopeAlertTests(unittest.TestCase):
+    def _run(self, with_targets_json):
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            ts = t / "ts"; ts.write_text(FAKE_TS_EXTRA); ts.chmod(0o755)
+            cu = t / "curl"; cu.write_text(POST_CURL); cu.chmod(0o755)
+            log_dir = t / "state"
+            home = t / "home"
+            cred_dir = home / ".config" / "genesis"
+            cred_dir.mkdir(parents=True)
+            (cred_dir / "prometheus-am.username").write_text("u")
+            (cred_dir / "prometheus-am.password").write_text("p")
+            targets_json = t / "node-fleet.json"
+            if with_targets_json:
+                targets_json.write_text(json.dumps([
+                    {"targets": ["100.99.19.109:9100"], "labels": {"instance": "compute-i9-01"}},
+                    {"targets": ["100.82.35.75:9100"], "labels": {"instance": "bot-02"}},
+                    {"targets": ["100.82.35.75:9100"], "labels": {"instance": "vm-browser-01"}},
+                ]), encoding="utf-8")
+            env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
+                       NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
+                       NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(targets_json),
+                       FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"))
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env,
+                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
+            posts_path = t / "posts.jsonl"
+            posts = [json.loads(l) for l in posts_path.read_text().splitlines()] if posts_path.exists() else []
+            return ev, posts
+
+    def test_targets_json_scope_and_per_node_alert_instances(self):
+        ev, posts = self._run(with_targets_json=True)
+        ev_nodes = {e.get("node") for e in ev}
+        self.assertIn("compute-i9-01", ev_nodes)
+        self.assertNotIn("cloud-vps-01", ev_nodes, "有目标清单时不应把清单外 Tailscale 节点纳入守护")
+        self.assertEqual(len(posts), 1, f"期望 1 批发送告警、0 批恢复，实际 posts={posts}")
+        batch = posts[0]
+        self.assertEqual(len(batch), 1)
+        self.assertEqual(batch[0]["labels"]["instance"], "compute-i9-01")
+        self.assertNotIn(" ", batch[0]["labels"]["instance"])
+        self.assertIn("endsAt", batch[0])
+        summary = [e for e in ev if e.get("node") == "_summary"]
+        self.assertIn("vm-browser-01", ev_nodes, "策展清单内的目标不应被旧前缀黑名单剔除")
+        self.assertEqual(summary[-1]["checked"], 3)
+
+    def test_fallback_discovery_applies_is_excluded_and_emits_clean_resolve_json(self):
+        ev, posts = self._run(with_targets_json=False)
+        ev_nodes = {e.get("node") for e in ev}
+        self.assertIn("unit-unknown-9", ev_nodes)
+        self.assertIn("cloud-vps-01", ev_nodes)  # 不在排除前缀内的非白名单节点仍按原逻辑记录 unreachable
+        self.assertNotIn("genesis-obs-01", ev_nodes)  # genesis-obs-01 命中 EXCLUDE_PREFIXES(genesis-) 必须跳过
+        summary = [e for e in ev if e.get("node") == "_summary"]
+        self.assertEqual(summary[-1]["checked"], 2)
+        for p in posts:
+            self.assertIsInstance(p, list)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -51,6 +51,46 @@ if [ -z "$HUB" ]; then
   exit 3
 fi
 
+# 单实例防重叠锁（2026-12-30）：crontab 每 5 分钟拉起，collect + tailscale_t0_audit 单轮常超 5 分钟，
+# 无锁并发会互抢 SSH/IO 放大超时。用原子 mkdir 抢锁：活锁且未超 30min 上限时本轮直接 exit 0 跳过；
+# 死锁或超 30min hung 上限用 mv 到唯一墓碑再删（避免误删并发新锁），绝不 kill 持锁进程。
+CYCLE_MAX_LOCK_AGE=1800
+LOCKDIR="$STATE/cycle.lock.d"
+_acquire_cycle_lock() {
+  _now=$(date +%s)
+  if mkdir "$LOCKDIR" 2>/dev/null; then
+    printf '%s %s\n' "$$" "$_now" > "$LOCKDIR/pid"
+    return 0
+  fi
+  _line=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+  _old_pid=${_line%% *}
+  _start_ts=${_line#* }
+  case "$_start_ts" in
+    ''|*[!0-9]*) _start_ts=0 ;;
+  esac
+  _age=$(( _now - _start_ts ))
+  if [ -n "$_old_pid" ] && kill -0 "$_old_pid" 2>/dev/null && [ "$_start_ts" -gt 0 ] && [ "$_age" -lt "$CYCLE_MAX_LOCK_AGE" ]; then
+    echo "$(stamp) == skip: 上一轮 cycle 仍在运行 (pid=$_old_pid age=${_age}s)，跳过本次重叠触发"
+    return 1
+  fi
+  echo "$(stamp) == cycle lock stale/hung (pid=${_old_pid:-none} age=${_age}s) —— 原子接管旧锁"
+  _tomb="$STATE/.cycle.lock.stale.$$"
+  if mv "$LOCKDIR" "$_tomb" 2>/dev/null; then
+    rm -rf "$_tomb"
+  fi
+  if mkdir "$LOCKDIR" 2>/dev/null; then
+    printf '%s %s\n' "$$" "$_now" > "$LOCKDIR/pid"
+    return 0
+  fi
+  echo "$(stamp) == skip: cycle 锁竞争未抢到，跳过本次重叠触发"
+  return 1
+}
+if ! _acquire_cycle_lock; then
+  exit 0
+fi
+trap 'rm -rf "$LOCKDIR"' 0
+trap 'exit 1' 1 2 15
+
 # 单位有线探测使用独立回执。state.json 的云端快照维持原有范围。
 if [ "$ME" = unit-mac-03 ] && [ "$HUB" = unit-mac-03 ]; then
   step unit_endpoint_health /opt/homebrew/bin/python3.13 -I -B \

@@ -35,6 +35,7 @@ REQUIRED_CHECKS = {
     "station-gateway-observer": "station_gateway_observer_findings",
     # §0.54: 中枢 crontab 的声明化 ⇒ ⇒ 双向对账(声明了却没了 / 在跑却没主人)
     "hub-crontab": "hub_crontab_findings",
+    "repo-sync": "repo_sync_findings",
 }
 
 # run() 里实际调用的名字(有些检查项在 run() 里走的是内部助手)
@@ -44,6 +45,7 @@ WIRED_NAMES = {
     "observer-refusal": {"observer_refusal_findings", "observer_refusal_findings_from_disk"},
     "cron-entries": {"cron_entries_findings", "cron_entries_findings_from_disk"},
     "hub-crontab": {"hub_crontab_findings", "hub_crontab_findings_from_disk"},
+    "repo-sync": {"repo_sync_findings", "repo_sync_findings_from_disk"},
     "station-gateway": {"station_gateway_findings", "station_gateway_from_disk"},
 }
 

@@ -1,5 +1,7 @@
 # 控制面 SOCKS5 经云 VPS 中转（ts-socks5-relay）
 
+> **⚠ 拓扑状态（2026-12-31 更新）**：本文描述的 SOCKS5 中转拓扑已于 2026-12-30 退役（依赖节点已切到 `192.168.77.10:17890` HTTP 控制面代理，`ts-relay-tunnel.service` 已 stop+disable）。现行权威拓扑与回滚步骤见 `docs/OPS-HANDBOOK.md` §15；下文仅作历史设计与回滚参考保留。
+
 ## 目的与适用边界
 
 `unit-ops-01`、`unit-net-01`、`genesis-obs-01` 三台办公 Linux 宿主的 tailscaled（1.106.6）通过 SOCKS5 经云 VPS（`cloud-vps-01`，公网 IP `43.173.115.36`）访问 Tailscale 控制面与 DERP TCP 回退，避免控制面地图长轮询挂起导致 Admin `connectedToControl` 间歇掉线、VIP 被误标 `offline`。

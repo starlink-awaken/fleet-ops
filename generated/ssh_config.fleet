@@ -133,28 +133,28 @@ Host infer-01 mbp mbp-ts macbook-pro-brew mbp-master mobile-mac-01
     ServerAliveInterval 30
     ServerAliveCountMax 3
 
-Match host infer-01 exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host infer-01 exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host infer-01
     HostName 100.68.80.44
-Match host mbp exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host mbp exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host mbp
     HostName 100.68.80.44
-Match host mbp-ts exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host mbp-ts exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host mbp-ts
     HostName 100.68.80.44
-Match host macbook-pro-brew exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host macbook-pro-brew exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host macbook-pro-brew
     HostName 100.68.80.44
-Match host mbp-master exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host mbp-master exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host mbp-master
     HostName 100.68.80.44
-Match host mobile-mac-01 exec "nc -z -G 1 192.168.77.100 22 >/dev/null 2>&1"
-    HostName 192.168.77.100
+Match host mobile-mac-01 exec "nc -z -G 1 192.168.77.2 22 >/dev/null 2>&1"
+    HostName 192.168.77.2
 Match host mobile-mac-01
     HostName 100.68.80.44
 
@@ -525,6 +525,9 @@ Host bot-05-lan
 
 Host unit-node-03
     HostName 192.168.77.239
+    User root
+    IdentityFile ~/.ssh/id_ed25519_um870
+    IdentitiesOnly yes
     # TOFU: 首次自动 pin, 之后严格(2026-11-04: mini 等新 hub 首连 lab 网关免手工 keyscan)
     StrictHostKeyChecking accept-new
     ServerAliveInterval 30

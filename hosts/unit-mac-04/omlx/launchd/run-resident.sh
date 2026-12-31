@@ -151,12 +151,12 @@ trap 'rm -f "$LOCK_DIR/pid" 2>/dev/null; rmdir "$LOCK_DIR" 2>/dev/null' EXIT INT
 #   (多路并发加载把 128 GB 打死)就会从这条路径复现。
 #   口径 = {端口在听} ∪ {正在加载(有 pid 文件)} ⇒ 加载期也占预算,
 #   这样"守护在拉 coding、代理同时放行 coding-fast"不会双双通过。
+# ⚠ SC2086 是故意的: BUDGET_ARGS 要展开成两个参数(--budget-gb 与它的值),
+#   默认是空串 ⇒ 等于不传这个参数 ⇒ CLI 用自己的默认值(唯一真源)。
+#   注意: 注释必须放在命令上方, 不能插在反斜杠续行之间(否则后续参数会被当成独立命令执行)。
 load_check() {
-  "$PY" "$LOADPLAN" --models "$OMLX_ROOT/conf/models.json" \
-    # ⚠ SC2086 是**故意的**: BUDGET_ARGS 要展开成**两个**参数(--budget-gb 与它的值),
-    #   默认是空串 ⇒⇒ 等于不传这个参数 ⇒⇒ CLI 用自己的默认值(唯一真源)。
-    # shellcheck disable=SC2086
-    $BUDGET_ARGS --key "$1" 2>&1
+  # shellcheck disable=SC2086
+  "$PY" "$LOADPLAN" --models "$OMLX_ROOT/conf/models.json" $BUDGET_ARGS --key "$1" 2>&1
 }
 
 while : ; do

@@ -95,6 +95,18 @@ def liveness_verdict(miss: int, unknown: int) -> str:
     return "continue"
 
 
+# 连接与转发的硬上界/行为参数（2026-12-30）：防止半开或静默客户端把转发线程永久挂在 recv 上。
+RELAY_SOCKET_TIMEOUT = 30.0
+THREAD_SPAWN_BACKOFF = 0.5
+
+
+def _set_tcp_nodelay(sock: socket.socket) -> None:
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
 def pipe(src: socket.socket, dst: socket.socket) -> None:
     try:
         while True:
@@ -112,33 +124,60 @@ def pipe(src: socket.socket, dst: socket.socket) -> None:
 
 
 def handle(client: socket.socket, upstream_port: int) -> None:
+    upstream = None
     try:
+        _set_tcp_nodelay(client)
+        client.settimeout(RELAY_SOCKET_TIMEOUT)
         upstream = socket.create_connection(("127.0.0.1", upstream_port), timeout=10)
+        _set_tcp_nodelay(upstream)
+        upstream.settimeout(RELAY_SOCKET_TIMEOUT)
+        t = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+        t.start()
+        pipe(upstream, client)
+        t.join(timeout=5)
     except Exception:
-        client.close()
-        return
-    t = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
-    t.start()
-    pipe(upstream, client)
-    t.join(timeout=5)
-    for s in (client, upstream):
-        try:
-            s.close()
-        except Exception:
-            pass
+        pass
+    finally:
+        for s in (client, upstream):
+            if s is None:
+                continue
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
 def serve_port(bind_ip: str, port: int) -> None:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((bind_ip, port))
-    sock.listen(64)
+    # 开机时 tailscaled 可能尚未把地址挂到 utun（Errno 49 EADDRNOTAVAIL）：
+    # 原地重试绑定，不让监听器线程静默死掉而主进程空转。
+    sock = None
+    while True:
+        candidate = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        candidate.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            candidate.bind((bind_ip, port))
+            candidate.listen(64)
+            sock = candidate
+            break
+        except OSError as exc:
+            candidate.close()
+            print(f"[forward] bind {bind_ip}:{port} 暂不可用({exc})，3s 后重试", flush=True)
+            time.sleep(3)
     while True:
         try:
             client, _ = sock.accept()
         except Exception:
             break
-        threading.Thread(target=handle, args=(client, port), daemon=True).start()
+        try:
+            threading.Thread(target=handle, args=(client, port), daemon=True).start()
+        except Exception as exc:
+            # 瞬时 OS 线程创建失败不得退出 accept 循环（否则该端口监听死、其它端口转发也被主进程连坐退出）。
+            print(f"[forward] {port} 线程启动失败({type(exc).__name__})，关闭本连接并退避重试", flush=True)
+            try:
+                client.close()
+            except Exception:
+                pass
+            time.sleep(THREAD_SPAWN_BACKOFF)
 
 
 def main() -> int:
@@ -166,8 +205,9 @@ def main() -> int:
         return 1
 
     print(f"[forward] bind={bind_ip} ports={ports} -> 127.0.0.1 同端口", flush=True)
-    for p in ports:
-        threading.Thread(target=serve_port, args=(bind_ip, p), daemon=True).start()
+    threads = [threading.Thread(target=serve_port, args=(bind_ip, p), daemon=True) for p in ports]
+    for th in threads:
+        th.start()
 
     # 守护：tailscaled 重启后地址可能变化，若绑定地址消失则退出让 launchd 拉起。
     # ⚠ 退出码必须是**非 0**：LaunchAgent 配的是 KeepAlive{SuccessfulExit:false}
@@ -177,6 +217,9 @@ def main() -> int:
     unknown = 0
     while True:
         time.sleep(30)
+        if not all(th.is_alive() for th in threads):
+            print("[forward] 监听器线程异常退出，主进程退出(rc=1)等待重启", flush=True)
+            return 1
         status, _ip = resolve_tailnet_ipv4()
         if status == "ok":
             miss = 0

@@ -19,7 +19,7 @@ baseline_jobs_total = 22903
 # ── 服务可用性 ────────────────────────────────────────────────────────
 [slos.hawkui]
 service = "HawkUI-Fleet 多机运维面板"
-endpoint = "http://unit-mac-03.starling-lungfish.ts.net:3000"
+endpoint = "http://hawkui-fleet.starling-lungfish.ts.net"
 probe_path = "/api/overview"
 # 实测：连续 15 次采样全 200，P95=0.56s
 availability_target = 0.995      # 月度 99.5%，允许停机约 3.6 小时
@@ -30,7 +30,7 @@ owner = "创造者"
 
 [slos.world_observatory]
 service = "世界观察台 V0.1 只读驾驶舱"
-endpoint = "http://unit-mac-03.starling-lungfish.ts.net:18633"
+endpoint = "http://world-observatory.starling-lungfish.ts.net"
 probe_path = "/world.html"
 # 实测：连续 15 次采样全 200，P95=0.20s
 availability_target = 0.995

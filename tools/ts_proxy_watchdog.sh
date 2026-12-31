@@ -115,12 +115,17 @@ WG_RESTART_FILE="${STATE_DIR}/wg-quick@wg-tsproxy.service.restart_epoch"
 # 代理自身的监听地址 (与 ts-controlplane-proxy.service 的 --bind 一致)
 PROXY_PROBE_URL="http://127.0.0.1:17890"
 PROXY_FAIL_FILE="${STATE_DIR}/ts-controlplane-proxy.service.fails"
+PROXY_RESTART_FILE="${STATE_DIR}/ts-controlplane-proxy.service.restart_epoch"
+PROXY_MIN_RESTART_INTERVAL="${TS_PROXY_MIN_RESTART_INTERVAL_SEC:-300}"
 # v4: 站点出口探针。
 # ⚠ 必须用 **IP 字面量**, 不能用域名: 2026-12-18 实测单位站的 DNS 已经坏了
 #   (对任意域名返回损坏应答) ⇒ 若用域名探针, DNS 坏会被误判成「出口不可达」,
 #   而真实故障是 DNS 坏 —— 两者必须分开判。
 #   判据: 拿到**非 000** 的 HTTP 码即说明 TCP 连上了(223.5.5.5 会回 404)。
 SITE_EGRESS_PROBE_URL="${SITE_EGRESS_PROBE_URL:-http://223.5.5.5/}"
+# 备用纯 IP 字面量探针（继续避开域名，防站点 DNS 故障被误判成出口断）：
+# 任一出口探针返回非 000（TCP 连通）即证明本机有工作出口，防止单个探针 IP 被限速/丢包时误判全站无出口而不敢自愈。
+SITE_EGRESS_PROBE_FALLBACK_URLS="${SITE_EGRESS_PROBE_FALLBACK_URLS:-http://119.29.29.29/}"
 SITE_EGRESS_PROBE_TIMEOUT=6
 
 log() {
@@ -163,12 +168,20 @@ is_healthy_code() {
 SITE_EGRESS_CODE="000"
 SITE_EGRESS_OK=0
 site_egress_reachable() {
-  local code
-  code="$(curl -sS --connect-timeout 3 --max-time "$SITE_EGRESS_PROBE_TIMEOUT" \
-    -o /dev/null -w '%{http_code}' "$SITE_EGRESS_PROBE_URL" 2>/dev/null)" || code=000
-  [[ -n "$code" ]] || code=000
-  SITE_EGRESS_CODE="$code"
-  [[ "$code" != "000" ]]
+  local code u
+  for u in "$SITE_EGRESS_PROBE_URL" $SITE_EGRESS_PROBE_FALLBACK_URLS; do
+    code="$(curl -sS --connect-timeout 3 --max-time 4 \
+      -o /dev/null -w '%{http_code}' "$u" 2>/dev/null)" || code=000
+    [[ -n "$code" ]] || code=000
+    SITE_EGRESS_CODE="$code"
+    if [[ "$code" != "000" ]]; then
+      if [[ "$u" != "$SITE_EGRESS_PROBE_URL" ]]; then
+        log "INFO 主出口探针不可达但备用探针 $u 可达 (HTTP $code) ⇒ 出口判可达"
+      fi
+      return 0
+    fi
+  done
+  return 1
 }
 
 # 读计数文件: 缺文件 / 内容不是非负整数 一律当 0(set -e 下安全)
@@ -546,9 +559,20 @@ else
     if [[ "$SITE_EGRESS_OK" != "1" ]]; then
       log "WARN skip restart ts-controlplane-proxy.service: 站点出口不可达(${SITE_EGRESS_PROBE_URL} HTTP ${SITE_EGRESS_CODE}), 代理重启无法恢复出网能力, 不动作"
     else
-      log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
-      systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
-      rm -f "$PROXY_FAIL_FILE"
+      # 代理重启同样加冷却（防外部上游持续故障时每 2 分钟反复重启代理本身）：
+      # 冷却内跳过但不重置失败计数，冷却期满后下一轮立即执行自愈。
+      _now="$(date +%s)"
+      _last="$(read_restart_epoch "$PROXY_RESTART_FILE" || echo 0)"
+      _delta=$((_now - _last))
+      if (( _delta < 0 )); then _delta=0; fi
+      if [[ "$_last" == "0" ]] || (( _delta >= PROXY_MIN_RESTART_INTERVAL )); then
+        log "HEAL restarting ts-controlplane-proxy.service after ${curr} consecutive e2e failures"
+        systemctl restart ts-controlplane-proxy.service || logger -t ts-proxy-watchdog "ERR restart ts-controlplane-proxy rc=$?"
+        record_restart "$PROXY_RESTART_FILE" "$_now"
+        rm -f "$PROXY_FAIL_FILE"
+      else
+        log "WARN skip restart ts-controlplane-proxy.service: 距上次主动重启 ${_delta}s, 未满冷却期 ${PROXY_MIN_RESTART_INTERVAL}s"
+      fi
     fi
   fi
 fi

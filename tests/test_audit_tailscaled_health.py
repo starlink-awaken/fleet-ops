@@ -154,6 +154,44 @@ class FleetFallbackTests(unittest.TestCase):
         self.assertIn('-J unit-hv-01', self.body)
         self.assertIn('audit result: UNKNOWN (NAS direct LAN SSH failed)', self.body)
 
+    def test_unit_ops02_falls_back_to_hv01_pct_exec_with_exact_rc(self):
+        import os
+        import tempfile
+
+        self.assertIn("unit-ops-02)", self.body)
+        self.assertIn("root@192.168.77.33", self.body)
+        self.assertIn("pct exec 100 -- bash -s -- --local", self.body)
+        block = self.body[self.body.index("TRANSPORT_ERROR_RE="):self.body.index('if [ "${1:-}" = "--fleet" ]')]
+        for fake_rc, expected_rc, expect_text in [
+            (0, 0, "audit result: OK (LXC 100 tailscaled verified via PVE hv-01 pct exec)"),
+            (1, 1, "audit result: FAILED (LXC 100 tailscaled"),
+            (2, 2, "audit result: UNKNOWN"),
+        ]:
+            with self.subTest(fake_rc=fake_rc), tempfile.TemporaryDirectory() as td:
+                fake_ssh = Path(td) / "ssh"
+                cap_file = Path(td) / "stdin.cap"
+                fake_ssh.write_text(
+                    "#!/usr/bin/env bash\n"
+                    'for a in "$@"; do case "$a" in *pct*exec*) cat > "' + str(cap_file) + '"; '
+                    "echo '  Online            : True'; "
+                    "echo '  local audit rc    : 0'; exit " + str(fake_rc) + ";; esac; done\n"
+                    "echo 'Permission denied (publickey,password)' >&2\n"
+                    "exit 255\n"
+                )
+                fake_ssh.chmod(0o755)
+                dummy_script = Path(td) / "audit.sh"
+                dummy_script.write_text("# dummy\n")
+                script = "SCRIPT_PATH=" + str(dummy_script) + "\n" + block + "\nrun_remote_audit unit-ops-02\n"
+                r = subprocess.run(
+                    ["/bin/bash", "-c", script],
+                    env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", "")},
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(r.returncode, expected_rc, msg=r.stdout + r.stderr)
+                self.assertIn(expect_text, r.stdout)
+                if fake_rc == 0:
+                    self.assertEqual(cap_file.read_text(), "# dummy\n", "stdin 探针脚本必须完整送达远端")
+
 
 class RosterDerivationTests(unittest.TestCase):
     """2026-12-22 (§0.89): 名单不再手写 —— 手写 7 个 unit-* 别名与 inventory 的
@@ -188,6 +226,103 @@ class RosterDerivationTests(unittest.TestCase):
         # 派生脚本从 stdin 执行 ⇒ 不能用 __file__ 定位仓库根, 否则必然失败
         self.assertNotIn("pathlib.Path(__file__).resolve().parent.parent", self.body)
         self.assertIn("FLEETOPS_ROOT", self.body)
+
+
+class ProbeHangTimeoutTests(unittest.TestCase):
+    """远端脚本/tailscale CLI 卡死时审计自身必须封顶截断，且超时归 UNKNOWN 不冒充 FAILED。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.body = AUDIT.read_text()
+
+    def test_run_capped_kills_hung_command_and_preserves_fast_command(self):
+        import time
+        block = self.body[self.body.index("run_capped() {"):self.body.index("run_remote_audit() {")]
+        t0 = time.monotonic()
+        r1 = subprocess.run(["/bin/bash", "-c", block + "\nrun_capped 1 sleep 30\n"],
+                            capture_output=True, text=True, timeout=10)
+        d1 = time.monotonic() - t0
+        self.assertEqual(r1.returncode, 124, msg=r1.stderr)
+        self.assertIn("Operation timed out", r1.stderr)
+        self.assertLess(d1, 5.0, f"卡死命令应在约1s被截断，实测 {d1:.2f}s")
+
+        t1 = time.monotonic()
+        r2 = subprocess.run(["/bin/bash", "-c", block + "\nrun_capped 5 printf 'OK123\\n'\n"],
+                            capture_output=True, text=True, timeout=5)
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual(r2.stdout, "OK123\n")
+        self.assertLess(time.monotonic() - t1, 2.0)
+
+    def test_sigterm_trapped_exit_255_still_counts_as_timeout(self):
+        """OpenSSH 客户端收到 SIGTERM 会捕获并以 255 退出（非 143）——必须仍识别为超时 124。"""
+        block = self.body[self.body.index("run_capped() {"):self.body.index("run_remote_audit() {")]
+        py_prog = "import signal,sys,time; signal.signal(signal.SIGTERM, lambda s,f: sys.exit(255)); time.sleep(30)"
+        import shlex
+        cmd = block + "\nrun_capped 1 python3 -c " + shlex.quote(py_prog) + "\n"
+        r = subprocess.run(["/bin/bash", "-c", cmd], capture_output=True, text=True, timeout=8)
+        self.assertEqual(r.returncode, 124, msg=r.stderr)
+        self.assertIn("Operation timed out", r.stderr)
+
+    def test_stdin_script_delivered_and_empty_rc0_rejected(self):
+        import os
+        import tempfile
+        block = self.body[self.body.index("TRANSPORT_ERROR_RE="):self.body.index('if [ "${1:-}" = "--fleet" ]')]
+        with tempfile.TemporaryDirectory() as td:
+            cap = Path(td) / "cap.txt"
+            fake_ssh = Path(td) / "ssh"
+            fake_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                f'cat > "{cap}"\n'
+                'if [ "${EMPTY_MODE:-0}" = "1" ]; then exit 0; fi\n'
+                "echo '  BackendState      : Running'\n"
+                "echo '  Online            : True'\n"
+                "echo '  local audit rc    : 0'\n"
+                "exit 0\n"
+            )
+            fake_ssh.chmod(0o755)
+            dummy = Path(td) / "script.sh"
+            dummy.write_text("# UNIQUE_PROBE_PAYLOAD_98765\n")
+            base = f'SCRIPT_PATH="{dummy}"\nFLEETOPS_TAILSCALE_NODE_TIMEOUT=5\n' + block
+
+            r1 = subprocess.run(["/bin/bash", "-c", base + "\nrun_remote_audit unlisted-test-node\n"],
+                               capture_output=True, text=True, timeout=10,
+                               env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", "")})
+            self.assertEqual(r1.returncode, 0, msg=r1.stdout + r1.stderr)
+            self.assertEqual(cap.read_text(), "# UNIQUE_PROBE_PAYLOAD_98765\n", "后台封装不得把 stdin 改成 /dev/null")
+
+            r2 = subprocess.run(["/bin/bash", "-c", base + "\nrun_remote_audit unlisted-test-node\n"],
+                               capture_output=True, text=True, timeout=10,
+                               env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", ""), "EMPTY_MODE": "1"})
+            self.assertEqual(r2.returncode, 2, msg=r2.stdout + r2.stderr)
+            self.assertIn("拒绝假绿", r2.stdout)
+
+    def test_hung_ssh_maps_to_unknown_rc2_quickly(self):
+        import os
+        import tempfile
+        import time
+        block = self.body[self.body.index("TRANSPORT_ERROR_RE="):self.body.index('if [ "${1:-}" = "--fleet" ]')]
+        self.assertNotIn("command ssh -o BatchMode=yes", self.body, "所有远端 SSH 调用都必须经 run_capped 封顶")
+        with tempfile.TemporaryDirectory() as td:
+            fake_ssh = Path(td) / "ssh"
+            # 模拟真实 OpenSSH：收到 SIGTERM 后捕获并以 255 退出
+            fake_ssh.write_text(
+                "#!/bin/sh\nexec python3 -c 'import signal,time,sys; "
+                "signal.signal(signal.SIGTERM, lambda s,f: sys.exit(255)); time.sleep(30)'\n"
+            )
+            fake_ssh.chmod(0o755)
+            dummy = Path(td) / "script.sh"
+            dummy.write_text("# dummy\n")
+            script = (
+                f'SCRIPT_PATH="{dummy}"\nFLEETOPS_TAILSCALE_NODE_TIMEOUT=1\n'
+                + block + "\nrun_remote_audit unlisted-test-node\n"
+            )
+            t0 = time.monotonic()
+            r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=15,
+                              env={**os.environ, "PATH": td + ":" + os.environ.get("PATH", "")})
+            dt = time.monotonic() - t0
+        self.assertEqual(r.returncode, 2, msg=r.stdout + r.stderr)
+        self.assertIn("audit result: UNKNOWN", r.stdout)
+        self.assertLess(dt, 8.0, f"卡死 SSH 应在节点预算(1s)附近结束，实测 {dt:.2f}s")
 
 
 if __name__ == "__main__":

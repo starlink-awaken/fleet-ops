@@ -1176,6 +1176,46 @@ def station_gateway_from_disk(confirm: int = 2, max_age_min: int | None = 15,
     return findings + cred_findings, report
 
 
+def repo_sync_findings(state_doc: dict | None, now: float, *,
+                       max_fetch_age_sec: int = 86400,
+                       max_run_age_sec: int = 5400) -> list[dict]:
+    """中枢全仓同步器健康判据（纯函数）。
+
+    只报「同步器没在跑 / 状态回执断更 / 拉取远端长期失败」；
+    `blocked` + `in-flight local changes protected`（G3 保护本地在途改动）不视为调度故障，不推送告警。
+    """
+    if not isinstance(state_doc, dict):
+        return [{"kind": "repo-sync", "key": "status-file", "severity": "warn",
+                 "msg": "中枢仓同步状态文件 state.json 缺失或不可读 ⇒ ⇒ sync-fleet-repo 未运行或无产出"}]
+    findings: list[dict] = []
+    lfo = state_doc.get("last_fetch_ok")
+    if not isinstance(lfo, (int, float)) or lfo <= 0:
+        findings.append({"kind": "repo-sync", "key": "fetch-stale", "severity": "warn",
+                         "msg": "中枢仓同步 state.json 缺有效 last_fetch_ok ⇒ ⇒ 无法确认最近成功拉取时间"})
+    else:
+        fetch_age = now - float(lfo)
+        if fetch_age > max_fetch_age_sec:
+            findings.append({"kind": "repo-sync", "key": "fetch-stale", "severity": "warn",
+                             "msg": (f"中枢仓同步距上次成功 git fetch 已 {int(fetch_age)}s（阈值 {max_fetch_age_sec}s）⇒ ⇒ "
+                                     "远端持续不可达或同步未执行")})
+    ts = state_doc.get("ts")
+    if isinstance(ts, (int, float)) and ts > 0:
+        run_age = now - float(ts)
+        if run_age > max_run_age_sec:
+            findings.append({"kind": "repo-sync", "key": "status-stale", "severity": "warn",
+                             "msg": (f"距上次 sync-fleet-repo 运行状态回执已 {int(run_age)}s（阈值 {max_run_age_sec}s）⇒ ⇒ "
+                                     "周期同步作业可能停摆或 cron 条目丢失")})
+    return findings
+
+
+def repo_sync_findings_from_disk(now: float | None = None) -> list[dict]:
+    try:
+        doc = json.loads((state_dir() / "repo-sync" / "state.json").read_text())
+    except (OSError, ValueError):
+        doc = None
+    return repo_sync_findings(doc, time.time() if now is None else now)
+
+
 def run(*, notify_on: bool = False) -> dict:
     hosts = load_inventory()
     ts = tailscale_json()
@@ -1207,6 +1247,9 @@ def run(*, notify_on: bool = False) -> dict:
         # 中枢专属: crontab ↔ 声明清单的**双向**对账(§0.54)
         #   ⇒ ⇒ 声明了却没了 = 那条作业死了(crit); 实机在跑却没主人 = 没人管它(warn)
         findings += hub_crontab_findings_from_disk()
+        # 中枢专属: 全仓同步器状态回执新鲜度与最近成功 fetch 新鲜度
+        #   ⇒ ⇒ 防「sync-fleet-repo 无调度或长期不可达却静默 exit 0」的 13 天停摆复发
+        findings += repo_sync_findings_from_disk()
     # KiwiVM 重置哨兵(bwg2 类月重置机的"卡住"自动分诊)
     state, state_err = _read_state()
     for hid, msg in reset_suspicion(hosts, state).items():

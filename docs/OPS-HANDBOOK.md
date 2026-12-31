@@ -159,9 +159,9 @@
 |---|---|
 | 脚本 | `fleet-ops/tools/fleet-monitor-heal.sh` |
 | 周期 | 每 5 分钟（`com.genesis.monitor-heal`） |
-| 职责 | Prometheus / Grafana 进程不在时自动拉起 |
-| 边界 | 只拉起进程，不改配置、不改防火墙 |
-| 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl` |
+| 职责 | Prometheus（`/-/healthy` 经 stdin 传 `curl --config -` basic auth，无认证实测返回 401）/ Grafana（`/api/health`）进程缺失或 HTTP 不健康时，通过 `launchctl kickstart -k` 按原托管标签（`com.worldgenesis.prometheus-fleet` / `sh.brew.grafana`）恢复并二次验证 |
+| 边界 | 只经 launchd 按原 plist 参数/包装脚本重启，不改配置、不改防火墙、不拼裸二进制 `nohup` 重复起进程；`--dry-run` 不动作 |
+| 回执 | `~/.local/state/fleet-ops/monitor-heal.jsonl`（严格单行 JSON `{"ts","service","status"}`，`status` 为 `up`/`restarted`/`failed`/`would_restart`）；任一服务最终恢复失败时退出码为 1（不假绿）；脚本文件模式已入库为 `100755` |
 
 ### 5.6 采集目标漂移检测
 
@@ -350,7 +350,9 @@ Grafana 侧：`/opt/homebrew/etc/grafana/provisioning/alerting/*.yaml`
 | `snapshot <comp>` | 为组件建配置快照（回滚点） |
 | `list [--component X]` | 查看变更历史 |
 | `diff <comp>` | 与最近快照对比 |
-| `rollback <id>` | 回滚到指定变更（回滚前自动验证备份可恢复性） |
+| `rollback <id>` | 回滚到指定的本地新格式快照（校验组件、路径、完整树指纹，并通过备份验证后恢复；仅读回匹配才登记成功） |
+
+历史快照及远端组件不支持自动回滚，须人工核验。自动回滚在目标同一文件系统暂存，并在首次改名之前写入及同步持久事务标记。复制/读回失败时尝试恢复原配置；成功后自动保留经指纹核验的原配置（台账 `previous_config`），无需交互选择。配置目录的两次改名不是断电原子操作；如遇中断，`.目标名.rollback.pending.json` 阻止自动重入，须人工核对台账与标记中的目标、暂存及 previous 路径和指纹后恢复或清除标记。保留的原配置由维护者核验后清理。不重启服务，不据此声明运行健康。
 
 **配置快照自动运行**：`fleet-config-snapshot.sh`（每日 05:20，6 组件，保留 14 天）  
 **配置同步到 obs-01**：`fleet-config-sync.sh`（每日 05:30，MBP → obs-01 冷备）
@@ -427,3 +429,67 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   2. 重启：`launchctl kickstart -k gui/$(id -u)/com.github.actions.runner-genesis`。
   3. 回读：等约 15–20 秒后用上面的 `gh api` 确认 `status=online`，且 `~/actions-runner-genesis/logs/runner.log` 尾部出现 `Connected to GitHub` 与 `Listening for Jobs`。（注：macOS `ps eww` 只显示启动栈初始环境，看不到 .NET 后续加载 `.env` 的变量；代理是否在 job 内生效应以运行时 `git-remote-https` 子进程 `lsof` 连接目标 `127.0.0.1:7890` 或 fetch 表现实证。）
   4. 回滚：用备份恢复原 `.env` 后按同样空闲门禁重复重启；该变更须同步 `tools/fleet-change-log.sh record github-runner ...` 登记台账。
+
+## 附录：2026-12-30 运维韧性迭代与关键运维不变量（C）
+
+1. **控制面代理并行竞速与自适应熔断**（`tools/ts_controlplane_proxy.py`）：
+   - `open_upstream` 默认并行竞速各健康上游（首成功胜出，败者取消并关闭 writer 防 fd 泄漏），连续 2 次失败熔断 20s；若全部上游熔断则自动半开竞速全部（绝不 fail-closed）；直连降级仍保留重试与 DNS 缓存契约。
+   - `--allow-partial-bind` 供跨网段移动节点使用：显式绑定地址不在本机网卡上时跳过该地址、保留其余监听；默认未开启时仍严格报错（安全默认不变）；所有绑定均失败则退出。
+   - **当前生效救援拓扑**：`exec-host-01:17890` 启用 `20-http-upstream-rescue.conf`（`--http-upstream 192.168.77.2:17890`），借道 MBP `com.fleetops.ts-controlplane-proxy`（绑 `auto`、`127.0.0.1`、`192.168.77.2`）直连干净出口。**撤除前提**：在 `exec-host-01` 实测直连 `82.156.154.76:8443` 5/5 快速可达且 `tailscaled` 不再出现 relay Health 告警后，方可恢复纯隧道/直连模式。
+   - `ts_proxy_watchdog.sh` 出口判活除主探针 `http://223.5.5.5/` 外增加备用纯 IP 字面量探针 `http://119.29.29.29/`，任一非 000（TCP 连通）即判出口可达，避免单探针被丢包误判全站无出口而不敢自愈。
+2. **Prometheus 抓取地址的 macOS 本地网络（TCC）约束**：
+   - MBP 上 Prometheus 二进制（非 `utun` 直连套接字）抓取 `192.168.77.0/24` 局域网 IP 会被 macOS 本地网络隐私权限拦截报 `dial tcp ...: connect: no route to host`（errno 65），而同机 shell Python 套接字实测正常。
+   - ⇒ **`monitoring/prometheus-fleet/file_sd/node-fleet.json` 目标地址必须保持 tailnet IP（`100.x`）**，不可直接改 LAN IP；`tools/fleet-targets-drift.sh` 同时兼容台账 `lan_ip` 判定以免误报其它消费方。
+3. **节点与 LaunchAgent 运维不变量**：
+   - `fleet-service-probe` 的 LaunchAgent `com.local.fleet-service-probe` 已改为直接托管 Python 进程 + `KeepAlive=true`（禁止改回 shell `nohup` 包装后自行退出，否则子进程会被 launchd 回收）。
+   - `tools/tailnet_forward.py` 的 `serve_port` 开机遇到 `Errno 49`（utun 地址未就绪）会持续重试绑定；主循环检查监听器线程存活、异常退出以 rc=1 让 launchd/cron 拉起，防止僵尸进程占 PID 文件不重启。
+   - `tools/fleet-task-audit.sh` 禁止写 `done < <(python3 <<'EOF')`（macOS bash 3.2 fd 冲突引发递归 fork 风暴）；Python 先落临时文件再循环读清单；输出 `.jsonl` 仅含合法 JSON 行。
+4. **Tailscale Service VIP 后端摘除与恢复**：
+   - 某后端 tailnet 故障拖累 `svc:` VIP 时，可在该后端执行 `tailscale serve clear svc:<name>` 撤下其服务（个人非 Service serve 不受影响）。恢复命令：`tailscale serve set-config --service=svc:<name> <备份.json>`（官方 `get-config`/`set-config` 文件格式为 `{"version":"0.0.1","endpoints":{"tcp:80":"http://127.0.0.1:8000"}}`）。
+   - `omlx-studio-01` 在 `unit-mac-02` 的持久恢复备份存于 `unit-mac-02:~/.config/fleet-ops/omlx-svc-restore.json`（当前已恢复双后端）。`tailscale serve drain` 仅标记摘流，部分客户端 netmap 仍可能将流量发往旧后端，必要时用 `clear` 彻底摘除。
+5. **尚未闭环的外部/需现场事项**（如实保留，不标完成）：
+   - 飞鱼星网关 `192.168.77.1` 对特定内网源 IP 存在异常丢弃（`exec-host-01` 到网关 TCP 80/53 超时但 ping 通、`mac-02` 经网关 UDP NAT 丢包）；NAT-PMP 上报占位公网 IP `1.2.3.4`（`GetExternalIPAddress` SOAP 实读）。需在飞鱼星后台排查安全拦截/UPnP 绑定或重启网关（重启网关会断全网，由属主决定）。
+   - `mac-03` 的 `audiomxd` 与 `configd` 持续高 CPU（实时约 61%/58%），重启系统守护需属主 sudo，未擅自操作。
+   - `mac-03`/`mac-02` 可选彻底去代理直连脚本（自带备份与回滚）：`/tmp/fix-mac03-tailscale-direct.py`、`/tmp/fix-mac02-tailscale-direct.py`（需属主 sudo 密码；当前经 HTTP 上游救援 tailnet 已恢复在线，属可选直链加固而非紧急阻塞）。
+
+## 十五、单位网 Linux tailscaled 控制面代理与 NO_PROXY 不变量（2026-12-30 实测钉死）
+
+- **统一口径**：单位局域网 Linux 节点 tailscaled 统一使用 `HTTP_PROXY=http://192.168.77.10:17890`、`HTTPS_PROXY=http://192.168.77.10:17890`、`NO_PROXY=localhost,127.0.0.1,::1,192.168.0.0/16,10.0.0.0/8,100.64.0.0/10,.local,.ts.net`（落盘于各机 `/etc/systemd/system/tailscaled.service.d/` 的高序号 drop-in）。
+- **硬约束（根因实证）**：`NO_PROXY` **严禁**包含 `controlplane.tailscale.com` 或 `login.tailscale.com`。一旦包含，tailscaled 绕过代理直连控制面，在单位网关出口丢包/每 ~90–150s 重置长连接下反复 `Online=False`、长轮询超时，并触发 `tailscaled-health-watchdog` 连续重启循环（`285h-01` 实测 `deactivating` 反复重启）。
+- **代理侧配套**：`exec-host-01` 的 `ts_controlplane_proxy.py` 支持 `--no-controlplane-direct-first`（已配置于 `ts-controlplane-proxy.service.d/30-disable-cp-direct-first.conf`）——关闭控制面域名 `direct_first` 直连优先，改为 HTTP 上行（MBP `192.168.77.2:17890`）与 SOCKS 隧道并行竞速，直连仅作上行全失败后的最后兜底。同时 `handle_client` 对舰队自建 DERP（`DEFAULT_ALLOW_FLEET_DERP_HOSTS`）自动跳过 SSH SOCKS 上行（隧道公钥 `permitopen` 只允许控制面域名，自建 DERP 走隧道必被拒），只走 HTTP 上行或直连兜底。
+- **退役依赖**：`infra-ops-01` 上的 `ts-relay-tunnel.service`（SSH `-D 11080` 至 VPS `43.173.115.36`）因直连每 ~90s 被重置、重启计数达 419 次并导致 SOCKS 间歇 `connection refused`，已在全部消费者（`infra-ops-01`、`infra-net-01`、`genesis-obs-01`）切到 HTTP 代理后停止并 `disable`（回滚：`sudo systemctl enable --now ts-relay-tunnel.service` 并移除各机 `40-http-controlplane-proxy.conf`）。
+- **本轮覆盖节点（9 台）**：`exec-host-01`（`.10`）、`285h-01/02/03`（`.33/.34/.35`）、`infra-ops-01`（`100.111.221.105`）、`infra-net-01`（`100.127.82.84`）、`genesis-obs-01`（LXC 100，`192.168.77.214`）、`fleet-svc-a`（`192.168.77.205`）、`fleet-svc-b`（`192.168.77.208`）。验收：9 台均连续 3–4 次采样 `BackendState=Running`、`Online=True`、`Health=[]`；`mac-03` 上 `tools/audit-tailscaled-health.sh --fleet` 由持续 `rc=1` 恢复为 **`rc=0`**（耗时 ~34s，`Online=False` 清零，`unit-ops-02` 后来也已通过 `hv-01 pct exec` 旁路改为真实体检 OK（见下 §16））。
+- **VIP 注册补齐**：`svc:aetherforge` 正式登记为 `aetherforge-control-01`（`host=home-mac-01`、`local_port=4000`、`expose="serve"`），`config/vip_ip_map.json` 补齐至 **21 个 VIP**（`svc:aetherforge=100.83.100.1`）。
+- **观测读数口径提醒**：`SLO_NodeAvailabilityLow` 表达式为 `avg_over_time(up[1d]) < 0.99`（`for: 30m`），属 24 小时滑动均值欠账——网络恢复后告警仍需等待历史离线时段逐步滚出窗口才消退，**不代表节点现时不可达**（现时可达性看 `up` 或 `FleetTargetDown`）。按纪律未修改告警阈值。
+
+## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
+
+- **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。
+- **`probes.d/` 模板红线由 CI 机器把关**：`tests/test_probes_template_contract.py` 对全部现役片段断言 `sh -n` 通过、无行首裸 `exit`（禁吞后续片段）、`netstat` 带 `-n`、`curl` 带 `--max-time`。新增/修改探针必须过该契约。
+- **云 VPS 固定观察探针预算与回落**：`collect.py` 用 `VPS_PUBLIC_DEADLINE = 35`（覆盖远端内层 `timeout 16s+1s` 上限 + 跨境 RTT 抖动；原 `22s` 紧贴上界曾把 `aly`/`hk-vm` 误报为 `down`）；公网 `subprocess` `TimeoutExpired`（`reply=None`）**同样进入 tailnet 回落**（有 tailnet 目标时），不再因 `if reply is not None` 跳过（commit `5a22751`）。
+- **`cycle.sh` 单实例防重叠锁**：hub 分支在角色门禁后、`collect` 前加原子 `mkdir` 锁 `$STATE/cycle.lock.d`（活锁未超 30min 直接 `rc=0` 打印 `skip` 退出且不写事件；死锁/超龄 hung 锁用 `mv` 到唯一墓碑后接管；退出 `trap` 释放，绝不 kill 持锁进程）。commit `1786224`。
+- **全仓同步 `sync-fleet-repo` 闭环**：
+  - **排期**：`config/hub-crontab.toml` 为唯一调度声明源（当前 22 条，含 `sync-fleet-repo` `*/30 * * * *` 与 `fleet-log-rotate` `40 3 * * *`），用官方 `tools/hub_crontab.py --install` 安装；未声明的 cron 会被 `hub-crontab` 对账报 `undeclared`。
+  - **网络前提（2026-12-31 实测更新）**：`mac-03` 直连 GitHub 的 **SSH 协议**（`github.com:22` 与 `ssh.github.com:443`）会被中间链路 DPI 假握手后黑洞化（TCP 可连但 banner 交换 12s+ 无响应）；而 **HTTPS 直连 `https://github.com/...git` 约 1.5s 即通**。同时 `~/.gitconfig` 全局残留死代理 `http.proxy/https.proxy=http://127.0.0.1:7890`（本机 7890 早已不监听），不清除会导致 git HTTPS 报 `Failed to connect to 127.0.0.1 port 7890`。现行生效配置：`~/.gitconfig` 已移除两条 7890 代理、`origin` URL 使用 `https://github.com/starlink-awaken/fleet-ops.git`（公共只读 fetch 无需令牌）。同步器已内置 `git fetch` 单次 `20s` 硬超时 + `http.lowSpeed` 滴漏保护 + 默认 `3` 次有界重试（`FLEET_REPO_SYNC_FETCH_TIMEOUT`/`FLEET_REPO_SYNC_FETCH_ATTEMPTS` 可调，应对实测约 50% TLS ClientHello 黑洞抖动），每次超时整组 `killpg` 不留孤儿进程，并带 `ConnectTimeout=10` SSH 参数与单实例原子锁；全部尝试失败才在 24h 窗口内安全 `skipped`（rc=0）并写 `state.json`；若 HEAD 不前进先查 `state.json` 的 `status`/`last_fetch_ok` 与 `origin` 协议是否被改回 SSH。
+  - **状态回执与退出码**：`sync-fleet-repo.sh` 在所有非 dry-run 结果（`in-sync`/`skipped`/`blocked`/`synced`/`failed`，含 G3 `paths`）原子写 `~/.local/state/fleet-ops/repo-sync/state.json` 并更新 `last-fetch-ok.epoch`。远端不可达在阈值内（默认 24h，`FLEET_REPO_SYNC_STALE_SEC` 可调）返回 `skipped` exit 0；**超 24h 持续不可达升级 `blocked` exit 4**。
+  - **G3 现场保护与当前收敛状态（2026-12-31 实测 C）**：原 8 个 `KEEP` 分歧项经逐行核对均为上游旧版本残留（含旧 `top` CPU 探针/旧三条件 swap 判据）、与上游逐字节相同的未跟踪文件及 1 个 `.bak`，全部本地旧件备份至仓外 `~/.local/state/fleet-ops/converge-bak-20261231T014855Z`（附 SHA-256）后，经官方 `sync-fleet-repo.sh` 一次快进 224 提交收敛。当前 `mac-03` 为 `HEAD == origin/main`、`behind=0`、`status=synced`、工作区 `git status --porcelain` 全空，自动快进链路已恢复。未来若再遇 G3 `blocked`：先核对 `KEEP` 路径是否为上游旧版/同内容未跟踪项（注意 G3 对未跟踪目录 `?? dir/` 整目录判 KEEP；`git rev-parse` 查路径须加 `--verify --quiet` 防回显误分类），确认有价值独有改动先合入上游，再把本地件**移入仓外备份目录**后重跑官方同步器，严禁在共享中枢裸 `git reset --hard`/`git clean` 丢数据。
+  - **巡检告警**：`drift_check.py` 在中枢跑 `repo_sync_findings`——状态文件缺失/不可读（`status-file`）、`last_fetch_ok` 超 24h（`fetch-stale`）、状态回执超 90min（`status-stale`）报 `warn` 并自动 resolve 恢复；G3 在途保护且拉取新鲜时不告警。该检查已纳入 `test_drift_check_coverage.py` 防删契约。
+- **横向 `tailscale` 审计防挂与反假绿**：`audit-tailscaled-health.sh` 用 `run_capped`（节点 SSH 默认 45s、`tailscale status` CLI 10s 上限）封顶卡死进程，超时归 `UNKNOWN(2)`；`rc=0` 但无 `local audit rc` 标记一律判 UNKNOWN 拒绝假绿；stdin 用 `( ... ) 3<&0` 子 shell 组重定向传给后台任务（禁直接 `exec 3<&0`，避免 Linux 命令替换下 139 异常；禁裸 `<&0` 后台自复制，会被 bash 重置成 `/dev/null`）。`unit-ops-02`（LXC 100）走 `root@192.168.77.33` `pct exec 100` 旁路体检，NAS 走接口级 OK。
+- **服务暴露声明与 VIP**：`svc:aetherforge`（`aetherforge-control-01`）与 `svc:cockpit` 双后端（`cockpit` + `cockpit-home-mac-01`）已正式登记；`ollama`（MBP 上无进程无自启）已改 `expose="none"`，`fleet_service_probe` 跳过 `expose=none` 后为 41/41 全 up。`config/vip_ip_map.json` 共 21 个 VIP，分发走 `tools/refresh_vip_ip_map.py --distribute`。
+- **日志轮转统一口径（2026-12-31 起全部 Mac 单轨 `rotate_logs.py`）**：
+  - `mac-03`：已收敛至标准 `tools/rotate_logs.py`（读 `config/logs.toml` 的 4 个 `host = "unit-mac-03"` 声明块，覆盖 `~/Library/Logs/fleet-ops/*.log`、`omlxc/daemon-error.log`、`ollama-launchd.log` 及 `events/jobs/jobs-all/history/slo-history/station-gateway.jsonl`，`max_mb=20`，对 `events.jsonl` 自动持 `state_lock`），每日 `40 3 * * *` 经 `$REPO/tools/run-rotate-logs.sh`（条目名 `fleet-log-rotate`）执行，日志落 `logrotate.log`。原 `17 4 * * *` 的 `fleet_log_rotate.py` 临时 cron 已撤除（`fleet_log_rotate.py` 脚本本身仅作独立原地尾部截断工具保留，不再作为中枢调度轮转器）。`tools/run-rotate-logs.sh` git 文件模式已修正为 `100755`（原 `100644` 会让直接执行它的 cron/plist 报权限拒绝，commit `710f95f`）。
+  - **其它 Mac（MBP / `unit-mac-04` / `studio-01` / `unit-studio-01` 等）**：统一走官方 `tools/rotate_logs.py`（读 `config/logs.toml` 声明，gzip 归档 + `keep` 保留 + 原地 `copytruncate`），调度由官方 `tools/install-logrotate-agent.sh` 安装（有图形会话装 `com.fleetops.logrotate` LaunchAgent 每日 03:40，无图形会话装 `# fleetops-logrotate` cron）。`rotate_logs.py` 已带 `flock` 互斥（并发实例安全跳过 exit 0）与 PID 唯一临时文件（commit `afd3244`）。**同一台机器不要对同一目录同时跑两套轮转器**。
+  - **MBP 代理降噪**：MBP `com.fleetops.ts-controlplane-proxy` 已带 `--quiet-allow`（抑制逐连接 `[ALLOW]` INFO，保留 `[DENY]`/`[FAIL]`/启动日志，避免中继流量把日志刷到数百 MB）。
+- **`tailnet_forward.py` 加固与遗留边界**：转发器已加 `TCP_NODELAY`、30s 收发超时、`finally` 关闭及 `Thread.start` 失败不退出 accept 循环的保护（commit `b7806c2`），已部署 `mac-04` 9100 转发。遗留观测：`unit-mac-04` 的 9100 端口仍有偶发 TCP SYN 丢弃（同刻同机 18634 正常、tailscale ping 8ms、后端回环 3ms），排除转发器代码慢/线程泄漏，疑端口级 `pf` 限速/包过滤（**H**），需属主 sudo 运行 `sudo pfctl -s rules; sudo pfctl -s Tables` 核查，**不得靠私自改防火墙规则绕过**。
+
+## 十七、crontab 极简 PATH 与自愈守护可达性（2026-12-31 实测入库）
+
+- **crontab 内 Python 脚本严禁裸调 `tailscale`**：hub crontab 无 `PATH=` 行，cron 默认 `PATH=/usr/bin:/bin`，macOS 上 `tailscale` 位于 `/opt/homebrew/bin/tailscale` ⇒ 裸调必抛 `FileNotFoundError` 且静默把整轮守护打死。实测 `stall_watchdog.py`（控制面 stall 自愈与版本升级回读断言）因此每 5 分钟崩溃、`stall-watchdog.log` 堆栈刷屏且 `stall_watchdog.json` 长期不落盘，失速自愈形同虚设。
+- **统一解法**：所有守护/探针脚本调用 tailscale CLI 必须走 `tools/tailscale_runtime.py` 的 `tailscale_command(..., require_binary=False)`（解析固定候选全路径、`PATH` 与 socket/wrapper），并对 `TimeoutExpired`/`OSError`/非 JSON 输出做安全降级（不抛出未捕获异常打断主循环）。修复见 commit `61c090b`（`tests/test_stall_watchdog.py` 含真实子进程极简 PATH 测试）。
+- **验收口径（C）**：修复后 `env -i HOME=$HOME PATH=/usr/bin:/bin python3.13 -B tools/stall_watchdog.py --check` 返回 rc=0（两目标 `OK`），真实 `*/5` cron 完整模式已写入 `exec-host-01: OK` / `unit-ops-02: OK` 并落盘 `~/.local/state/fleet-ops/stall_watchdog.json`（版本基线 `1.104.7`）。
+- **`tailnet_peer` 必须填 `tailnet_name` 而非 `access_name`（`45a2030`）**：`inventory/hosts.toml` 中 `genesis-obs-01` 的 `access_name` 是 `unit-ops-02`，而 tailscale `Peer.HostName` 是 `genesis-obs-01`。原 `stall_watchdog` 第二个目标把 `tailnet_peer` 写成 `unit-ops-02`，在 `Peer` 里永远查不到 ⇒ `pv={}` ⇒ 控制面信号被静默旁路（只靠 `not pv` 兜底）。已改为 `genesis-obs-01` 并由测试断言所有 `TARGETS.tailnet_peer` 等于台账 `tailnet_name`。
+- **`pct exec` 复合探针必须用 `shlex.quote` 整体封入 `sh -c`（`85ec408`）**：`pct exec 100 -- cmd1; cmd2` 未加引号时，外层宿主 shell 按 `;` 切分，只有 `cmd1` 在容器内执行，`cmd2` 及之后全跑在 PVE 宿主上（实测 `systemd-detect-virt` 分号前 `lxc`、分号后宿主 `none`；宿主 tailscaled `1.104.7` 掩盖了 LXC 真实 `1.106.6`）。`stall_watchdog` 已改为 `pct exec <id> -- sh -c <shlex.quote(probe)>`，并加核 `BackendState` 为 `Running`（`systemctl is-active` 在 `NeedsLogin`/`NoState` 时也为 active）。校准真实版本基线后实测 `unit-ops-02` 与 `exec-host-01` 双目标均为 `OK` 且 `peer_online=True`。排查其它「按 cron 跑但像没跑」的守护时，先看对应日志末尾是否有近期时间窗内的 `Traceback`，再看对应状态 JSON 是否新鲜——不能只看进程表或历史旧回执。
+
+- **`net-heal` 守护范围与 `NetHealUnreachable` 告警口径（2026-12-31 实测收敛）**：MBP `net-heal` 默认以 Prometheus `node-fleet.json` 全部目标（`instance` 标签为节点名）为守护范围；旧 `EXCLUDE_PREFIXES` 仅作用于无清单时回落的 Tailscale 自动发现路径（避免把策展清单内的 `control-01`/`unit-nas-01`/`studio-01` 等真实 exporter 目标误跳过，同时不再把全体 Tailscale 手机/VPS/DERP 设备当 exporter 误报）。`NetHealUnreachable` 改为按**单节点 `instance`** 独立发送与恢复（省略 `startsAt` 保留首触发时间），修复了原先拼接整串节点名导致集合变动生成多份并存 fingerprint 告警、以及 `_resolve` 重复 `node` 键的问题。
+
+- **`tailscale-guard` 防误重启三不变量（2026-12-31 实测根因修复）**：① 判活以 `BackendState == Running` 为准，禁止单看本机 `tailscale status --self` 的 `Self.Online`（长轮询重连时 `Self.Online` 会单帧抖成 False 而 daemon 正常，曾致 `unit-vm-02`/`unit-bot-05`/`unit-mac-02` 24h 被误重启 16–24 次）；② 非 `STOPPED` 的 `OFFLINE` 在冷却/宽限通过后必须先短隔二次确认仍非 `RUNNING` 才执行恢复；③ 主循环只管理台账 `inventory/hosts.toml` 中有 `lan_ip` 的节点（恢复铁律只走 LAN），无 `lan_ip` 的手机/个人设备/纯公网 VPS 直接跳过，不再反复 SSH 空转刷 `unreachable`。

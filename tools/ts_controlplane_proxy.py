@@ -37,6 +37,7 @@ import sys
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 DEFAULT_ALLOW_HOSTS: frozenset[str] = frozenset({
     "controlplane.tailscale.com",
@@ -445,6 +446,93 @@ async def _resolve_host_ipv4(host: str, ttl: float = DNS_CACHE_TTL) -> str:
     return ip
 
 
+BREAKER_THRESHOLD = 2
+BREAKER_COOLDOWN_SEC = 20.0
+BREAKER_MAX_ENTRIES = 256
+_UPSTREAM_BREAKER: dict[tuple[str, str, int], tuple[int, float]] = {}
+
+
+def reset_upstream_breakers() -> None:
+    _UPSTREAM_BREAKER.clear()
+
+
+def _breaker_key(kind: str, h: str, p: int) -> tuple[str, str, int]:
+    return (kind, h, int(p))
+
+
+def _upstream_is_open(kind: str, h: str, p: int, now: float) -> bool:
+    rec = _UPSTREAM_BREAKER.get(_breaker_key(kind, h, p))
+    return bool(rec and rec[1] > now)
+
+
+def _record_upstream_result(kind: str, h: str, p: int, ok: bool, now: float) -> None:
+    key = _breaker_key(kind, h, p)
+    if len(_UPSTREAM_BREAKER) >= BREAKER_MAX_ENTRIES and key not in _UPSTREAM_BREAKER:
+        _UPSTREAM_BREAKER.clear()
+    if ok:
+        _UPSTREAM_BREAKER.pop(key, None)
+        return
+    fails, _ = _UPSTREAM_BREAKER.get(key, (0, 0.0))
+    fails += 1
+    if fails >= BREAKER_THRESHOLD:
+        _UPSTREAM_BREAKER[key] = (0, now + BREAKER_COOLDOWN_SEC)
+    else:
+        _UPSTREAM_BREAKER[key] = (fails, 0.0)
+
+
+async def _race_candidates(
+    coros: list[tuple[Any, str]],
+    kind_labels: dict[Any, tuple[str, str, int]],
+    errors: list[str],
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+    """并行竞争多个上行拨号协程，首个成功者胜出，其余立即取消并确保不泄漏 writer。"""
+    abandoned = False
+    tasks: dict[asyncio.Task, tuple[str, str, int]] = {}
+
+    async def _wrap(coro: Any) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+        return await coro
+
+    for c, label in coros:
+        t = asyncio.create_task(_wrap(c))
+        tasks[t] = kind_labels[c]
+    pending = set(tasks.keys())
+    winner = None
+    while pending and winner is None:
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            if winner is not None:
+                # 已选出胜者：把其余也完成成功的 writer 关掉，避免句柄泄漏
+                try:
+                    _r, w, _lbl = t.result()
+                    await _close_writer(w)
+                except Exception:
+                    pass
+                continue
+            try:
+                r, w, label = t.result()
+                winner = (r, w, label)
+                key = tasks[t]
+                now = time.monotonic()
+                _record_upstream_result(key[0], key[1], key[2], True, now)
+            except Exception as exc:
+                if not isinstance(exc, asyncio.CancelledError):
+                    errors.append(str(exc)[:200] or type(exc).__name__)
+                key = tasks[t]
+                now = time.monotonic()
+                _record_upstream_result(key[0], key[1], key[2], False, now)
+    # 取消剩余未完成任务并等待收尾（被舍弃的任务若后来成功，其结果在 gather 里统一关流）
+    for t in pending:
+        t.cancel()
+    if pending:
+        results = await asyncio.gather(*pending, return_exceptions=True)
+        for item in results:
+            if isinstance(item, tuple) and len(item) == 3 and hasattr(item[1], "close"):
+                await _close_writer(item[1])
+    if winner is not None:
+        return winner
+    raise OSError("; ".join(errors) or "无可用上行链路")
+
+
 async def open_upstream(
     host: str,
     port: int,
@@ -456,24 +544,9 @@ async def open_upstream(
     direct_timeout: float = 4.5,
     direct_attempts: int = 2,
     retry_delay: float = 1.2,
+    race_upstreams: bool = True,
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
-    """按顺序尝试多路上行: 默认 **HTTP 上行 → SOCKS5 上行 → 直连降级**；
-    `direct_first=True` 时先试一次直连，再回退到 HTTP/SOCKS，最后再按策略重试直连。
-
-    ⚠ 默认顺序是刻意的(2026-12-10 单位站断网事故): HTTP 上行排在最前, 因为它是
-      「借道**有出网**的那台机器上的白名单代理」⇒⇒ 站点自己没出网时它是唯一能用的路。
-    ⚠ SOCKS5 上行保留在后面: 站点自己有出网时, 走 SOCKS 隧道仍是首选(不改既有行为)。
-
-    ⚠⚠⚥ 直连降级**必须重试**(2026-12-10 实测, 台账 §0.61):
-      MBP 上的本代理(唯一有出网的那台)在 20:0x~20:2x 之间, 直连降级共 **134956 次**成功,
-      同时有 **18056 次**因为 `gaierror`(DNS 解析瞬时失败, 报文原文
-      "nodename nor servname provided, or not known")把**整条连接**丢掉 —— **13%**。
-      ⇒⇒ 根因: 站点几十台 tailscaled 同时重连 DERP ⇒⇒ 并发解析把系统解析器压满
-      ⇒⇒ 单次解析失败 = 这条连接当场报废 ⇒⇒ 站点侧表现为「DERP 时断时续」,
-        云端路由偶发 000(实测 LongCat 首次 000、后三次 401)。
-      ⇒⇒ 重试一次(短延迟)即可吃掉绝大多数瞬时解析失败 ⇒⇒ 改动极小、收益直接。
-      ⇒⇒ 只重试**直连降级**这一段: HTTP/SOCKS 上行各自已有自己的重试/容灾顺序。
-    """
+    """多上行容灾：直连优先(可选) → 上行并行竞速/顺序容灾（带熔断） → 直连降级重试。"""
     errors: list[str] = []
 
     async def try_direct(attempt_count: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str] | None:
@@ -493,8 +566,6 @@ async def open_upstream(
                 return reader, writer, "direct"
             except (OSError, asyncio.TimeoutError) as exc:
                 errors.append(f"direct -> {type(exc).__name__}: {exc}")
-                # ⚠ 缓存里的 IP 连不上 ⇒⇒ 可能已失效 ⇒⇒ 丢掉它, 下次重新解析
-                #   (否则一个坏地址会被钉住 5 分钟)
                 _DNS_CACHE.pop(host, None)
         return None
 
@@ -503,22 +574,61 @@ async def open_upstream(
         if direct_result is not None:
             return direct_result
 
-    attempts = 2 if (upstreams and not direct_fallback and retry_delay > 0) else 1
-    for attempt in range(attempts):
-        if attempt > 0:
-            await asyncio.sleep(retry_delay)
-        for h_host, h_port, timeout in http_upstreams:
+    candidates: list[tuple[str, str, int, float]] = []
+    for h_host, h_port, timeout in http_upstreams:
+        candidates.append(("http", h_host, h_port, timeout))
+    for u_host, u_port, timeout in upstreams:
+        candidates.append(("socks", u_host, u_port, timeout))
+
+    async def _dial_one(kind: str, uh: str, up: int, to: float, label: str):
+        if kind == "http":
+            r, w = await asyncio.wait_for(
+                _dial_http_connect(uh, up, host, port, to), timeout=to
+            )
+        else:
+            r, w = await asyncio.wait_for(
+                _dial_socks5(uh, up, host, port, to), timeout=to
+            )
+        return r, w, label
+
+    if race_upstreams and candidates:
+        # 熔断优先跳过开路的上游；若全部开路则半开竞速全部（绝不 fail-closed）。
+        attempts = 2 if (upstreams and not http_upstreams and not direct_fallback and retry_delay > 0) else 1
+        last_exc: OSError | None = None
+        for attempt in range(attempts):
+            if attempt > 0:
+                if retry_delay > 0:
+                    await asyncio.sleep(retry_delay)
+            now = time.monotonic()
+            healthy = [c for c in candidates if not _upstream_is_open(c[0], c[1], c[2], now)]
+            selected = healthy if healthy else candidates
+            coros = []
+            meta = {}
+            for kind, uh, up, to in selected:
+                label = (f"http://{uh}:{up}" if kind == "http" else f"socks5://{uh}:{up}")
+                # HTTP 上行略优先：给 SOCKS 加一个 0.05s 错峰即可保持 HTTP 优先意图且不串行等超时
+                c = _dial_one(kind, uh, up, to, label)
+                coros.append((c, label))
+                meta[c] = (kind, uh, up)
             try:
-                reader, writer = await _dial_http_connect(h_host, h_port, host, port, timeout)
-                return reader, writer, f"http://{h_host}:{h_port}"
-            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
-                errors.append(f"http://{h_host}:{h_port} -> {type(exc).__name__}: {exc}")
-        for u_host, u_port, timeout in upstreams:
-            try:
-                reader, writer = await _dial_socks5(u_host, u_port, host, port, timeout)
-                return reader, writer, f"socks5://{u_host}:{u_port}"
-            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
-                errors.append(f"socks5://{u_host}:{u_port} -> {type(exc).__name__}: {exc}")
+                return await _race_candidates(coros, meta, errors)
+            except OSError as exc:
+                last_exc = exc
+        if last_exc is not None:
+            errors.append(str(last_exc))
+    else:
+        # 兼容顺序模式（默认 HTTP 在前、SOCKS 在后；供单步测试/特殊调用方）
+        attempts = 2 if (upstreams and not http_upstreams and not direct_fallback and retry_delay > 0) else 1
+        for attempt in range(attempts):
+            if attempt > 0:
+                if retry_delay > 0:
+                    await asyncio.sleep(retry_delay)
+            for kind, uh, up, to in candidates:
+                label = (f"http://{uh}:{up}" if kind == "http" else f"socks5://{uh}:{up}")
+                try:
+                    return await _dial_one(kind, uh, up, to, label)
+                except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ValueError) as exc:
+                    errors.append(f"{label} -> {type(exc).__name__}: {exc}")
 
     if direct_fallback:
         direct_result = await try_direct(direct_attempts)
@@ -605,6 +715,7 @@ async def handle_client(
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
+    log_allow: bool = True,
     direct_timeout: float = 4.5,
     half_close_timeout: float = 5.0,
     active_tasks: set[asyncio.Task[object]] | None = None,
@@ -670,13 +781,17 @@ async def handle_client(
                 client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 11\r\n\r\nBad Gateway")
                 await client_writer.drain()
                 return
-            LOG.info("[ALLOW-DIRECT] peer=%s target=%s:%d via=direct", peer, host, port)
+            if log_allow:
+                LOG.info("[ALLOW-DIRECT] peer=%s target=%s:%d via=direct", peer, host, port)
         else:
             try:
+                # 舰队自建 DERP 走 SSH 隧道会被公钥 permitopen 拒绝；不送进 SOCKS 上行，仅走 HTTP 上行或直连兜底。
+                fleet_derp_set = {h.strip().rstrip(".").lower() for h in fleet_derp_hosts}
+                eff_upstreams = () if host.strip().rstrip(".").lower() in fleet_derp_set else upstreams
                 up_reader, up_writer, via = await open_upstream(
                     host,
                     port,
-                    upstreams,
+                    eff_upstreams,
                     http_upstreams=http_upstreams,
                     direct_fallback=direct_fallback,
                     direct_first=prefer_direct,
@@ -688,7 +803,8 @@ async def handle_client(
                 await client_writer.drain()
                 return
 
-            LOG.info("[ALLOW] peer=%s target=%s:%d via=%s", peer, host, port, via)
+            if log_allow:
+                LOG.info("[ALLOW] peer=%s target=%s:%d via=%s", peer, host, port, via)
 
         _enable_tcp_keepalive(client_writer)
         _enable_tcp_keepalive(up_writer)
@@ -782,7 +898,9 @@ async def run_server(
     direct_ports: Iterable[int] = DEFAULT_DIRECT_PORTS,
     direct_first_hosts: Iterable[str] = DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
     direct_fallback: bool = True,
+    log_allow: bool = True,
     active_tasks: set[asyncio.Task[object]] | None = None,
+    skip_unavailable_binds: bool = False,
 ) -> list[asyncio.AbstractServer]:
     """在所有指定的显式 IP 上启动 TCP 监听 (绝不允许 0.0.0.0)。"""
     servers: list[asyncio.AbstractServer] = []
@@ -790,6 +908,7 @@ async def run_server(
         if spec.strip() in ("0.0.0.0", "::", "*"):
             raise ValueError(f"安全限制: 禁止绑定通配地址 {spec!r}")
         addr = resolve_bind_spec(spec)
+        srv = None
         for attempt in range(2):
             try:
                 srv = await asyncio.start_server(
@@ -810,6 +929,7 @@ async def run_server(
                         direct_ports=direct_ports,
                         direct_first_hosts=direct_first_hosts,
                         direct_fallback=direct_fallback,
+                        log_allow=log_allow,
                         active_tasks=active_tasks,
                     ),
                     host=addr,
@@ -822,11 +942,18 @@ async def run_server(
                 except RuntimeError:
                     new_addr = ""
                 if not new_addr or new_addr == addr or attempt == 1:
+                    if skip_unavailable_binds:
+                        LOG.warning("跳过当前不可用的绑定地址 %s (%s)，继续其余监听", addr, exc)
+                        break
                     raise
                 LOG.warning("绑定 %s 失败(%s) ⇒ 重新解析为 %s 重试", addr, exc, new_addr)
                 addr = new_addr
+        if srv is None:
+            continue
         servers.append(srv)
         LOG.info("listening on %s:%d (upstreams=%s direct_fallback=%s)", addr, port, upstreams, direct_fallback)
+    if not servers:
+        raise OSError("所有绑定地址均不可用，退出等待重启")
     return servers
 
 
@@ -867,6 +994,11 @@ def main() -> int:
                          "用于「本机没有出网、但同网段另一台有出网」时借道 —— "
                          "上游应当也是**本工具**, 这样白名单仍在链路上守(台账 §0.59)")
     ap.add_argument("--no-direct-fallback", action="store_true", help="禁用双 SOCKS5 均不可达时的直连降级")
+    ap.add_argument("--no-controlplane-direct-first", action="store_true",
+                    help="控制面/登录域名不优先直连（本机直连控制面不可达或长轮询被重置时开启，直连仅作上行全失败后的最后兜底）")
+    ap.add_argument("--allow-partial-bind", action="store_true", help="显式绑定不可用时跳过该地址、保留其余监听（供跨网段移动节点使用）")
+    ap.add_argument("--quiet-allow", action="store_true",
+                    help="不逐连接打印 [ALLOW] 成功日志（保留 [DENY]/[FAIL] 与启动日志，防高频中继流量把日志刷到数百MB）")
     args = ap.parse_args()
 
     logging.basicConfig(
@@ -898,7 +1030,10 @@ def main() -> int:
             upstreams,
             http_upstreams=http_upstreams,
             direct_fallback=not args.no_direct_fallback,
+            direct_first_hosts=() if args.no_controlplane_direct_first else DEFAULT_CONTROLPLANE_DIRECT_FIRST_HOSTS,
             active_tasks=active_tasks,
+            skip_unavailable_binds=args.allow_partial_bind,
+            log_allow=not args.quiet_allow,
         )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()

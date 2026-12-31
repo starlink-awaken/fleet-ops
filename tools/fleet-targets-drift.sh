@@ -1,15 +1,10 @@
 #!/bin/bash
-# fleet-targets-drift.sh — Prometheus 采集目标漂移检测
-#
-# 对比 file_sd/node-fleet.json 与 tailscale status --json：
-#   1. file_sd 中有但 tailscale 中不存在的 IP（节点已移除/换 IP）
-#   2. tailscale 中有但 file_sd 中没有的节点（新增节点未纳入监控）
-#   3. IP 与 instance 标签对应关系（仅报告，不自动改）
-#
-# 设计原则：只读检测 + 报告，不自动修改 file_sd（名称映射是人工维护的，
-# 盲目自动生成会破坏 bot-01 / unit-bot-01 这类短名↔全名映射）。
+# fleet-targets-drift.sh — Prometheus 采集目标漂移检测（只读检测 + 报告，不自动改 file_sd）
+# 口径：instance 对应 hosts.toml 的 lan_ip（有线 LAN 优先采集）或 tailnet_ip 均视为在册有效地址；
+#       只有既不在 tailnet 节点里、也不属于该实例台账 lan_ip 的 IP 才计为 stale/removed。
 set -uo pipefail
 
+FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
 FILE_SD="$HOME/monitoring/prometheus-fleet/file_sd/node-fleet.json"
 LOG="$HOME/.local/state/fleet-ops/targets-drift.jsonl"
 mkdir -p "$(dirname "$LOG")"
@@ -19,38 +14,47 @@ if [ ! -f "$FILE_SD" ]; then
   exit 1
 fi
 
-python3 - "$FILE_SD" "$LOG" <<'PY'
-import json, subprocess, sys
+python3 - "$FILE_SD" "$LOG" "$FLEET_REPO/inventory/hosts.toml" <<'PY'
+import json, re, subprocess, sys
 from datetime import datetime, timezone
 
-file_sd_path, log_path = sys.argv[1], sys.argv[2]
+file_sd_path, log_path, hosts_toml_path = sys.argv[1], sys.argv[2], sys.argv[3]
 
-# 1. 读 file_sd
 file_sd = json.load(open(file_sd_path, encoding="utf-8"))
-sd_ips = {}       # ip -> instance 标签
+sd_targets = []  # (ip, instance)
 for entry in file_sd:
     inst = (entry.get("labels") or {}).get("instance", "?")
     for target in entry.get("targets", []):
-        ip = target.split(":")[0]
-        sd_ips[ip] = inst
+        sd_targets.append((target.split(":")[0], inst))
 
-# 2. 读 tailscale
+# 解析 inventory/hosts.toml（只用标准库 re，兼容系统 python3.9 无 tomllib）
+inst_ips = {}
 try:
-    out = subprocess.run(["tailscale", "status", "--json"],
-                         capture_output=True, text=True, timeout=30).stdout
-    ts = json.loads(out)
-except Exception as e:
-    print(f"ERROR: tailscale status 失败: {e}")
-    raise SystemExit(2)
+    text = open(hosts_toml_path, encoding="utf-8").read()
+    parts = re.split(r'(?m)^\[\[([A-Za-z0-9_]+)\]\]\s*$', text)
+    for i in range(1, len(parts) - 1, 2):
+        if parts[i] != "host":
+            continue
+        body = parts[i + 1]
+        def val(k, b=body):
+            m = re.search(r'(?m)^' + re.escape(k) + r'\s*=\s*"([^"]*)"', b)
+            return m.group(1) if m else ""
+        hid = val("id")
+        ips = {x for x in (val("tailnet_ip"), val("lan_ip")) if x}
+        for name in {hid, val("access_name"), val("tailnet_name")} - {""}:
+            inst_ips.setdefault(name, set()).update(ips)
+except OSError:
+    pass
 
-ts_nodes = {}     # ip -> DNS 短名
-# Self（本机）也要算，否则 MBP 自己的目标会被误判为"已移除"
+out = subprocess.run(["tailscale", "status", "--json"],
+                     capture_output=True, text=True, timeout=30).stdout
+ts = json.loads(out)
+ts_nodes = {}
 self_node = ts.get("Self") or {}
 self_dns = (self_node.get("DNSName") or "").rstrip(".")
 self_name = self_dns.split(".")[0] if self_dns else "self"
 for ip in (self_node.get("TailscaleIPs") or []):
     ts_nodes[ip] = self_name
-
 for peer in (ts.get("Peer") or {}).values():
     dns = (peer.get("DNSName") or "").rstrip(".")
     name = dns.split(".")[0] if dns else ""
@@ -58,21 +62,31 @@ for peer in (ts.get("Peer") or {}).values():
     if name and ips:
         ts_nodes[ips[0]] = name
 
-# 3. 漂移计算
-removed = {ip: sd_ips[ip] for ip in sd_ips if ip not in ts_nodes}
-unmonitored = {ip: ts_nodes[ip] for ip in ts_nodes if ip not in sd_ips}
+removed = {}
+lan_used = 0
+for ip, inst in sd_targets:
+    if ip in ts_nodes:
+        continue
+    valid_inst_ips = inst_ips.get(inst, set())
+    if ip in valid_inst_ips:
+        lan_used += 1
+        continue
+    removed[ip] = inst
 
+unmonitored = {ip: ts_nodes[ip] for ip in ts_nodes if ip not in {t[0] for t in sd_targets}}
+# 统计（与既有口径保持兼容：unmonitored 仅指 tailnet 节点未出现在 file_sd 目标里）
 rec = {
     "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    "file_sd_targets": len(sd_ips),
+    "file_sd_targets": len({t[0] for t in sd_targets}),
     "tailscale_nodes": len(ts_nodes),
+    "lan_preferred_count": lan_used,
     "removed_from_tailnet": removed,
     "unmonitored_nodes": unmonitored,
 }
 with open(log_path, "a", encoding="utf-8") as f:
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-print(f"file_sd 目标: {len(sd_ips)}")
+print(f"file_sd 目标: {len({t[0] for t in sd_targets})}")
 print(f"tailnet 节点: {len(ts_nodes)}")
 print()
 
@@ -81,7 +95,7 @@ if removed:
     for ip, inst in sorted(removed.items()):
         print(f"   {inst:<20} {ip}")
 else:
-    print("✅ file_sd 所有目标都在 tailnet 中")
+    print("✅ file_sd 所有目标都在 tailnet 中（或为本实例台账 lan_ip）")
 
 print()
 if unmonitored:

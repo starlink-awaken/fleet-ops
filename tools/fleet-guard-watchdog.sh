@@ -52,7 +52,12 @@ acquire_lock() {
   fi
   local now mt age tomb
   now=$(date +%s)
-  mt=$(stat -f %m "$LOCKDIR" 2>/dev/null || stat -c %Y "$LOCKDIR" 2>/dev/null || echo "$now")
+  if [ "$(uname -s)" = "Darwin" ]; then
+    mt=$(stat -f %m "$LOCKDIR" 2>/dev/null || echo "$now")
+  else
+    mt=$(stat -c %Y "$LOCKDIR" 2>/dev/null || echo "$now")
+  fi
+  case "$mt" in ''|*[!0-9]*) mt=$now ;; esac
   age=$((now - mt))
   if [ "$age" -gt "$LOCK_MAX_AGE" ]; then
     tomb="${LOCKDIR}.stale.$$.${age}"

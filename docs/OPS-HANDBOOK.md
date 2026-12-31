@@ -628,6 +628,12 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 - **联动保护**：`svc:omlx-studio-01` VIP 已于早前从故障反复的 `unit-mac-01` 摘除（§14.4），现由健康的 `unit-mac-02` 单后端承载，不受本机 panic 影响；`unit-mac-01` 上的 oMLX 负载在 panic 根除前不宜承接关键唯一后端角色。
 
+### 15.4 中枢 `t0_audit` 延时复测并行化（2026-12-31，消除 5min 主环隔轮 skip）
+
+- **根因（C）**：`audit-tailscaled-health.sh --fleet` 首轮各节点 SSH 审计已是并行（约 40s），但 §0.90「`BackendState=Running` + `Online=False` 瞬态签名延时 30s 复测」放在**串行汇总循环**里逐节点执行。当飞鱼星网关周期重置控制面长轮询时（`unit-net-01`、`285h-01`、`infra-ops-01` 等命中 `Online=False`），4~6 个节点串行各睡 30s + 复测，把 `t0_audit` 拖到 **3m20s–3m42s**、整个 `cycle.sh` 拖到约 **7.5 分钟**，导致每 5 分钟一次的 cron 频繁触发 `skip: 上一轮 cycle 仍在运行`（21:35、21:45 实测均被跳过），推迟采集与告警重试。
+- **修复（不改任何判据/阈值/文案计数口径）**：在汇总循环前先 `wait` 首轮全部完成，对所有命中瞬态签名的节点**并行**执行一次 `sleep 30` 延时复测并落盘 `.rc2`，汇总循环只读取预跑结果与退出码。输出顺序仍严格按 `T0_NODES` 名单顺序；`TRANSIENT`/`UNKNOWN`/`FAILED` 判定与「过半 UNKNOWN 判观测面失效」规则原样保留。`tests/test_audit_tailscaled_parallel.py` 锁定并行墙钟（4×3s sleep 实测 <8.5s 远低于串行 12s）与三种判定分支。
+- **基线**：修复前 `--fleet` 实测约 200–220s；修复后预期为「首轮 max + 30s + 复测 max」≈ 70–100s，单轮 `cycle.sh` 回到 5 分钟预算内。
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

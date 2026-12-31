@@ -286,6 +286,39 @@ if [ "${1:-}" = "--fleet" ]; then
     fleet_jobs="$fleet_jobs $node_index:$!"
   done
 
+  # 并行预跑 §0.90 延时复测（2026-12-31 性能修复）：
+  # 首轮各节点审计本就并行，但旧版把 30s 延时 + 复测放在下面的串行汇总循环里逐节点执行，
+  # N 个节点命中瞬态签名就串行多花 N×(30s+复测)，实测把 cycle 拖到 ~7.5min、每 5min cron 隔轮 skip。
+  # 这里先等首轮全部完成，再对所有命中瞬态签名的节点【并行】延时复测一次（并发语义与单节点重试完全相同），
+  # 汇总循环只读取预跑结果，判据、文案与计数口径一字不改。
+  for job in $fleet_jobs; do
+    wait "${job#*:}" || true
+  done
+  recheck_pids=""
+  for job in $fleet_jobs; do
+    _ri="${job%%:*}"
+    _rrc="$(cat "$fleet_tmp/$_ri.rc" 2>/dev/null || echo 1)"
+    if [ "$_rrc" -ne 0 ] && [ "$_rrc" -ne 2 ] \
+       && grep -q 'BackendState      : Running' "$fleet_tmp/$_ri.out" 2>/dev/null \
+       && grep -q 'Online            : False' "$fleet_tmp/$_ri.out" 2>/dev/null; then
+      (
+        sleep "${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}"
+        _rn="$(cat "$fleet_tmp/$_ri.node" 2>/dev/null || true)"
+        if [ "$_rn" = "$self_host" ]; then
+          bash "$SCRIPT_PATH" --local >"$fleet_tmp/$_ri.recheck.out" 2>&1
+          printf '%s\n' "$?" > "$fleet_tmp/$_ri.rc2"
+        else
+          run_remote_audit "$_rn" >"$fleet_tmp/$_ri.recheck.out" 2>&1
+          printf '%s\n' "$?" > "$fleet_tmp/$_ri.rc2"
+        fi
+      ) &
+      recheck_pids="$recheck_pids $!"
+    fi
+  done
+  for _rp in $recheck_pids; do
+    wait "$_rp" || true
+  done
+
   rc=0
   unknown=0
   total=0
@@ -316,15 +349,14 @@ if [ "${1:-}" = "--fleet" ]; then
       #   真宕机(BackendState != Running)与传输类(rc=2 已在上分支)都不进这里, 不复核。
       if grep -q 'BackendState      : Running' "$fleet_tmp/$node_index.out" 2>/dev/null \
          && grep -q 'Online            : False' "$fleet_tmp/$node_index.out" 2>/dev/null; then
-        echo "[$node] 首次判掉线且命中 §0.90 瞬态签名, ${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}s 后复测一次…"
-        sleep "${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}"
-        if [ "$node" = "$self_host" ]; then
-          bash "$SCRIPT_PATH" --local >/dev/null 2>&1
-          rc2=$?
-        else
-          run_remote_audit "$node" >/dev/null 2>&1
-          rc2=$?
+        echo "[$node] 首次判掉线且命中 §0.90 瞬态签名, ${FLEETOPS_TAILSCALE_RECHECK_SLEEP:-30}s 后复测一次…（并行预跑结果）"
+        if [ -s "$fleet_tmp/$node_index.recheck.out" ]; then
+          cat "$fleet_tmp/$node_index.recheck.out"
         fi
+        _pre_rc="$(cat "$fleet_tmp/$node_index.rc2" 2>/dev/null || echo 1)"
+        case "$_pre_rc" in ''|*[!0-9]*) _pre_rc=1 ;; esac
+        ( exit "$_pre_rc" )
+        rc2=$?
         if [ "$rc2" -eq 0 ]; then
           echo "[$node] audit result: TRANSIENT (复测已自愈, §0.90 重传风暴瞬态, 不计失败)"
           continue

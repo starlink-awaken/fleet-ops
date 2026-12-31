@@ -511,6 +511,8 @@ def main() -> int:
     if vips:
         dead = [v.get("name") for v in vips if not v.get("alive")]
         infos.append(f"VIP 健康: {len(vips) - len(dead)}/{len(vips)} 有响应")
+        if any(v.get("source") == "registry-fallback" for v in vips):
+            infos.append("VIP 端口来源: 本地注册表降级（TSKEY 无效/缺失，已如实标注）")
         # ⚠ 观测点限制：在中枢(tag:hub)上探时，宿主在备用机的 genesis-* VIP
         #   因 ACL 不放行而全 closed（实测 6 个）—— 这是**权限**不是服务故障。
         #   判据：无响应比例超过一半 ⇒ 说明是观测点问题，标 info 不报问题。

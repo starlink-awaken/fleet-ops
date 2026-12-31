@@ -385,3 +385,62 @@ class SshStdinCredentialHygieneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VipFallbackSourceNoteTest(unittest.TestCase):
+    """vip_health 降级到本地注册表时，自检 info 必须如实标注来源。"""
+
+    def test_fallback_source_is_surfaced(self):
+        import io
+        import json
+        import os
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import time as _t
+
+        def fake_ssh(host, cmd, timeout=25, retries=2):
+            if '/api/observe' in cmd:
+                return 0, '{"services_registry": {"items": [{"a": 1}]}, "services": {"items": [{"a": 1}]}}'
+            if 'crontab -l' in cmd and 'grep -vE' in cmd:
+                return 0, ''
+            if '$HOME/.local/state/fleet-ops' in cmd and 'tail -1' in cmd:
+                return 0, json.dumps({'ts': _t.time()})
+            if '$HOME/.local/state/fleet-ops' in cmd:
+                return 0, '1'
+            if 'serve status' in cmd:
+                return 0, '{}'
+            if '/v1/alerts' in cmd:
+                return 0, '{"firing": [], "firing_count": 0}'
+            if '/console-health' in cmd or '/readiness' in cmd or '/healthz' in cmd:
+                return 0, '200'
+            if '100.106.3.109' in cmd:
+                return 0, '200'
+            return 0, ''
+
+        def fake_subprocess_run(cmd, **kw):
+            if any('vip_health.py' in str(c) for c in cmd):
+                out = json.dumps([{"name": "svc:test-vip", "alive": True,
+                                   "source": "registry-fallback"}])
+                return subprocess.CompletedProcess(cmd, 0, out, '')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as home, \
+             mock.patch.dict(os.environ, {'HOME': home}), \
+             mock.patch.object(sc, 'ssh', side_effect=fake_ssh), \
+             mock.patch.object(sc, 'expected_from_registry', return_value=(set(), set())), \
+             mock.patch.object(sc, 'http_code', return_value='200'), \
+             mock.patch.object(sc, 'get_json', return_value={}), \
+             mock.patch.object(sc.subprocess, 'run', side_effect=fake_subprocess_run), \
+             mock.patch('sys.argv', ['x', '--json']), \
+             mock.patch('sys.stdout', buf):
+            cred = Path(home) / '.config' / 'fleet-ops'
+            cred.mkdir(parents=True)
+            (cred / 'tskey').write_text('placeholder', encoding='utf-8')
+            sc.main()
+        r = json.loads(buf.getvalue())
+        self.assertTrue(any('VIP 健康: 1/1 有响应' in i for i in r['info']), r['info'])
+        self.assertTrue(any('本地注册表降级' in i for i in r['info']), r['info'])
+        self.assertIn(r['verdict'], ('OK', 'ISSUES'))

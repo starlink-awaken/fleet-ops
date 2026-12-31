@@ -19,7 +19,7 @@ test: norm
 	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest tests/test_fleet_service_probe.py -v
 	cd hawkui && PYTHONPATH=.. uv run --project . --with-requirements ../requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
 	cd hawkui && PYTHONPATH=.. uv run --project . --with-requirements ../requirements-dev.txt --python 3.12 python -m pytest ../tests/test_hawkui_ui_contract.py ../tests/test_observation_timestamps.py ../tests/test_product_entries.py ../tests/test_world_observatory_agy.py ../tests/test_federated_config_projection.py -v
-	node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs
+	node --test tests/test_hawkui_discovery_freshness.mjs tests/test_hawkui_service_health.mjs tests/hawkui_naming.test.cjs tests/test_hawkui_observation_summary.mjs
 
 # 单独运行 HawkUI UI / observation / projection contract 测试。
 test-pytest:

@@ -1007,7 +1007,9 @@
             <span class="pill" v-for="(result, name) in endpoint.gateway_checks" :key="name" :class="result === 'PASS' ? 'ok' : 'crit'">{{ serviceCheckName(name) }} {{ serviceCheckResult(result) }}</span>
           </div>
         </div>
-        <div class="obs-empty" v-else-if="serviceHealth.retired_count">全部 {{ serviceHealth.retired_count }} 条探针已退役</div>
+        <div class="obs-empty" v-else-if="serviceObservation.state === 'RETIRED'">登记的 {{ serviceHealth.coverage.retired_count }} 条探针均已退役</div>
+        <div class="obs-empty" v-else-if="serviceHealth.coverage?.state === 'PARTIAL'">当前缺少探针样本，不代表服务离线</div>
+        <div class="obs-empty" v-else-if="serviceHealth.retired_count">来源报告 {{ serviceHealth.retired_count }} 条探针退役，覆盖未核实</div>
         <div class="obs-empty" v-else>暂无服务检查结果</div>
       </section>
 

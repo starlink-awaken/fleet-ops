@@ -37,7 +37,7 @@ const ZONE_COLORS = {
   unmanaged: "#64748b", "?": "#75879c",
 };
 const STATUS_NAMES = {
-  up: "在线", down: "不可达", timeout: "采集超时", noaccess: "无法采集",
+  up: "正常", down: "不可达", timeout: "采集超时", noaccess: "无法采集",
   relay_unreachable: "中继路径不可达",
   skipped: "未采集", warn: "警告", crit: "严重", unknown: "未知",
 };
@@ -963,17 +963,11 @@ createApp({
     const liveReachableCount = computed(() => liveCountBy("up") === null
       ? null : liveSampledHosts.value.filter(host => REACHABLE_STATUSES.has(host.status)).length);
     const liveUpCount = computed(() => liveCountBy("up"));
-    const upRatio = computed(() => {
-      const liveCount = liveHostCount.value;
-      if (liveCount === null) return null;
-      return liveCount ? Math.round((liveUpCount.value / liveCount) * 100) : null;
-    });
     const reachableRatio = computed(() => {
       const liveCount = liveHostCount.value;
       if (liveCount === null) return null;
       return liveCount ? Math.round((liveReachableCount.value / liveCount) * 100) : null;
     });
-    const freshnessAdjustedUp = computed(() => upRatio.value);
     const isFleetSnapshotFresh = (snapshotAt, snapshotAge, samples, now, ttl) => Number.isFinite(snapshotAt)
       && Number.isFinite(snapshotAge) && now >= snapshotAt && now - snapshotAt <= ttl * 1000
       && samples.some(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= ttl && !host.carried_forward);
@@ -1165,7 +1159,7 @@ createApp({
 
     const statusOptions = computed(() => [
       { id: "", label: "全部", count: hosts.value.length },
-      { id: "up", label: "在线", count: countBy("up") },
+      { id: "up", label: "正常", count: countBy("up") },
       { id: "problem", label: "异常", count: hosts.value.filter(isProblem).length },
       { id: "transient", label: "抖动", count: transientCount.value },
       { id: "idle", label: "未采集", count: hosts.value.filter(h => h.status === "skipped" || h.status === "unknown" || isNotCollected(h)).length },
@@ -1219,6 +1213,8 @@ createApp({
       filter.nodeType = "all"; filter.q = "";
     };
 
+    /* 快照不可信(读取失败或已过期)时, 所有「当前」结论都不可用 —— 单一定义, 两个名字同源。 */
+    const overviewSnapshotUnknown = computed(() => dataState.value !== "KNOWN" || stale.value);
     const serviceObservation = computed(() => serviceObservationSummary(serviceHealth.value));
     const roleObservation = computed(() => roleObservationSummary(roleHealth.value));
     const backupObservation = computed(() => configBackupObservationSummary(configBackup.value));
@@ -1744,12 +1740,30 @@ createApp({
       });
     });
     let topoPending = null;
+    /* 拓扑读失败或快照未知时, 旧图不能被当作当前拓扑: 给显式降级态, 不静默留旧图。 */
+    const topoUnavailable = ref(false);
+    const topoObservedAt = ref(null);
+    const topoStale = computed(() => overviewSnapshotUnknown.value
+      || topoUnavailable.value
+      || (topoObservedAt.value !== null && freshnessClock.value / 1000 - topoObservedAt.value > 120));
     function renderTopoSoon() { clearTimeout(topoPending); topoPending = setTimeout(loadTopo, 400); }
     async function loadTopo() {
+      let payload = null;
       try {
         const r = await fetch("/api/topology");
-        renderTopo(await r.json());
-      } catch { /* 下个 tick 重试 */ }
+        if (r.ok === false) throw new Error(`topology ${r.status}`);   // 真实 Response 必有 ok 布尔
+        const body = await r.json();
+        if (!body || !Array.isArray(body.nodes)) throw new Error("topology malformed");
+        payload = body;
+      } catch {
+        /* 读取失败: 保留旧图作参考, 但标为不可用; 下个 tick 重试。渲染异常不算读取失败。 */
+        topoUnavailable.value = true;
+        loadNetwork();
+        return;
+      }
+      topoUnavailable.value = false;
+      topoObservedAt.value = Date.now() / 1000;
+      renderTopo(payload);
       loadNetwork();
     }
     /* 网络设施层: 路由器/交换机/AP 不进机器清单(清单是有版本的台账, 设备会漂),
@@ -2354,12 +2368,12 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, onTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, productEntriesStale, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), attentionUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, onTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, productEntriesStale, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: overviewSnapshotUnknown, attentionUnknown: overviewSnapshotUnknown, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,
       setTopoZone, nodeTypeLabels, nodeTypeOptions, hostNodeTypes,
-      topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible,
+      topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible, topoStale, topoUnavailable, topoObservedAt, loadTopo,
       topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,

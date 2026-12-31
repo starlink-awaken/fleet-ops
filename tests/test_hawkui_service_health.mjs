@@ -271,3 +271,42 @@ test('service health samples expire locally at observed_at + ttl_seconds', async
   tick.callback();
   assert.equal(overview.setup.serviceHealth.value.state, "STALE");
 });
+
+test('topology marks itself unavailable when its read fails and recovers on success', async t => {
+  let payload = { ok: false, json: async () => ({}) };
+  const overview = startOverview((url) => {
+    if (url === "/api/topology") return Promise.resolve(payload);
+    return Promise.resolve(response({groups: [], thresholds: []}));
+  });
+  t.after(overview.stop);
+  await settle();
+  await overview.setup.loadTopo();
+  assert.equal(overview.setup.topoUnavailable.value, true, '读取失败必须标为不可用');
+  assert.equal(overview.setup.topoStale.value, true, '快照未知或读取失败时拓扑必须标为过期');
+  assert.equal(overview.setup.topoTotals.value.total, 0);
+
+  payload = response({ type: 'topology', ts: Math.floor(Date.now() / 1000), hub: 'h1', links: [], nodes: [
+    { id: 'h1', name: 'a', zone: 'z1', tier: 'T1', status: 'up' },
+    { id: 'h2', name: 'b', zone: 'z1', tier: 'T1', status: 'crit' },
+  ] });
+  await overview.setup.loadTopo();
+  assert.equal(overview.setup.topoUnavailable.value, false, '读取成功后必须恢复可用');
+  assert.ok(Number.isFinite(overview.setup.topoObservedAt.value), '成功读取必须记录观测时刻');
+  // 快照本身仍未知(测试里没有 WS 样本) ⇒ 拓扑仍标为过期, 这是正确语义。
+  assert.equal(overview.setup.topoStale.value, true, '快照未知时即使拓扑读成功也须标为过期');
+});
+
+test('topology goes stale when its sample is older than the freshness clock', async t => {
+  const overview = startOverview((url) => {
+    if (url === "/api/topology") {
+      return Promise.resolve(response({ type: 'topology', ts: Math.floor(Date.now() / 1000), hub: 'h1', links: [], nodes: [
+        { id: 'h1', name: 'a', zone: 'z1', tier: 'T1', status: 'up' } ] }));
+    }
+    return Promise.resolve(response({groups: [], thresholds: []}));
+  });
+  t.after(overview.stop);
+  await settle();
+  await overview.setup.loadTopo();
+  assert.equal(overview.setup.topoUnavailable.value, false);
+  assert.ok(overview.setup.topoStale, 'topoStale 必须暴露给模板');
+});

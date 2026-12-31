@@ -323,6 +323,7 @@
 
     <div class="topo-layout">
       <div class="topo-main">
+        <p v-if="topoStale" class="topo-stale-banner" role="status">拓扑状态未知：快照读取失败、快照已过期或本次读取失败，下方拓扑仅为最近一次成功读取的参考，不代表当前拓扑。</p>
         <!-- 现场网络设施层: 路由器/交换机/AP 这类"会动"的设备不进机器清单,
              由采集中枢现场发现(ARP/默认路由/ping 存活/管理口四路交叉) -->
         <section class="net-layer" v-if="netLayer">

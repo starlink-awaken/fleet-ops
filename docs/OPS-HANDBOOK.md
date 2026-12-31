@@ -178,7 +178,7 @@
 - **实测回执**：2026-12-31 手工实跑 `backup.py` 输出 `OK`（RC=0，`omlx-gateway.tar.gz` 32,466B 含 4 文件、20 处密钥全脱敏、0 未脱敏行）；恢复演练 `latest.json` `ok=true`（`series_count=14.0`、`db_integrity_ok=1`、prom/grafana RTO 均 1s、无残留临时目录）。
 - **遗留属主 sudo 事项**：`com.genesis.restore-drill` LaunchDaemon plist 在 `/Library/LaunchDaemons/` 但状态为 `uninitialized`（12-18 迁移后未装载），需属主执行 `sudo launchctl bootstrap system /Library/LaunchDaemons/com.genesis.restore-drill.plist` 恢复每月 1 日 04:30 自动触发。
 
-- **快照与线上热改漂移核对**：`python3 tools/monitoring_scripts_drift.py` 按 `manifest.json` 分组只读比对全部在管脚本线上 SHA-256（`--host` 单查一组、`--manifest` 指定清单路径、`--jsonl` 输出单行回执）；全一致且主机均可达退出码 0（不可达视同未验证退出 1），发现线上热改不回写 git 时退出码 1 并列明 `drifted`/`unreachable_hosts`。已挂 MBP cron `23 5 * * * # fleetops-monitoring-scripts-drift`（稳定副本 `~/.local/share/fleet-ops/bin/monitoring_scripts_drift.py` 配 `--manifest` 指向仓内受跟踪 `manifest.json`），回执 `~/.local/state/fleet-ops/monitoring-scripts-drift.jsonl`。2026-12-31 实测 3 组主机 9/9 全部 `in_sync`。
+- **快照与线上热改漂移核对**：`python3 tools/monitoring_scripts_drift.py` 按 `manifest.json` 分组只读比对全部在管脚本线上 SHA-256（`--host` 单查一组、`--manifest` 指定清单文件、`--git-repo` 直接从 `origin/main` 读取清单（避免本机工作区停在旧提交缺文件，cron 推荐）、`--jsonl` 输出单行回执）；全一致且主机均可达退出码 0（不可达视同未验证退出 1），发现线上热改不回写 git 时退出码 1 并列明 `drifted`/`unreachable_hosts`。已挂 MBP cron `23 5 * * * # fleetops-monitoring-scripts-drift`（稳定副本 `~/.local/share/fleet-ops/bin/monitoring_scripts_drift.py` 配 `--git-repo /Users/xiamingxing/Project/fleet-ops` 从 `origin/main` 读清单，防共享工作区落后缺文件），回执 `~/.local/state/fleet-ops/monitoring-scripts-drift.jsonl`。2026-12-31 实测 3 组主机 9/9 全部 `in_sync`。
 
 ### 5.6 采集目标漂移检测
 

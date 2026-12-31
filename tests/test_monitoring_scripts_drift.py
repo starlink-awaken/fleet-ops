@@ -64,6 +64,19 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
                 res = self.mod.run_check(manifest_path=str(mp))
             self.assertTrue(res["ok"])
 
+    def test_git_repo_mode_reads_manifest_from_origin_ref_not_worktree(self):
+        m = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        base_fake = self._fake_run_factory()
+        def fake_run(cmd, **kw):
+            if cmd and cmd[0] == "git":
+                if "show" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(m), "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return base_fake(cmd, **kw)
+        with mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            res = self.mod.run_check(git_repo="/nonexistent-worktree-but-ref-ok")
+        self.assertTrue(res["ok"])
+
     def test_unreachable_host_is_never_reported_as_ok(self):
         with mock.patch.object(self.mod.subprocess, "run", side_effect=self._fake_run_factory(fail_host="100.127.82.84")):
             res = self.mod.run_check()

@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "tools" / "lxc_obs_backup_to_nas.py"
 
@@ -67,8 +70,8 @@ else:
         env = dict(os.environ, LXC_BK_SSH_BIN=str(self.fake_ssh), FAKE_LXC_SRC=str(self.src),
                    FAKE_NAS_DIR=str(self.nas), FAKE_MODE=mode, FAKE_PATH=str(self.shim) + ":/usr/bin:/bin",
                    LXC_BK_STATE_DIR=str(self.d / "state"), PATH="/usr/bin:/bin")
-        r = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True,
-                           timeout=60, stdin=subprocess.DEVNULL)
+        r = _run_guard.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True,
+                           timeout=60)
         lines = (self.d / "state" / "lxc-obs-nas-backup.jsonl").read_text().splitlines()
         import json
         last = json.loads(lines[-1])

@@ -1,5 +1,6 @@
 """monitoring_scripts_drift 工具逻辑测试（hermetic，不连真实主机）。"""
 import importlib.util
+import hashlib
 import json
 import subprocess
 import unittest
@@ -20,6 +21,18 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mod = _load()
+
+    def setUp(self):
+        self._real_local_hashes = self.mod.local_hashes
+
+        def fake_local_hashes(paths):
+            manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+            by_path = {x["live_path"]: x for x in manifest["scripts"] if x["live_host"] == self.mod.LOCAL_HOST}
+            return {p: by_path[p]["sha256"] if p in by_path else "MISSING" for p in paths}
+
+        patcher = mock.patch.object(self.mod, "local_hashes", side_effect=fake_local_hashes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _fake_run_factory(self, override=None, fail_host=None):
         manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
@@ -77,6 +90,38 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
             res = self.mod.run_check(git_repo="/nonexistent-worktree-but-ref-ok")
         self.assertTrue(res["ok"])
 
+    def test_local_hashes_real_files_and_missing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            f1 = Path(td) / "a.py"
+            raw = b"print('ok')\n"
+            f1.write_bytes(raw)
+            missing = str(Path(td) / "nope.py")
+            out = self._real_local_hashes([str(f1), missing])
+            self.assertEqual(out[str(f1)], hashlib.sha256(raw).hexdigest())
+            self.assertEqual(out[missing], "MISSING")
+
+    def test_local_host_drifted_install_is_flagged_not_ok(self):
+        manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        target = next(x for x in manifest["scripts"] if x["live_host"] == self.mod.LOCAL_HOST)
+        def bad_local(paths):
+            by_p = {x["live_path"]: x["sha256"] for x in manifest["scripts"]}
+            return {p: ("f" * 64 if p == target["live_path"] else by_p[p]) for p in paths}
+        with mock.patch.object(self.mod, "local_hashes", side_effect=bad_local):
+            res = self.mod.run_check()
+        self.assertFalse(res["ok"], res)
+        self.assertIn(target["file"], {d["file"] for d in res["drifted"]})
+
+    def test_local_host_manifest_entries_match_tools_source(self):
+        manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        local_items = [x for x in manifest["scripts"] if x["live_host"] == self.mod.LOCAL_HOST]
+        self.assertEqual(len(local_items), 4)
+        for item in local_items:
+            src = ROOT / "tools" / item["file"]
+            self.assertTrue(src.is_file(), item["file"])
+            self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), item["sha256"],
+                             f"{item['file']} 仓库 tools/ 源文件已改但 manifest 安装钉值未同步")
+
     def test_unreachable_host_is_never_reported_as_ok(self):
         with mock.patch.object(self.mod.subprocess, "run", side_effect=self._fake_run_factory(fail_host="100.127.82.84")):
             res = self.mod.run_check()
@@ -107,7 +152,8 @@ class MonitoringScriptsDriftFallbackTest(unittest.TestCase):
                     lines.append(f"{item['sha256']} {p}")
             return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
 
-        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run):
+        with mock.patch.object(mod.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(mod, "local_hashes", side_effect=lambda paths: {p: next(x["sha256"] for x in manifest["scripts"] if x["live_path"] == p) for p in paths}):
             res = mod.run_check()
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["unreachable_hosts"], [])

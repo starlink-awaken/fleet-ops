@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "deploy" / "monitoring-scripts" / "manifest.json"
+LOCAL_HOST = "local:mbp-installed-bin"
 
 HOST_TRANSPORTS = {
     "unit-mac-04": (
@@ -94,8 +95,24 @@ def _probe_once(transport: tuple, paths: list[str]) -> dict[str, str]:
     return result
 
 
+def local_hashes(paths: list[str]) -> dict[str, str]:
+    """本机路径直接计算 SHA-256（不经 SSH；文件缺失记 MISSING）。"""
+    import hashlib
+    result: dict[str, str] = {}
+    for p in paths:
+        try:
+            result[p] = hashlib.sha256(Path(p).read_bytes()).hexdigest()
+        except OSError:
+            result[p] = "MISSING"
+    if not result:
+        raise RuntimeError("本机哈希探针收到空路径列表")
+    return result
+
+
 def probe_host(live_host: str, paths: list[str]) -> dict[str, str]:
     """返回 {live_path: sha256}；主通道失败时依次尝试备用通道（跨地点/LAN 不可达场景）。"""
+    if live_host == LOCAL_HOST:
+        return local_hashes(paths)
     if live_host not in HOST_TRANSPORTS:
         raise RuntimeError(f"manifest live_host 未配置传输映射: {live_host}")
     last_err: Exception | None = None

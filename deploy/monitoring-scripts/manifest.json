@@ -137,6 +137,38 @@
       "captured_at_utc": "2026-12-31T07:57:25Z",
       "status_note": "active-live unit-mac-04 T01 observation 采样器（小时级 JSONL 追加），com.genesis.observation-sampler 每 3600s 触发",
       "original_snapshot_sha256": "0a85c62d58b9048a5864238c661d32ee89a2acef1db11d72e5a1097ee6bb79d8"
+    },
+    {
+      "file": "i9_forensics_health.py",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/i9_forensics_health.py",
+      "sha256": "103fd4de1ac2a9af1626f9c714c46a320f866921200e177f381103b2bda8a19a",
+      "captured_at_utc": "2026-12-31T15:00:00Z",
+      "status_note": "每 10 分钟 cron i9 取证链健康与修复探针安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+    },
+    {
+      "file": "lxc_obs_backup_to_nas.py",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py",
+      "sha256": "af82aa7788cd8e2130bacc5dfaa1a7cdaae685258826d7ededd65aa52a5cae45",
+      "captured_at_utc": "2026-12-31T15:00:00Z",
+      "status_note": "每日 04:45 cron LXC 异地 NAS 备份脚本安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+    },
+    {
+      "file": "lxc_obs_nas_restore_drill.py",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_obs_nas_restore_drill.py",
+      "sha256": "a006a091519678ea44c467a7c31792daa573eccdd655f8d1189b9479d76f217b",
+      "captured_at_utc": "2026-12-31T15:00:00Z",
+      "status_note": "每日 05:52 cron LXC NAS 恢复演练脚本安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+    },
+    {
+      "file": "monitoring_scripts_drift.py",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/monitoring_scripts_drift.py",
+      "sha256": "3e27a6184207c6d8bf93cd02206c3c0acc0f3cf22edfc4773f8ffb40c77c0d05",
+      "captured_at_utc": "2026-12-31T15:00:00Z",
+      "status_note": "每日 05:23 cron 脚本漂移自检工具自身的安装副本（监控者也被监控）；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
     }
   ]
 }

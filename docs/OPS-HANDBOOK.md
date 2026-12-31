@@ -665,6 +665,11 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   3. 重启 `tailscaled` 后按 `20 60 125 155` 秒（跨过 120s 长轮询失败窗口）`Running + Online=true + Health=[]` 验收：`BackendState` 为 `Starting`（拉取初始 netmap 的正常中间态）只记软观察不中断；`BackendState` 非 `Running/Starting` 或 `Health` 非空（且非 Starting）立即判败并**自动回滚**；`Health=[]` 下的 `Online` 瞬时值抖动在 `t < steady-after`（默认 100s，重启初始收敛期）只记录不判败，**`t >= steady-after` 的稳态采样点必须全部健康**且非空（确保跨过 120s 长轮询窗口后持续在线）。
 - **注意**：`unit-mac-01`（macOS）不适用本工具；`unit-net-01` 自身若需执行，须先确认其经 `.10` 代理预检 200（其上游 `192.168.77.237:7890` 就在本机）。
 
+### 15.5.1 `exec-host-01` 代理上游切换为 `fleet-svc-b` LAN 直连出口（2026-12-31 深夜，C/H）
+
+- **背景（C）**：`ts-controlplane-proxy`（`192.168.77.10:17890`）原 HTTP 上游为 `192.168.77.237:7890`（`unit-net-01` mihomo）。mihomo 实时规则实测 `DomainSuffix(tailscale.com) -> DIRECT`，即控制面流量仍从 `unit-net-01` 本机直连出去；而 `unit-net-01`（`.237`）出向公网存在间歇性整片 SYN 丢包窗口（同期连外部代理节点也大面积超时），导致 `.10` 代理 `/key` 一度 1/12 成功，`.10` tailscaled `Online=False`、MBP 抓 `.10:9100` 超时。同网段 `fleet-svc-b`（`192.168.77.208`）直连公网健康（百度/控制面连接 25–170ms）。本机直连 SOCKS `17893` 实测 0/12 不可用。
+- **结构**：在 `fleet-svc-b`（`192.168.77.208`）安装仓内白名单脚本为 `/usr/local/bin/ts_controlplane_upstream.py`，运行 systemd 服务 `ts-controlplane-upstream-lan.service`（源文件 `hosts/fleet-svc-b/systemd/ts-controlplane-upstream-lan.service`），绑定 LAN `192.168.77.208:17894` + 回环、`--quiet-allow`、默认控制面直连优先（`direct_first`）、严格白名单（非白名单目标 403，不是开放代理）。`.10` 新增 `50-http-upstream-fleet-svc-b.conf`（`ExecStart=` 清空后指 `--http-upstream 192.168.77.208:17894`），删除该 drop-in 并 `daemon-reload` + 重启 `ts-controlplane-proxy` 即回滚到 `40-` 原配置。
+
 ### 15.6 2.5G 网卡降 1G 物理链路隔离诊断工具（2026-12-31，仅人工显式执行）
 
 - **适用判据**：网卡链路 UP 在 2500/10000Mb/s，但 TCP SYN 间歇无应答/需重传，而本机 conntrack、iptables、ARP、错包计数均正常（如 `unit-net-01` `enp171s0` `igc` 案例：连网关 `192.168.77.1` TCP 也偶发需重传，同网段其他机器同时段正常）。

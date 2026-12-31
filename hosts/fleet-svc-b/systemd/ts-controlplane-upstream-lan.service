@@ -1,0 +1,15 @@
+[Unit]
+Description=Allowlisted direct-first HTTP CONNECT upstream on fleet-svc-b LAN for exec-host-01
+StartLimitIntervalSec=0
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/ts_controlplane_upstream.py --bind 192.168.77.208 --bind 127.0.0.1 --port 17894 --quiet-allow
+Restart=always
+RestartSec=2
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=multi-user.target

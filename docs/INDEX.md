@@ -8,6 +8,7 @@
 
 | 文档 / 视图 | 用途 | 更新方式 |
 |---|---|---|
+| **[HawkUI](../hawkui/README.md)** | **Fleet Ops 工作台（首选 Web 入口）**：舰队总览、主机详情与运维观测；专项分析见下方工具分工 | 见工作台文档 |
 | [`AGENTS.md`](../AGENTS.md) | 工具仓 Agent 执行契约（唯一入口契约、守护/备份/变更台账纪律与红线） | 手工维护 |
 | [`docs/OPS-HANDBOOK.md`](OPS-HANDBOOK.md) | **L4 运维权威手册（属主具名采纳）**：组件、备份、恢复验证、变更与故障处理权威 | 手工维护（属主采纳） |
 | [`README.md`](../README.md) | 仓库首页、一页看懂、常用命令与目录结构 | 手工维护 |
@@ -55,6 +56,23 @@
 
 ## 四、配置真源、工具与看板入口
 
+### 工作台与专项工具分工
+
+**[HawkUI](../hawkui/README.md) 是 Fleet Ops 工作台**（`http://127.0.0.1:3000`），组织舰队总览、主机详情和专项工具入口，不建立第二份清单或配置权威。
+
+| 专项工具（仓内运维文档） | 职责 |
+|---|---|
+| [Grafana](OPS-HANDBOOK.md) | 仪表盘、趋势与深度分析 |
+| [Prometheus](OPS-HANDBOOK.md) | 指标查询与抓取排障 |
+| [Alertmanager](OPS-HANDBOOK.md) | 告警分组、路由与静默排查 |
+| [Loki](OPS-HANDBOOK.md) | 日志检索与关联排障 |
+
+文档链接仅用于导航，不证明服务当前可达或健康。
+
+**独立项目治理观察者**：Genesis Gap / World Observatory 观察项目治理，不属于舰队实时状态提供者，不可用其治理信号替代主机、服务健康证据。
+
+**Fleet Hub：`UNKNOWN`**。本次观察窗口内未能识别或连通该服务，属主、健康状态及与 HawkUI、采集中枢或其他服务的等价关系均未确认。须由具名属主/创建者提供调查路径；不在此列出完整 Tailnet URL，不据此执行 DNS、ACL 或生产变更。
+
 ### 配置文件（[`config/`](../config/)）
 
 | 文件 | 作用 |
@@ -81,7 +99,7 @@
 | `sync_state.sh` | 从 Hub（`control-01`）拉取最新状态快照到本机 | `sh tools/sync_state.sh --sync` |
 | `omlx_smart_gateway.py` | MBP 本地推理智能路由与 Prefix-Affinity 网关（`:18080`） | `curl -s http://127.0.0.1:18080/gateway/status` |
 | `swiftbar/fleet.1m.py` | SwiftBar 全舰队运维菜单栏插件（只读状态，支持一键 SSH/寻机） | `make install-swiftbar` |
-| `hawkui/` | 本地 Web 运维总览与拓扑/服务健康面板（`http://127.0.0.1:3000`） | 见 [`hawkui/README.md`](../hawkui/README.md) |
+| `hawkui/` | Fleet Ops 工作台：舰队总览与拓扑/服务健康观测（`http://127.0.0.1:3000`） | 见 [`hawkui/README.md`](../hawkui/README.md) |
 | iTerm2 Profiles | 将 `generated/iterm2-fleet.json` 原子同步至本机 iTerm2 | `make sync-iterm2` |
 
 ---

@@ -5,7 +5,7 @@
   fleet_service_up{service,host,port}  1=可达 0=不可达
   fleet_service_probe_duration_seconds{service}  探测耗时
 
-设计：只读探测，不修改任何服务；失败不重试（避免放大故障）。
+设计：只读探测，不修改任何服务；失败不重试（避免放大故障）。成功采样批次以单独的 Prometheus 时间指标标记，供消费者判别缓存新鲜度；`/health` 仅表示进程在线。
 用法：python3 fleet_service_probe.py [--port 9200] [--interval 60]
 """
 import argparse
@@ -23,15 +23,16 @@ from urllib.parse import urlparse
 REGISTRY = os.path.expanduser(
     '~/Project/fleet-ops/config/tailscale-service-registry.toml')
 
-# 探测结果缓存：{service_key: (up, duration, ts)}
+# 探测结果缓存：{service_key: (up, duration, service)}
 CACHE = {}
 CACHE_LOCK = threading.Lock()
+LAST_SUCCESSFUL_REFRESH = None
 
 
 def parse_registry(path):
     """解析 L3 注册表，返回 [{name, host, address, local_port, expose, health_path}]"""
     if not os.path.exists(path):
-        return []
+        raise FileNotFoundError(path)
     text = open(path, encoding='utf-8').read()
     services = []
     for block in re.split(r'\[\[service\]\]', text)[1:]:
@@ -117,6 +118,7 @@ def probe_service(svc):
 
 def refresh():
     """并发刷新所有服务探测结果"""
+    global LAST_SUCCESSFUL_REFRESH
     from concurrent.futures import ThreadPoolExecutor
     services = parse_registry(REGISTRY)
     results = {}
@@ -134,14 +136,33 @@ def refresh():
         except Exception:
             return (svc['name'], (0, 0.0, svc))
 
+    def can_probe(service):
+        # 注册表口径(expose = serve|native|none)：
+        #   none   ⇒ 不对外暴露，不需要探测
+        #   serve  ⇒ 经 tailscale serve 暴露（VIP 或节点地址任一可达即可探测）
+        #   native ⇒ 已绑 tailnet IP，节点地址直接可达
+        expose = service.get('expose')
+        if expose == 'none':
+            return True
+        if expose in ('serve', 'native'):
+            return bool((str(service.get('vip', '')).startswith('svc:') and service.get('vip_port'))
+                        or (service.get('address') and service.get('local_port')))
+        return False
+
+    unprobeable = [service['name'] for service in services if not can_probe(service)]
+    if unprobeable:
+        raise ValueError(f"unprobeable exposed services: {', '.join(unprobeable)}")
+
     with ThreadPoolExecutor(max_workers=20) as ex:
         for res in ex.map(work, services):
             if res:
                 results[res[0]] = res[1]
 
+    observed_at = time.time()
     with CACHE_LOCK:
         CACHE.clear()
         CACHE.update(results)
+        LAST_SUCCESSFUL_REFRESH = observed_at
     return len(results)
 
 
@@ -158,12 +179,15 @@ def render_metrics():
     lines = []
     with CACHE_LOCK:
         items = list(CACHE.items())
+        observed_at = LAST_SUCCESSFUL_REFRESH
     for name, (up, dur, svc) in items:
         labels = f'svc_name="{name}",svc_host="{svc.get("host","")}",svc_port="{svc.get("local_port") or ""}"'
         lines.append(f'fleet_service_up{{{labels}}} {up}')
         lines.append(f'fleet_service_probe_duration_seconds{{{labels}}} {dur:.3f}')
-    lines.append(f'# HELP fleet_service_count 已探测服务数')
+    lines.append('# HELP fleet_service_count 已探测服务数')
     lines.append(f'fleet_service_count {len(items)}')
+    lines.append('# HELP fleet_service_probe_last_success_timestamp_seconds 上次成功采样时间（Unix 秒）')
+    lines.append('fleet_service_probe_last_success_timestamp_seconds ' + (str(observed_at) if observed_at is not None else 'NaN'))
     return '\n'.join(lines) + '\n'
 
 
@@ -201,10 +225,11 @@ def main():
         print(f"# probed {n} services", file=sys.stderr)
         return
 
-    refresh()
-    threading.Thread(target=refresher, args=(args.interval,), daemon=True).start()
-
+    # 常驻模式：先绑监听再后台刷新。首轮 refresh 失败（如注册表缺失/不可探测）
+    # 不能让守护直接退出 —— 监听必须活着，/health 可达，/metrics 如实报
+    # "尚无成功刷新"（时间戳 NaN），后续周期继续重试。
     srv = http.server.HTTPServer(('127.0.0.1', args.port), Handler)
+    threading.Thread(target=refresher, args=(args.interval,), daemon=True).start()
     print(f"fleet_service_probe listening on 127.0.0.1:{args.port}", file=sys.stderr)
     srv.serve_forever()
 

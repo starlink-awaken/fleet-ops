@@ -42,7 +42,7 @@ class HawkNaming(unittest.TestCase):
                     'build_snapshot', 'reach_confirm', 'fault_layer', 'ssh_provisioned',
                     INVENTORY={'old-id': self.host},
                     NODE_TYPE_LABELS=labels, NODE_TYPES_BY_HOST=node_types_by_host,
-                    read_state=lambda: copy.deepcopy(self.state), resolve_ssh_alias=lambda hid: 'old-ssh',
+                    read_state=lambda: copy.deepcopy(self.state), _cache={'state_error': None}, resolve_ssh_alias=lambda hid: 'old-ssh',
                     read_fleet_alerts=lambda: {}, evaluate_thresholds=lambda: [], CONFIG={'thresholds': []},
                     FLEET_THRESHOLDS_PATH=ROOT / 'no-such-thresholds.toml',
                 )

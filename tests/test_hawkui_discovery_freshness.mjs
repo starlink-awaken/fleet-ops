@@ -17,6 +17,8 @@ function sample(overrides = {}) {
     last_success_at: iso(base),
     fresh_until: iso(base + 30 * minute),
     counts,
+    observation_age_s: 0,
+    snapshot_age_s: 0,
     enrollment_receipts: {
       status: 'ok',
       checked_at: iso(base),
@@ -30,36 +32,99 @@ function sample(overrides = {}) {
 function mountDiscovery() {
   let now = base;
   const timers = new Map();
+  const intervals = new Map();
+  let setup;
   const context = createContext({
+    location: { protocol: "http:", host: "127.0.0.1", pathname: "/", search: "" },
+    history: { replaceState() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    AbortController: class { abort() {} },
+    WebSocket: class {
+      constructor() {
+        context.__latestWebSocket = this;
+        context.__wsInstances.push(this);
+        queueMicrotask(() => this.onopen?.());
+      }
+      emit(message) { this.onmessage({data: JSON.stringify(message)}); }
+      close() { this.onclose?.(); }
+    },
     Date: class extends Date { static now() { return now; } },
+    __runMounted: [],
+    __wsInstances: [],
+    __mountedSetup: null,
     setTimeout(callback, delay) {
       const token = Symbol();
       timers.set(token, { callback, due: now + delay });
       return token;
     },
     clearTimeout(token) { timers.delete(token); },
+    setInterval(callback, delay) {
+      const token = Symbol();
+      intervals.set(token, { callback, delay });
+      return token;
+    },
+    clearInterval(token) { intervals.delete(token); },
   });
   const vue = runInContext(`${read('vendor/vue.global.prod.js')}\nVue`, context);
   const scope = vue.effectScope();
-  let setup;
+  context.process = { env: { NODE_ENV: "test" } };
   context.Vue = {
     ...vue,
-    createApp: component => ({ mount: () => { setup = scope.run(component.setup); } }),
-    onMounted() {},
+    effectScope: () => { const activeScope = vue.effectScope(); return new Proxy(activeScope, { get(target, prop) { if (prop === "run") return callback => target.run(() => { const result = callback(); context.__mountedSetup = result; return result; }); return target[prop]; } }); },
+    createApp: component => ({ mount: () => { context.__mountedSetup = scope.run(component.setup); context.__runMounted.forEach(callback => callback()); } }),
+    onMounted(callback) { context.__runMounted.push(callback); },
     onBeforeUnmount() {},
   };
   runInContext(read('app.js'), context);
   return {
-    get view() { return setup.deviceDiscovery.value; },
-    push(value) {
-      setup.hosts.value = [{ id: 'infra-ops-01', tailnet_device_discovery: value }];
+    get view() { return context.__mountedSetup.deviceDiscovery.value; },
+    get liveUpRatio() { return context.__mountedSetup.freshnessAdjustedUp.value; },
+    get liveUpCount() { return context.__mountedSetup.liveUpCount.value; },
+    get liveHostCount() { return context.__mountedSetup.liveHostCount.value; },
+    get liveSampledCount() { return context.__mountedSetup.liveSampledHosts.value.length; },
+    projectAge(host) { return context.__mountedSetup.projectedObservationAge(host); },
+    get fleetSnapshotAt() { return context.__mountedSetup.fleetSnapshotAt?.value ?? null; },
+    get stale() { return context.__mountedSetup.stale.value; },
+    get dataState() { return context.__mountedSetup.dataState.value; },
+    get receiptAt() { return context.__mountedSetup.hosts.value[0]?.snapshot_received_at; },
+    get carriedForward() { return context.__mountedSetup.hosts.value.find(host => host.id === "infra-ops-02")?.carried_forward; },
+    get alertCount() { return context.__mountedSetup.customAlerts.value.length; },
+    isFresh(snapshotAt, snapshotAge, samples, now, ttl) { return context.__mountedSetup.isFleetSnapshotFresh(snapshotAt, snapshotAge, samples, now, ttl); },
+    get freshnessTick() { return [...intervals.values()].find(({ delay }) => delay === 1000); },
+    setFleet(value) {
+      const snapshotAge = (now - value.ts * 1000) / 1000;
+      const hosts = Object.fromEntries(Object.entries(context.__mountedSetup.hosts.value).map(([id, host]) => [id, {...host, snapshot_age_s: snapshotAge, snapshot_received_at: now}]));
+      context.__wsInstances.at(-1).emit({type: "snapshot", hosts, ts: value.ts, age_s: snapshotAge, stale_after_s: 900});
       return vue.nextTick();
     },
+    push(value) {
+      const host = { ...value, id: 'infra-ops-01', tailnet_device_discovery: value, observation_age_s: 0 };
+      const message = { type: "snapshot", hosts: { "infra-ops-01": host }, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "full", selected_host_ids: ["infra-ops-01"], collector: "test" };
+      context.__wsInstances.at(-1).emit(message);
+      return vue.nextTick();
+    },
+    pushPartial() {
+      const active = { id: "infra-ops-01", status: "up", observation_age_s: 0 };
+      const carried = { id: "infra-ops-02", status: "up", observation_age_s: 30, carried_forward: true };
+      context.__wsInstances.at(-1).emit({type: "snapshot", hosts: {"infra-ops-01": active, "infra-ops-02": carried}, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"]});
+      return vue.nextTick();
+    },
+    pushMalformedState({dataState = "UNKNOWN", ts = now / 1000, stale = false} = {}) {
+      const hosts = {
+        "infra-ops-01": {id: "infra-ops-01", status: "crit", state: "up", breaches: {cpu_used_pct: "crit"}, observation_age_s: 0},
+        "infra-ops-02": {id: "infra-ops-02", status: "down", state: "down", carried_forward: true, observation_age_s: 30},
+      };
+      context.__wsInstances.at(-1).emit({type: "snapshot", ts, age_s: 0, stale, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"], data_state: dataState, state_error: dataState === "UNKNOWN" ? "invalid_snapshot" : null, hosts, custom_alerts: [{host: "infra-ops-01", metric: "cpu_used_pct", severity: "crit"}], fleet_alerts: {stale: {status: "firing"}}});
+      return vue.nextTick();
+    },
+    mount() { context.__runMounted.forEach(callback => callback()); return vue.nextTick(); },
     async advanceTo(target) {
       for (let iteration = 0; iteration < 20; iteration++) {
         const next = [...timers].sort(([, a], [, b]) => a.due - b.due)[0];
         if (!next || next[1].due > target) {
           now = target;
+          for (const timer of intervals.values()) timer.callback();
+          await vue.nextTick();
           return;
         }
         const [token, timer] = next;
@@ -81,7 +146,6 @@ test('device counts expire without a new WebSocket sample, after the independent
   assert.equal(discovery.view.status, 'ok');
   assert.equal(discovery.view.counts.present, 28);
   assert.equal(discovery.view.receipts.total, 1);
-
   await discovery.advanceTo(base + 11 * minute);
   assert.equal(discovery.view.receipts.total, undefined);
   assert.equal(discovery.view.counts.present, 28);
@@ -91,6 +155,37 @@ test('device counts expire without a new WebSocket sample, after the independent
   await discovery.advanceTo(base + 30 * minute);
   assert.equal(discovery.view.status, 'stale');
   assert.equal(discovery.view.counts, null);
+});
+
+test('mounted WebSocket unknown snapshot preserves prior alerts but gates live counts', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  await discovery.push(sample({ observation_age_s: 0, status: "up" }));
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.liveUpRatio, 100);
+  assert.ok(discovery.receiptAt > 0);
+  assert.equal(discovery.projectAge({observation_age_s: 480, snapshot_age_s: 240, snapshot_received_at: base + 240 * 1000}), 480);
+  assert.equal(discovery.liveSampledCount, 1);
+  assert.equal(discovery.liveUpCount, 1);
+  const previousAlerts = discovery.alertCount;
+  await discovery.pushMalformedState({dataState: "KNOWN", ts: base / 1000});
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.alertCount, previousAlerts + 1);
+  await discovery.advanceTo(base + 15 * minute + 1);
+  assert.equal(discovery.stale, true);
+  assert.equal(discovery.liveUpRatio, null);
+  assert.equal(discovery.liveUpCount, null);
+  assert.equal(discovery.liveHostCount, null);
+  assert.equal(discovery.liveSampledCount, 0);
+  await discovery.pushMalformedState();
+  assert.equal(discovery.stale, true);
+  assert.equal(discovery.dataState, "UNKNOWN");
+  assert.equal(discovery.liveHostCount, null);
+  assert.deepEqual(discovery.view, null);
+  assert.equal(discovery.alertCount, previousAlerts + 1);
+  await discovery.pushPartial();
+  assert.equal(discovery.carriedForward, true);
 });
 
 test('failed, stale, and malformed device samples hide counts while valid receipts stay visible', async t => {
@@ -121,4 +216,96 @@ test('new discovery samples replace the expiration deadline without delaying rec
   assert.equal(discovery.view.receipts.total, 1);
   await discovery.advanceTo(base + 11 * minute);
   assert.equal(discovery.view.receipts.total, undefined);
+});
+
+/* ── 产品入口目录：过期必须保留导航链接，未知/错误必须不展示 ── */
+
+const decodeEntities = value => String(value)
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+const makeDecoderElement = () => {
+  const element = { _html: '', children: [] };
+  Object.defineProperty(element, 'innerHTML', {
+    get() { return element._html; },
+    set(value) {
+      element._html = String(value);
+      const match = /<div foo="([^"]*)"/.exec(element._html);
+      element.children = [{ getAttribute: name => (name === 'foo' ? (match ? match[1] : '') : null) }];
+    },
+  });
+  Object.defineProperty(element, 'textContent', {
+    get() { return decodeEntities(element._html.replace(/<[^>]*>/g, '')); },
+    set(value) { element._html = String(value); },
+  });
+  return element;
+};
+
+function compileProductEntryBlock() {
+  const html = read('index.html');
+  const start = html.indexOf('<section class="center-section" aria-label="工具入口目录">');
+  assert.ok(start >= 0, '产品入口区块必须存在');
+  let depth = 0;
+  let index = start;
+  for (; index < html.length; index += 1) {
+    if (html.startsWith('<section', index)) { depth += 1; index += 7; continue; }
+    if (html.startsWith('</section>', index)) {
+      depth -= 1;
+      index += 8;
+      if (depth === 0) break;
+      continue;
+    }
+  }
+  const context = createContext({ console, document: { createElement: () => makeDecoderElement() } });
+  const vue = runInContext(`${read('vendor/vue.global.prod.js')}\nVue`, context);
+  return vue.compile(html.slice(start, index + 1));
+}
+
+function renderProductEntries(render, overrides) {
+  const entry = {
+    id: 'hawkui-fleet', label: 'HawkUI', role: 'ops', owner_state: 'KNOWN',
+    href: 'http://127.0.0.1:9100', access: 'web',
+    probe: { state: 'KNOWN', observed_at: Math.floor(Date.now() / 1000), reason: 'ok' }, stale_after_s: 60,
+  };
+  const state = {
+    center: { productEntriesState: 'KNOWN' },
+    productEntriesStale: true,
+    productEntryGroups: { fleetOps: [entry], monitoring: [entry], governance: [entry], unverified: [entry] },
+    entryProbeNote: () => '观测过期 · 仅作历史参考',
+    fmtAge: seconds => String(seconds),
+    ...overrides,
+  };
+  const collected = { anchors: 0, notes: 0, text: [] };
+  const walk = node => {
+    if (node == null || typeof node === 'boolean') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (typeof node === 'string' || typeof node === 'number') { collected.text.push(String(node)); return; }
+    if (node.type === 'a') collected.anchors += 1;
+    if (node.type === 'p') collected.notes += 1;
+    if (node.children) walk(node.children);
+  };
+  walk(render.call(null, state, {}));
+  collected.joined = collected.text.join('');
+  return collected;
+}
+
+test('stale product-entry observations keep navigation links and mark them expired', () => {
+  const render = compileProductEntryBlock();
+  const stale = renderProductEntries(render, { productEntriesStale: true });
+  assert.equal(stale.anchors, 4, '过期时必须保留已验证的导航入口');
+  assert.equal(stale.notes, 1, '过期说明必须同时出现');
+  assert.match(stale.joined, /入口观测已过期/);
+
+  const fresh = renderProductEntries(render, { productEntriesStale: false });
+  assert.equal(fresh.anchors, 4);
+  assert.equal(fresh.notes, 0, '新鲜时不应出现过期说明');
+});
+
+test('unknown or errored product-entry catalog never renders unverified links', () => {
+  const render = compileProductEntryBlock();
+  for (const productEntriesState of ['UNKNOWN', 'ERROR']) {
+    const rendered = renderProductEntries(render, { center: { productEntriesState } });
+    assert.equal(rendered.anchors, 0, `${productEntriesState} 不得渲染入口链接`);
+    assert.equal(rendered.notes, 1);
+  }
 });

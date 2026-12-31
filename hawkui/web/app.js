@@ -537,19 +537,46 @@ createApp({
     const tab = ref("overview")
 
   /* ── 运维中枢（tab=center）── */
-  const center = ref({});
+  const center = ref({ dataState: "UNKNOWN", guards: null });
+  const centerState = ref(center.value);
+  let centerRequestId = 0;
+  let centerAppliedRequestId = 0;
+  const centerInFlight = ref(0);
+  let centerCalls = 0;
+  const centerFreshnessClock = ref(Date.now());
   const centerLoading = ref(false);
-  const centerHealth = ref({});
-  const centerBackup = ref({});
+  const centerHealth = ref(null);
+  const centerBackup = ref(null);
   const firingDetail = ref([]);
+  const firingDetailUnavailable = ref(false);
   const centerTs = ref(0);
+  const centerSampleAt = ref(0);
   const centerAge = computed(() => {
     if (!centerTs.value) return "—";
-    const s = Math.max(0, Math.round(Date.now() / 1000 - centerTs.value));
+    const s = Math.max(0, Math.round(centerFreshnessClock.value / 1000 - centerTs.value));
     return s < 90 ? s + "s 前" : Math.round(s / 60) + "m 前";
   });
+  let centerFreshnessTimer = null;
   const guardBadCount = computed(() =>
     (center.value.guards || []).filter(g => g.running === false).length);
+  const guardUnknownCount = computed(() =>
+    (center.value.guards || []).filter(g => g.running === null || g.running === undefined).length);
+  const productEntriesStale = computed(() => (Number.isFinite(center.value.productEntriesReceivedAt) && centerFreshnessClock.value - center.value.productEntriesReceivedAt > 30000) || (Array.isArray(center.value.productEntries) && center.value.productEntries.some(entry => entry.probe.state === "KNOWN" && (!Number.isFinite(entry.probe.observed_at) || centerFreshnessClock.value / 1000 - entry.probe.observed_at > (entry.stale_after_s || 60)))));
+  const entryProbeNote = entry => {
+    if (entry.probe.state !== "KNOWN") return "入口/探测 " + entry.probe.state;
+    if (productEntriesStale.value) return "观测过期 · 仅作历史参考";
+    return entry.probe.reason === "auth_required" ? "端点需认证；应用健康未验证" : "端点响应；不代表完整健康";
+  };
+  const productEntryGroups = computed(() => {
+    const entries = center.value.productEntries;
+    if (!Array.isArray(entries)) return null;
+    return {
+      fleetOps: entries.filter(entry => entry.domain === "fleet-ops" && ["hawkui", "swiftbar"].includes(entry.id)),
+      monitoring: entries.filter(entry => ["grafana-local", "prometheus", "alertmanager", "loki"].includes(entry.id)),
+      governance: entries.filter(entry => entry.domain === "project-governance"),
+      unverified: entries.filter(entry => entry.id === "fleet-hub"),
+    };
+  });
 
   function fmtChangeTs(iso) {
     if (!iso) return "—";
@@ -560,38 +587,103 @@ createApp({
   }
 
   async function loadCenter() {
+    const requestId = ++centerRequestId;
+    centerInFlight.value += 1;
+    centerCalls += 1;
     centerLoading.value = true;
+    const priorCenterTs = centerTs.value;
+    const json = async path => {
+      const controller = typeof AbortController === "undefined" ? null : new AbortController();
+      const timeout = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const response = await fetch(path, { cache: "no-store", ...(controller ? { signal: controller.signal } : {}) });
+        let data = null;
+        try { data = await response.json(); } catch { return { ok: false, data: null }; }
+        return { ok: response.ok, data };
+      } catch {
+        return { ok: false, data: null };
+      } finally {
+        if (timeout !== null) clearTimeout(timeout);
+      }
+    };
     try {
-      const [c, h, f, ch, b] = await Promise.all([
-        fetch("/api/ops-center", { cache: "no-store" }).then(r => r.json()),
-        fetch("/api/ops-health", { cache: "no-store" }).then(r => r.json()),
-        fetch("/api/ops-firing", { cache: "no-store" }).then(r => r.json()),
-        fetch("/api/ops-changes", { cache: "no-store" }).then(r => r.json()).catch(() => ({})),
-        fetch("/api/ops-backup", { cache: "no-store" }).then(r => r.json()).catch(() => ({})),
+      const [cRes, hRes, fRes, chRes, bRes, entriesRes] = await Promise.all([
+        json("/api/ops-center"),
+        json("/api/ops-health"),
+        json("/api/ops-firing"),
+        json("/api/ops-changes"),
+        json("/api/ops-backup"),
+        json("/api/product/entries"),
       ]);
-      center.value = { ...c, changes: ch, centerBackup: b };
-      centerHealth.value = h?.deps || {};
-      firingDetail.value = f?.firing || [];
-      centerTs.value = c?.ts || Math.round(Date.now() / 1000);
+
+      if (requestId < centerAppliedRequestId) return;
+      centerAppliedRequestId = requestId;
+      const priorCenter = center.value;
+      const validProvider = (value, collection, rowFields, allowStringRows = false) => value && typeof value === "object"
+        && ["NORMAL", "DEGRADED", "UNKNOWN"].includes(value.state)
+        && (value.state !== "UNKNOWN" || value[collection] === null || Array.isArray(value[collection]))
+        && (value.state !== "NORMAL" || Number.isFinite(value.total) && Array.isArray(value[collection]))
+        && Array.isArray(value[collection]) && value[collection].every(row => allowStringRows ? typeof row === "string" : row && typeof row === "object" && rowFields.every(field => typeof row[field] === "string" || row[field] === null));
+      const centerShapeValid = cRes.ok && cRes.data && typeof cRes.data === "object"
+        && validProvider(cRes.data.prometheus, "down", ["instance", "url"])
+        && validProvider(cRes.data.rules, "firing", ["name", "state", "query", "type"]) && Array.isArray(cRes.data.rules.errors)
+        && validProvider(cRes.data.services, "down", [], true)
+        && (cRes.data.services.state !== "NORMAL" || Number.isInteger(cRes.data.services.up) && cRes.data.services.down.length + cRes.data.services.up === cRes.data.services.total)
+        && Array.isArray(cRes.data.guards) && cRes.data.guards.every(guard => guard && typeof guard.label === "string" && [true, false, null].includes(guard.running));
+      center.value = {
+        ...(centerShapeValid ? cRes.data : { ...priorCenter, dataState: "UNKNOWN", prometheus: null, rules: null, services: null }),
+        ts: Number.isFinite(cRes.data?.ts) ? cRes.data.ts : (priorCenter.ts ?? null),
+        lastSuccessfulCenter: centerShapeValid ? cRes.data : priorCenter.lastSuccessfulCenter,
+        changes: chRes.ok && Array.isArray(chRes.data?.recent) ? chRes.data : null,
+        centerBackup: bRes.ok && bRes.data?.primary && bRes.data?.backup ? bRes.data : null,
+        dataState: centerShapeValid ? "KNOWN" : "UNKNOWN",
+        dataError: centerShapeValid ? null : "中枢数据不可用",
+        // 失败路径必须取「此刻最新已应用」的成功时间戳, 而不是请求开始时的快照:
+        // A 成功已应用后 B 才失败时, 用请求开始时的旧值会把最近成功记录抹成"尚无成功读取"。
+        lastSuccessfulCenterTs: centerShapeValid && Number.isFinite(cRes.data?.ts) ? cRes.data.ts : (centerTs.value || priorCenterTs),
+        productEntries: entriesRes.ok && entriesRes.data?.schema_version === 1 && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)
+          ? entriesRes.data.entries.filter(entry => entry && typeof entry.id === "string" && typeof entry.domain === "string" && ["fleet-ops", "project-governance"].includes(entry.domain) && (entry.access === "desktop" ? entry.href === null && entry.probe?.state === "UNKNOWN" : typeof entry.href === "string" && entry.href.length < 512 && !/[\r\n]/.test(entry.href)) && entry.probe && ["KNOWN", "UNKNOWN", "STALE", "UNAVAILABLE", "NOT_CONFIGURED"].includes(entry.probe.state) && (entry.probe.state !== "KNOWN" || Number.isFinite(entry.probe.observed_at))) : null,
+        productEntriesState: entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN",
+      };
+      const validatedDeps = hRes.ok && hRes.data && hRes.data.deps && typeof hRes.data.deps === "object" ? hRes.data.deps : null;
+      if (entriesRes.ok && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)) {
+        center.value.productEntries = entriesRes.data.entries;
+        center.value.productEntriesState = "KNOWN";
+      } else {
+        center.value.productEntries = null;
+        center.value.productEntriesState = entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN";
+      }
+      center.value.productEntriesReceivedAt = Date.now();
+      centerHealth.value = validatedDeps;
+      firingDetail.value = cRes.ok && cRes.data?.firing_details?.state === "KNOWN" && Array.isArray(cRes.data?.firing_details?.items)
+        ? cRes.data.firing_details.items.flatMap(item => Array.isArray(item.alerts) ? item.alerts.map(alert => ({...alert, rule: item.rule})) : [{rule: item.rule, activeAt: item.activeAt}])
+        : fRes.ok && Array.isArray(fRes.data?.firing) ? fRes.data.firing : [];
+      firingDetailUnavailable.value = !cRes.ok || cRes.data?.firing_details?.state !== "KNOWN";
+      if (centerShapeValid && Number.isFinite(cRes.data?.ts)) { centerTs.value = cRes.data.ts; centerSampleAt.value = Date.now(); }
     } catch (e) {
       console.error("loadCenter failed", e);
     } finally {
-      centerLoading.value = false;
+      centerInFlight.value -= 1;
+      if (centerInFlight.value === 0) centerLoading.value = false;
     }
   }
   let centerTimer = null;
   function syncCenterPolling() {
     clearInterval(centerTimer);
-    if (tab.value !== "center") return;
-    loadCenter();
-    centerTimer = setInterval(loadCenter, 30000);
+    if (tab.value === "center") loadCenter();
+    centerTimer = setInterval(() => { if (tab.value === "center") loadCenter(); }, 30000);
   }
   watch(tab, syncCenterPolling);
 ;
     const group = ref("none");
     const wsOk = ref(false);
-    const stale = ref(false);
+    const stale = ref(true);
+    const dataState = ref("UNKNOWN");
     const age = ref(null);
+    const fleetStaleAfter = ref(900);
+    const fleetSnapshotAt = ref(null);
+    const fleetSnapshotAge = ref(null);
+    const freshnessClock = ref(Date.now());
     const collectorName = ref("");
     const serviceHealth = ref(null);
     const hosts = ref([]);
@@ -785,9 +877,28 @@ createApp({
     const tiers = computed(() => [...new Set(hosts.value.map(h => h.tier).filter(Boolean))].sort());
     const zones = computed(() => [...new Set(hosts.value.map(h => h.zone).filter(Boolean))]);
     const countBy = s => hosts.value.filter(h => h.status === s).length;
-    const countTier = t => hosts.value.filter(h => h.tier === t).length;
-    const upRatio = computed(() => hosts.value.length
-      ? Math.round((countBy("up") / hosts.value.length) * 100) : 0);
+    const projectedObservationAge = host => typeof host.observation_age_s !== "number"
+      ? null
+      : Math.max(0, host.observation_age_s + Math.max(0, (freshnessClock.value - host.snapshot_received_at) / 1000));
+    const lastKnownUpCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
+      ? hosts.value.filter(host => host.status === "up").length : null);
+    const lastKnownHostCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
+      ? hosts.value.filter(host => typeof host.status === "string").length : null);
+    const liveSampledHosts = computed(() => stale.value ? [] : hosts.value.filter(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= fleetStaleAfter.value && !host.carried_forward));
+    const liveCountBy = s => stale.value ? null : liveSampledHosts.value.filter(host => host.status === s).length;
+    const countTier = t => dataState.value === "KNOWN" ? hosts.value.filter(h => h.tier === t).length : null;
+    const liveHostCount = computed(() => stale.value ? null : liveSampledHosts.value.length);
+    const liveUpCount = computed(() => liveCountBy("up"));
+    const upRatio = computed(() => {
+      const liveCount = liveHostCount.value;
+      if (liveCount === null) return null;
+      return liveCount ? Math.round((liveUpCount.value / liveCount) * 100) : null;
+    });
+    const freshnessAdjustedUp = computed(() => upRatio.value);
+    const isFleetSnapshotFresh = (snapshotAt, snapshotAge, samples, now, ttl) => Number.isFinite(snapshotAt)
+      && Number.isFinite(snapshotAge) && now >= snapshotAt && now - snapshotAt <= ttl * 1000
+      && samples.some(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= ttl && !host.carried_forward);
+    let freshnessTimer = null;
     const zoneSummary = computed(() => zones.value
       .map(z => `${zoneName(z)} ${hosts.value.filter(h => h.zone === z).length}`).join(" · "));
     /* 心跳横梁右侧的结构化站点图例（带维度色点——维度色只表分组, 不表状态） */
@@ -827,6 +938,7 @@ createApp({
     /* 越线判定归属服务端：custom_alerts（含 for_minutes 语义）+ 主机 breaches */
     const alertSeverityByHost = computed(() => {
       const map = new Map();
+      if (dataState.value !== "KNOWN" || stale.value) return map;
       for (const a of customAlerts.value) {
         map.set(a.host + "|" + a.metric, a.severity === "crit" ? "crit" : "warn");
       }
@@ -890,34 +1002,38 @@ createApp({
      * 清单声明"预期离线"的机器不进这里 —— 那是预期状态, 不是故障。 */
     const alertsByHost = computed(() => {
       const map = new Map();
+      if (dataState.value !== "KNOWN" || stale.value) return map;
       for (const a of customAlerts.value) {
         if (!map.has(a.host)) map.set(a.host, []);
         map.get(a.host).push(a);
       }
       return map;
     });
+    const currentAlertSamples = computed(() => hosts.value.filter(host => !host.carried_forward));
     const attention = computed(() => hosts.value
-      .filter(h => !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
+      .filter(h => dataState.value === "KNOWN" && !stale.value && !h.carried_forward && !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
         && (PROBLEM_STATUSES.has(h.status) || alertsByHost.value.has(h.id)))
       .slice()
       .sort((a, b) => (STATUS_SEVERITY[a.status] ?? 9) - (STATUS_SEVERITY[b.status] ?? 9)
         || (alertsByHost.value.has(a.id) ? 0 : 1) - (alertsByHost.value.has(b.id) ? 0 : 1)
         || a.id.localeCompare(b.id)));
-    const thresholdHitCount = computed(() => alertsByHost.value.size);
+    const thresholdHitCount = computed(() => dataState.value === "KNOWN" && !stale.value
+      ? [...alertsByHost.value.keys()].filter(id => currentAlertSamples.value.some(host => host.id === id)).length
+      : null);
     /* 故障分层计数: 持续故障 / 瞬时抖动 / 预期离线 三者互斥, 不重复计入 */
-    const faultCount = computed(() => hosts.value.filter(h => isFault(h)).length);
-    const transientCount = computed(() => hosts.value.filter(h => isTransient(h)).length);
+    const faultCount = computed(() => hosts.value.filter(h => !h.carried_forward && isFault(h)).length);
+    const transientCount = computed(() => hosts.value.filter(h => !h.carried_forward && isTransient(h)).length);
     const expectedOfflineCount = computed(() => hosts.value.filter(isExpectedOffline).length);
     const notCollectedCount = computed(() => hosts.value.filter(isNotCollected).length);
     /* 真实不可达: 持续故障里的采集失败类(不含预期离线) */
     const realDownCount = computed(() => hosts.value
-      .filter(h => isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
+      .filter(h => !h.carried_forward && isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
     /* 持续故障的构成(按失败类型拆开, 让摘要卡不必反推) */
     const faultStatusCounts = computed(() => ({
-      down: hosts.value.filter(h => isFault(h) && h.status === "down").length,
-      timeout: hosts.value.filter(h => isFault(h) && h.status === "timeout").length,
-      noaccess: hosts.value.filter(h => isFault(h) && h.status === "noaccess").length,
-      metric: hosts.value.filter(h => isFault(h) && (h.status === "crit" || h.status === "warn")).length,
+      down: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "down").length,
+      timeout: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "timeout").length,
+      noaccess: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "noaccess").length,
+      metric: hosts.value.filter(h => !h.carried_forward && isFault(h) && (h.status === "crit" || h.status === "warn")).length,
     }));
     /* 关注区默认只铺最严重的一批，避免异常机器多时把首屏吃光 */
     const ATTENTION_PREVIEW = 6;
@@ -1081,7 +1197,7 @@ createApp({
       return "";
     };
     const firingAlerts = computed(() => Object.entries(fleetAlerts.value)
-      .filter(([k, v]) => v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
+      .filter(([k, v]) => dataState.value === "KNOWN" && !stale.value && v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
       .map(([key, v]) => ({
         key, count: v.count || 1, msg: (v.msg || "").slice(0, 90),
         host: (v.host || key.split("/")[0]), check: (v.check || key.split("/")[1] || ""),
@@ -1094,7 +1210,7 @@ createApp({
     /* 信息级 firing(reach 的 optional/mobile 策略、drift 提示): 引擎在报, 但不叫醒人。
      * 徽章要把它算进去 —— 只写"6 条 firing"而 hub 实际 10 条, 数字对不上。 */
     const infoFiringAlerts = computed(() => Object.entries(fleetAlerts.value)
-      .filter(([k, v]) => v.status === "firing" && v.severity === "info").length);
+      .filter(([k, v]) => dataState.value === "KNOWN" && !stale.value && v.status === "firing" && v.severity === "info").length);
     const alertGroups = computed(() => [
       { id: "crit", label: "严重", items: firingAlerts.value.filter(a => a.severity === "crit" && !a.note) },
       { id: "warn", label: "警告", items: firingAlerts.value.filter(a => a.severity === "warn" && !a.note) },
@@ -1150,17 +1266,38 @@ createApp({
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot") {
           nodeTypeLabels.value = msg.node_type_labels || {};
-          hosts.value = Object.entries(msg.hosts || {}).map(([id, h]) => ({ id, ...h }));
-          age.value = msg.age_s; stale.value = msg.stale;
+          freshnessClock.value = Date.now();
+          const receiptElapsed = Number.isFinite(msg.age_s) ? msg.age_s : 0;
+          hosts.value = Object.entries(msg.hosts || {}).map(([id, h]) => ({ id, ...h, snapshot_age_s: h.snapshot_age_s ?? receiptElapsed, snapshot_received_at: freshnessClock.value }));
+          age.value = msg.age_s;
+          fleetSnapshotAge.value = Number.isFinite(msg.age_s) ? msg.age_s : null;
+          fleetStaleAfter.value = Number.isFinite(msg.stale_after_s) ? msg.stale_after_s : 900;
+          const validHosts = Object.values(hosts.value).filter(host => Number.isFinite(host.observation_age_s));
+          fleetSnapshotAt.value = Number.isFinite(msg.ts) ? msg.ts * 1000 : null;
+          const snapshotDataState = msg.data_state === "UNKNOWN" ? "UNKNOWN" : "KNOWN";
+          dataState.value = snapshotDataState;
+          const sampleTtl = fleetStaleAfter.value;
+          stale.value = snapshotDataState !== "KNOWN" || msg.stale || fleetSnapshotAt.value === null || validHosts.length === 0 || !isFleetSnapshotFresh(fleetSnapshotAt.value, fleetSnapshotAge.value, validHosts, freshnessClock.value, sampleTtl);
+          for (const [id, host] of Object.entries(msg.hosts || {})) {
+            if (host) {
+              const carriedForward = host.carried_forward === true || (msg.collection_scope === "partial" && Array.isArray(msg.selected_host_ids) && !msg.selected_host_ids.includes(id));
+              host.carried_forward = carriedForward;
+              const projectedHost = hosts.value.find(sample => sample.id === id);
+              if (projectedHost) projectedHost.carried_forward = carriedForward;
+            }
+          }
           collectorName.value = msg.collector || "";
-          customAlerts.value = msg.custom_alerts || [];
-          fleetAlerts.value = msg.fleet_alerts || {};
-          if (Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
+          if (snapshotDataState === "KNOWN") customAlerts.value = msg.custom_alerts || [];
+          if (snapshotDataState === "KNOWN") fleetAlerts.value = msg.fleet_alerts || {};
+          else if (msg.fleet_alerts && typeof msg.fleet_alerts === "object") {
+            fleetAlerts.value = Object.fromEntries(Object.entries(msg.fleet_alerts).map(([key, alert]) => [key, {...alert, status: "unknown", severity: "info", current_state: "UNKNOWN"}]));
+          }
+          if (snapshotDataState === "KNOWN" && Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
           if (detail.value && msg.hosts[detail.value.id]) {
             detail.value = { id: detail.value.id, ...msg.hosts[detail.value.id] };
           }
           if (tab.value === "topology") renderTopoSoon();
-        } else if (msg.type === "alerts") {
+        } else if (msg.type === "alerts" && dataState.value === "KNOWN") {
           customAlerts.value = msg.custom_alerts || [];
         } else if (msg.type === "topology") {
           renderTopo(msg);
@@ -1966,7 +2103,6 @@ createApp({
     }
     function syncServiceHealthPolling() {
       clearInterval(serviceHealthTimer);
-      clearInterval(centerTimer);
       if (tab.value !== "overview") return;
       loadServiceHealth();
       serviceHealthTimer = setInterval(loadServiceHealth, 30000);
@@ -2022,6 +2158,19 @@ createApp({
     watch(detailRange, () => { if (detail.value) drawDetailCharts(detail.value.id); });
 
     /* ── 生命周期 ── */
+    const onTabKeydown = (event, currentTab) => {
+      const tabs = ["center", "overview", "topology", "domains", "admin"];
+      const index = tabs.indexOf(currentTab);
+      const targetIndex = event.key === "ArrowRight" ? (index + 1) % tabs.length
+        : event.key === "ArrowLeft" ? (index - 1 + tabs.length) % tabs.length
+          : event.key === "Home" ? 0
+            : event.key === "End" ? tabs.length - 1
+              : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      tab.value = tabs[targetIndex];
+      document.getElementById("tab-" + tabs[targetIndex])?.focus();
+    };
     const onKeydown = e => {
       const tag = (e.target?.tagName || "").toUpperCase();
       const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
@@ -2039,14 +2188,26 @@ createApp({
       if (["1", "2", "3", "4", "5"].includes(e.key)) {
         const tabs = ["center", "overview", "topology", "domains", "admin"];
         tab.value = tabs[Number(e.key) - 1];
+        document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();
         return;
       }
-      if (detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();                     /* 模态内审查工作流: ←/→ 上一台/下一台 */
         detailHostNav(e.key === "ArrowLeft" ? -1 : 1);
       }
     };
     onMounted(async () => {
+      centerFreshnessTimer = setInterval(() => { centerFreshnessClock.value = Date.now(); }, 1000);
+      freshnessTimer = setInterval(() => {
+        freshnessClock.value = Date.now();
+        const elapsed = fleetSnapshotAt.value === null ? null : Math.max(0, Date.now() / 1000 - fleetSnapshotAt.value / 1000);
+        age.value = elapsed;
+        const currentAge = host => projectedObservationAge(host);
+        const ttl = fleetStaleAfter.value;
+        const knownCurrent = hosts.value.filter(host => typeof host.observation_age_s === "number" && currentAge(host) <= ttl && !host.carried_forward).length;
+        stale.value = dataState.value !== "KNOWN" || elapsed === null || elapsed > ttl || knownCurrent === 0
+          || !isFleetSnapshotFresh(fleetSnapshotAt.value, elapsed, hosts.value, Date.now(), ttl);
+      }, 1000);
       const url = readUrlState();
       if (url.tab && ["center", "overview", "topology", "domains", "admin"].includes(url.tab)) tab.value = url.tab;
       if (url.view && ["sites", "graph"].includes(url.view)) topoView.value = url.view;
@@ -2072,6 +2233,7 @@ createApp({
       } catch { /* WS 快照会带 */ }
       loadTopo();
       loadFleetTrend();
+      loadCenter();
       if (tab.value === "domains") loadDomains();
       fleetTimer = setInterval(() => { if (tab.value === "overview") loadFleetTrend(); }, 60000);
       topoTimer = setInterval(() => { if (tab.value === "topology") loadTopo(); }, 60000);
@@ -2093,6 +2255,8 @@ createApp({
       }
     });
     onBeforeUnmount(() => {
+      clearInterval(centerFreshnessTimer);
+      clearInterval(freshnessTimer);
       clearInterval(serviceHealthTimer);
       const pendingServiceHealth = serviceHealthRequest;
       serviceHealthRequest = null;
@@ -2105,7 +2269,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, center, centerBackup, centerLoading, centerHealth, firingDetail, centerAge, guardBadCount, loadCenter, stale, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, onTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), attentionUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,
@@ -2139,12 +2303,13 @@ createApp({
       marginText, marginClass,
       hasMetrics, isExpectedOffline, isNotCollected, isTransient, isFault, isProblem,
       faultCount, transientCount, realDownCount, expectedOfflineCount, notCollectedCount, faultStatusCounts,
-      countBy, countTier, upRatio, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
+      countBy, liveCountBy, liveUpCount, liveHostCount, liveSampledHosts, countTier, upRatio, freshnessAdjustedUp, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
       pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
       openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
       fmt1, fmt0, pct, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,
       observationSummary, observationSourceText, observationResultText,
+      isFleetSnapshotFresh, projectedObservationAge, lastKnownUpCount, lastKnownHostCount,
     };
   },
 }).mount("#app");

@@ -113,6 +113,77 @@ class UiContract(unittest.TestCase):
         for needle in ('observation_source', 'observation_result'):
             self.assertIn(needle, script, f'app.js 未读取观测字段: {needle}')
 
+    def test_hawkui_center_rejects_zero_healthy_state_for_unknown_provider(self):
+        script = (WEB / "app.js").read_text()
+        text = html()
+        self.assertIn('dataState: "UNKNOWN"', script)
+        self.assertIn('cRes.data?.firing_details?.state === "KNOWN" && Array.isArray(cRes.data?.firing_details?.items)', script)
+        self.assertIn('centerHealth.value = validatedDeps', script)
+        self.assertIn('if (tab.value === "center") loadCenter()', script)
+        self.assertIn('productEntriesStale = computed(() => (Number.isFinite(center.value.productEntriesReceivedAt)', script)
+        self.assertIn('host.carried_forward = carriedForward', script)
+        self.assertIn("center.dataState !== 'KNOWN' || !center.prometheus", text)
+        self.assertIn("center.lastSuccessfulCenterTs ? centerAge : '无成功记录'", text)
+        self.assertNotIn("fmtAge(centerAge)", text)
+        self.assertIn("guardUnknownCount ? 'unknown'", text)
+        self.assertIn("角色：导航门户（注册）", text)
+        self.assertIn("项目治理（独立域）", text)
+        self.assertIn("Monitoring &amp; logs", text)
+        self.assertIn("采集数据过期 · 当前未知", text)
+        self.assertIn("center.productEntriesState === 'ERROR'", text)
+        self.assertIn("firingDetailUnavailable", text)
+
+    def test_product_entry_staleness_keeps_navigation_links_visible(self):
+        script = (WEB / "app.js").read_text()
+        text = html()
+        self.assertIn("if (!Array.isArray(entries)) return null", script)
+        self.assertNotIn("if (!Array.isArray(entries) || productEntriesStale.value) return null", script)
+        self.assertIn("入口观测已过期；以下链接保留仅作导航", text)
+        self.assertIn("if (productEntriesStale.value) return \"观测过期 · 仅作历史参考\";", script)
+        self.assertIn("entryProbeNote", text)
+
+    def test_stale_snapshot_never_presents_last_known_alert_counts_as_current(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn("v-if=\"attentionUnknown\" class=\"attention\"", text)
+        self.assertIn("stale ? '采集数据过期 · 当前未知' : '采集新鲜度'", text)
+        self.assertIn('dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length', script)
+        self.assertIn('dataState.value === "KNOWN" && !stale.value && v.status === "firing"', script)
+        self.assertIn('current_state: "UNKNOWN"', script)
+        self.assertIn('firingDetailUnavailable', script)
+        self.assertIn('cRes.data?.firing_details?.state === "KNOWN"', script)
+        self.assertIn("overviewSnapshotUnknown ? '待处置数未知' : firingAlerts.length + ' 条待处置'", text)
+        self.assertIn("overviewSnapshotUnknown ? '命中数未知' : thresholdHitCount + ' 台命中'", text)
+        self.assertIn("当前待处理状态未知", text)
+        self.assertIn(":class=\"stale ? 'idle' : attention.length ? 'crit' : 'idle'\"", text)
+        self.assertIn("v-if=\"transientCount && !attentionUnknown\"", text)
+        self.assertIn("stale || attentionUnknown ? '—' : attention.length", text)
+        self.assertIn("分类计数未知 · 最近成功快照仅供历史参考", text)
+        self.assertIn("T0 核心节点（未知）", text)
+        self.assertIn('status: "unknown"', script)
+        self.assertIn("v-if=\"!attentionUnknown\"", text)
+
+    def test_main_tablist_exposes_selection_panels_and_mobile_reflow(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        style = css()
+        self.assertIn('aria-label="HawkUI主视图"', text)
+        self.assertIn(':aria-selected="tab===\'overview\'"', text)
+        self.assertIn('aria-controls="panel-overview"', text)
+        self.assertIn('@keydown="onTabKeydown($event, \'overview\')"', text)
+        self.assertIn('role="tabpanel" aria-labelledby="tab-overview"', text)
+        self.assertIn('class="tabs-ext-group"', text)
+        self.assertIn('const onTabKeydown', script)
+        self.assertIn('event.key === "ArrowRight"', script)
+        self.assertIn('event.key === "Home"', script)
+        # 420px 块必须晚于 900px 块, 否则同特异性下会被 900px 规则整体遮蔽。
+        wide = style.index('@media (max-width: 900px)')
+        narrow = style.index('@media (max-width: 420px)')
+        self.assertGreater(narrow, wide, '420px 媒体查询块必须位于 900px 块之后')
+        self.assertIn('document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();', script)
+        self.assertIn('!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")', script)
+        self.assertIn('@media (max-width: 420px)', style)
+
     def test_expected_offline_is_projected_from_inventory(self):
         """清单声明 expected_offline 的主机 ⇒ 快照带该标记(离线属预期, 不是故障)。"""
         tree = ast.parse((ROOT / 'hawkui' / 'server.py').read_text())
@@ -128,6 +199,7 @@ class UiContract(unittest.TestCase):
             },
             'NODE_TYPE_LABELS': {}, 'NODE_TYPES_BY_HOST': {},
             'read_state': lambda: state,
+            '_cache': {'state_error': None},
             'resolve_ssh_alias': lambda hid: '',
             'read_fleet_alerts': lambda: {},
             'evaluate_thresholds': lambda: [],
@@ -223,7 +295,7 @@ class UiContract(unittest.TestCase):
         text = html()
         self.assertIn('transient', text, '模板缺少瞬时抖动卡片样式类')
         self.assertIn('瞬时抖动', text, '模板缺少瞬时抖动文案')
-        self.assertIn('按清单不采集', text, '模板缺少按清单不采集文案')
+        self.assertIn('faultStatusCounts', script, '脚本缺少持续故障分层统计')
         # 徽章必须按主机对象取色, 传字符串会让色调恒为 idle
         self.assertNotIn('statusPill(h.status)', text, 'statusPill 被当作字符串调用')
 

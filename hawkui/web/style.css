@@ -120,6 +120,9 @@ body {
 .mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; }
 
 /* ══════════════ 2. 顶栏 ══════════════ */
+.tabs-wrap { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-width: 0; }
+.tabs { display: flex; flex-wrap: wrap; gap: var(--s1); margin-left: auto; }
+.tabs-ext-group { display: flex; flex: 0 0 auto; gap: var(--s1); }
 .topbar {
   position: sticky; top: 0; z-index: 50;
   display: flex; align-items: center; gap: var(--s3) var(--s4);
@@ -197,7 +200,6 @@ body {
 .pulse-seg.idle { background: var(--idle); opacity: .32; }
 .pulse-seg.expected-offline { background: var(--idle); opacity: .2; }
 
-.tabs { display: flex; gap: var(--s1); margin-left: auto; }
 .tabs button {
   background: none; border: 1px solid transparent; color: var(--ink-3);
   font-size: var(--fs-13); font-family: inherit;
@@ -1091,8 +1093,19 @@ body {
   #app { padding: 0 var(--s4) var(--s6); }
   .topbar { flex-wrap: wrap; }
   .headline { order: 3; width: 100%; }
-  .tabs { margin-left: auto; }
+  .tabs-wrap { order: 4; width: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .tabs { margin-left: 0; min-width: 0; }
+  .tabs button, .tabs-ext-group .tabs-ext { padding-inline: var(--s3); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+}
+
+@media (max-width: 420px) {
+  #app { padding: 0 var(--s3) var(--s6); }
+  .tabs { width: 100%; margin-left: 0; }
+  .tabs button { flex: 1 1 auto; min-width: 0; padding-inline: var(--s2); }
+  .tabs-ext-group { width: 100%; }
+  .tabs-ext-group .tabs-ext { flex: 1 1 0; justify-content: center; min-width: 0; padding-inline: var(--s2); }
+  .topbar { align-items: flex-start; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1508,12 +1521,14 @@ body {
 .btn-refresh:hover { background: var(--surface-2); }
 .btn-refresh:disabled { opacity: .5; cursor: default; }
 
+.stale-summary-banner { grid-column: 1 / -1; margin: 0; padding: var(--s3) var(--s4); border: 1px solid var(--border-2); border-radius: var(--r-card); background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-13); }
 .center-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s4); margin-bottom: var(--s6); }
 .center-card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card);
   padding: var(--s5); display: flex; flex-direction: column; gap: var(--s2);
 }
 .center-card.ok { border-left: 3px solid var(--ok, #22c55e); }
+.center-card.unknown { border-left: 3px solid var(--border-2); background: var(--surface-2); }
 .center-card.warn { border-left: 3px solid var(--warn, #f59e0b); }
 .center-card.crit { border-left: 3px solid var(--crit, #ef4444); }
 .cc-label { font-size: var(--fs-12); color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
@@ -1536,6 +1551,16 @@ body {
 .ct-badge.crit { background: rgba(239,68,68,.12); color: #dc2626; }
 .ct-badge.unknown { background: var(--surface-3); color: var(--ink-3); }
 .ct-stale { color: var(--crit, #ef4444); }
+.product-entry-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s4); }
+.product-entry-group { min-width: 0; padding: var(--s4); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-card); }
+.product-entry-group h3 { margin: 0 0 var(--s3); font-size: var(--fs-14); color: var(--ink-2); }
+.product-entry-list { display: grid; gap: var(--s2); }
+.product-entry-list .ct-link { display: flex; flex-direction: column; gap: var(--s1); }
+.product-entry-list .ct-link small { color: var(--ink-3); font-size: var(--fs-12); }
+.product-entry-list .ct-link.unknown { border-color: var(--border-2); color: var(--ink-2); }
+.product-entry-list .ct-link.unavailable { border-color: var(--warn, #f59e0b); }
+.product-entry-list .ct-link[aria-disabled="true"] { opacity: .7; cursor: default; }
+@media (max-width: 720px) { .product-entry-groups { grid-template-columns: 1fr; } }
 
 .center-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .ct-chip {

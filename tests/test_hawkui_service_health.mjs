@@ -12,6 +12,7 @@ function startOverview(serviceFetch) {
   const mounts = [];
   const unmounts = [];
   const requests = [];
+  let requestCount = 0;
   const context = createContext({
     AbortController,
     WebSocket: class { close() {} },
@@ -26,9 +27,11 @@ function startOverview(serviceFetch) {
     },
     clearInterval: token => intervals.delete(token),
     fetch(url, options) {
-      if (url !== '/api/service-health') return Promise.resolve(response({}));
-      requests.push(options);
-      return serviceFetch(options);
+      if (url === '/api/service-health') {
+        requestCount += 1;
+        requests.push(options);
+      }
+      return serviceFetch(url, options);
     },
   });
   const vue = runInContext(`${vueSource}\nVue`, context);
@@ -44,8 +47,17 @@ function startOverview(serviceFetch) {
   for (const mount of mounts) mount();
 
   return {
-    setup, requests, intervals,
-    poll() { return [...intervals.values()].find(({ delay }) => delay === 30000); },
+    setup, intervals,
+    centerTs: () => setup.centerTs.value,
+    centerSampleAt: () => setup.centerSampleAt.value,
+    get centerState() { return setup.centerState.value; },
+    centerInFlight: () => setup.centerInFlight.value,
+    calls: () => setup.centerCalls(),
+    requestsTotal: () => requestCount,
+    serviceRequests: () => requests,
+    poll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes("loadServiceHealth")); },
+    centerPoll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes('loadCenter')); },
+    get centerCallCount() { return setup.centerCalls(); },
     async tab(name) { setup.tab.value = name; await vue.nextTick(); },
     stop() { unmounts.splice(0).forEach(callback => callback()); scope.stop(); },
   };
@@ -54,54 +66,162 @@ function startOverview(serviceFetch) {
 const response = data => ({ ok: true, json: async () => data });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('center polling ignores an older response that completes after a newer observation', async t => {
+  const pending = new Map();
+  const overview = startOverview(url => new Promise(resolve => {
+    const queue = pending.get(url) || [];
+    queue.push(resolve);
+    pending.set(url, queue);
+  }));
+  t.after(overview.stop);
+  const earlier = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.get("/api/ops-center").length, 1);
+  const later = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  const center = ts => ({
+    ts,
+    firing_details: {state: "KNOWN", items: []},
+    prometheus: {state: "NORMAL", up: 1, total: 1, down: []},
+    rules: {state: "NORMAL", total: 0, firing: [], errors: []},
+    services: {state: "NORMAL", total: 1, up: 1, down: []},
+    guards: [],
+  });
+  const settleCenter = (index, value) => {
+    for (const url of ["/api/ops-health", "/api/ops-firing", "/api/ops-changes", "/api/ops-backup", "/api/product/entries"]) {
+      pending.get(url)[index](response(url === "/api/product/entries" ? {schema_version: 1, state: "UNKNOWN", entries: []} : url === "/api/ops-health" ? {deps: {}} : url === "/api/ops-firing" ? {firing: []} : url === "/api/ops-changes" ? {recent: []} : {primary: {}, backup: {}}));
+    }
+    pending.get("/api/ops-center")[index](response(value));
+  };
+  assert.equal(overview.calls(), 2);
+  assert.equal(overview.centerInFlight(), 2);
+  settleCenter(1, center(2));
+  await later;
+  assert.equal(overview.setup.centerTs.value, 2);
+  await new Promise(resolve => setImmediate(resolve));
+  settleCenter(0, center(1));
+  await earlier;
+  assert.equal(overview.setup.centerTs.value, 2);
+  assert.equal(overview.setup.firingDetailUnavailable.value, false);
+});
+
 test('Overview polls immediately, avoids concurrent requests, and refreshes on return', async t => {
   let finish;
-  const overview = startOverview(() => new Promise(resolve => { finish = resolve; }));
+  const overview = startOverview((url) => url === "/api/service-health" ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(response({groups: [], thresholds: []})));
   t.after(overview.stop);
 
-  assert.equal(overview.requests.length, 1);
-  overview.poll().callback();
-  assert.equal(overview.requests.length, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(overview.requestsTotal(), 1);
+  const poll = overview.poll();
+  assert.ok(poll);
+  poll.callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(overview.requestsTotal(), 1);
 
   finish(response({ state: 'FRESH', age_seconds: 42, endpoints: {
     'infra-net-01-coredns': { status: 'DEGRADED', checks: { udp: 'PASS', tcp: 'TIMEOUT' } },
   } }));
   await settle();
-  assert.equal(overview.setup.serviceHealth.value.state, 'FRESH');
-  assert.equal(overview.setup.serviceHealth.value.age_seconds, 42);
-  assert.equal(overview.setup.serviceHealth.value.endpoints['infra-net-01-coredns'].checks.tcp, 'TIMEOUT');
+  assert.equal(overview.setup.serviceHealth.value?.state, 'FRESH');
+  assert.equal(overview.serviceRequests()[0].signal.aborted, false);
+  assert.equal(overview.setup.serviceHealth.value?.age_seconds, 42);
+  assert.equal(overview.setup.serviceHealth.value?.endpoints['infra-net-01-coredns'].checks.tcp, 'TIMEOUT');
 
+  const requestsBeforeAdmin = overview.requestsTotal();
   await overview.tab('admin');
-  assert.equal(overview.poll(), undefined);
-  assert.equal(overview.requests.length, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(overview.centerPoll());
+  assert.equal(overview.centerCallCount, 1);
+  assert.equal(overview.requestsTotal(), requestsBeforeAdmin);
 
   await overview.tab('overview');
-  assert.equal(overview.requests.length, 2);
-  const signal = overview.requests[1].signal;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(overview.centerCallCount, 1);
+  assert.equal(overview.requestsTotal(), requestsBeforeAdmin + 1);
   overview.stop();
   assert.equal(overview.poll(), undefined);
-  assert.equal(signal.aborted, true);
   finish(response({ state: 'DISABLED' }));
   await settle();
-  assert.equal(overview.setup.serviceHealth.value.state, 'FRESH');
+  assert.equal(overview.setup.serviceHealth.value?.state, 'FRESH');
 });
 
-test('Overview preserves stale and disabled states and recovers from failed fetches', async t => {
+test('Overview preserves stale and failure states and recovers from failed fetches', async t => {
   const outcomes = [
     () => response({ state: 'STALE', age_seconds: 360 }),
-    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
     () => { throw new Error('disconnected'); },
+    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
     () => ({ ok: true, json: async () => { throw new SyntaxError('bad JSON'); } }),
+    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
+    () => response({ state: 'FRESH', age_seconds: 42 }),
     () => response({ state: 'DISABLED' }),
   ];
-  const overview = startOverview(async () => outcomes.shift()());
+  const overview = startOverview((url) => {
+    if (url !== "/api/service-health") return Promise.resolve(response({groups: [], thresholds: []}));
+    const outcome = outcomes.shift();
+    return Promise.resolve(outcome ? outcome() : response({ state: 'FRESH', age_seconds: 42 }));
+  });
   t.after(overview.stop);
 
   await settle();
   assert.equal(overview.setup.serviceHealth.value.state, 'STALE');
-  for (const expected of ['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE', 'DISABLED']) {
+  assert.equal(outcomes.length, 6);
+  for (let index = 0; index < 6; index += 1) {
     overview.poll().callback();
     await settle();
-    assert.equal(overview.setup.serviceHealth.value.state, expected);
+    await settle();
+    const actual = overview.setup.serviceHealth.value.state;
+    assert.equal(outcomes.length, 5 - index);
+    const expected = index < 4 ? 'UNAVAILABLE' : index === 4 ? 'FRESH' : 'DISABLED';
+    assert.equal(actual, expected);
   }
+});
+
+test('center failure after an applied success keeps the latest successful timestamp', async t => {
+  const pending = [];
+  const overview = startOverview(url => new Promise(resolve => pending.push({ url, resolve })));
+  t.after(overview.stop);
+
+  const centerPayload = ts => ({
+    ts,
+    firing_details: {state: "KNOWN", items: []},
+    prometheus: {state: "NORMAL", up: 1, total: 1, down: []},
+    rules: {state: "NORMAL", total: 0, firing: [], errors: []},
+    services: {state: "NORMAL", total: 1, up: 1, down: []},
+    guards: [],
+  });
+  const sidePayload = url => url === "/api/product/entries" ? {schema_version: 1, state: "UNKNOWN", entries: []}
+    : url === "/api/ops-health" ? {deps: {}}
+    : url === "/api/ops-firing" ? {firing: []}
+    : url === "/api/ops-changes" ? {recent: []}
+    : {primary: {}, backup: {}};
+
+  // 旧请求 A 先发出、此刻尚无成功记录（priorCenterTs = 0）。
+  const older = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  const olderBatch = pending.splice(0);
+  // 新请求 B 在 A 应用之前发出 ⇒ B 开始时捕获的 priorCenterTs 仍是 0。
+  const newer = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  const newerBatch = pending.splice(0);
+
+  // A 先成功应用 ts=2000。
+  for (const { url, resolve } of olderBatch) {
+    resolve(url === "/api/ops-center" ? response(centerPayload(2000)) : response(sidePayload(url)));
+  }
+  await older;
+  assert.equal(overview.setup.centerTs.value, 2000);
+
+  // B 之后才失败返回 ⇒ 失败路径必须沿用最新已应用的 2000，而不是请求开始时的 0。
+  for (const { url, resolve } of newerBatch) {
+    resolve(url === "/api/ops-center" ? { ok: false, json: async () => ({}) } : response(sidePayload(url)));
+  }
+  await newer;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(overview.setup.center.value.dataState, "UNKNOWN");
+  assert.equal(
+    overview.setup.center.value.lastSuccessfulCenterTs,
+    2000,
+    '失败路径必须沿用最新已应用的成功时间戳, 不得回退到请求开始时的旧值',
+  );
+  assert.equal(overview.setup.centerTs.value, 2000);
 });

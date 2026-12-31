@@ -872,8 +872,8 @@
       <div class="section-head"><h2>产品入口</h2><span class="section-sub">与 fleet 运行健康分离，不证明目标应用可用</span></div>
       <p v-if="center.productEntriesState === 'ERROR'" class="center-note">入口目录配置错误；固定工具链接仍可通过上方现有入口访问。</p>
       <p v-else-if="center.productEntriesState !== 'KNOWN'" class="center-note">入口目录未知；已验证入口暂不展示。</p>
-      <p v-else-if="productEntriesStale" class="center-note">入口观测已过期；以下链接保留仅作导航，端点状态不代表当前健康。</p>
-      <div v-else-if="productEntryGroups" class="product-entry-groups">
+      <p v-if="center.productEntriesState === 'KNOWN' && productEntriesStale" class="center-note">入口观测已过期；以下链接保留仅作导航，端点状态不代表当前健康。</p>
+      <div v-if="center.productEntriesState === 'KNOWN' && productEntryGroups" class="product-entry-groups">
         <section class="product-entry-group" aria-label="Fleet Ops 工具">
           <h3>Fleet Ops</h3>
           <div class="product-entry-list">

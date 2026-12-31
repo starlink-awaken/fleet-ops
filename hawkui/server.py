@@ -202,6 +202,12 @@ def read_state() -> dict:
                 raise ValueError("invalid_snapshot_shape")
             if not isinstance(candidate.get("ts"), (int, float)) or isinstance(candidate.get("ts"), bool) or not math.isfinite(candidate["ts"]) or candidate["ts"] <= 0:
                 raise ValueError("invalid_snapshot_timestamp")
+            if candidate.get("selected_host_ids") is not None and not isinstance(candidate.get("selected_host_ids"), list):
+                raise ValueError("invalid_snapshot_selected_hosts")
+            # NaN / Infinity 能被 json.loads 读进来，但 json.dumps 会原样吐回去 ——
+            # 那不是合法 JSON，浏览器端 JSON.parse 会整份快照解析失败。
+            # 因此要求整份快照可严格序列化（allow_nan=False 遇到非有限数值即抛 ValueError）。
+            json.dumps(candidate, allow_nan=False)
             _cache["state"] = candidate
             _cache["state_mtime"] = mtime
             _cache["state_error"] = None

@@ -555,7 +555,9 @@ createApp({
         centerBackup: bRes.ok && bRes.data?.primary && bRes.data?.backup ? bRes.data : null,
         dataState: centerShapeValid ? "KNOWN" : "UNKNOWN",
         dataError: centerShapeValid ? null : "中枢数据不可用",
-        lastSuccessfulCenterTs: centerShapeValid && Number.isFinite(cRes.data?.ts) ? cRes.data.ts : priorCenterTs,
+        // 失败路径必须取「此刻最新已应用」的成功时间戳, 而不是请求开始时的快照:
+        // A 成功已应用后 B 才失败时, 用请求开始时的旧值会把最近成功记录抹成"尚无成功读取"。
+        lastSuccessfulCenterTs: centerShapeValid && Number.isFinite(cRes.data?.ts) ? cRes.data.ts : (centerTs.value || priorCenterTs),
         productEntries: entriesRes.ok && entriesRes.data?.schema_version === 1 && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)
           ? entriesRes.data.entries.filter(entry => entry && typeof entry.id === "string" && typeof entry.domain === "string" && ["fleet-ops", "project-governance"].includes(entry.domain) && (entry.access === "desktop" ? entry.href === null && entry.probe?.state === "UNKNOWN" : typeof entry.href === "string" && entry.href.length < 512 && !/[\r\n]/.test(entry.href)) && entry.probe && ["KNOWN", "UNKNOWN", "STALE", "UNAVAILABLE", "NOT_CONFIGURED"].includes(entry.probe.state) && (entry.probe.state !== "KNOWN" || Number.isFinite(entry.probe.observed_at))) : null,
         productEntriesState: entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN",

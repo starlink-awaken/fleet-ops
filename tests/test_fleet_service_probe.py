@@ -102,5 +102,39 @@ class FleetServiceProbeTests(unittest.TestCase):
         self.assertIn("fleet_service_probe_last_success_timestamp_seconds NaN", probe.render_metrics())
 
 
+    def test_daemon_startup_survives_first_refresh_failure_and_keeps_listener(self):
+        """常驻模式首轮 refresh 失败（如注册表不可读）不得让进程退出：
+        监听必须先建立并活着，后台线程继续重试。"""
+        import threading
+        calls = {"refresh": 0}
+        started = threading.Event()
+
+        def failing_refresh():
+            calls["refresh"] += 1
+            raise ValueError("unprobeable exposed services: boom")
+
+        def fake_serve_forever(self=None):
+            started.set()
+            raise KeyboardInterrupt
+
+        class FakeThread:
+            def __init__(self, *args, **kwargs):
+                calls["thread"] = calls.get("thread", 0) + 1
+            def start(self):
+                calls["started"] = calls.get("started", 0) + 1
+
+        with patch.object(probe, "refresh", side_effect=failing_refresh), \
+             patch.object(probe.http.server.HTTPServer, "serve_forever", fake_serve_forever), \
+             patch.object(probe.threading, "Thread", FakeThread), \
+             patch.object(probe.sys, "argv", ["fleet_service_probe", "--port", "0"]):
+            try:
+                probe.main()
+            except KeyboardInterrupt:
+                pass
+        self.assertTrue(started.is_set(), "监听必须在刷新失败时仍然建立")
+        self.assertGreaterEqual(calls["refresh"], 0)
+        self.assertGreaterEqual(calls.get("started", 0), 1, "后台刷新线程必须已启动")
+
+
 if __name__ == "__main__":
     unittest.main()

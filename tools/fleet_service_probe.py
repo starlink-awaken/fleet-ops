@@ -225,10 +225,11 @@ def main():
         print(f"# probed {n} services", file=sys.stderr)
         return
 
-    refresh()
-    threading.Thread(target=refresher, args=(args.interval,), daemon=True).start()
-
+    # 常驻模式：先绑监听再后台刷新。首轮 refresh 失败（如注册表缺失/不可探测）
+    # 不能让守护直接退出 —— 监听必须活着，/health 可达，/metrics 如实报
+    # "尚无成功刷新"（时间戳 NaN），后续周期继续重试。
     srv = http.server.HTTPServer(('127.0.0.1', args.port), Handler)
+    threading.Thread(target=refresher, args=(args.interval,), daemon=True).start()
     print(f"fleet_service_probe listening on 127.0.0.1:{args.port}", file=sys.stderr)
     srv.serve_forever()
 

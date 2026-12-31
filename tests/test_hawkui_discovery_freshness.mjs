@@ -97,15 +97,6 @@ function mountDiscovery() {
       context.__wsInstances.at(-1).emit({type: "snapshot", hosts, ts: value.ts, age_s: snapshotAge, stale_after_s: 900});
       return vue.nextTick();
     },
-    pushMalformedState() {
-      const hosts = {
-        "infra-ops-01": {id: "infra-ops-01", state: "up", status: "crit", breaches: {cpu_used_pct: "crit"}, observation_age_s: 0, collection_state: "collected", collected: true},
-        "infra-ops-02": {id: "infra-ops-02", state: "down", status: "down", carried_forward: true, observation_age_s: 60, collection_state: "collected", collected: true},
-      };
-      const alerts = [{host: "infra-ops-01", metric: "cpu_used_pct", severity: "crit"}];
-      context.__latestWebSocket.onmessage({data: JSON.stringify({type: "snapshot", ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"], data_state: "UNKNOWN", state_error: "invalid_snapshot", hosts, custom_alerts: alerts, fleet_alerts: {cpu: {state: "firing"}}, thresholds: [], collector: "test"})});
-      return vue.nextTick();
-    },
     push(value) {
       const host = { ...value, id: 'infra-ops-01', tailnet_device_discovery: value, observation_age_s: 0 };
       const message = { type: "snapshot", hosts: { "infra-ops-01": host }, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "full", selected_host_ids: ["infra-ops-01"], collector: "test" };
@@ -225,4 +216,96 @@ test('new discovery samples replace the expiration deadline without delaying rec
   assert.equal(discovery.view.receipts.total, 1);
   await discovery.advanceTo(base + 11 * minute);
   assert.equal(discovery.view.receipts.total, undefined);
+});
+
+/* ── 产品入口目录：过期必须保留导航链接，未知/错误必须不展示 ── */
+
+const decodeEntities = value => String(value)
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+const makeDecoderElement = () => {
+  const element = { _html: '', children: [] };
+  Object.defineProperty(element, 'innerHTML', {
+    get() { return element._html; },
+    set(value) {
+      element._html = String(value);
+      const match = /<div foo="([^"]*)"/.exec(element._html);
+      element.children = [{ getAttribute: name => (name === 'foo' ? (match ? match[1] : '') : null) }];
+    },
+  });
+  Object.defineProperty(element, 'textContent', {
+    get() { return decodeEntities(element._html.replace(/<[^>]*>/g, '')); },
+    set(value) { element._html = String(value); },
+  });
+  return element;
+};
+
+function compileProductEntryBlock() {
+  const html = read('index.html');
+  const start = html.indexOf('<section class="center-section" aria-label="工具入口目录">');
+  assert.ok(start >= 0, '产品入口区块必须存在');
+  let depth = 0;
+  let index = start;
+  for (; index < html.length; index += 1) {
+    if (html.startsWith('<section', index)) { depth += 1; index += 7; continue; }
+    if (html.startsWith('</section>', index)) {
+      depth -= 1;
+      index += 8;
+      if (depth === 0) break;
+      continue;
+    }
+  }
+  const context = createContext({ console, document: { createElement: () => makeDecoderElement() } });
+  const vue = runInContext(`${read('vendor/vue.global.prod.js')}\nVue`, context);
+  return vue.compile(html.slice(start, index + 1));
+}
+
+function renderProductEntries(render, overrides) {
+  const entry = {
+    id: 'hawkui-fleet', label: 'HawkUI', role: 'ops', owner_state: 'KNOWN',
+    href: 'http://127.0.0.1:9100', access: 'web',
+    probe: { state: 'KNOWN', observed_at: Math.floor(Date.now() / 1000), reason: 'ok' }, stale_after_s: 60,
+  };
+  const state = {
+    center: { productEntriesState: 'KNOWN' },
+    productEntriesStale: true,
+    productEntryGroups: { fleetOps: [entry], monitoring: [entry], governance: [entry], unverified: [entry] },
+    entryProbeNote: () => '观测过期 · 仅作历史参考',
+    fmtAge: seconds => String(seconds),
+    ...overrides,
+  };
+  const collected = { anchors: 0, notes: 0, text: [] };
+  const walk = node => {
+    if (node == null || typeof node === 'boolean') return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (typeof node === 'string' || typeof node === 'number') { collected.text.push(String(node)); return; }
+    if (node.type === 'a') collected.anchors += 1;
+    if (node.type === 'p') collected.notes += 1;
+    if (node.children) walk(node.children);
+  };
+  walk(render.call(null, state, {}));
+  collected.joined = collected.text.join('');
+  return collected;
+}
+
+test('stale product-entry observations keep navigation links and mark them expired', () => {
+  const render = compileProductEntryBlock();
+  const stale = renderProductEntries(render, { productEntriesStale: true });
+  assert.equal(stale.anchors, 4, '过期时必须保留已验证的导航入口');
+  assert.equal(stale.notes, 1, '过期说明必须同时出现');
+  assert.match(stale.joined, /入口观测已过期/);
+
+  const fresh = renderProductEntries(render, { productEntriesStale: false });
+  assert.equal(fresh.anchors, 4);
+  assert.equal(fresh.notes, 0, '新鲜时不应出现过期说明');
+});
+
+test('unknown or errored product-entry catalog never renders unverified links', () => {
+  const render = compileProductEntryBlock();
+  for (const productEntriesState of ['UNKNOWN', 'ERROR']) {
+    const rendered = renderProductEntries(render, { center: { productEntriesState } });
+    assert.equal(rendered.anchors, 0, `${productEntriesState} 不得渲染入口链接`);
+    assert.equal(rendered.notes, 1);
+  }
 });

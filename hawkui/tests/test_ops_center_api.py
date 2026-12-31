@@ -219,6 +219,9 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
                     '{"hosts":{},"ts":0}',
                     '{"hosts":{"node":null}}',
                     '{"hosts":{"node":{"state":"up","breaches":["warn"]}}}',
+                    '{"hosts":{"node":{"state":"up","breaches":{}}},"ts":1700000000,"selected_host_ids":"node"}',
+                    '{"hosts":{"node":{"state":"up","breaches":{},"metrics":{"cpu_used_pct":NaN}}},"ts":1700000000}',
+                    '{"hosts":{"node":{"state":"up","breaches":{},"attempted_at":Infinity}},"ts":1700000000}',
                 ), start=1):
                     state_file.write_text(bad_snapshot)
                     os.utime(state_file, (last_good["ts"] + offset, last_good["ts"] + offset))

@@ -175,3 +175,53 @@ test('Overview preserves stale and failure states and recovers from failed fetch
     assert.equal(actual, expected);
   }
 });
+
+test('center failure after an applied success keeps the latest successful timestamp', async t => {
+  const pending = [];
+  const overview = startOverview(url => new Promise(resolve => pending.push({ url, resolve })));
+  t.after(overview.stop);
+
+  const centerPayload = ts => ({
+    ts,
+    firing_details: {state: "KNOWN", items: []},
+    prometheus: {state: "NORMAL", up: 1, total: 1, down: []},
+    rules: {state: "NORMAL", total: 0, firing: [], errors: []},
+    services: {state: "NORMAL", total: 1, up: 1, down: []},
+    guards: [],
+  });
+  const sidePayload = url => url === "/api/product/entries" ? {schema_version: 1, state: "UNKNOWN", entries: []}
+    : url === "/api/ops-health" ? {deps: {}}
+    : url === "/api/ops-firing" ? {firing: []}
+    : url === "/api/ops-changes" ? {recent: []}
+    : {primary: {}, backup: {}};
+
+  // 旧请求 A 先发出、此刻尚无成功记录（priorCenterTs = 0）。
+  const older = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  const olderBatch = pending.splice(0);
+  // 新请求 B 在 A 应用之前发出 ⇒ B 开始时捕获的 priorCenterTs 仍是 0。
+  const newer = overview.setup.loadCenter();
+  await new Promise(resolve => setImmediate(resolve));
+  const newerBatch = pending.splice(0);
+
+  // A 先成功应用 ts=2000。
+  for (const { url, resolve } of olderBatch) {
+    resolve(url === "/api/ops-center" ? response(centerPayload(2000)) : response(sidePayload(url)));
+  }
+  await older;
+  assert.equal(overview.setup.centerTs.value, 2000);
+
+  // B 之后才失败返回 ⇒ 失败路径必须沿用最新已应用的 2000，而不是请求开始时的 0。
+  for (const { url, resolve } of newerBatch) {
+    resolve(url === "/api/ops-center" ? { ok: false, json: async () => ({}) } : response(sidePayload(url)));
+  }
+  await newer;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(overview.setup.center.value.dataState, "UNKNOWN");
+  assert.equal(
+    overview.setup.center.value.lastSuccessfulCenterTs,
+    2000,
+    '失败路径必须沿用最新已应用的成功时间戳, 不得回退到请求开始时的旧值',
+  );
+  assert.equal(overview.setup.centerTs.value, 2000);
+});

@@ -138,6 +138,59 @@ blocked() {
 command -v git >/dev/null 2>&1 || blocked 4 "git 不在 PATH"
 cd "$REPO" || blocked 4 "进不去仓目录: $REPO"
 
+# 解释器门禁提前到 fetch 之前：下面的 fetch 硬超时与进程组清理直接复用 $PY。
+# ⚠ FLEET_PYTHON 一旦指定就**只用它**(exclusive)⇒ ⇒ 「指定了解释器却偷偷用别的」
+#   是最坏的一种行为(以为在验 A, 实际验的是 B)⇒ ⇒ 指定的解释器不合格 ⇒ ⇒ 直接拒绝。
+PY=""
+if [ -n "${FLEET_PYTHON:-}" ]; then
+  if ! "$FLEET_PYTHON" -c 'import tomllib' >/dev/null 2>&1; then
+    blocked 4 "FLEET_PYTHON 指定的解释器($FLEET_PYTHON)不带 tomllib ⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝"
+  fi
+  PY="$FLEET_PYTHON"
+else
+  for _cand in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.13 \
+               /opt/homebrew/bin/python3.12 /usr/local/bin/python3 python3; do
+    command -v "$_cand" >/dev/null 2>&1 || continue
+    if "$_cand" -c 'import tomllib' >/dev/null 2>&1; then PY="$_cand"; break; fi
+  done
+fi
+[ -n "$PY" ] || blocked 4 "找不到带 tomllib 的 python3(≥3.11)⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝"
+
+# ── 单实例原子锁（防 cron */30 在慢 fetch/慢合并时叠跑）─────────────────────────
+# 锁占用时直接 exit 0（不改 state.json、不碰工作树、不装 EXIT trap），绝不误删他人锁目录。
+mkdir -p "$STATE_DIR" 2>/dev/null || blocked 4 "建不出状态目录: $STATE_DIR"
+LOCK_DIR="$STATE_DIR/sync.lock.d"
+_acquire_lock() {
+  if mkdir "$LOCK_DIR" 2>/dev/null; then return 0; fi
+  _lpid=$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")
+  _dead=0
+  if [ -n "$_lpid" ] && kill -0 "$_lpid" 2>/dev/null; then
+    _dead=0
+  elif [ -n "$_lpid" ]; then
+    _dead=1
+  fi
+  # 超龄(>30min)或持锁 PID 已死 ⇒ 原子 mv 到唯一墓碑后重抢（防多实例同时清锁）
+  if [ "$_dead" = "1" ] || [ -n "$(find "$LOCK_DIR" -mmin +30 2>/dev/null)" ]; then
+    _tomb="$LOCK_DIR.stale.$$"
+    if mv "$LOCK_DIR" "$_tomb" 2>/dev/null; then
+      rm -f "$_tomb/pid" 2>/dev/null || true
+      rmdir "$_tomb" 2>/dev/null || true
+      mkdir "$LOCK_DIR" 2>/dev/null || return 1
+      return 0
+    fi
+  fi
+  return 1
+}
+if ! _acquire_lock; then
+  _holder=$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "?")
+  say "[skip] 另一实例持有同步锁(pid=${_holder}) ⇒ ⇒ 本次不并发执行"
+  say_json "{\"status\":\"skipped\",\"reason\":\"lock held\"}"
+  exit 0
+fi
+printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+trap 'rm -f "$LOCK_DIR/pid" 2>/dev/null || true; rmdir "$LOCK_DIR" 2>/dev/null || true' 0
+trap 'exit 1' 1 2 15
+
 # ⚠ 「没配这个远端」与「远端暂时够不着」是两件事, 处置不同:
 #   · 没配 ⇒ ⇒ 机器配置有问题 ⇒ ⇒ 阻断(退出码 4)⇒ ⇒ 否则会永远静默跳过,
 #     而「永远静默跳过」正是 §0.37 那族病(没产出不产生告警)。
@@ -149,7 +202,32 @@ git remote get-url "$REMOTE" >/dev/null 2>&1 || blocked 4 "没配远端 '$REMOTE
 #   本脚本会一直报「已是最新」⇒ ⇒ 而远端早就前进了 ⇒ ⇒ 又一次静默漂移。
 #   ⚠ fetch 只更新**引用**, 不动工作树 ⇒ ⇒ 不影响在途改动。
 #   ⚠ 显式 refspec ⇒ ⇒ 不依赖「按分支名 fetch 会不会顺带更新远端跟踪引用」的实现差异。
-if ! git fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH" >/dev/null 2>&1; then
+# fetch 必须有硬超时（2026-12-31 实测 mac-03 git fetch 的 ssh git-upload-pack 卡死 >60s，
+# 孤儿 ssh 在外层超时后仍存活）。Python start_new_session + 超时 killpg 整组 SIGKILL，
+# 确保 git 与子 ssh 一起死，不留孤儿。GIT_SSH_COMMAND 未显式配置时带 ConnectTimeout/ServerAlive。
+FETCH_TIMEOUT="${FLEET_REPO_SYNC_FETCH_TIMEOUT:-45}"
+if [ -z "${GIT_SSH_COMMAND:-}" ]; then
+  GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
+  export GIT_SSH_COMMAND
+fi
+if ! "$PY" -B -c '
+import os, signal, subprocess, sys
+to = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    sys.exit(p.wait(timeout=to))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=5)
+    except Exception:
+        pass
+    sys.exit(124)
+' "$FETCH_TIMEOUT" git fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH"; then
   if git rev-parse --verify "$REMOTE/$BRANCH" >/dev/null 2>&1; then
     _now_epoch=$(date +%s)
     _lfo=$(read_last_fetch_ok)
@@ -304,23 +382,7 @@ for _p in $DROP; do say "[ok] 可丢(机器判定): $_p"; done
 # shellcheck disable=SC2086
 for _p in $DROP_UNTRACKED; do say "[ok] 可丢(未跟踪但内容已在上游): $_p"; done
 
-# ── G5 写前探依赖(生成器 + 带 tomllib 的解释器)────────────────────────────
-# ⚠ FLEET_PYTHON 一旦指定就**只用它**(exclusive)⇒ ⇒ 「指定了解释器却偷偷用别的」
-#   是最坏的一种行为(以为在验 A, 实际验的是 B)⇒ ⇒ 指定的解释器不合格 ⇒ ⇒ 直接拒绝。
-PY=""
-if [ -n "${FLEET_PYTHON:-}" ]; then
-  if ! "$FLEET_PYTHON" -c 'import tomllib' >/dev/null 2>&1; then
-    blocked 4 "FLEET_PYTHON 指定的解释器($FLEET_PYTHON)不带 tomllib ⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝"
-  fi
-  PY="$FLEET_PYTHON"
-else
-  for _cand in /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.13 \
-               /opt/homebrew/bin/python3.12 /usr/local/bin/python3 python3; do
-    command -v "$_cand" >/dev/null 2>&1 || continue
-    if "$_cand" -c 'import tomllib' >/dev/null 2>&1; then PY="$_cand"; break; fi
-  done
-fi
-[ -n "$PY" ] || blocked 4 "找不到带 tomllib 的 python3(≥3.11)⇒ ⇒ 门禁不可用 ⇒ ⇒ 拒绝"
+# ── G5 写前探依赖(PY 已在 fetch 前解析并通过 tomllib 门禁；此处查生成器)──
 GEN="$REPO/tools/inventory_gen.py"
 [ -f "$GEN" ] || blocked 4 "生成器不在本机($GEN)⇒ ⇒ 派生工件无法重生成 ⇒ ⇒ 拒绝"
 

@@ -480,6 +480,57 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertEqual(self.head(), head_after_first)
         self.assertIn("无需同步", second.stdout)
 
+    def test_concurrent_live_lock_skips_without_touching_head_or_removing_lock(self):
+        self.upstream_commit()
+        lock_dir = self.state / "repo-sync" / "sync.lock.d"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "pid").write_text(str(os.getpid()), encoding="utf-8")  # 测试进程自身存活
+        head_before = self.head()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("锁", result.stdout)
+        self.assertEqual(self.head(), head_before, "持锁冲突时不得快进")
+        self.assertTrue((lock_dir / "pid").exists(), "非持锁者绝不能删别人的锁")
+        self.assertFalse((self.state / "repo-sync" / "state.json").exists())
+
+    def test_dead_pid_lock_is_replaced_and_released_after_sync(self):
+        proc = subprocess.Popen([sys.executable, "-c", "pass"])
+        proc.wait(timeout=10)
+        dead_pid = proc.pid
+        lock_dir = self.state / "repo-sync" / "sync.lock.d"
+        lock_dir.mkdir(parents=True)
+        (lock_dir / "pid").write_text(str(dead_pid), encoding="utf-8")
+        self.upstream_commit()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(lock_dir.exists(), "同步完成后 EXIT trap 必须释放锁目录")
+
+    def test_fetch_timeout_kills_whole_ssh_process_group(self):
+        # 伪造一个卡死的 ssh：派生孙进程 2s 后落标记文件，自身 sleep 30s。
+        # 若超时只杀直接子进程，孙进程 2s 后仍会写出 MARKER；整组 killpg 则 MARKER 永不出现。
+        marker = self.tmp / "grandchild_survived.marker"
+        fake_ssh = self.tmp / "fake-ssh-hang.sh"
+        fake_ssh.write_text(
+            "#!/bin/sh\n( sleep 2; echo survived > '" + str(marker) + "' ) &\nsleep 30\n",
+            encoding="utf-8",
+        )
+        fake_ssh.chmod(0o755)
+        git("remote", "set-url", "origin", "ssh://git@unreachable.invalid/repo.git", cwd=self.work)
+        t0 = time.time()
+        result = self.run_sync(env={
+            "GIT_SSH_COMMAND": str(fake_ssh),
+            "FLEET_REPO_SYNC_FETCH_TIMEOUT": "1",
+        })
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 25, f"fetch 超时未及时返回: {elapsed:.1f}s")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[skip]", result.stdout)
+        st = json.loads((self.state / "repo-sync" / "state.json").read_text())
+        self.assertEqual(st.get("status"), "skipped")
+        self.assertFalse((self.state / "repo-sync" / "sync.lock.d").exists(), "超时跳过后锁也应释放")
+        time.sleep(2.8)
+        self.assertFalse(marker.exists(), "孙进程在 fetch 超时后存活并执行了后续写操作(killpg 未生效)")
+
     def test_dry_run_changes_nothing(self):
         self.upstream_commit()
         head_before = self.head()

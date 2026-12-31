@@ -33,6 +33,8 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | 本地备份验证 | `com.genesis.backup-verify` | 05:40 | `tools/fleet-backup-verify.sh` | `backup-verify.jsonl`（**5/5 必须通过**） |
 | 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh` | `offsite-verify.jsonl`（**3/3 必须通过**） |
 | 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`（源 `tools/lxc_obs_backup_to_nas.py`；安装到工作区外防 `git clean` 清理，源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（`status=ok/already-verified` 且 `nas_verified=true`）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
+| unit-mac-04 本机监控栈备份 | `com.genesis.backup` | 每日 03:30 | `/Users/xiamingxing/monitoring/backup.py`（源 `deploy/monitoring-scripts/backup.py`，sshd 回环兜底读外接卷） | `~/monitoring/backups/backup.log`（`OK` / `PARTIAL`） |
+| unit-mac-04 月度恢复演练 | `com.genesis.restore-drill`（需属主 `sudo launchctl bootstrap` 后才生效） | 每月 1 日 04:30 | `~/monitoring/restore_drill_scheduled.sh` → `restore_real.sh`（源 `deploy/monitoring-scripts/`） | `~/monitoring/restore-drills/latest.json`（`ok=true` 且无残留临时目录） |
 
 **Agent 使用方式**：任何备份声称"可用"前，先跑 `tools/fleet-backup-verify.sh` 和 `tools/fleet-offsite-verify.sh`，以回执 JSONL 为准，不以文件存在为准。
 
@@ -61,7 +63,7 @@ tools/fleet-change-log.sh rollback <CHG-ID>
 ## 4. 监控与告警查询
 
 ```bash
-# Prometheus（唯一查询入口，含 obs-01 联邦）
+# Prometheus（唯一查询入口，含 obs-01 联邦；Web/API 需 Basic Auth：127.0.0.1:9091 用 admin + ~/.config/genesis/prometheus-admin-password.txt）
 curl -s http://127.0.0.1:9091/api/v1/query?query=up | python3 -m json.tool
 
 # 告警规则与 firing
@@ -77,8 +79,7 @@ curl -s http://127.0.0.1:3000/api/ops-backup     # 主备状态
 curl -s http://100.108.26.53:3010/api/ops-center  # obs-01 备份中枢
 ```
 
-**当前已知告警基线**（非故障，勿反复排查）：`compute-i9-01` 物理离线（周一开机恢复），
-导致 `FleetTargetDown` + SLO×2 firing；285h-03 `NodeOomKill` 需现场查 dmesg。
+**当前已知告警基线**（非故障，勿反复排查）：`compute-i9-01` 已于 2026-12-31 复机在线（历史低负载硬停机取证见 §5.5.3；因 24h 滑动窗口，SLO 类告警可能残留至窗口滑出）；285h-03 `NodeOomKill` 需现场查 dmesg。
 
 ## 5. 服务覆盖与漂移
 
@@ -94,6 +95,12 @@ tools/fleet-targets-drift.sh
 
 # 服务漂移日检
 python3 ~/monitoring/service_drift_check.py
+
+# VIP 定义端口健康（TSKEY 失效/缺失时降级本地注册表端口清单，结果带 source 字段）
+python3 tools/vip_health.py --json
+
+# 监控脚本快照与线上热改漂移核对（3 主机 9 脚本 SHA-256；一致且全可达退出码 0，否则 1）
+python3 tools/monitoring_scripts_drift.py
 ```
 
 **诚实声明纪律**：注册表 `expose` 字段必须与实际绑定一致。服务不可达且节点离线 → 改 `expose = "none"`，不保留 `native` 假声明。
@@ -117,6 +124,7 @@ python3 ~/monitoring/service_drift_check.py
 | 备份验证失败 | 查 `backup-verify.jsonl` 明细；TSDB meta.json 路径修正已内置 | §5.3 |
 | 服务 dead 但节点活 | 查节点侧服务进程；注册表 `expose` 是否与事实一致 | §8.4 |
 | Loki 保留策略不生效 | 需 `retention_enabled: true` + `delete_request_store: filesystem` | §2 |
+| i9 再次硬停机/失联 | 到 LXC `genesis-obs-01` 查 `/opt/genesis/monitoring/i9-forensics/data/unit-node-04-*.jsonl` 断流前尾部（`kernel:`/`unknown:`） | §5.5.3 |
 
 ## 8. 权威文档索引
 

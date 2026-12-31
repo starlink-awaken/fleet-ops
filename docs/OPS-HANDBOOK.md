@@ -608,6 +608,23 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **后续可选**：`studio-01` 若要改为直连（少一层代理依赖）可再跑 `/Users/xiamingxing/fix-mac-tailscaled-plist.sh`（当前已非紧急）；`svc:omlx-studio-01` 若需恢复双后端可按 §14.4 的 `set-config` 恢复备份（当前 `unit-mac-02` 单后端健康运行，不急于改动）。
 
 
+### 15.3 `studio-01` 内核 panic 真因：Thunderbolt Bridge 引发的 ACIO Dead-End 固件重启风暴（2026-12-31 深夜 C）
+
+- **告警现象**：`studio-01/panic`（critical）不是单纯 24h 旧窗口残留——`unit-mac-01`（Mac Studio `Mac17,14` / Apple M5 Max / 64GB LPDDR5 / macOS 27.0.1 `26A434`）在 2026-12-29 19:42 至 12-31 18:31 间共产生 **13 份 `.panic` 报告**：其中 **12 次**全部为 `LLC Bus error (SLVERR) from core-id N ... addr=0x2a9fd0010 cmd=0x18(ACC_CIFL2C_CMD_RD_LD ...) @peh.c:422`，另 1 次为 `Halt/Restart Timed Out`（11:59）。故障地址 `FAR=0x2a9fd0010` **跨 12 次重启、不同内核 slide 与不同核心完全不变**。
+- **硬件定位（C）**：该物理地址不在设备树 `memory` DRAM 常规偏移内，而落在 `arm-io` 下 **`acio1@A9F00000`**（`reg` 基址 `0xA9F00000`、大小 `0x100000`，映射物理 `0x2_A9F00000`–`0x2_AA000000`）内部偏移 **`+0xD0010`**，所挂驱动为 `AppleThunderboltHALType7` / `AppleThunderboltNHIType7`（Thunderbolt 5 NHI 环形队列寄存器区）。
+- **排除项（C）**：12 次报告中第三方 kext 列表为空；panic 时 `memoryPressure=false`、`compressorSize` 多次为 0、空闲页约 20–26 GB、无 swap 耗尽——**排除内存容量不足与第三方内核驱动**。
+- **触发链（C）**：两次当日 panic（16:35、18:31）前约 10 分钟起，统一日志均出现 `AppleThunderboltIPTransmitter processTimeout - WARNING: out of logout retries, giving up` → `IOThunderboltXDomainService finalize network` → `ACIO was not powered off after 2 seconds in Dead-End state` → `checkForCableStateChange ... PHY off/on` 循环。最近 40 分钟实测 `Dead-End` **936 次**（ACIO1 636、ACIO0 298）、`out of logout retries` 1154 次、`ACIO FW IS READY` **1764 次**（约每秒 0.7 次固件重启）。内核在控制器断电/复位窗口读 NHI MMIO 寄存器收到 SLVERR 即触发 panic。
+- **现场拓扑与对端（C）**：本机 macOS 网络服务 `Thunderbolt Bridge`（`bridge0`，手工 IP `10.251.247.1/28`，成员 `en2/en3/en4/en9`，仅 `en3` active，STP `root id 0:0:0:0:0:0`），桥 MAC 为异常值 `02:00:00:00:00:00`；雷电对端为 `unit-mac-02`（`192.168.77.200`，`bridge0`=`10.251.247.2/28`），对端已稳定 `up 2 days` 且最近 5 分钟 **0 次 Dead-End**。两端 `lsof -i` 在 `10.251.247.0/28` 上均**无任何业务 TCP 连接**（空闲雷电网桥）。
+- **处置（工具已入库，待属主 sudo 执行）**：使用 `tools/fix-studio-01-thunderbolt-bridge-panic.sh` 关闭 `studio-01` 的 `Thunderbolt Bridge` 网络服务以切断 IP-over-Thunderbolt 登出超时与网桥流量（**不影响** `en0` 有线 LAN `192.168.77.202`、Wi-Fi 与 Tailscale）。脚本内置默认路由保护（默认路由走 `bridge0` 拒绝执行）、活动 TCP 连接保护（`10.251.247.x` 有 ESTABLISHED 连接须显式 `--force`）、备份与 15s 验收失败自动回滚：
+  ```bash
+  # 在 studio-01 上执行（或将脚本 scp 到该机后执行）：
+  sudo bash fix-studio-01-thunderbolt-bridge-panic.sh
+  # 回滚：
+  sudo bash fix-studio-01-thunderbolt-bridge-panic.sh --rollback <输出中的备份目录>
+  ```
+- **闭环验收判据（U 待执行后实测）**：关闭后 5–10 分钟内 `log show --last 5m --style compact --predicate 'eventMessage CONTAINS[c] "Dead-End"' | wc -l` 降为 0（或显著下降且不再周期性出现 `FW IS READY`）；若关闭网络服务后 ACIO 仍持续 Dead-End，则为**物理层问题**（雷电线缆/接口接触不良或对端 PHY 协商异常），需属主现场重新插拔或更换雷电 5 线缆（只保留单条链路至 `unit-mac-02`）后再评估是否重开服务。`studio-01/panic` 告警仍按 24h 窗口自然消退，不改阈值。
+- **联动保护**：`svc:omlx-studio-01` VIP 已于早前从故障反复的 `unit-mac-01` 摘除（§14.4），现由健康的 `unit-mac-02` 单后端承载，不受本机 panic 影响；`unit-mac-01` 上的 oMLX 负载在 panic 根除前不宜承接关键唯一后端角色。
+
 ## 十六、采集探针、仓同步与日志轮转运维不变量（2026-12-30 夜间迭代实测入库）
 
 - **远端探针禁用反向 DNS 阻塞命令**：macOS 采集脚本里 `netstat` **必须带 `-n`**（`/usr/sbin/netstat -inb`）。不带 `-n` 时 `netstat -ib` 会对每个接口 IP 做反向 DNS 解析，在 DNS 上游阻塞时卡死吃满 40s 探针预算（实测 `unit-studio`/`studio-ts` 停在 `swap_pct` 后超时，`unit-studio-01` 连续 26 轮 partial）。修复后两者 `partial_streak=0`（commit `2e7b320`）。

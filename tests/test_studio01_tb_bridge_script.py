@@ -72,6 +72,14 @@ class Studio01TBBridgeScriptTest(unittest.TestCase):
             self.assertEqual(r2.returncode, 0, msg=r2.stderr)
             self.assertEqual((mock / "enabled").read_text().strip(), "off")
 
+    def test_macos_enabled_string_normalized(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            mock, bak_root = self.make_fixture(root, enabled="Enabled")
+            r = run_script(["--dry-run", "--mock-dir", str(mock), "--backup-root", str(bak_root)])
+            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            self.assertIn("enabled=on", r.stdout)
+
     def test_dry_run_does_not_change_state(self):
         with TemporaryDirectory() as td:
             root = Path(td)

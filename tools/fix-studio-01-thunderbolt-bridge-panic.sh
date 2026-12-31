@@ -39,12 +39,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+normalize_enabled() {
+  local v
+  v=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  case "$v" in
+    enabled|on) echo "on" ;;
+    *) echo "off" ;;
+  esac
+}
+
 get_enabled() {
+  local raw
   if [ -n "$MOCK_DIR" ]; then
-    cat "$MOCK_DIR/enabled" 2>/dev/null || echo "off"
+    raw=$(cat "$MOCK_DIR/enabled" 2>/dev/null || echo "off")
   else
-    networksetup -getnetworkserviceenabled "$SERVICE" 2>/dev/null | tr '[:upper:]' '[:lower:]'
+    raw=$(networksetup -getnetworkserviceenabled "$SERVICE" 2>/dev/null || true)
   fi
+  normalize_enabled "$raw"
 }
 
 set_enabled() {
@@ -133,11 +144,12 @@ cur_enabled=$(get_enabled)
 echo "当前 $SERVICE enabled=$cur_enabled"
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-bak="$BACKUP_ROOT/studio01-tb-bridge-$stamp"
-if [ "$DRY_RUN" -eq 1 ]; then
-  bak="${bak}-dryrun-$$"
+if [ "$DRY_RUN" -eq 1 ] && [ "$BACKUP_ROOT" = "/var/backups" ]; then
+  bak=$(mktemp -d "${TMPDIR:-/tmp}/studio01-tb-dryrun.XXXXXX")
+else
+  bak="$BACKUP_ROOT/studio01-tb-bridge-$stamp"
+  mkdir -p "$bak"
 fi
-mkdir -p "$bak"
 printf '%s\n' "$cur_enabled" > "$bak/service-enabled.before"
 if [ -z "$MOCK_DIR" ]; then
   networksetup -getinfo "$SERVICE" > "$bak/networksetup-getinfo.txt" 2>&1 || true
@@ -146,7 +158,8 @@ else
   cp "$MOCK_DIR/enabled" "$bak/enabled.fixture" 2>/dev/null || true
 fi
 save_active_conns "$bak/active-conns.txt"
-estab=$(grep -c 'ESTABLISHED' "$bak/active-conns.txt" || true)
+estab=$(grep -c 'ESTABLISHED' "$bak/active-conns.txt" 2>/dev/null || true)
+case "$estab" in ''|*[!0-9]*) estab=0 ;; esac
 echo "桥网段 10.251.247.0/28 ESTABLISHED TCP 连接数: $estab（明细已存 $bak/active-conns.txt）"
 if [ "$estab" -gt 0 ] && [ "$FORCE" -ne 1 ]; then
   echo "拒绝执行：桥网段存在 $estab 条已建立 TCP 连接，确认无业务依赖后可加 --force 重跑" >&2

@@ -63,6 +63,31 @@ class RotateTests(unittest.TestCase):
             rotate_logs.target_specs(entries, "me")
 
 
+
+    def test_unit_mac03_declares_state_and_log_rotation(self):
+        import tomllib
+        root = Path(__file__).resolve().parent.parent
+        cfg = tomllib.loads((root / "config" / "logs.toml").read_text(encoding="utf-8"))
+        entries = [e for e in cfg["log"] if e.get("host") == "unit-mac-03" and "paths" in e]
+        all_paths = [pat for e in entries for pat in e["paths"]]
+        for required in [
+            "~/.local/state/fleet-ops/events.jsonl",
+            "~/.local/state/fleet-ops/history.jsonl",
+            "~/.local/state/fleet-ops/jobs.jsonl",
+            "~/.local/state/fleet-ops/jobs-all.jsonl",
+            "~/Library/Logs/fleet-ops/*.log",
+            "~/Library/Logs/omlxc/daemon-error.log",
+            "~/Library/Logs/ollama-launchd.log",
+        ]:
+            self.assertIn(required, all_paths)
+        for e in entries:
+            self.assertLessEqual(float(e.get("max_mb", 5)), 20.0)
+
+    def test_logrotate_runner_is_executable_for_cron_and_launchd(self):
+        import os
+        runner = Path(__file__).resolve().parent.parent / "tools" / "run-rotate-logs.sh"
+        self.assertTrue(os.access(runner, os.X_OK), "run-rotate-logs.sh 必须带可执行位(100755)，cron/plist 直接执行它")
+
 if __name__ == "__main__":
     unittest.main()
 

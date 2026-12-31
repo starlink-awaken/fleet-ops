@@ -138,3 +138,35 @@ max_mb = 20
 keep = 2
 paths = ["~/Library/Logs/magpie-gateway.log"]
 note = "2026-12-30 补覆盖：magpie-gateway.log 直接位于 ~/Library/Logs/ 根目录而非 magpie/ 子目录(原 magpie/*.log 漏掉，实测 23.2MB)。"
+
+# ── unit-mac-03（单位观测中枢，无 GUI LaunchAgent 常驻，统一走 cron rotate_logs）──
+# 此前 logs.toml 完全无 unit-mac-03 条目，导致中枢 events.jsonl(24MB)、history.jsonl(35MB)、
+# jobs.jsonl(9.6MB) 无 copytruncate 轮转持续膨胀，只能靠临时 fleet_log_rotate.py 脚本。
+[[log]]
+host = "unit-mac-03"
+paths = ["~/Library/Logs/fleet-ops/*.log"]
+max_mb = 20
+keep = 2
+note = "fleet-ops 中枢 cron 与守护脚本日志"
+
+[[log]]
+host = "unit-mac-03"
+paths = ["~/Library/Logs/omlxc/daemon-error.log", "~/Library/Logs/ollama-launchd.log"]
+max_mb = 20
+keep = 2
+note = "omlxc daemon 与 ollama launchd 日志（原 553MB 事故对象），由统一 rotate_logs 接管"
+
+[[log]]
+host = "unit-mac-03"
+paths = ["~/.local/state/fleet-ops/events.jsonl", "~/.local/state/fleet-ops/jobs.jsonl",
+         "~/.local/state/fleet-ops/jobs-all.jsonl", "~/.local/state/fleet-ops/station-gateway.jsonl"]
+max_mb = 20
+keep = 2
+note = "事件与任务追加流；rotate_logs 对 events.jsonl 自动持 state_lock + recover_locked 安全截断"
+
+[[log]]
+host = "unit-mac-03"
+paths = ["~/.local/state/fleet-ops/history.jsonl", "~/.local/state/fleet-ops/slo-history.jsonl"]
+max_mb = 20
+keep = 3
+note = "采集历史与 SLO 历史序列，保留 3 份压缩归档兼顾回溯"

@@ -165,9 +165,18 @@
 
 ### 5.5.1 生产观测 LXC（genesis-obs-01）异地 NAS 备份（2026-12-31 补建，实测验证 C）
 
-- **背景**：LXC 本地 `03:30` 备份（`backup.py`）每日正常 `ok=true`，但原温备推送 `sync_backup_to_standby.sh` 写死旧地址 `100.88.20.78` 自 12-15 每日失败（目标宿主已无 `genesis` 用户与目录、主机密钥已变）；NAS 上 `monitoring/` 每日 04:15 的 `.tgz` 实为 `unit-mac-04` 本机旧链备份（且 `omlx-gateway.tar.gz` 因 TCC `Operation not permitted` 为 37B 空包、日志每日 `PARTIAL`），不是生产 LXC 备份。
+- **背景**：LXC 本地 `03:30` 备份（`backup.py`）每日正常 `ok=true`，但原温备推送 `sync_backup_to_standby.sh` 写死旧地址 `100.88.20.78` 自 12-15 每日失败（目标宿主已无 `genesis` 用户与目录、主机密钥已变）；NAS 上 `monitoring/` 每日 04:15 的 `.tgz` 实为 `unit-mac-04` 本机旧链备份（原 `omlx-gateway.tar.gz` 因 TCC 为 37B 空包、日志每日 `PARTIAL`——已于 2026-12-31 修复并上线，见 §5.5.2），不是生产 LXC 备份。
 - **新链路**：`tools/lxc_obs_backup_to_nas.py` 的安装副本固定于工作区外 **`~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`**（安装时与 `origin/main` 做 SHA-256 一致性核验；2026-12-31 实测共享工作区未跟踪文件会被并发 `git clean` 清理导致脚本消失，故 cron 绝不指向共享工作区未跟踪文件），由 MBP cron 每日 **04:45** 执行（行尾标记 `# fleetops-lxc-obs-nas-backup`）：只选 LXC `backup.log` 中该 `stamp` 最新记录为 `ok=true` 的目录，经 PVE `root@192.168.77.33` `pct exec 100` 只读 `tar -czf -` 直接 SSH 管道流式写入 NAS `xiamingxing@100.78.228.91:/home/xiamingxing/backups/lxc-obs-monitoring/` 的 `.part` 后原子 `mv`，写 `.sha256` 并回读 `sha256sum -c` + **6 个内层 `.tar.gz` 逐个流式 `tar -xzOf | tar tzf -` 解包完整性校验**（幂等快路径同样执行；复核失败自动清除 NAS 坏包）；保留最近 7 份。
 - **验收与回执**：回执 `~/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl`（成功为 `status="ok"` 或 `"already-verified"` 且 `nas_verified=true`），脚本失败退出码 1；脚本对源 `ok=false` 拒绝归档。首跑 `20261231-033004`（236MB）已在 NAS 独立复核 `sha256sum -c OK` 与 6 个内层包清单齐全；并已做真实恢复演练（NAS `mktemp` 隔离目录实解）：解出 `configs` 11 文件、`grafana` 17 文件（`grafana.db` 只读 `PRAGMA integrity_check` = `ok`）、`alertmanager` 3 文件，`prometheus-snapshot` 含 72 个 wal/chunks/meta 条目，演练后临时目录自动清理零残留（回执 `~/.local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl`）。
+
+### 5.5.2 unit-mac-04 本机备份与恢复演练修复（2026-12-31 实测验证 C）
+
+- **版本化位置**：`deploy/monitoring-scripts/` 下的 `backup.py`、`restore_real.sh`、`restore_drill_scheduled.sh`（SHA-256 钉在 `manifest.json`；线上路径分别为 `/Users/xiamingxing/monitoring/` 同名文件）。
+- **根因与修复**：
+  1. `backup.py` 原在 launchd 上下文直读外接卷 `/Volumes/Model/.../litellm-config.yaml` 被 TCC 拒绝（12-16 起连续 15 天 `PARTIAL`，留下 37B 空 tar）。v2 先本地直读、遇 `EPERM` 经 `sshd` 回环（`~/.ssh/id_ed25519_standby` + `StrictHostKeyChecking=yes`）兜底读取并正则脱敏 `api_key/master_key/secret_key`；所有 tar 写 `.part` 成功后原子 `os.replace`，失败不留残包。
+  2. 原 `restore_real.sh` 用当前时刻查 `up`（快照 `maxTime` 距演练时间常隔数小时，超出 PromQL 默认 5 分钟回溯窗口恒返回空），仅凭 HTTP 200 判 `prom_ok=yes`（假绿）；且定时包装脚本恒 `exit 0`。v2 从快照块 `meta.json` 取 `maxTime-60s` 作为查询时间并要求 `count(up) > 0`，加 `grafana.db` 只读 `PRAGMA integrity_check`，动态分配空闲端口、`trap` 清理临时进程与目录，失败返回非零；包装脚本按真实成败返回退出码并原子更新 `latest.json`。
+- **实测回执**：2026-12-31 手工实跑 `backup.py` 输出 `OK`（RC=0，`omlx-gateway.tar.gz` 32,466B 含 4 文件、20 处密钥全脱敏、0 未脱敏行）；恢复演练 `latest.json` `ok=true`（`series_count=14.0`、`db_integrity_ok=1`、prom/grafana RTO 均 1s、无残留临时目录）。
+- **遗留属主 sudo 事项**：`com.genesis.restore-drill` LaunchDaemon plist 在 `/Library/LaunchDaemons/` 但状态为 `uninitialized`（12-18 迁移后未装载），需属主执行 `sudo launchctl bootstrap system /Library/LaunchDaemons/com.genesis.restore-drill.plist` 恢复每月 1 日 04:30 自动触发。
 
 ### 5.6 采集目标漂移检测
 

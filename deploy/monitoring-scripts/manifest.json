@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "purpose": "将只存在于服务器本地、未入版本管理的告警与观测备份脚本快照纳入 git（原样快照不改线上）。后续修改线上组件须先改此处并走评审部署，勿在服务器上直接热改。",
+  "scripts": [
+    {
+      "file": "bark_bridge.py",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/monitoring/bark/bark_bridge.py",
+      "sha256": "322c89e2f83c83c9a09bf83663a7bcd0b81c446e026ed104ad572daaa408164b",
+      "captured_at_utc": "2026-12-31T04:26:30Z",
+      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）"
+    },
+    {
+      "file": "sink.py",
+      "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
+      "live_path": "/opt/genesis/monitoring/alerts/sink.py",
+      "sha256": "a2cb44e89f1eb2a67073122d3cec1e2a9cdd4aff2ad05b89d5c59c30feb3110b",
+      "captured_at_utc": "2026-12-31T04:26:31Z",
+      "status_note": "active-live AM 审计落盘 sink（9099），best-effort 转发中央网关；本地转发失败仍回 200"
+    },
+    {
+      "file": "alert_gateway.py",
+      "live_host": "infra-net-01 (unit-net-01)",
+      "live_path": "/home/ops/genesis-observability/alert_gateway.py",
+      "sha256": "f358099ccf210f7d6f3a9474d20b1de1cd1fdde6f6bdc70c1c939a9923f39050",
+      "captured_at_utc": "2026-12-31T04:26:31Z",
+      "status_note": "active-live 中央告警网关（svc:alerts 后端 9210，支持 OBS_PUSH/ntfy/TG 人通道；当前未传 --log-file 仅内存 ring）"
+    },
+    {
+      "file": "push.py",
+      "live_host": "infra-net-01 (unit-net-01)",
+      "live_path": "/home/ops/genesis-observability/push.py",
+      "sha256": "a9b8d219b70cf22079cc58c9fb4ca92a658a7aaec88fb64eb944776e1de45ea8",
+      "captured_at_utc": "2026-12-31T04:26:31Z",
+      "status_note": "active-live 告警网关人通道推送模块（OBS_PUSH_URL/ntfy/Telegram，环境变量注入凭证）"
+    },
+    {
+      "file": "lxc_backup.py",
+      "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
+      "live_path": "/opt/genesis/monitoring/backup.py",
+      "sha256": "b6ab59fb28eeae863755404d209e23cf12402bc779ddffb6ba9356b630dab11d",
+      "captured_at_utc": "2026-12-31T04:26:32Z",
+      "status_note": "active-live LXC 本地每日 03:30 备份生成器（genesis-backup.service 调用）"
+    },
+    {
+      "file": "sync_backup_to_standby.sh",
+      "live_host": "genesis-obs-01 (LXC 100 on 285h-01)",
+      "live_path": "/opt/genesis/monitoring/sync_backup_to_standby.sh",
+      "sha256": "47b7795035658da809086c07f8be5a9df180a5ff40e30284912d19fb4cf93679",
+      "captured_at_utc": "2026-12-31T04:26:32Z",
+      "status_note": "broken-legacy 写死旧 IP 100.88.20.78 自 12-15 每日失败；生产异地备份已由 tools/lxc_obs_backup_to_nas.py 承担（仅存档参考，勿当现行链路）"
+    }
+  ]
+}

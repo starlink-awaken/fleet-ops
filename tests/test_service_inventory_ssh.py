@@ -69,3 +69,32 @@ class ServiceInventoryAtomicWriteTest(unittest.TestCase):
             self.assertFalse((state / ".service-inventory.json.tmp").exists())
             import json
             self.assertEqual(json.loads(out.read_text())["counts"]["OK"], 3)
+
+
+class ServiceInventoryViaFallbackTests(unittest.TestCase):
+    def test_ssh_config_flag_placed_before_options_and_remote_last(self):
+        mod = _load()
+        cp = subprocess.CompletedProcess([], 0, "{}", "")
+        with mock.patch.object(mod.subprocess, "run", return_value=cp) as m_run:
+            mod.ssh_run("cid", "echo hi", user="root", ssh_config="/tmp/cfg.fleet", timeout=10)
+            argv = m_run.call_args.args[0]
+            self.assertEqual(argv[:3], ["ssh", "-F", "/tmp/cfg.fleet"])
+            self.assertEqual(argv[-1], "echo hi")
+
+    def test_fallback_uses_alias_and_config_only_when_direct_fails(self):
+        mod = _load()
+        meta = {"reach": "via", "via": "exec-host-01"}
+        with mock.patch.object(mod, "REPO", ROOT), \
+             mock.patch.object(mod, "discover_on") as m_disc:
+            m_disc.side_effect = [{"ok": False, "error": "timeout"}, {"ok": True, "services": []}]
+            r = mod._discover_with_via_fallback("100.105.210.103", "vm-browser-01", "root", False, meta)
+            self.assertTrue(r.get("ok"))
+            self.assertEqual(m_disc.call_count, 2)
+            self.assertEqual(m_disc.call_args_list[1].args[0], "vm-browser-01")
+            self.assertIn("ssh_config.fleet", m_disc.call_args_list[1].kwargs["ssh_config"])
+
+            m_disc.reset_mock()
+            m_disc.side_effect = None
+            m_disc.return_value = {"ok": True, "services": []}
+            mod._discover_with_via_fallback("100.112.151.95", "vm-code-01", "root", False, meta)
+            self.assertEqual(m_disc.call_count, 1, "直连已通的主机不应触发跳板回退")

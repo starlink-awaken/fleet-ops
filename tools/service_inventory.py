@@ -114,12 +114,16 @@ def load_toml(path: Path) -> dict:
 
 def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
             user: str | None = None,
-            stdin_data: str | None = None) -> tuple[int, str, str]:
+            stdin_data: str | None = None,
+            ssh_config: str | None = None) -> tuple[int, str, str]:
     """在远端执行命令。stdin_data 非空时作为远端 stdin（用于推送脚本）。"""
     dest = f"{user}@{node}" if user else node
     # accept-new：非交互 BatchMode 下首次连接的 tailnet 新节点不因 ask 提示失败；已登记主机换钥仍拒绝。
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-           "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR"]
+    cmd = ["ssh"]
+    if ssh_config:
+        cmd += ["-F", ssh_config]
+    cmd += ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+            "-o", "StrictHostKeyChecking=accept-new", "-o", "LogLevel=ERROR"]
     # 调用方（standby_uptime / f4-dataplane-drill / collector-guard）契约传入 FLEET_SSH_IDENTITY；
     # 此前未实现导致备用机退回默认私钥大量 Permission denied（2026-12-31 实测备用机仅 1/35 节点可达）。
     identity = (os.environ.get("FLEET_SSH_IDENTITY") or "").strip()
@@ -143,7 +147,8 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
 
 
 def discover_on(node: str, user: str | None = None,
-                legacy_py36: bool = False) -> dict:
+                legacy_py36: bool = False,
+                ssh_config: str | None = None) -> dict:
     """在远端节点跑发现脚本，返回其 JSON。失败时 ok=False。"""
     # LC_ALL=C：远端如果是 UTF-8 locale 缺失的 Linux，bash 会往 stderr 打
     # "setlocale: LC_ALL: cannot change locale" ⇒ 污染错误判定（实测 4 台）。
@@ -182,7 +187,7 @@ def discover_on(node: str, user: str | None = None,
                                   _script, flags=_re.M)
     except OSError:
         _script = None
-    rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script)
+    rc, out, err = ssh_run(node, remote, user=user, stdin_data=_script, ssh_config=ssh_config)
     if rc != 0 or not out.strip().startswith("{"):
         return {"ok": False, "node": node, "error": (err or out).strip()[:160] or f"rc={rc}"}
     try:
@@ -386,6 +391,19 @@ TRACKED_SELF_FILES = (
 )
 
 
+def _discover_with_via_fallback(target: str, cid: str, ssh_user: str | None,
+                                legacy: bool, meta: dict):
+    """先直连；若主机声明 reach=via（ShieldsUp 沙箱等阻断入站）且仓内有 ssh_config.fleet，回退用别名走配置内 ProxyJump。"""
+    d = discover_on(target, user=ssh_user, legacy_py36=legacy)
+    if not d.get("ok") and meta.get("reach") == "via" and meta.get("via"):
+        cfg = REPO / "generated" / "ssh_config.fleet"
+        if cfg.is_file():
+            d2 = discover_on(cid, user=ssh_user, legacy_py36=legacy, ssh_config=str(cfg))
+            if d2.get("ok"):
+                return d2
+    return d
+
+
 def _self_shas() -> dict[str, str | None]:
     """自报当前脚本与清单文件 SHA-256，供备用可用性采样在不新增 SSH 命令前提下做漂移比对。"""
     out: dict[str, str | None] = {}
@@ -448,7 +466,7 @@ def main() -> int:
         _lp = str(_meta.get("legacy_python") or "")
         _notes = str(_meta.get("notes") or "").lower()
         _legacy = _lp.startswith("3.6") or "centos" in _notes or "python 3.6" in _notes
-        d = discover_on(target, user=ssh_user, legacy_py36=_legacy)
+        d = _discover_with_via_fallback(target, cid, ssh_user, _legacy, _meta)
         d["node"] = cid  # 用规范 id 覆盖远端 hostname，避免后续对账再次失配
         disc.append(d)
 

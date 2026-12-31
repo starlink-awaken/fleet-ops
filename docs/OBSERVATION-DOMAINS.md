@@ -163,6 +163,7 @@ sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing --verify
 每个对象都必须带 `observed_at` 与 `age_seconds`：
 - `age > 2 × 采样周期` ⇒ **数据过期**，对象状态标"数据过期"，**不参与阈值判定**（避免用旧数据报警或掩盖）。
 - 未采集到某指标 ≠ 正常：指标显示"—"并注明"未采集"；只有明确采到值才判定。
+- 快照时间必须为有效的非未来 epoch；时钟回拨、异常超大整数或无效时间不得替换 last-good。`/api/overview` 保留历史记录但返回 `data_state=UNKNOWN`/`stale=true`；普通已知过期样本仍为 `KNOWN` + `stale=true`。文件 mtime 不赋予观测新鲜度。
 - 判据：采集周期 5min（`config/schedule.toml`），阈值用 2× = 10min。
 
 ## 8. 分阶段实施与验收

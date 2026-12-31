@@ -167,7 +167,7 @@
 
 - **背景**：LXC 本地 `03:30` 备份（`backup.py`）每日正常 `ok=true`，但原温备推送 `sync_backup_to_standby.sh` 写死旧地址 `100.88.20.78` 自 12-15 每日失败（目标宿主已无 `genesis` 用户与目录、主机密钥已变）；NAS 上 `monitoring/` 每日 04:15 的 `.tgz` 实为 `unit-mac-04` 本机旧链备份（且 `omlx-gateway.tar.gz` 因 TCC `Operation not permitted` 为 37B 空包、日志每日 `PARTIAL`），不是生产 LXC 备份。
 - **新链路**：`tools/lxc_obs_backup_to_nas.py` 的安装副本固定于工作区外 **`~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`**（安装时与 `origin/main` 做 SHA-256 一致性核验；2026-12-31 实测共享工作区未跟踪文件会被并发 `git clean` 清理导致脚本消失，故 cron 绝不指向共享工作区未跟踪文件），由 MBP cron 每日 **04:45** 执行（行尾标记 `# fleetops-lxc-obs-nas-backup`）：只选 LXC `backup.log` 中该 `stamp` 最新记录为 `ok=true` 的目录，经 PVE `root@192.168.77.33` `pct exec 100` 只读 `tar -czf -` 直接 SSH 管道流式写入 NAS `xiamingxing@100.78.228.91:/home/xiamingxing/backups/lxc-obs-monitoring/` 的 `.part` 后原子 `mv`，写 `.sha256` 并回读 `sha256sum -c` + **6 个内层 `.tar.gz` 逐个流式 `tar -xzOf | tar tzf -` 解包完整性校验**（幂等快路径同样执行；复核失败自动清除 NAS 坏包）；保留最近 7 份。
-- **验收与回执**：回执 `~/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl`（成功为 `status="ok"` 或 `"already-verified"` 且 `nas_verified=true`），脚本失败退出码 1；脚本对源 `ok=false` 拒绝归档。首跑 `20261231-033004`（236MB）已在 NAS 独立复核 `sha256sum -c OK` 与 6 个内层包清单齐全。
+- **验收与回执**：回执 `~/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl`（成功为 `status="ok"` 或 `"already-verified"` 且 `nas_verified=true`），脚本失败退出码 1；脚本对源 `ok=false` 拒绝归档。首跑 `20261231-033004`（236MB）已在 NAS 独立复核 `sha256sum -c OK` 与 6 个内层包清单齐全；并已做真实恢复演练（NAS `mktemp` 隔离目录实解）：解出 `configs` 11 文件、`grafana` 17 文件（`grafana.db` 只读 `PRAGMA integrity_check` = `ok`）、`alertmanager` 3 文件，`prometheus-snapshot` 含 72 个 wal/chunks/meta 条目，演练后临时目录自动清理零残留（回执 `~/.local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl`）。
 
 ### 5.6 采集目标漂移检测
 

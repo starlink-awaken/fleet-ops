@@ -112,3 +112,34 @@ class JournalForensicsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JournalReceiverRetentionTests(unittest.TestCase):
+    def test_gc_runs_on_persistent_connection_without_close(self):
+        mod = _load("i9_rcv_gc_test", "i9_journal_receiver.py")
+        with tempfile.TemporaryDirectory() as td:
+            oldf = Path(td) / "unit-node-04-20000101.jsonl"
+            oldf.write_text('{"m": "old"}\n')
+            old_t = time.time() - 5 * 86400
+            import os
+            os.utime(oldf, (old_t, old_t))
+            srv = mod.make_server("127.0.0.1", 0, "127.0.0.1", td, keep_days=3.0)
+            t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            t.start()
+            port = srv.server_address[1]
+            try:
+                import socket
+                with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+                    s.sendall(b'{"m": "keep-alive-line"}\n')
+                    deadline = time.time() + 3
+                    while time.time() < deadline:
+                        files = list(Path(td).glob("unit-node-04-*.jsonl"))
+                        if any("keep-alive-line" in f.read_text() for f in files if f.name != oldf.name):
+                            break
+                        time.sleep(0.05)
+                self.assertFalse(oldf.exists(), "过期取证文件应在连接保持期间被定期清理")
+                files = [f for f in Path(td).glob("*.jsonl") if "keep-alive-line" in f.read_text()]
+                self.assertEqual(len(files), 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()

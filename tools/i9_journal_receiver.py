@@ -47,7 +47,6 @@ class Server(socketserver.ThreadingTCPServer):
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         if self.client_address[0] != self.server.allow_ip:
-            self.server.close_request(self.request)
             return
         self.request.settimeout(30.0)
         f = self.request.makefile("rb")
@@ -75,7 +74,7 @@ class Handler(socketserver.BaseRequestHandler):
                     os.write(fd, data)
                 finally:
                     os.close(fd)
-            self.server.gc_old_files()
+                self.server.gc_old_files()
         except (OSError, TimeoutError):
             pass
         finally:

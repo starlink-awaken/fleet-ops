@@ -123,7 +123,7 @@ def ssh_run(node: str, remote_cmd: str, timeout: int = 25,
     # 此前未实现导致备用机退回默认私钥大量 Permission denied（2026-12-31 实测备用机仅 1/35 节点可达）。
     identity = (os.environ.get("FLEET_SSH_IDENTITY") or "").strip()
     if identity:
-        cmd += ["-i", os.path.expanduser(identity), "-o", "IdentitiesOnly=yes"]
+        cmd += ["-i", os.path.expanduser(os.path.expandvars(identity)), "-o", "IdentitiesOnly=yes"]
     cmd += [dest, remote_cmd]
     try:
         p = subprocess.run(

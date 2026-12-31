@@ -46,3 +46,13 @@ class ServiceInventorySshTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ServiceInventoryExpandVarsTest(unittest.TestCase):
+    def test_literal_home_env_var_expanded(self):
+        mod = _load()
+        cp = subprocess.CompletedProcess([], 0, "{}", "")
+        with mock.patch.dict(os.environ, {"HOME": "/Users/testu", "FLEET_SSH_IDENTITY": "$HOME/.ssh/k"}, clear=True), \
+             mock.patch.object(mod.subprocess, "run", return_value=cp) as m_run:
+            mod.ssh_run("1.2.3.4", "echo", user="ops", timeout=10)
+            cmd = m_run.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("-i") + 1], "/Users/testu/.ssh/k")

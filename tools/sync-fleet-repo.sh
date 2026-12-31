@@ -202,15 +202,20 @@ git remote get-url "$REMOTE" >/dev/null 2>&1 || blocked 4 "没配远端 '$REMOTE
 #   本脚本会一直报「已是最新」⇒ ⇒ 而远端早就前进了 ⇒ ⇒ 又一次静默漂移。
 #   ⚠ fetch 只更新**引用**, 不动工作树 ⇒ ⇒ 不影响在途改动。
 #   ⚠ 显式 refspec ⇒ ⇒ 不依赖「按分支名 fetch 会不会顺带更新远端跟踪引用」的实现差异。
-# fetch 必须有硬超时（2026-12-31 实测 mac-03 git fetch 的 ssh git-upload-pack 卡死 >60s，
-# 孤儿 ssh 在外层超时后仍存活）。Python start_new_session + 超时 killpg 整组 SIGKILL，
-# 确保 git 与子 ssh 一起死，不留孤儿。GIT_SSH_COMMAND 未显式配置时带 ConnectTimeout/ServerAlive。
-FETCH_TIMEOUT="${FLEET_REPO_SYNC_FETCH_TIMEOUT:-45}"
+# fetch 必须有硬超时 + 有界重试（2026-12-31 实测 mac-03 到 github.com:443 约半数 TCP SYN 被中间设备
+# 秒回但 TLS ClientHello 被黑洞：单次握手 0.2s~3s 与 6s+ 超时交替出现，单次 fetch 成功率近似抛硬币）。
+# 有界重试把单次 ~50% 成功率提升为 1-(0.5)^N；每次尝试用 Python start_new_session + 超时 killpg
+# 整组 SIGKILL（不留孤儿 ssh/git），并加 http.lowSpeed 防慢速滴漏卡死。全失败才走下方 skipped/blocked。
+FETCH_TIMEOUT="${FLEET_REPO_SYNC_FETCH_TIMEOUT:-20}"
+FETCH_ATTEMPTS="${FLEET_REPO_SYNC_FETCH_ATTEMPTS:-3}"
+case "$FETCH_ATTEMPTS" in ''|*[!0-9]*) FETCH_ATTEMPTS=3 ;; esac
+[ "$FETCH_ATTEMPTS" -lt 1 ] && FETCH_ATTEMPTS=1
 if [ -z "${GIT_SSH_COMMAND:-}" ]; then
   GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
   export GIT_SSH_COMMAND
 fi
-if ! "$PY" -B -c '
+_fetch_once() {
+  "$PY" -B -c '
 import os, signal, subprocess, sys
 to = float(sys.argv[1])
 p = subprocess.Popen(sys.argv[2:], start_new_session=True,
@@ -227,7 +232,22 @@ except subprocess.TimeoutExpired:
     except Exception:
         pass
     sys.exit(124)
-' "$FETCH_TIMEOUT" git fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH"; then
+' "$FETCH_TIMEOUT" git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=10 fetch --quiet "$REMOTE" "+refs/heads/$BRANCH:refs/remotes/$REMOTE/$BRANCH"
+}
+_fetch_ok=0
+_attempt=1
+while [ "$_attempt" -le "$FETCH_ATTEMPTS" ]; do
+  if _fetch_once; then
+    _fetch_ok=1
+    break
+  fi
+  if [ "$_attempt" -lt "$FETCH_ATTEMPTS" ]; then
+    say "[warn] git fetch 第 ${_attempt}/${FETCH_ATTEMPTS} 次失败或超时(${FETCH_TIMEOUT}s)，2s 后重试"
+    sleep 2
+  fi
+  _attempt=$((_attempt + 1))
+done
+if [ "$_fetch_ok" -ne 1 ]; then
   if git rev-parse --verify "$REMOTE/$BRANCH" >/dev/null 2>&1; then
     _now_epoch=$(date +%s)
     _lfo=$(read_last_fetch_ok)

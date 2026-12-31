@@ -530,6 +530,25 @@ class SyncFleetRepoTest(unittest.TestCase):
         time.sleep(2.8)
         self.assertFalse(marker.exists(), "孙进程在 fetch 超时后存活并执行了后续写操作(killpg 未生效)")
 
+    def test_fetch_retry_attempts_count_is_honored(self):
+        cnt_file = self.tmp / "ssh-attempts.count"
+        fake_ssh = self.tmp / "fake-ssh-count.sh"
+        fake_ssh.write_text(
+            "#!/bin/sh\necho x >> '" + str(cnt_file) + "'\nsleep 30\n",
+            encoding="utf-8",
+        )
+        fake_ssh.chmod(0o755)
+        git("remote", "set-url", "origin", "ssh://git@unreachable.invalid/repo.git", cwd=self.work)
+        result = self.run_sync(env={
+            "GIT_SSH_COMMAND": str(fake_ssh),
+            "FLEET_REPO_SYNC_FETCH_TIMEOUT": "1",
+            "FLEET_REPO_SYNC_FETCH_ATTEMPTS": "3",
+        })
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = cnt_file.read_text().splitlines() if cnt_file.exists() else []
+        self.assertEqual(len(lines), 3, f"期望恰好 3 次 fetch 尝试，实际 {len(lines)}")
+        self.assertFalse((self.state / "repo-sync" / "sync.lock.d").exists())
+
     def test_dry_run_changes_nothing(self):
         self.upstream_commit()
         head_before = self.head()

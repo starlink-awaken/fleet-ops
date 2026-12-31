@@ -83,16 +83,20 @@ class SinkForwardTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
-    def test_log_message_quiet_for_health(self):
+    def test_log_message_only_non2xx_on_stderr(self):
+        # 2026-12-31 修订：2xx 请求已全部带 received_at_utc/fwd_status 落盘到按日 JSONL，
+        # 再写 stderr 会把 sink-error.log 无限撑大（实测 6.5MB 几乎全是 200 行）。
+        # 契约：health 与 POST 200 静默；非 2xx 仍写 stderr；POST 落盘见上一条测试。
         with tempfile.TemporaryDirectory() as td:
             mod = _load_sink(Path(td))
             h = mod.Handler.__new__(mod.Handler)
             h.client_address = ("127.0.0.1", 12345)
             with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 h.log_message('"%s" %s %s', "GET /health HTTP/1.1", "200", "-")
-                self.assertEqual(err.getvalue(), "")
                 h.log_message('"%s" %s %s', "POST /alerts HTTP/1.1", "200", "-")
-                self.assertIn("POST /alerts", err.getvalue())
+                self.assertEqual(err.getvalue(), "", "2xx 访问日志不应重复写 stderr")
+                h.log_message('"%s" %s %s', "POST /alerts HTTP/1.1", "500", "-")
+                self.assertIn("POST /alerts", err.getvalue(), "非 2xx 访问日志必须写 stderr")
 
 
 if __name__ == "__main__":

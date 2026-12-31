@@ -41,6 +41,7 @@ COLLECTOR_CHECKS = (
     ("swap", "swap_used_pct"),
     ("sshbrute", "sshbrute_10m"),
     ("panic", "panic_count_24h"),
+    ("tb_ip_acio", "tb_ip_acio_fw_2m"),
 )
 
 

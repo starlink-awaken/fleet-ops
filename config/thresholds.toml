@@ -98,6 +98,13 @@ relief_min_headroom_mb = 256   # 此时允许余量低到 256MB 仍算残留
 warn = 0.5
 crit = 2
 
+# 雷电网桥 IP 激活时的近 2m ACIO 固件重启次数（2026-12-31 studio-01 内核 panic 取证新增，不改存量阈值）。
+# 实测基线：unit-mac-02 正常约 1 次/2m；studio-01 panic 前风暴约 90~110 次/2m。
+# 桥无 UP+IPv4（如 mac-03 桥未绑 IPv4、或执行关闭 Thunderbolt Bridge 后）探针输出 0 ⇒ 告警自动 resolve。
+[tb_ip_acio_fw_2m]
+warn = 20
+crit = 40
+
 # oMLX 按需加载占用的【权重】合计(GB)。守卫的加载预算 **42 GB**(2026-12-10 重标定:
 #   由「机侧上限 80 GB 减 8 GB 余量, 除以实测占用比 1.70」换算而来 ⇒⇒ 两个工具同一把尺子)。
 # ⚠ 口径提醒: 这是**权重**GB, 不是整机占用GB —— 2026-12-10 实测占用比 **1.70**

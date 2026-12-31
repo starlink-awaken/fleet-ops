@@ -43,6 +43,7 @@ GROUP_LABELS = {
     "dns_poison_fail": "DNS 污染哨兵",
     "intranet_fail": "单位内网可达哨兵",
     "panic_count_24h": "近 24 小时内核 panic 次数",
+    "tb_ip_acio_fw_2m": "雷电网桥 IP 激活时近 2 分钟 ACIO 固件重启次数（panic 前兆）",
     "sshkey_perm_bad": "SSH 授权层权限/属主哨兵（sshd 会静默忽略 authorized_keys）",
     "ts_gui_only": "Tailscale 形态哨兵（1=只有应用进程、没有 tailscaled 守护进程）",
 }
@@ -60,6 +61,7 @@ CHECK_TO_METRIC = {
     # 必然单调爬升, 当告警源会让每台公网机天天 crit。
     "sshbrute": "sshbrute_10m",
     "panic": "panic_count_24h",
+    "tb_ip_acio": "tb_ip_acio_fw_2m",
     # SSH 授权层(2026-12-05): check 名是 sshkey_perm, 落到指标维度 sshkey_perm_bad。
     # 不映射 ⇒ project_firing 会把这条告警整个跳过(面板"阈值命中"视图里看不见)。
     "sshkey_perm": "sshkey_perm_bad",

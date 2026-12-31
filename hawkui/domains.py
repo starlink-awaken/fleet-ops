@@ -86,7 +86,7 @@ METRIC_UNITS = {
     "fan_rpm": "rpm", "probe_ms": "ms", "sshbrute_today": "次",
     "sshbrute_10m": "次/10m",
     "therm_pressure": "",
-    "panic_count_24h": "次", "swap_total_mb": "MB", "swap_free_mb": "MB",
+    "panic_count_24h": "次", "tb_ip_acio_fw_2m": "次/2m", "swap_total_mb": "MB", "swap_free_mb": "MB",
     "oom_kills_total": "次",
     "neighbors": "台", "hosts": "台", "facilities": "台", "pending": "台",
     "rx_kbps": "kbps", "tx_kbps": "kbps",

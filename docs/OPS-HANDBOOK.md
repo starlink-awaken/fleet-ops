@@ -379,6 +379,17 @@ ssh ops@100.111.221.105 'python3 /usr/local/libexec/work-agent/fleet-listener-st
 
 **当前实测快照（2026-12-31，C）**：`REVIEW (FRESH)`，`infra-ops-01` 未登记候选 23 个、`infra-net-01` 21 个（含 3000/8080/18400/18633–18637/9443/9100 及 7890 代理、17800–17813 等端口）；因 `last_ts` 停在首次 OPEN（12-05 / 12-11），这两条告警长期留在 `stale=2` 桶中。
 
+### 8.6 `push` 推送通道失败码排查（`alerts.json` 的 `delivery_status` / `delivered`）
+
+`notify.py` 的 `run_external` 对 `channels.toml` 的 `push`（`tools/push_dual.sh`：Bark 主路 + ntfy 副路，`ok_match="BARK_ACCEPTED"`）返回四种结果，**含义完全不同**：
+- **`push-ok` / `delivered`**：脚本执行成功且 stdout 含 `BARK_ACCEPTED`（Bark 返回 `"code":200`）——手机推送已送达。
+- **`push-error`**：**进程根本没执行成功**（`OSError` 如 `Permission denied`/`Exec format error`，或超过 20s `TimeoutExpired`）。典型根因是脚本**缺执行位**：`channels.toml` 用 `argv[0]` 直调，不经过 `bash`。2026-12-31 实测 `push_dual.sh` 在 git index 与线上均为 `0644` ⇒ critical 推送累计 `delivery_attempts=15` 全失败；已改 `chmod 755` 并把 git index 置 `100755`、纳入 `tests/test_launchd_direct_exec_modes.py` 防回归（commit `71f38ae8`）。
+- **`push-rc<N>`**：脚本执行了但退出码非 0（如 Bark 返回非 200 或 ntfy/Bark HTTP 超时，`push_dual.sh` 内 curl 超时 8s/12s）。
+- **`push-failed`**：脚本退出码为 0 但 stdout 没有 `BARK_ACCEPTED`（被 `ok_match` 拦住，防「假成功」）。
+
+排查第一步先看 `alerts.json` 里该 key 的 `delivered` 数组（上面四种字符串），不要盲改网络。修复通道后，仍在 firing 的 `delivery_status=failed` 条目会按重试节流（`retry_seconds`）由下一次 `send` 自动补投——恢复为 `delivered` 且 `push-ok` 即确认闭环（实测 `studio-01/panic` 修复后于 13:16:21Z 自动补投为 `push-ok`）。
+
+
 ## 九、扩展方式
 
 ### 9.1 新增节点

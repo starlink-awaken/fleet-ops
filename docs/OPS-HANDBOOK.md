@@ -187,6 +187,8 @@
 - **保护**：发送端有界队列（2000 行，满丢最旧）绝不阻塞 journald，发送成功才弹队列；断流指数退避重连并补发队列内缓存。接收端 `umask 077` 写 `unit-node-04-YYYYMMDD.jsonl` 于 LXC `/opt/genesis/monitoring/i9-forensics/data/`，每行 `O_APPEND` + 关闭落页缓存，自动保留 3 天。
 - **排查用法**：i9 掉线时直接在 LXC 查断线前尾部：`tail -n 60 /opt/genesis/monitoring/i9-forensics/data/unit-node-04-$(date +%Y%m%d).jsonl`，或过滤内核告警 `grep -iE "(kernel:|unknown:).*(error|mce|panic|thermal|watchdog|BUG)" ...`（`/dev/kmsg` 写入的内核日志在 `short-iso` 下前缀显示为 `unknown:`）。
 
+- **取证链健康自检（2026-12-31 补）**：`python3 tools/i9_forensics_health.py --json` 一次核对 i9 转发端与 LXC 接收端是否 `active+enabled`、落盘条数与最后入库新鲜度（新鲜阈值默认 600s；允许 ≤60s 时钟偏差）；i9 已掉线时返回 `i9-unreachable` 并仍给出 LXC 最后收到的时间。已装稳定副本 `~/.local/share/fleet-ops/bin/i9_forensics_health.py` 并挂 MBP cron `*/10`（标记 `# fleetops-i9-forensics-health`），回执 `~/.local/state/fleet-ops/i9-forensics-health.jsonl`；实测 `ok=true`（转发/接收均 active+enabled，落盘 4598 行）。
+
 ### 5.5.4 vip_health 降级、HawkUI Prometheus 认证与 service 分类口径（2026-12-31 实测入库）
 
 - **vip_health.py（VIP 定义端口巡检）**：TSKEY（环境变量或 `~/.config/fleet-ops/tskey`）失效（HTTP 401）或缺失时，不再直接退 1 让自检变 UNKNOWN；改为 stderr 提示原因后**降级读取仓内 `config/tailscale-service-registry.toml` 的 `vip`/`vip_port` 去重端口清单**做真实探测，JSON 每项带 `source` 字段（`tailscale-api` / `registry-fallback`）。实测 `mac-03` 21/21 VIP 有响应（`source=registry-fallback`），`ops_selfcheck.py` 输出 `VIP 健康: 21/21 有响应`；待补一枚有效 Tailscale API key 后自动回到官方 API 数据源。`ops_selfcheck` 只在 `~/.config/fleet-ops/tskey` 文件存在时调用它（保持单测 hermetic）。

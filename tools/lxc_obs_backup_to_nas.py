@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -24,7 +25,10 @@ import time
 from pathlib import Path
 
 STAMP_RE = re.compile(r"^\d{8}-\d{6}$")
-REQUIRED_MEMBERS = ("prometheus-snapshot.tar.gz", "grafana.tar.gz", "configs.tar.gz")
+REQUIRED_INNER = (
+    "alertmanager.tar.gz", "alerts-log.tar.gz", "configs.tar.gz",
+    "grafana.tar.gz", "loki-data.tar.gz", "prometheus-snapshot.tar.gz",
+)
 TRANSFER_TIMEOUT = 600
 SSH_TIMEOUT = 30
 
@@ -92,14 +96,19 @@ def remote_dir() -> str:
 
 
 def nas_archive_verified(rdir: str, stamp: str) -> bool:
-    check = run_cap(nas_ssh_args() + [
-        f"cd '{rdir}' && test -f '{stamp}.tgz' && test -f '{stamp}.tgz.sha256' "
-        f"&& sha256sum -c '{stamp}.tgz.sha256' >/dev/null 2>&1 && tar tzf '{stamp}.tgz'"
-    ], timeout=120)
-    if check.returncode != 0:
-        return False
-    names = {n.lstrip("./") for n in check.stdout.decode("utf-8", errors="replace").splitlines() if n}
-    return all(any(n == m or n.endswith("/" + m) for n in names) for m in REQUIRED_MEMBERS)
+    # 外层 sha256 + 每个内层 .tar.gz 流式解出做 tar tzf 完整性校验（成员缺失时 tar -O 直接非零退出）。
+    inner = (
+        f"test -f {shlex.quote(stamp + '.tgz.sha256')} && "
+        f"sha256sum -c {shlex.quote(stamp + '.tgz.sha256')} >/dev/null 2>&1 && ("
+        + " && ".join(
+            f"tar -xzOf {shlex.quote(stamp + '.tgz')} {shlex.quote('./' + m)} | tar tzf - >/dev/null"
+            for m in REQUIRED_INNER
+        )
+        + ")"
+    )
+    remote = f"cd {shlex.quote(rdir)} && /bin/bash -o pipefail -c {shlex.quote(inner)}"
+    check = run_cap(nas_ssh_args() + [remote], timeout=300)
+    return check.returncode == 0
 
 
 def stream_backup(pve_dir: str, stamp: str, rdir: str) -> int:
@@ -194,7 +203,8 @@ def main() -> int:
         run_cap(nas_ssh_args() + [f"rm -f '{rdir}/.{stamp}.tgz.part'"])
         stream_backup(pve_dir, stamp, rdir)
         if not nas_archive_verified(rdir, stamp):
-            raise RuntimeError("传输后 sha256 / 归档成员复核未通过")
+            run_cap(nas_ssh_args() + [f"rm -f '{rdir}/{stamp}.tgz' '{rdir}/{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
+            raise RuntimeError("传输后 sha256 / 内层归档复核未通过（已清除 NAS 坏包）")
         # 取 NAS 上 sha256 留证进回执
         hr = run_cap(nas_ssh_args() + [f"cd '{rdir}' && cut -d' ' -f1 '{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
         sha = hr.stdout.decode().strip() if hr.returncode == 0 else ""

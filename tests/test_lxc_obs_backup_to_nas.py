@@ -25,7 +25,8 @@ class LxcObsBackupToNasTests(unittest.TestCase):
         inner = self.d / "inner"
         inner.mkdir()
         (inner / "a.txt").write_text("hello world " * 200)
-        for name in ("prometheus-snapshot.tar.gz", "grafana.tar.gz", "configs.tar.gz"):
+        for name in ("prometheus-snapshot.tar.gz", "grafana.tar.gz", "configs.tar.gz",
+                     "alertmanager.tar.gz", "alerts-log.tar.gz", "loki-data.tar.gz"):
             subprocess.run(["tar", "-czf", str(self.src / "20261231-033004" / name), "-C", str(inner), "a.txt"],
                            check=True, timeout=15)
         (self.src / "backup.log").write_text('{"stamp": "20261231-033004", "ok": true}\n')
@@ -92,6 +93,18 @@ else:
         self.assertNotEqual(rc, 0)
         self.assertEqual(rec["status"], "failed")
         self.assertEqual(list(self.nas.glob("*.tgz")), [], "源备份未通过时不得写入任何 NAS 归档")
+
+
+
+    def test_corrupt_inner_member_rejected_and_bad_archive_removed(self):
+        # 内层包内容损坏（不是合法 gzip tar），外层 tar/sha256 仍合法 —— 必须被内层校验抓出并清除 NAS 坏包
+        bad = self.src / "20261231-033004" / "prometheus-snapshot.tar.gz"
+        bad.write_bytes(b"CORRUPT_NOT_GZIP" * 100)
+        rc, rec = self.run_bk(mode="ok")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(rec["status"], "failed")
+        self.assertEqual(list(self.nas.glob("*.tgz")), [], "内层复核失败后不得把坏包留在 NAS 上")
+        self.assertEqual(list(self.nas.glob("*.tgz.sha256")), [])
 
 
 if __name__ == "__main__":

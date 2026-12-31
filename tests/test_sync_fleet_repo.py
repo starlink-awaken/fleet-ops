@@ -494,9 +494,8 @@ class SyncFleetRepoTest(unittest.TestCase):
         self.assertFalse((self.state / "repo-sync" / "state.json").exists())
 
     def test_dead_pid_lock_is_replaced_and_released_after_sync(self):
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait(timeout=10)
-        dead_pid = proc.pid
+        dead_pid = int(subprocess.run(["/bin/sh", "-c", "echo $$"], capture_output=True, text=True,
+                                      timeout=10, stdin=subprocess.DEVNULL).stdout.strip())
         lock_dir = self.state / "repo-sync" / "sync.lock.d"
         lock_dir.mkdir(parents=True)
         (lock_dir / "pid").write_text(str(dead_pid), encoding="utf-8")

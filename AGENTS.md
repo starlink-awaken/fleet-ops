@@ -15,7 +15,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 |---|---|---|---|---|
 | 网络自愈 | `com.local.fleet-net-heal` | 5min | node_exporter 僵死重启（Tailscale 节点自动发现 + SSH 白名单） | `tools/fleet-net-heal.sh` |
 | Tailscale 守护 | `com.local.fleet-tailscale-guard` | 5min | tailscaled 掉线恢复（LAN 优先双通道） | `tools/fleet-tailscale-guard.sh` |
-| 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 守护自身健康 + 关键回执新鲜度 12 项检查 | `tools/fleet-guard-watchdog.sh` |
+| 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 守护自身健康 + 关键回执新鲜度 13 项检查 | `tools/fleet-guard-watchdog.sh` |
 | 监控栈自愈 | `com.genesis.monitor-heal` | 5min | **Prometheus/Grafana 进程不在自动拉起** | `tools/fleet-monitor-heal.sh` |
 | 任务面巡检 | `com.local.fleet-task-audit` | 30min | LaunchAgent/服务巡检 + 注册表一致性 + 采集目标漂移 | `tools/fleet-task-audit.sh` |
 | 服务探测 | `com.local.fleet-service-probe` | 60s | 60 注册服务存活（VIP 优先 + 并发） | `tools/fleet_service_probe.py` |
@@ -37,6 +37,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | 本地备份验证 | `com.genesis.backup-verify` | 05:40 | `tools/fleet-backup-verify.sh` | `backup-verify.jsonl`（**5/5 必须通过**） |
 | 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh` | `offsite-verify.jsonl`（**3/3 必须通过**） |
 | 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`（源 `tools/lxc_obs_backup_to_nas.py`；安装到工作区外防 `git clean` 清理，源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（`status=ok/already-verified` 且 `nas_verified=true`；源端 PVE 自动回退 tailnet）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
+| LXC NAS 异地备份恢复演练 | cron `# fleetops-lxc-obs-nas-restore-drill` | 每日 05:52 | `~/.local/share/fleet-ops/bin/lxc_obs_nas_restore_drill.py`（源 `tools/lxc_obs_nas_restore_drill.py`；NAS 上隔离目录解包最新 .tgz，验 sha256、内层 3 包文件数、grafana.db `integrity_check`、prometheus 成员数及 `/tmp` 残留为 0） | `lxc-obs-nas-restore-drill.jsonl`（`ok=true` 且 `temp_cleaned=true`；已纳入 guard-watchdog 第 13 项新鲜度守护） |
 | unit-mac-04 本机监控栈备份 | `com.genesis.backup` | 每日 03:30 | `/Users/xiamingxing/monitoring/backup.py`（源 `deploy/monitoring-scripts/backup.py`，sshd 回环兜底读外接卷） | `~/monitoring/backups/backup.log`（`OK` / `PARTIAL`） |
 | unit-mac-04 月度恢复演练 | `com.genesis.restore-drill`（需属主 `sudo launchctl bootstrap` 后才生效） | 每月 1 日 04:30 | `~/monitoring/restore_drill_scheduled.sh` → `restore_real.sh`（源 `deploy/monitoring-scripts/`） | `~/monitoring/restore-drills/latest.json`（`ok=true` 且无残留临时目录） |
 

@@ -53,7 +53,7 @@
 |---|---|---|---|
 | `com.local.fleet-net-heal` | 5 min | node_exporter 僵死重启 | `fleet-ops/tools/fleet-net-heal.sh` |
 | `com.local.fleet-tailscale-guard` | 5 min | tailscaled 掉线恢复 | `fleet-ops/tools/fleet-tailscale-guard.sh` |
-| `com.local.fleet-guard-watchdog` | 10 min | 守护自身健康 + cron 回执新鲜度（12 项） | `fleet-ops/tools/fleet-guard-watchdog.sh` |
+| `com.local.fleet-guard-watchdog` | 10 min | 守护自身健康 + cron 回执新鲜度（13 项） | `fleet-ops/tools/fleet-guard-watchdog.sh` |
 | `com.local.fleet-task-audit` | 30 min | 任务面巡检 + 注册表校验 | `fleet-ops/tools/fleet-task-audit.sh` |
 | `com.local.fleet-service-probe` | 5 min（自检） | 服务存活探测 | `fleet-ops/tools/fleet-service-probe.sh` |
 | `com.genesis.grafana-backup` | 每日 04:30 | Grafana 备份 + 异机 | `~/.local/bin/grafana-backup.sh` |
@@ -514,7 +514,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - 因此 MBP 本机运行的任何 `notify.py` 生产者都不能写默认 `FLEET_OPS_STATE`。MBP crontab 中 `anycast_http_probe.py` 已改为 `FLEET_OPS_STATE=/Users/xiamingxing/.local/state/fleet-ops-mbp-local`（台账 `CHG-20261231T115429Z-1ac5ed18`）；LaunchAgent 巡检脚本经核对均不调用 `notify.py`（`net-heal` 直发 Alertmanager API）。此前 `anycast-http-blackhole-mbp` 每 5 分钟重复 `sent` warn 即由「每分钟镜像覆盖导致 prev 丢失」放大，非纯后端故障。
 - 同期 MBP crontab 中针对 12-30 已退役 SOCKS5 拓扑的 `ts_socks5_tunnel_check.py --notify` 已退役（备份 `~/.local/state/fleet-ops/crontab-backups/crontab.bak-20261231T112224Z`）。
 
-**守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，12 项检查）**：
+**守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，13 项检查）**：
 - launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
 - cron 回执新鲜度（无 launchd job 可拉，只判新鲜度 + 连续 2 次告警）：
   | 检查名 | 周期 / 最大龄 | 回执文件（`~/.local/state/fleet-ops/` 下） |
@@ -523,6 +523,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
   | `scripts-drift` | 每日 05:23 / 30 h | `monitoring-scripts-drift.jsonl` |
   | `lxc-nas-backup` | 每日 04:45 / 30 h | `lxc-obs-nas-backup.jsonl` |
   | `tsdb-backup`（路径为 `~/.local/state/prometheus-backup/backup.jsonl`） | 每日 05:10 / 30 h | 见左注（TSDB 备份回执，`ts` 为紧凑格式 `YYYYMMDDTHHMMSSZ`） |
+  | `lxc-nas-restore-drill` | 每日 05:52 / 30 h | `lxc-obs-nas-restore-drill.jsonl`（NAS 恢复演练回执，`ok=true` 才算通过；守护判新鲜度，演练本身判内容） |
 - 时间戳字段同时兼容 `ts` 与 `checked_at`（i9 取证与脚本漂移回执用后者）。
 
 ## 十四、GitHub Actions self-hosted Runner 代理与安全重启（2026-12-27 新增）

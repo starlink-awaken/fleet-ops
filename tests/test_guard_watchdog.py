@@ -91,6 +91,7 @@ class GuardWatchdogTests(unittest.TestCase):
                 ".local/state/fleet-ops/lxc-obs-nas-backup.jsonl",
                 ".local/state/grafana-backup/backup.jsonl",
                 ".local/state/prometheus-backup/backup.jsonl",
+                ".local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl",
             ]:
                 p = home / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -130,11 +131,11 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertEqual(statuses.get("ts-guard"), "ok")
         self.assertEqual(statuses.get("backup-verify"), "ok")
         self.assertEqual(statuses.get("offsite-verify"), "ok")
-        for key in ("i9-forensics-health", "scripts-drift", "lxc-nas-backup", "tsdb-backup"):
+        for key in ("i9-forensics-health", "scripts-drift", "lxc-nas-backup", "tsdb-backup", "lxc-nas-restore-drill"):
             self.assertEqual(statuses.get(key), "ok", msg=str(logs))
         self.assertFalse(any(a[0] == "kickstart" for a in calls), msg=str(calls))
         summary = [l for l in logs if l.get("node") == "_summary"][0]
-        self.assertEqual(summary["checked"], 12)
+        self.assertEqual(summary["checked"], 13)
 
     def test_discover_empty_round_is_detected_and_recovers(self):
         ts = iso_now()

@@ -13,7 +13,8 @@
 #   sh.brew.grafana                 （常驻）
 #   cron 回执新鲜度（无 launchd job，只判新鲜度 + 告警）：
 #     i9-forensics-health（每 10 分钟）、monitoring-scripts-drift（每日）、
-#     lxc-obs-nas-backup（每日）、tsdb-backup（每日 05:10，TSDB 备份回执）
+#     lxc-obs-nas-backup（每日）、tsdb-backup（每日 05:10，TSDB 备份回执）、
+#     lxc-nas-restore-drill（每日恢复演练回执）
 set -uo pipefail
 
 DRY_RUN=0
@@ -254,6 +255,7 @@ CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$H
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-backup" "$HOME/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "tsdb-backup" "$HOME/.local/state/prometheus-backup/backup.jsonl" "$MAX_AGE_BACKUP"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-restore-drill" "$HOME/.local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_service "sh.brew.grafana" "grafana"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_tailscale_health
 

@@ -226,6 +226,18 @@ def _notify(severity: str, msg: str, check: str = "vip-config") -> None:
     except Exception as exc:
         print(f"[warn] 告警发送失败（不影响修复）: {exc}", file=sys.stderr)
 
+def _notify_healed(msg: str, check: str = "vip-config-healed") -> None:
+    """发自愈 info 通知并立刻 resolve 同键（同 serve_guard：healed 通知不能永久 firing）。"""
+    _notify("info", msg, check=check)
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import notify  # noqa: PLC0415
+        notify.resolve("unit-mac-03", check)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] 自愈通知 resolve 失败（不影响修复）: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="VIP 自愈")
     ap.add_argument("--check", action="store_true", help="只检查不修复")
@@ -310,7 +322,7 @@ def main() -> int:
             print(f"[FAIL] 重新广告后仍缺: {still}", file=sys.stderr)
             return 1
         print("[ok] 复验通过")
-        _notify("info", f"VIP 配置已自动恢复（修复 {fixed} 个）", check="vip-config-healed")
+        _notify_healed(f"VIP 配置已自动恢复（修复 {fixed} 个）", check="vip-config-healed")
         try:
             import sys as _sys
             _sys.path.insert(0, str(Path(__file__).resolve().parent))

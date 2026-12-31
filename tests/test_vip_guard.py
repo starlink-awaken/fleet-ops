@@ -133,3 +133,16 @@ expected = "stopped"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealNoticeResolveTest(unittest.TestCase):
+    """自愈 info 通知必须 send 后立刻 resolve（同 serve_guard，防永久 firing→stale）。"""
+
+    def test_heal_notice_is_sent_then_resolved(self):
+        import sys
+        fake = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"notify": fake}):
+            vg._notify_healed("VIP 配置已自动恢复（修复 4 个）", check="vip-config-healed")
+        fake.send.assert_called_once_with("unit-mac-03", "vip-config-healed", "info",
+                                          "VIP 配置已自动恢复（修复 4 个）")
+        fake.resolve.assert_called_once_with("unit-mac-03", "vip-config-healed")

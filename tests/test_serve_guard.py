@@ -177,3 +177,20 @@ local_port = 3001
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealNoticeResolveTest(unittest.TestCase):
+    """自愈 info 通知必须 send 后立刻 resolve。
+
+    2026-12-31 实测：healed 通知从未 resolve ⇒ 永久 firing，24h 后落进
+    services_api 的 stale 桶（并带「上报源可能已断」的误导提示）。
+    """
+
+    def test_heal_notice_is_sent_then_resolved(self):
+        import sys
+        fake = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"notify": fake}):
+            serve_guard._notify_se_healed("Serve 配置已自动重建（5 条）", check="serve-config-healed")
+        fake.send.assert_called_once_with("unit-mac-03", "serve-config-healed", "info",
+                                          "Serve 配置已自动重建（5 条）")
+        fake.resolve.assert_called_once_with("unit-mac-03", "serve-config-healed")

@@ -189,6 +189,22 @@ def _notify_se(severity: str, msg: str, check: str = "serve-config") -> None:
     except Exception as exc:
         print(f"[warn] 告警发送失败（不影响修复）: {exc}", file=sys.stderr)
 
+def _notify_se_healed(msg: str, check: str = "serve-config-healed") -> None:
+    """发自愈 info 通知并立刻 resolve 同键。
+
+    2026-12-31 实测：healed 通知 send 后从未 resolve ⇒ 条目永久 firing，
+    24h 后落进 services_api 的 stale 桶并带「上报源可能已断」的误导提示。
+    """
+    _notify_se("info", msg, check=check)
+    try:
+        import sys as _sys
+        _sys.path.insert(0, str(REPO / "tools"))
+        import notify  # noqa: PLC0415
+        notify.resolve("unit-mac-03", check)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] 自愈通知 resolve 失败（不影响修复）: {exc}", file=sys.stderr)
+
+
 def detect_drift(actual: dict[int, str], expected: dict[int, str]) -> list[int]:
     return [p for p, target in expected.items() if actual.get(p) != target]
 
@@ -263,7 +279,7 @@ def main() -> int:
         print(f"[FAIL] 重建后仍缺失: {still}", file=sys.stderr)
         return 1
     print("[ok] Serve 配置已恢复完整")
-    _notify_se("info", f"Serve 配置已自动重建（{len(gaps)} 条）", check="serve-config-healed")
+    _notify_se_healed(f"Serve 配置已自动重建（{len(gaps)} 条）", check="serve-config-healed")
     # 必须同时 resolve gap 告警 —— 否则它会永远 firing（实测踩到）
     try:
         import sys as _sys

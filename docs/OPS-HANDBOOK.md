@@ -384,7 +384,7 @@ ssh ops@100.111.221.105 'python3 /usr/local/libexec/work-agent/fleet-listener-st
 `notify.py` 的 `run_external` 对 `channels.toml` 的 `push`（`tools/push_dual.sh`：Bark 主路 + ntfy 副路，`ok_match="BARK_ACCEPTED"`）返回四种结果，**含义完全不同**：
 - **`push-ok` / `delivered`**：脚本执行成功且 stdout 含 `BARK_ACCEPTED`（Bark 返回 `"code":200`）——手机推送已送达。
 - **`push-error`**：**进程根本没执行成功**（`OSError` 如 `Permission denied`/`Exec format error`，或超过 20s `TimeoutExpired`）。典型根因是脚本**缺执行位**：`channels.toml` 用 `argv[0]` 直调，不经过 `bash`。2026-12-31 实测 `push_dual.sh` 在 git index 与线上均为 `0644` ⇒ critical 推送累计 `delivery_attempts=15` 全失败；已改 `chmod 755` 并把 git index 置 `100755`、纳入 `tests/test_launchd_direct_exec_modes.py` 防回归（commit `71f38ae8`）。
-- **`push-rc<N>`**：脚本执行了但退出码非 0（如 Bark 返回非 200 或 ntfy/Bark HTTP 超时，`push_dual.sh` 内 curl 超时 8s/12s）。
+- **`push-rc<N>`**：脚本执行了但退出码非 0（如 Bark 返回非 200 或 ntfy/Bark HTTP 超时）。2026-12-31 升级 `push_dual.sh` v2.1：ntfy/Bark curl 超时调整为 **5s/12s**（串行最坏 17s 严格小于 `notify.py` 的 `timeout=20`，消除原 8+12=20s 临界超时误杀为 `push-error` 的窗口），全部加 `--noproxy '*'` 防环境代理干扰，URL 段用 `quote(safe="")` 编码 `/` 防拆段导致 Bark 400/404。每次结果在 `~/.local/state/fleet-ops/push_dual.log` 追加一行**零敏感 JSON**（`{"ts","rc","ntfy","bark"}`，`bark` 取 `accepted`/`timeout`/`curl_N`/`http_<code>`，不记标题/正文/key），`push-rc1` 或 `push-error` 后直接读该文件即可定位失败通道与 HTTP 码。
 - **`push-failed`**：脚本退出码为 0 但 stdout 没有 `BARK_ACCEPTED`（被 `ok_match` 拦住，防「假成功」）。
 
 排查第一步先看 `alerts.json` 里该 key 的 `delivered` 数组（上面四种字符串），不要盲改网络。修复通道后，仍在 firing 的 `delivery_status=failed` 条目会按重试节流（`retry_seconds`）由下一次 `send` 自动补投——恢复为 `delivered` 且 `push-ok` 即确认闭环（实测 `studio-01/panic` 修复后于 13:16:21Z 自动补投为 `push-ok`）。

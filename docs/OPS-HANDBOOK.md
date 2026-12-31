@@ -180,6 +180,13 @@
 
 - **快照与线上热改漂移核对**：`python3 tools/monitoring_scripts_drift.py` 按 `manifest.json` 分组只读比对全部在管脚本线上 SHA-256（`--host` 单查一组、`--manifest` 指定清单文件、`--git-repo` 直接从 `origin/main` 读取清单（避免本机工作区停在旧提交缺文件，cron 推荐）、`--jsonl` 输出单行回执）；全一致且主机均可达退出码 0（不可达视同未验证退出 1），发现线上热改不回写 git 时退出码 1 并列明 `drifted`/`unreachable_hosts`。已挂 MBP cron `23 5 * * * # fleetops-monitoring-scripts-drift`（稳定副本 `~/.local/share/fleet-ops/bin/monitoring_scripts_drift.py` 配 `--git-repo /Users/xiamingxing/Project/fleet-ops` 从 `origin/main` 读清单，防共享工作区落后缺文件），回执 `~/.local/state/fleet-ops/monitoring-scripts-drift.jsonl`。2026-12-31 实测 3 组主机 9/9 全部 `in_sync`。
 
+### 5.5.3 i9（unit-node-04）断线前 journal 实时外发取证（2026-12-31 上线）
+
+- **背景**：i9 曾多次低负载硬停机（12-29 19:19、12-30 17:12 日志戛然而止且无 poweroff 收尾、wtmp 无 shutdown 记录，现场灯亮 WOL 不醒），断线后本机 `journalctl` 读不到死机前瞬时内核输出。本组件把 i9 内核/系统 journal 实时外发到异机 LXC，断电/死机不影响已到达 LXC 的日志。
+- **组件**：仓内 `tools/i9_journal_forwarder.py`（装于 i9 `/usr/local/sbin/`，systemd `i9-journal-forwarder.service`）与 `tools/i9_journal_receiver.py`（装于 LXC `/opt/genesis/monitoring/i9-forensics/`，systemd `i9-forensics-receiver.service`）。TCP 端口 **15140**，接收端仅绑定 LXC LAN `192.168.77.214`（非 `0.0.0.0`）且应用层仅放行 i9 `192.168.77.215`。
+- **保护**：发送端有界队列（2000 行，满丢最旧）绝不阻塞 journald，发送成功才弹队列；断流指数退避重连并补发队列内缓存。接收端 `umask 077` 写 `unit-node-04-YYYYMMDD.jsonl` 于 LXC `/opt/genesis/monitoring/i9-forensics/data/`，每行 `O_APPEND` + 关闭落页缓存，自动保留 3 天。
+- **排查用法**：i9 掉线时直接在 LXC 查断线前尾部：`tail -n 60 /opt/genesis/monitoring/i9-forensics/data/unit-node-04-$(date +%Y%m%d).jsonl`，或过滤内核告警 `grep -iE "kernel:.*(error|mce|panic|thermal|watchdog|BUG)" ...`。
+
 ### 5.6 采集目标漂移检测
 
 | 项 | 值 |

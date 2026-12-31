@@ -6,8 +6,11 @@
 
 ### 新增
 - `feat(heartbeat)`：新增 `mbp-route` 探针——control-01 每 2 分钟判 MBP(infer-01) 是否 tailscale ping 通且 TCP 22 可连，通才写心跳，900s 无心跳告警；配合 MBP 端 `route-guard` 默认路由自愈守护与 `mbp-lan` 带外 SSH。`docs/RUNBOOK-troubleshooting.md` 补第 8 案（2026-12-17 MBP 多网卡丢默认路由致 tailscale 掉线）。
+- `feat(hawkui)`：运维中枢聚合 + 产品入口目录 + 可访问性与窄屏收尾（PR #85）——tablist/panel ARIA 关联、键盘 `←`/`→`/`Home`/`End` 平移焦点、420px 响应式重排；`/api/ops-center` provider 局部降级（firing 明细整批校验，畸形即 UNKNOWN）；`read_state` 拒绝非严格可序列化快照（NaN/Infinity 指标会让浏览器 JSON.parse 整份失败）。
 
 ### 修复
+- `fix(hawkui)`：状态真实性收口（PR #85）——未知/过期快照不再渲染「0 条待处置」「0 台命中」或空白数字，一律「未知」/「—」；产品入口目录过期时**保留导航链接**并逐项标注（此前 v-else-if 链吞掉链接列表）；center 失败路径沿用最新已应用成功时间戳，不再回退到请求开始时的旧值；watcher 广播去重剥离每主机派生时龄，5s 周期重查不再造成全量 WS 洪泛。
+- `fix(probe)`：`fleet_service_probe` 的 `can_probe` 恢复注册表真实口径（serve|native|none）——此前把全部 19 个 `expose=serve` 服务判为不可探测，守护启动即崩；常驻模式改为先绑监听再后台刷新，首轮刷新失败不退出进程。
 - `fix(makefile)`：`make test` 与 `.github/workflows/ci.yml` 两条测试命令逐字对齐（统一走 `--with-requirements requirements-dev.txt`，依赖只从唯一声明处取）；补回 README 承诺但缺失的 `make test-pytest` 目标。此前 Makefile 只有 unittest 一步、`--with` 手工列依赖，与 CI/文档三方漂移。
 - `fix(test)`：crontab 清单钉住快照 20→21——他轨 `74695d2` 新增 `backup-bundles`（每日 03:17 bundle 备份+verify）并清掉两条重复，未同步测试断言；按 append-only 注释纪律更新并写明原因。全套 1592 tests 全绿。
 

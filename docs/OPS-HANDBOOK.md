@@ -111,7 +111,7 @@
 | 可达 | 42（86%） |
 | 不可达 | 7（节点离线 5 + 本体不存在 1 + 未启 1） |
 
-**探测器**：`fleet_service_probe.py`（VIP 优先、并发 20、三次探测）
+**探测器**：`fleet_service_probe.py`（expose=serve 走 VIP 或节点地址任一可达，expose=native 走节点地址，expose=none 不探测；并发 20；serve|native|none 之外或缺必要地址/端口的条目判为不可探测并保持 last-good）。常驻模式先绑监听再后台刷新，首轮刷新失败不会退出进程，/metrics 如实报「尚无成功刷新」。
 
 ## 五、备份
 

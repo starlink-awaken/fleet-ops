@@ -149,10 +149,13 @@ try:
 except Exception:
     print("UNKNOWN"); raise SystemExit
 b = d.get("BackendState", "UNKNOWN")
-online = (d.get("Self") or {}).get("Online", None)
+# 2026-12-31 修：本机 tailscale status --self 的 Self.Online 是控制面 peer 视图字段，
+# 在长轮询重连/网络切换时会单帧抖成 False 而 BackendState 仍为 Running；原先凭 online=False
+# 判 OFFLINE 导致 unit-vm-02/unit-bot-05/unit-mac-02 等健康机每 ~20min 被误重启 tailscaled。
+# 只要 BackendState=Running 即判 RUNNING；真正未连控制面会体现为 NoState/NeedsLogin/Stopped。
 if b == "NeedsLogin":
     print("NEEDSLOGIN")
-elif b == "Running" and online is not False:
+elif b == "Running":
     print("RUNNING")
 else:
     print("OFFLINE:" + str(b))
@@ -273,6 +276,19 @@ check_node() {
     return 1
   fi
 
+  # OFFLINE 二次确认（在宽限期与冷却门禁之后）：短隔再探一次，恢复 RUNNING 则视为单帧抖动不动 daemon。
+  # 不额外 emit 中间记录，保持每轮每节点一条最终回执的契约。
+  if [ "$kind" = "OFFLINE" ]; then
+    sleep "${TS_GUARD_CONFIRM_DELAY:-4}"
+    _out2=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$PROBE_SCRIPT" 2>/dev/null | tr -d '\000')
+    _sl2=$(printf '%s\n' "$_out2" | grep '^STATE:' | tail -n 1)
+    _k2="${_sl2#STATE:}"; _k2="${_k2%%:*}"
+    if [ "$_k2" = "RUNNING" ]; then
+      emit "$name" "\"node\":\"$name\",\"status\":\"up\",\"channel\":\"$ch\",\"note\":\"offline-flicker-confirmed\""
+      return 0
+    fi
+  fi
+
   local r
   r=$(ssh_exec "$user" "$recover_ip" "$recover_jump" "$RECOVER_SCRIPT" 2>/dev/null)
   if printf '%s\n' "$r" | grep -q "RECOVERED"; then
@@ -311,6 +327,7 @@ if [ "$RUN_SELF" = "1" ] && { [ -z "$ONLY_NAME" ] || [ "$ONLY_NAME" = "mbp" ]; }
 fi
 
 count=0
+skipped_no_lan=0
 if [ -n "$ONLY_NAME" ] && [ "$ONLY_NAME" != "mbp" ]; then
   peers="$ONLY_NAME"
 else
@@ -325,12 +342,18 @@ for name in $peers; do
   lan=$(lookup_field "$name" 2)
   user=$(lookup_field "$name" 4)
   [ -z "$user" ] && user="xiamingxing"
+  # 铁律1：恢复必须走 LAN。台账无 lan_ip 的节点（手机、个人设备、纯公网 VPS）无法走 LAN 恢复，
+  # 原先对它们反复 SSH 超时再 curl 9100 失败，每小时刷 130+ 条 unreachable 并拖长整轮 3~4 分钟。
+  if [ -z "$lan" ] && [ -z "$ONLY_NAME" ]; then
+    skipped_no_lan=$((skipped_no_lan + 1))
+    continue
+  fi
   if [ -z "$tnet" ] && [ -n "$lan" ]; then tnet=""; fi
   check_node "$name" "$tnet" "$lan" "$user"
   count=$((count+1))
 done
 
-if [ "$count" -eq 0 ] && [ -z "$ONLY_NAME" ]; then
+if [ "$count" -eq 0 ] && [ "$skipped_no_lan" -eq 0 ] && [ -z "$ONLY_NAME" ]; then
   echo "{\"ts\":\"$(ts)\",\"node\":\"_guard\",\"status\":\"discover_empty\",\"action\":\"skip_round\"}" >> "$LOG"
   echo "tailscale-guard: 发现为空（tailscale 无响应），跳过本轮"
   exit 0

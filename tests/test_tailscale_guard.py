@@ -36,6 +36,7 @@ import json
 peers = [
     {"HostName": "unit-bot-02", "DNSName": "unit-bot-02.starling-lungfish.ts.net"},
     {"HostName": "unit-mac-09", "DNSName": "unit-mac-09.starling-lungfish.ts.net"},
+    {"HostName": "mobile-phone-99", "DNSName": "mobile-phone-99.starling-lungfish.ts.net"},
 ]
 print(json.dumps({"Peer": {f"id{i}": p for i, p in enumerate(peers)}}))
 """
@@ -51,6 +52,16 @@ log_path = os.environ["FAKE_CALLS"]
 scen = json.load(open(os.environ["FAKE_SCENARIO"]))
 cfg = scen.get(ip, {})
 
+prior_probes = 0
+if os.path.exists(log_path):
+    for line in open(log_path):
+        try:
+            r = json.loads(line)
+            if r.get("is_probe") and r.get("ip") == ip:
+                prior_probes += 1
+        except Exception:
+            pass
+
 rec = {"user": user, "ip": ip, "is_probe": "STATE:STOPPED" in script, "is_restart": "systemctl restart tailscaled" in script or "launchctl kickstart" in script}
 with open(log_path, "a") as f:
     f.write(json.dumps(rec) + "\n")
@@ -62,8 +73,11 @@ if rec["is_restart"]:
     print("FAILED")
     sys.exit(1)
 else:
-    # Probe response per channel ip from scenario mapping
-    print(cfg.get("probe", "STATE:RUNNING:500"))
+    seq = cfg.get("probe_seq")
+    if seq:
+        print(seq[min(prior_probes, len(seq) - 1)])
+    else:
+        print(cfg.get("probe", "STATE:RUNNING:500"))
 """
 
 
@@ -95,6 +109,7 @@ class TailscaleGuardTests(unittest.TestCase):
                 "TS_GUARD_JUMP": "xiamingxing@100.124.50.75",
                 "FAKE_SCENARIO": str(scen_file),
                 "FAKE_CALLS": str(calls_file),
+                "TS_GUARD_CONFIRM_DELAY": "0",
             })
             syntax = subprocess.run(["/bin/bash", "-n", str(SCRIPT)], capture_output=True, text=True)
             self.assertEqual(syntax.returncode, 0, msg=syntax.stderr)
@@ -167,6 +182,49 @@ class TailscaleGuardTests(unittest.TestCase):
         logs, calls, _ = self.run_guard(scen)
         nodes = {l["node"]: l["status"] for l in logs if l.get("node", "").startswith("unit-")}
         self.assertEqual(nodes, {"unit-bot-02": "up", "unit-mac-09": "up"}, msg=str(logs))
+
+
+    def test_peer_without_lan_ip_is_not_probed_or_restarted(self):
+        scen = {
+            "192.168.77.22": {"probe": "STATE:RUNNING:500"},
+            "192.168.77.209": {"probe": "STATE:RUNNING:500"},
+            "100.120.120.99": {"probe": "STATE:OFFLINE:NoState:999"},
+        }
+        logs, calls, _ = self.run_guard(scen)
+        self.assertFalse(any(l.get("node") == "mobile-phone-99" for l in logs), f"无 lan_ip 设备不应进入守护探测: {logs}")
+        self.assertFalse(any(c["ip"] == "100.120.120.99" for c in calls), f"无 lan_ip 设备不应被 SSH 探测: {calls}")
+
+    def test_transient_offline_that_recovers_on_confirm_is_not_restarted(self):
+        scen = {"192.168.77.22": {"probe_seq": ["STATE:OFFLINE:NoState:500", "STATE:RUNNING:900"]}}
+        logs, calls, _ = self.run_guard(scen, ["--only", "unit-bot-02"])
+        rec = [l for l in logs if l.get("node") == "unit-bot-02"]
+        self.assertEqual(len(rec), 1, msg=str(rec))
+        self.assertEqual(rec[0]["status"], "up")
+        self.assertEqual(rec[0].get("note"), "offline-flicker-confirmed")
+        self.assertFalse(any(c["is_restart"] for c in calls))
+
+    def test_persistent_offline_recovers_after_confirm(self):
+        scen = {"192.168.77.22": {"probe_seq": ["STATE:OFFLINE:NoState:500", "STATE:OFFLINE:NoState:500"]}}
+        logs, calls, _ = self.run_guard(scen, ["--only", "unit-bot-02"])
+        rec = [l for l in logs if l.get("node") == "unit-bot-02"]
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(rec[0]["status"], "recovered")
+        self.assertTrue(any(c["is_restart"] for c in calls))
+
+    def test_real_probe_script_ignores_self_online_false_when_backend_running(self):
+        body = SCRIPT.read_text(encoding="utf-8")
+        probe_block = body.split("PROBE_SCRIPT=$(cat <<'REMOTE_PROBE'\n", 1)[1].split("\nREMOTE_PROBE", 1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            bdir = Path(td) / "bin"
+            bdir.mkdir()
+            pgrep = bdir / "pgrep"; pgrep.write_text("#!/bin/sh\necho 99999\n"); pgrep.chmod(0o755)
+            ts = bdir / "tailscale"
+            ts.write_text('#!/bin/sh\necho "{\\"BackendState\\":\\"Running\\",\\"Self\\":{\\"Online\\":false}}"\n')
+            ts.chmod(0o755)
+            env = dict(os.environ, PATH=str(bdir) + ":/usr/bin:/bin")
+            r = subprocess.run(["/bin/bash", "-c", probe_block], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(r.stdout.startswith("STATE:RUNNING:"), f"BackendState=Running 时不得因 Self.Online=False 判 OFFLINE: {r.stdout}")
 
 
 if __name__ == "__main__":

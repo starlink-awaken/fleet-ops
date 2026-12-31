@@ -23,12 +23,30 @@ class FleetServiceProbeTests(unittest.TestCase):
         probe.LAST_SUCCESSFUL_REFRESH = self.original_refresh
 
     def test_metrics_publish_only_the_last_successful_refresh_timestamp(self):
-        services = [{"name": "one", "expose": "native", "address": "10.0.0.1", "local_port": 9100}]
+        services = [{"name": "one", "expose": "serve", "vip": "svc:hawkui-fleet", "vip_port": 80, "address": "10.0.0.1", "local_port": 9100}]
         with patch.object(probe, "parse_registry", return_value=services), patch.object(probe, "probe_service", return_value=(True, 0.01)), patch.object(probe.time, "time", return_value=1234.5):
             self.assertEqual(probe.refresh(), 1)
         self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
         metrics = probe.render_metrics()
         self.assertIn("fleet_service_probe_last_success_timestamp_seconds 1234.5", metrics)
+
+    def test_real_registry_services_all_remain_probeable(self):
+        """真实注册表里每个 expose=serve/native 的服务都必须能探测——
+        can_probe 误拒任何一个都会让守护在启动时崩掉（回归：曾把 serve 全判不可探测）。"""
+        import tomllib
+        registry = tomllib.loads((ROOT / 'config' / 'tailscale-service-registry.toml').read_text())
+        services = registry.get('service', [])
+        self.assertTrue(services)
+        from unittest.mock import patch as _patch
+        for expose in ('serve', 'native'):
+            exposed = [s for s in services if s.get('expose') == expose]
+            self.assertTrue(exposed, f'注册表应含 expose={expose} 条目')
+            with _patch.object(probe, 'parse_registry', return_value=[
+                {**s, 'expose': expose} if expose == 'serve' else
+                {**s, 'expose': expose, 'vip': 'svc:x', 'vip_port': 80}
+                for s in exposed
+            ]), _patch.object(probe, "probe_service", return_value=(True, 0.01)):
+                self.assertEqual(probe.refresh(), len(exposed))
 
     def test_refresh_failure_preserves_last_good_cache_and_timestamp(self):
         probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
@@ -45,7 +63,10 @@ class FleetServiceProbeTests(unittest.TestCase):
     def test_unprobeable_exposed_service_does_not_advance_success_or_replace_last_good(self):
         probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
         probe.LAST_SUCCESSFUL_REFRESH = 1234.5
-        services = [{"name": "reachable", "expose": "native", "address": "10.0.0.1", "local_port": 9100}, {"name": "unreachable", "expose": "native", "address": "", "local_port": None}]
+        services = [
+            {"name": "reachable", "expose": "serve", "vip": "svc:via-vip", "vip_port": 80, "address": "10.0.0.1", "local_port": 9100},
+            {"name": "unreachable", "expose": "serve", "address": "", "local_port": None},
+        ]
         with patch.object(probe, "parse_registry", return_value=services):
             with self.assertRaisesRegex(ValueError, "unprobeable exposed services"):
                 probe.refresh()

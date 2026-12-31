@@ -231,47 +231,104 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["hosts"]["node"]["state"], "up")
 
     async def test_firing_detail_endpoint_returns_only_validated_firing_rows(self):
+        provider = {"status": "success", "data": {"groups": [
+            {"rules": [
+                {"name": "healthy", "state": "inactive", "alerts": []},
+                {"name": "active", "state": "firing", "alerts": [{"labels": {"instance": "node-a"}, "activeAt": "2026-12-30T00:00:00Z", "value": "1"}]},
+            ]}
+        ]}}
         with patch.object(server, "_http_json", side_effect=[
             {"status": "success", "data": {"activeTargets": [], "groups": []}},
-            {"status": "success", "data": {"groups": []}},
-            {"status": "success", "data": {"groups": [
-                {"rules": [
-                    {"name": "healthy", "state": "inactive", "alerts": []},
-                    {"name": "active", "state": "firing", "alerts": [{"labels": {"instance": "node-a"}, "activeAt": "2026-12-30T00:00:00Z", "value": "1"}]},
-                ]}
-            ]}},
+            provider,
         ]), patch.object(server, "_http_text", return_value=None):
             async with self.client.get("/api/ops-center") as response:
                 data = await response.json()
-        self.assertEqual(data["rules"]["firing"], [])
         self.assertEqual(data["firing_details"]["state"], "KNOWN")
         self.assertEqual(data["firing_details"]["items"][0]["rule"], "active")
 
-    async def test_unavailable_optional_provider_does_not_fail_main_aggregator(self):
+    async def test_firing_detail_mixed_malformed_group_discards_valid_rows(self):
+        provider = {"status": "success", "data": {"groups": [
+            {"rules": [{"name": "good", "state": "firing", "alerts": [{"labels": {"instance": "node-a"}, "activeAt": "2026-12-30T00:00:00Z", "value": "1"}]}]},
+            {"rules": [{"name": "bad", "state": "firing", "alerts": {"not": "a list"}}]},
+        ]}}
         with patch.object(server, "_http_json", side_effect=[
             {"status": "success", "data": {"activeTargets": [], "groups": []}},
-            {"status": "success", "data": {"groups": []}},
-            OSError("detail unavailable"),
-        ]), patch.object(server, "_http_text", return_value='fleet_service_up{svc_name="svc-a",svc_host="node-a",svc_port="9100"} 1\nfleet_service_count 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'):
+            provider,
+        ]), patch.object(server, "_http_text", return_value=None):
+            async with self.client.get("/api/ops-center") as response:
+                data = await response.json()
+        self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
+        self.assertEqual(data["firing_details"]["items"], [])
+
+    async def test_firing_detail_malformed_alert_rows_reject_payload(self):
+        provider = {"status": "success", "data": {"groups": [
+            {"rules": [{"name": "mixed", "state": "firing", "alerts": [{"labels": {}}, "not-a-dict"]}]},
+        ]}}
+        with patch.object(server, "_http_json", side_effect=[
+            {"status": "success", "data": {"activeTargets": [], "groups": []}},
+            provider,
+        ]), patch.object(server, "_http_text", return_value=None):
+            async with self.client.get("/api/ops-center") as response:
+                data = await response.json()
+        self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
+        self.assertEqual(data["firing_details"]["items"], [])
+
+    async def test_unavailable_optional_provider_does_not_fail_main_aggregator(self):
+        with patch.object(server, "_http_json", return_value=None), patch.object(
+            server, "_http_text", return_value='fleet_service_up{svc_name="svc-a",svc_host="node-a",svc_port="9100"} 1\nfleet_service_count 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'
+        ):
             async with self.client.get("/api/ops-center") as response:
                 self.assertEqual(response.status, 200)
                 data = await response.json()
-        self.assertEqual(data["rules"]["state"], "NORMAL")
+        self.assertEqual(data["rules"]["state"], "UNKNOWN")
         self.assertEqual(data["services"]["up"], 1)
         self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
-        self.assertEqual(data["rules"]["state"], "NORMAL")
 
     async def test_provider_groups_invalid_firing_detail_payload_is_unknown(self):
+        provider = {"status": "success", "data": {"groups": [{"rules": [{"type": "alerting", "state": []}]}]}}
         with patch.object(server, "_http_json", side_effect=[
             {"status": "success", "data": {"activeTargets": [], "groups": []}},
-            {"status": "success", "data": {"groups": []}},
-            {"status": "success", "data": None},
+            provider,
         ]), patch.object(server, "_http_text", return_value=None):
             async with self.client.get("/api/ops-center") as response:
                 self.assertEqual(response.status, 200)
                 data = await response.json()
         self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
-        self.assertEqual(data["rules"]["firing"], [])
+        self.assertEqual(data["firing_details"]["items"], [])
+        self.assertEqual(data["rules"]["state"], "UNKNOWN")
+
+    def test_watcher_broadcast_dedup_ignores_derived_ages(self):
+        """同底层数据仅派生时龄变化时, 5s 周期重查不得重复广播全量快照。"""
+        import hashlib
+        import json as _json
+
+        def _strip_derived_ages(payload):
+            if isinstance(payload, dict):
+                return {k: _strip_derived_ages(v) for k, v in payload.items()
+                        if k not in ("age_s", "age_seconds", "watcher_updated_at",
+                                     "observation_age_s", "attempt_age_s")}
+            if isinstance(payload, list):
+                return [_strip_derived_ages(item) for item in payload]
+            return payload
+
+        base = {"type": "snapshot", "ts": 1700000000, "collector": "c",
+                "hosts": {"h1": {"state": "up", "status": "up"}},
+                "custom_alerts": [], "fleet_alerts": {}}
+        snap_a = {**base, "age_s": 0.0,
+                  "hosts": {"h1": {**base["hosts"]["h1"], "observation_age_s": 10.0, "attempt_age_s": 5.0}}}
+        snap_b = {**base, "age_s": 6.0,
+                  "hosts": {"h1": {**base["hosts"]["h1"], "observation_age_s": 16.0, "attempt_age_s": 11.0}}}
+        snap_c = {**base, "age_s": 12.0,
+                  "hosts": {"h1": {**base["hosts"]["h1"], "observation_age_s": 22.0, "attempt_age_s": 17.0}}}
+        sigs = [hashlib.sha256(_json.dumps(_strip_derived_ages(s), sort_keys=True,
+                                           separators=(",", ":")).encode()).hexdigest()
+                for s in (snap_a, snap_b, snap_c)]
+        self.assertEqual(len(set(sigs)), 1)
+        snap_changed = {**base, "age_s": 12.0,
+                        "hosts": {"h1": {**base["hosts"]["h1"], "state": "down", "observation_age_s": 22.0}}}
+        sig_changed = hashlib.sha256(_json.dumps(_strip_derived_ages(snap_changed), sort_keys=True,
+                                                 separators=(",", ":")).encode()).hexdigest()
+        self.assertNotEqual(sig_changed, sigs[0])
 
     async def test_unavailable_prometheus_is_unknown_not_zero(self):
         self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked

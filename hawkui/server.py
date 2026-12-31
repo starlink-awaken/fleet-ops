@@ -706,8 +706,20 @@ async def watcher_loop():
             last_mtime = mtime
             try:
                 snap = build_snapshot()
-                snapshot_payload = json.dumps({key: value for key, value in snap.items() if key not in {"age_s", "age_seconds", "watcher_updated_at"}}, sort_keys=True, separators=(",", ":"))
-                signature = hashlib.sha256(snapshot_payload.encode()).hexdigest()
+                # 去重哈希忽略派生时龄（每轮随 now 变化的字段）：
+                # 顶层 age_* 之外, 还要剥掉每台主机的 observation_age_s / attempt_age_s,
+                # 否则 5s 周期重查会让签名永远不同 ⇒ 全量快照每 5s 广播一次。
+                def _strip_derived_ages(payload):
+                    if isinstance(payload, dict):
+                        return {k: _strip_derived_ages(v) for k, v in payload.items()
+                                if k not in ("age_s", "age_seconds", "watcher_updated_at",
+                                             "observation_age_s", "attempt_age_s")}
+                    if isinstance(payload, list):
+                        return [_strip_derived_ages(item) for item in payload]
+                    return payload
+
+                signature_payload = json.dumps(_strip_derived_ages(snap), sort_keys=True, separators=(",", ":"))
+                signature = hashlib.sha256(signature_payload.encode()).hexdigest()
                 if signature != last_broadcast_signature:
                     last_broadcast_signature = signature
                     await broadcast(snap)
@@ -891,18 +903,11 @@ async def h_ops_center(request):
     def fetch_probe_text(url: str):
         return _http_text(url)
 
-    def fetch_optional_json(url: str):
-        try:
-            return _http_json(url)
-        except Exception:
-            return None
-
     loop = asyncio.get_event_loop()
-    targets, rules, probe_text, firing_detail = await asyncio.gather(
+    targets, rules, probe_text = await asyncio.gather(
         loop.run_in_executor(None, fetch_targets),
         loop.run_in_executor(None, fetch_rules),
         loop.run_in_executor(None, fetch_probe_text, f"{PROBE}/metrics"),
-        loop.run_in_executor(None, fetch_optional_json, f"{PROM}/api/v1/rules"),
     )
 
     tg = provider_state(targets, "activeTargets")
@@ -952,25 +957,33 @@ async def h_ops_center(request):
     r_errors = [r for r in rl if r["error"]]
     r_total = sum(len(g["rules"]) for g in groups) if rules_state != "UNKNOWN" else None
     rule_state = "UNKNOWN" if rules_state == "UNKNOWN" else "DEGRADED" if r_errors else "NORMAL"
-    firing_detail_payload = firing_detail if isinstance(firing_detail, dict) and firing_detail.get("status") == "success" and isinstance(firing_detail.get("data"), dict) else None
+    firing_detail_payload = rules if isinstance(rules, dict) and rules.get("status") == "success" and isinstance(rules.get("data"), dict) else None
     firing_detail_groups = firing_detail_payload["data"].get("groups") if firing_detail_payload else None
     firing_detail_state = "KNOWN" if isinstance(firing_detail_groups, list) else "UNKNOWN"
     firing_details = []
-    if firing_detail_state == "KNOWN":
-        for group in firing_detail_groups:
-            if not isinstance(group, dict):
-                firing_detail_state, firing_details = "UNKNOWN", []
+
+    def _firing_detail_invalid():
+        nonlocal firing_detail_state
+        firing_detail_state = "UNKNOWN"
+        firing_details.clear()
+
+    for group in firing_detail_groups or []:
+        if not isinstance(group, dict):
+            _firing_detail_invalid()
+            break
+        group_rules = group.get("rules")
+        if not isinstance(group_rules, list):
+            _firing_detail_invalid()
+            break
+        for rule in group_rules:
+            alerts = rule.get("alerts") if isinstance(rule, dict) else None
+            if not isinstance(rule, dict) or not isinstance(alerts, list) or not all(isinstance(a, dict) for a in alerts):
+                _firing_detail_invalid()
                 break
-            group_rules = group.get("rules")
-            if not isinstance(group_rules, list):
-                firing_detail_state, firing_details = "UNKNOWN", []
-                break
-            for rule in group_rules:
-                if not isinstance(rule, dict) or not isinstance(rule.get("alerts", []), list):
-                    firing_detail_state, firing_details = "UNKNOWN", []
-                    break
-                if rule.get("state") == "firing":
-                    firing_details.append({"rule": rule.get("name"), "alerts": rule.get("alerts", [])})
+            if rule.get("state") == "firing":
+                firing_details.append({"rule": rule.get("name"), "alerts": alerts})
+        if firing_detail_state != "KNOWN":
+            break
 
     # service-probe metrics
     svc_total = svc_up = 0
@@ -1087,8 +1100,6 @@ async def h_ops_center(request):
         },
         "rules": {"state": rule_state, "total": r_total, "firing": r_firing, "errors": r_errors, "error": None if rules_state != "UNKNOWN" else "Prometheus rules unavailable"},
         "firing_details": {"state": firing_detail_state, "items": firing_details, "error": None if firing_detail_state == "KNOWN" else "firing detail provider unavailable or malformed"},
-        "changes": {"recent": [], "total": 0, "error": "provider not included in aggregate"},
-        "backup": {"primary": {"reachable": None}, "backup": {"reachable": None}, "error": "provider not included in aggregate"},
         "services": {
             "state": "UNKNOWN" if probe_text is None else "DEGRADED" if service_stale or service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
             "observed_at": service_sample_at,

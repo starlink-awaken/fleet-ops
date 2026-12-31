@@ -137,12 +137,16 @@ def refresh():
             return (svc['name'], (0, 0.0, svc))
 
     def can_probe(service):
-        if service.get('expose') == 'none':
+        # 注册表口径(expose = serve|native|none)：
+        #   none   ⇒ 不对外暴露，不需要探测
+        #   serve  ⇒ 经 tailscale serve 暴露（VIP 或节点地址任一可达即可探测）
+        #   native ⇒ 已绑 tailnet IP，节点地址直接可达
+        expose = service.get('expose')
+        if expose == 'none':
             return True
-        if service.get('expose') == 'native':
-            return bool(service.get('address') and service.get('local_port'))
-        if service.get('expose') == 'vip':
-            return bool(str(service.get('vip', '')).startswith('svc:') and service.get('vip_port'))
+        if expose in ('serve', 'native'):
+            return bool((str(service.get('vip', '')).startswith('svc:') and service.get('vip_port'))
+                        or (service.get('address') and service.get('local_port')))
         return False
 
     unprobeable = [service['name'] for service in services if not can_probe(service)]

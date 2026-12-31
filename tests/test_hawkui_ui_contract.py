@@ -117,7 +117,7 @@ class UiContract(unittest.TestCase):
         script = (WEB / "app.js").read_text()
         text = html()
         self.assertIn('dataState: "UNKNOWN"', script)
-        self.assertIn('cRes.ok && Array.isArray(cRes.data?.firing_details?.items)', script)
+        self.assertIn('cRes.data?.firing_details?.state === "KNOWN" && Array.isArray(cRes.data?.firing_details?.items)', script)
         self.assertIn('centerHealth.value = validatedDeps', script)
         self.assertIn('if (tab.value === "center") loadCenter()', script)
         self.assertIn('productEntriesStale = computed(() => (Number.isFinite(center.value.productEntriesReceivedAt)', script)
@@ -151,6 +151,9 @@ class UiContract(unittest.TestCase):
         self.assertIn('dataState.value === "KNOWN" && !stale.value && v.status === "firing"', script)
         self.assertIn('current_state: "UNKNOWN"', script)
         self.assertIn('firingDetailUnavailable', script)
+        self.assertIn('cRes.data?.firing_details?.state === "KNOWN"', script)
+        self.assertIn("overviewSnapshotUnknown ? '待处置数未知' : firingAlerts.length + ' 条待处置'", text)
+        self.assertIn("overviewSnapshotUnknown ? '命中数未知' : thresholdHitCount + ' 台命中'", text)
         self.assertIn("当前待处理状态未知", text)
         self.assertIn(":class=\"stale ? 'idle' : attention.length ? 'crit' : 'idle'\"", text)
         self.assertIn("v-if=\"transientCount && !attentionUnknown\"", text)
@@ -173,6 +176,12 @@ class UiContract(unittest.TestCase):
         self.assertIn('const onTabKeydown', script)
         self.assertIn('event.key === "ArrowRight"', script)
         self.assertIn('event.key === "Home"', script)
+        # 420px 块必须晚于 900px 块, 否则同特异性下会被 900px 规则整体遮蔽。
+        wide = style.index('@media (max-width: 900px)')
+        narrow = style.index('@media (max-width: 420px)')
+        self.assertGreater(narrow, wide, '420px 媒体查询块必须位于 900px 块之后')
+        self.assertIn('document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();', script)
+        self.assertIn('!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")', script)
         self.assertIn('@media (max-width: 420px)', style)
 
     def test_expected_offline_is_projected_from_inventory(self):

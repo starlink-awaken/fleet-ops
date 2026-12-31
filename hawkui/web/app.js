@@ -570,7 +570,7 @@ createApp({
       }
       center.value.productEntriesReceivedAt = Date.now();
       centerHealth.value = validatedDeps;
-      firingDetail.value = cRes.ok && Array.isArray(cRes.data?.firing_details?.items)
+      firingDetail.value = cRes.ok && cRes.data?.firing_details?.state === "KNOWN" && Array.isArray(cRes.data?.firing_details?.items)
         ? cRes.data.firing_details.items.flatMap(item => Array.isArray(item.alerts) ? item.alerts.map(alert => ({...alert, rule: item.rule})) : [{rule: item.rule, activeAt: item.activeAt}])
         : fRes.ok && Array.isArray(fRes.data?.firing) ? fRes.data.firing : [];
       firingDetailUnavailable.value = !cRes.ok || cRes.data?.firing_details?.state !== "KNOWN";
@@ -2098,9 +2098,10 @@ createApp({
       if (["1", "2", "3", "4", "5"].includes(e.key)) {
         const tabs = ["center", "overview", "topology", "domains", "admin"];
         tab.value = tabs[Number(e.key) - 1];
+        document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();
         return;
       }
-      if (detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();                     /* 模态内审查工作流: ←/→ 上一台/下一台 */
         detailHostNav(e.key === "ArrowLeft" ? -1 : 1);
       }

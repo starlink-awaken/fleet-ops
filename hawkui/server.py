@@ -51,14 +51,14 @@ from pathlib import Path
 from aiohttp import web, WSMsgType
 
 try:
-    from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
+    from .observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch, passive_snapshot_coverage
     from .service_health import fetch_service_health
     from .network import cached_layer, fetch_network
     from . import domains as dom
     from . import direct as direct_mod
     from . import thresholds as thr
 except ImportError:  # python server.py
-    from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch
+    from observation import host_status, is_stale, project_host, state_age, threshold_alerts, valid_epoch, passive_snapshot_coverage
     from service_health import fetch_service_health
     from network import cached_layer, fetch_network
     import domains as dom
@@ -513,6 +513,7 @@ def build_snapshot() -> dict:
         "stale": state_error is not None or is_stale(state, now),
         "data_state": "UNKNOWN" if state_error else "KNOWN",
         "state_error": state_error,
+        "passive_coverage": passive_snapshot_coverage(state, hosts, INVENTORY, now, state_error),
         "collection_scope": state.get("collection_scope", "unknown"),
         "selected_host_ids": state.get("selected_host_ids", []),
         "node_type_labels": NODE_TYPE_LABELS,

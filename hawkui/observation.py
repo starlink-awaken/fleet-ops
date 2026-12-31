@@ -147,3 +147,49 @@ def threshold_alerts(hosts, history, thresholds, now, sample_ts=None):
                                threshold=limit, for_minutes=minutes,
                                severity=threshold.get('severity', 'warn'), ts=observed))
     return alerts
+
+
+def passive_snapshot_coverage(state, hosts, inventory, now, state_error=None):
+    """Only aggregate the already-read snapshot; no second inventory or probe.
+
+    Missing inventory and unavailable/historical snapshots are not observed zero.
+    Fresh carried-forward samples are distinct from new-round success, and none
+    of these counts proves business health or confers execution authority.
+    """
+    keys = ('declared_host_count', 'snapshot_host_count', 'declared_hosts_in_snapshot',
+            'declared_missing_count', 'unexpected_snapshot_count', 'fresh_successful_observations',
+            'fresh_successful_new_round', 'fresh_successful_carried_forward', 'fresh_attempt_count')
+    counts = dict.fromkeys(keys)
+    declared = set(inventory) if isinstance(inventory, dict) and inventory and all(isinstance(k, str) and k for k in inventory) else None
+    if declared is not None:
+        counts['declared_host_count'] = len(declared)
+    observed_at = state.get('ts') if isinstance(state, dict) else None
+    known = valid_epoch(observed_at, now)
+    expiry = observed_at + STALE_AFTER_S if known else None
+    result = {'schema': 'fleet.snapshot-coverage/v1', 'scope': 'PASSIVE_SNAPSHOT_COUNT_ONLY',
+              'inventory_state': 'DECLARED' if declared is not None else 'UNKNOWN',
+              'snapshot_state': 'UNAVAILABLE' if state_error == 'unavailable' else 'INVALID' if state_error or not known else 'STALE' if now > expiry else 'CURRENT',
+              'observed_at_epoch': observed_at if known else None, 'expires_at_epoch': expiry,
+              'ttl_seconds': STALE_AFTER_S, 'coverage': counts,
+              'denominator_semantics': 'declared_hosts_not_required_probe_targets',
+              'business_health': 'UNKNOWN', 'execution_authority': False}
+    if result['snapshot_state'] != 'CURRENT':
+        return result
+    if not isinstance(hosts, dict) or not hosts or any(not isinstance(k, str) or not k or not isinstance(v, dict) for k,v in hosts.items()):
+        result['snapshot_state'] = 'INVALID'
+        return result
+    selected = set(hosts)
+    counts['snapshot_host_count'] = len(selected)
+    if declared is not None:
+        counts['declared_hosts_in_snapshot'] = len(declared & selected)
+        counts['declared_missing_count'] = len(declared - selected)
+        counts['unexpected_snapshot_count'] = len(selected - declared)
+    def fresh(ts):
+        return valid_epoch(ts, now) and now - ts <= STALE_AFTER_S
+    successes = [row for row in hosts.values() if row.get('state') == 'up' and row.get('observation_result') == 'success'
+                 and row.get('observation_time_status') == 'known' and fresh(row.get('observed_at'))]
+    counts['fresh_successful_observations'] = len(successes)
+    counts['fresh_successful_new_round'] = sum(row.get('carried_forward') is False for row in successes)
+    counts['fresh_successful_carried_forward'] = sum(row.get('carried_forward') is True for row in successes)
+    counts['fresh_attempt_count'] = sum(fresh(row.get('attempted_at')) for row in hosts.values())
+    return result

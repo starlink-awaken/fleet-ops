@@ -166,6 +166,8 @@ sh /tmp/enable-macos-powermetrics-sudo.sh --user xiamingxing --verify
 - 快照时间必须为有效的非未来 epoch；时钟回拨、异常超大整数或无效时间不得替换 last-good。`/api/overview` 保留历史记录但返回 `data_state=UNKNOWN`/`stale=true`；普通已知过期样本仍为 `KNOWN` + `stale=true`。文件 mtime 不赋予观测新鲜度。
 - 判据：采集周期 5min（`config/schedule.toml`），阈值用 2× = 10min。
 
+`/api/overview` 的 `passive_coverage` 为既有观测快照的聚合契约；它不采集、不推送、不派发，也不替代现有机器清单。声明资产仅是分母，不是探测义务。未取得清单时分母为 unknown/null；旧快照、读取异常或无效时间不能作为当前零/成功。新一轮成功观测与仍新鲜的历史沿用样本分别计数，原始快照到期时间固定；覆盖不代表业务健康或执行授权。
+
 ## 8. 分阶段实施与验收
 
 | 阶段 | 内容 | 验收 |

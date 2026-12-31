@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from hawkui.observation import is_stale, project_host, state_age, valid_epoch
+from hawkui.observation import is_stale, project_host, state_age, valid_epoch, passive_snapshot_coverage
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,7 +20,7 @@ def server_functions(*names, **bindings):
     functions = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     assert len(functions) == len(names)
     env = dict(time=time, asyncio=asyncio, json=json, valid_epoch=valid_epoch,
-               is_stale=is_stale, state_age=state_age, project_host=project_host,
+               is_stale=is_stale, state_age=state_age, project_host=project_host, passive_snapshot_coverage=passive_snapshot_coverage,
                shutil=shutil, tomllib=tomllib, HUB_ALIAS='control-01')
     env.update(bindings)
     exec(compile(ast.Module(body=functions, type_ignores=[]), 'hawkui/server.py', 'exec'), env)

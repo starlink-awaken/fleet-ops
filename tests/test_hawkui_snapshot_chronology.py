@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from hawkui.observation import is_stale, project_host, state_age, valid_epoch
+from hawkui.observation import is_stale, project_host, state_age, valid_epoch, passive_snapshot_coverage
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -26,7 +26,7 @@ class SnapshotChronology(unittest.TestCase):
                  and node.name in ('read_state', 'build_snapshot')]
         self.env = dict(time=self.clock, math=math, json=json, FLEET_STATE=self.path.parent,
                         _cache=self.cache, valid_epoch=valid_epoch, is_stale=is_stale, state_age=state_age,
-                        project_host=project_host, reach_confirm=lambda: 2, INVENTORY={},
+                        project_host=project_host, passive_snapshot_coverage=passive_snapshot_coverage, reach_confirm=lambda: 2, INVENTORY={},
                         ssh_provisioned=lambda _: False, resolve_ssh_alias=lambda _: '',
                         NODE_TYPES_BY_HOST={}, NODE_TYPE_LABELS={}, fault_layer=lambda *_: 'ok',
                         read_fleet_alerts=lambda: {}, evaluate_thresholds=lambda: [], CONFIG={'thresholds': []})
@@ -58,6 +58,8 @@ class SnapshotChronology(unittest.TestCase):
                 self.assertEqual(data['data_state'], 'UNKNOWN')
                 self.assertTrue(data['stale'])
                 self.assertEqual(data['ts'], self.good['ts'])
+                self.assertEqual(data['passive_coverage']['snapshot_state'], 'INVALID')
+                self.assertIsNone(data['passive_coverage']['coverage']['snapshot_host_count'])
 
     def test_future_first_observation_is_unknown_not_clean(self):
         self.write({'ts': 1001, 'hosts': {'other': {'state': 'up'}}})
@@ -95,6 +97,8 @@ class SnapshotChronology(unittest.TestCase):
         self.assertEqual(data['data_state'], 'KNOWN')
         self.assertTrue(data['stale'])
         self.assertEqual(data['ts'], 1)
+        self.assertEqual(data['passive_coverage']['snapshot_state'], 'STALE')
+        self.assertIsNone(data['passive_coverage']['coverage']['fresh_successful_observations'])
 
 
 if __name__ == '__main__':

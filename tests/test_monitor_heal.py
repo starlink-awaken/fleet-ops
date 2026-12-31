@@ -26,7 +26,12 @@ FAKE_CURL = r"""#!/usr/bin/env python3
 import json, os, sys
 st = json.load(open(os.environ["FAKE_STATE_JSON"]))
 url = sys.argv[-1]
-code = st["prom_http"] if "9091" in url else st["grafana_http"]
+if "9091" in url:
+    # 模拟真实 Prometheus --web.config basic auth：未带 --config 或 stdin 无 user 配置一律 401
+    authed = "--config" in sys.argv and 'user = "admin:' in sys.stdin.read()
+    code = st["prom_http"] if authed else "401"
+else:
+    code = st["grafana_http"]
 sys.stdout.write(str(code))
 sys.exit(0 if str(code) == "200" else 7)
 """
@@ -65,6 +70,8 @@ class MonitorHealTests(unittest.TestCase):
             cbin = t / "curl"; cbin.write_text(FAKE_CURL); cbin.chmod(0o755)
             lbin = t / "launchctl"; lbin.write_text(FAKE_LAUNCHCTL); lbin.chmod(0o755)
             log_dir = t / "logs"
+            pw_file = t / "prom-pw.txt"
+            pw_file.write_text("testpass123\n", encoding="utf-8")
             kicks = t / "kicks.jsonl"
             env = dict(os.environ)
             env.update({
@@ -74,6 +81,7 @@ class MonitorHealTests(unittest.TestCase):
                 "MONITOR_HEAL_CURL_BIN": str(cbin),
                 "MONITOR_HEAL_LAUNCHCTL_BIN": str(lbin),
                 "MONITOR_HEAL_SLEEP_SEC": "0",
+                "MONITOR_HEAL_PROM_PASSWORD_FILE": str(pw_file),
                 "FAKE_STATE_JSON": str(sfile),
                 "FAKE_KICKS": str(kicks),
                 "FAKE_HEAL_ON_KICK": "1" if heal_on_kick else "0",
@@ -85,6 +93,9 @@ class MonitorHealTests(unittest.TestCase):
             raw_lines = log_file.read_text(encoding="utf-8").splitlines() if log_file.exists() else []
             parsed = [json.loads(l) for l in raw_lines]  # 任一行非法 JSON 直接抛错使测试失败
             klines = [json.loads(l) for l in kicks.read_text(encoding="utf-8").splitlines()] if kicks.exists() else []
+            self.assertNotIn("testpass123", r.stdout + r.stderr)
+            for k in klines:
+                self.assertNotIn("testpass123", str(k))
             return r.returncode, parsed, klines
 
     def test_both_up_valid_json_and_zero_rc_no_kickstart(self):

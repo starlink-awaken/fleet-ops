@@ -28,13 +28,23 @@ SLEEP_SEC="${MONITOR_HEAL_SLEEP_SEC:-8}"
 
 PROM_LABEL="${MONITOR_HEAL_PROM_LABEL:-com.worldgenesis.prometheus-fleet}"
 GRAF_LABEL="${MONITOR_HEAL_GRAF_LABEL:-sh.brew.grafana}"
+PROM_USER="${MONITOR_HEAL_PROM_USER:-admin}"
+PROM_PW_FILE="${MONITOR_HEAL_PROM_PASSWORD_FILE:-$HOME/.config/genesis/prometheus-admin-password.txt}"
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 emit() { echo "{\"ts\":\"$(ts)\",\"service\":\"$1\",\"status\":\"$2\"}" >> "$LOG"; }
 
+# Prometheus 开启 --web.config.file basic auth 后 /-/healthy 无认证返回 401（实测 C），
+# 必须携带认证探测，否则会把健康节点误判 401 并触发每 5min 重启循环。
+# 认证通过 stdin 传给 curl --config -，密码不出现在命令行 argv / ps 输出里。
 http_code_of() {
-  local url="$1" code
-  code=$("$CURL_BIN" -s -m 5 -o /dev/null -w "%{http_code}" "$url" 2>/dev/null || true)
+  local url="$1" auth_user="${2:-}" pw_file="${3:-}" code pw
+  if [ -n "$auth_user" ] && [ -r "$pw_file" ]; then
+    pw=$(tr -d '\r\n' < "$pw_file")
+    code=$(printf 'user = "%s:%s"\n' "$auth_user" "$pw" | "$CURL_BIN" -s -m 5 -o /dev/null -w "%{http_code}" --config - "$url" 2>/dev/null || true)
+  else
+    code=$("$CURL_BIN" -s -m 5 -o /dev/null -w "%{http_code}" "$url" 2>/dev/null || true)
+  fi
   [ -z "$code" ] && code="000"
   printf '%s' "$code"
 }
@@ -59,11 +69,11 @@ kickstart_label() {
 }
 
 heal_process() {
-  local name="$1" pattern="$2" health_url="$3" label="$4"
+  local name="$1" pattern="$2" health_url="$3" label="$4" auth_user="${5:-}" pw_file="${6:-}"
 
   if "$PGREP_BIN" -f "$pattern" >/dev/null 2>&1; then
     local code
-    code=$(http_code_of "$health_url")
+    code=$(http_code_of "$health_url" "$auth_user" "$pw_file")
     if [ "$code" = "200" ]; then
       emit "$name" "up"
       return 0
@@ -84,7 +94,7 @@ heal_process() {
 
   if [ "$ks_ok" = "1" ] && "$PGREP_BIN" -f "$pattern" >/dev/null 2>&1; then
     local code2
-    code2=$(http_code_of "$health_url")
+    code2=$(http_code_of "$health_url" "$auth_user" "$pw_file")
     if [ "$code2" = "200" ]; then
       emit "$name" "restarted"
       chlog monitor-heal restart "$name 进程缺失或 HTTP 不健康，launchd kickstart 恢复" "$label"
@@ -98,7 +108,7 @@ heal_process() {
 }
 
 rc=0
-heal_process "prometheus" "prometheus-fleet/prometheus --config.file" "http://127.0.0.1:9091/-/healthy" "$PROM_LABEL" || rc=1
+heal_process "prometheus" "prometheus-fleet/prometheus --config.file" "http://127.0.0.1:9091/-/healthy" "$PROM_LABEL" "$PROM_USER" "$PROM_PW_FILE" || rc=1
 heal_process "grafana" "grafana/bin/grafana server" "http://127.0.0.1:3300/api/health" "$GRAF_LABEL" || rc=1
 
 echo "monitor-heal: 完成"

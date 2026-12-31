@@ -84,5 +84,47 @@ class I9ForensicsHealthTests(unittest.TestCase):
         self.assertEqual(res["rows"], 7)
 
 
+class I9ForensicsRepairTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load()
+
+    def test_repair_restarts_only_inactive_services(self):
+        calls = []
+        def fake_ssh(host, cmd, timeout=25):
+            calls.append((host, cmd))
+            return 0, ""
+        res = {"i9_reachable": True, "lxc_reachable": True,
+               "forwarder_active": "inactive", "receiver_active": "active"}
+        with mock.patch.object(self.mod, "_ssh", side_effect=fake_ssh):
+            actions = self.mod.repair(res)
+        self.assertEqual(len(actions), 1)
+        self.assertIn("i9-journal-forwarder", actions[0])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("systemctl restart i9-journal-forwarder", calls[0][1])
+
+    def test_repair_noop_when_healthy(self):
+        calls = []
+        def fake_ssh(*a, **k):
+            calls.append(a)
+            return 0, ""
+        res = {"i9_reachable": True, "lxc_reachable": True,
+               "forwarder_active": "active", "receiver_active": "active", "ok": True}
+        with mock.patch.object(self.mod, "_ssh", side_effect=fake_ssh):
+            self.assertEqual(self.mod.repair(res), [])
+        self.assertEqual(calls, [])
+
+    def test_repair_skips_unreachable_hosts(self):
+        calls = []
+        def fake_ssh(*a, **k):
+            calls.append(a)
+            return 0, ""
+        res = {"i9_reachable": False, "lxc_reachable": False,
+               "forwarder_active": None, "receiver_active": None}
+        with mock.patch.object(self.mod, "_ssh", side_effect=fake_ssh):
+            self.assertEqual(self.mod.repair(res), [])
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

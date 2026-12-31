@@ -5,6 +5,7 @@
     python3 tools/i9_forensics_health.py            # 人类可读
     python3 tools/i9_forensics_health.py --json     # 机器可读
     python3 tools/i9_forensics_health.py --json >> $HOME/.local/state/fleet-ops/i9-forensics-health.jsonl
+    python3 tools/i9_forensics_health.py --repair            # 服务非 active 时重启一次并复核
 
 口径：
   - i9 在线时：转发端 service 必须 active+enabled，接收端必须 active+enabled，且落盘最后一条距今 < stale_sec。
@@ -129,12 +130,34 @@ def check(stale_sec: float = 600.0) -> dict:
     return out
 
 
+def repair(res: dict) -> list[str]:
+    """只在对应服务非 active 时重启一次，返回动作列表（供自愈与审计）。"""
+    actions: list[str] = []
+    if res.get("i9_reachable") and res.get("forwarder_active") != "active":
+        rc, _ = _ssh(f"root@{I9_HOST}", "systemctl restart i9-journal-forwarder.service")
+        actions.append(f"restart i9-journal-forwarder.service rc={rc}")
+    if res.get("lxc_reachable") and res.get("receiver_active") != "active":
+        rc, _ = _ssh(f"root@{PVE_HOST}",
+                     "pct exec 100 -- systemctl restart i9-forensics-receiver.service")
+        actions.append(f"restart i9-forensics-receiver.service rc={rc}")
+    return actions
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="i9 journal 取证链健康检查")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--stale-sec", type=float, default=600.0)
+    ap.add_argument("--repair", action="store_true",
+                    help="服务非 active 时重启一次并重查（仅动作一次，不循环重启）")
     args = ap.parse_args()
     res = check(args.stale_sec)
+    if args.repair and not res.get("ok"):
+        res["repair"] = repair(res)
+        if res["repair"]:
+            time.sleep(2.0)
+            recheck = check(args.stale_sec)
+            recheck["repair"] = res["repair"]
+            res = recheck
     if args.json:
         print(json.dumps(res, ensure_ascii=False))
     else:

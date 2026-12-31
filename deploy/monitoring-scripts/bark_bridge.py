@@ -4,13 +4,15 @@
 Listens on 127.0.0.1:9098. Reads key from ~/.config/genesis/bark-key (600).
 Never logs the key. GET /health for liveness.
 """
-import json, os, sys, urllib.request
+import http.client, json, os, socket, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY_PATH = os.path.expanduser('~/.config/genesis/bark-key')
 LOG_PATH = os.path.expanduser('~/monitoring/bark/bridge.log')
 BARK_BASE = 'https://api.day.app'
+BARK_MAX_ATTEMPTS = 2
+BARK_RETRY_DELAY_SEC = 1.5
 
 
 def log(rec):
@@ -25,6 +27,14 @@ def read_key():
         return f.read().strip()
 
 
+def _is_transient_net_error(exc):
+    # HTTPError 是 URLError 子类但属服务端明确状态码（如 401/403），绝不盲重试。
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, socket.timeout,
+                            ConnectionError, http.client.HTTPException))
+
+
 def bark_send(title, body, level='active', group='genesis', sound='bell'):
     key = read_key()
     payload = json.dumps({'title': title, 'body': body, 'group': group,
@@ -32,8 +42,17 @@ def bark_send(title, body, level='active', group='genesis', sound='bell'):
     req = urllib.request.Request(f'{BARK_BASE}/{key}', data=payload,
                                  headers={'Content-Type': 'application/json'}, method='POST')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=8) as resp:
-        return resp.status, resp.read(300).decode('utf-8', 'ignore')
+    # 2026-12-31 实测 bridge.log 近300次约30次跨境瞬时网络失败而单次不重试直接丢推送；
+    # 对纯网络瞬时异常最多 2 次尝试（最坏耗时 8+1.5+6=15.5s 有界），HTTP 状态错误立即抛出不重试。
+    for attempt in range(1, BARK_MAX_ATTEMPTS + 1):
+        try:
+            with opener.open(req, timeout=8 if attempt == 1 else 6) as resp:
+                return resp.status, resp.read(300).decode('utf-8', 'ignore')
+        except Exception as exc:
+            if not _is_transient_net_error(exc) or attempt >= BARK_MAX_ATTEMPTS:
+                raise
+            log({'event': 'retry', 'attempt': attempt + 1, 'error': str(exc)[:120]})
+            time.sleep(BARK_RETRY_DELAY_SEC)
 
 
 def format_payload(p):

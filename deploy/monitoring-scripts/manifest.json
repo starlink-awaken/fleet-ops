@@ -6,9 +6,10 @@
       "file": "bark_bridge.py",
       "live_host": "unit-mac-04",
       "live_path": "/Users/xiamingxing/monitoring/bark/bark_bridge.py",
-      "sha256": "322c89e2f83c83c9a09bf83663a7bcd0b81c446e026ed104ad572daaa408164b",
+      "sha256": "45bfa307b3d81d8c11b076539a7b5b24491500eac785255629ebe5ca3e69c297",
       "captured_at_utc": "2026-12-31T04:26:30Z",
-      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）"
+      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）；v2 增加瞬时网络异常第2次有界尝试（HTTP 状态码不重试），已同步上线",
+      "original_snapshot_sha256": "322c89e2f83c83c9a09bf83663a7bcd0b81c446e026ed104ad572daaa408164b"
     },
     {
       "file": "sink.py",

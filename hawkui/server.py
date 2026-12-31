@@ -761,15 +761,48 @@ _PRODUCT_REQUEST_BOUNDARY_KEY = web.AppKey("product_request_boundary", object)
 _EFFECTIVE_HAWKUI_PORT_KEY = web.AppKey("effective_hawkui_port", int)
 
 
+def _prom_auth() -> str | None:
+    """读 Prometheus basic auth 凭据（文件优先，环境变量兜底），绝不把凭据硬编码入库。"""
+    pw = None
+    try:
+        pw = (Path.home() / ".config/genesis" / "prometheus-admin-password.txt").read_text().strip()
+    except Exception:
+        pass
+    u = _os.environ.get("FLEET_PROM_USER") or "admin"
+    pw = _os.environ.get("FLEET_PROM_PASS") or pw
+    if not pw:
+        return None
+    return "Basic " + base64.b64encode(f"{u}:{pw}".encode()).decode()
+
+
+def _prom_headers(url: str) -> dict:
+    """仅当目标 netloc 与 Prometheus 完全一致时附加认证头，防密码外泄给其他端点。"""
+    if urllib.parse.urlparse(url).netloc == urllib.parse.urlparse(PROM).netloc:
+        auth = _prom_auth()
+        if auth:
+            return {"Authorization": auth}
+    return {}
+
+
 def _http_json(url: str, timeout: float = 6.0):
     """极简 HTTP GET（标准库，避免引入新依赖）"""
     import urllib.request
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(url, timeout=timeout) as r:
+        with opener.open(urllib.request.Request(url, headers=_prom_headers(url)), timeout=timeout) as r:
             return json.loads(r.read().decode())
     except Exception:
         return None
+
+
+def _dep_http_status(url: str, timeout: float = 5) -> int | None:
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(urllib.request.Request(url, headers=_prom_headers(url)), timeout=timeout) as r:
+            return r.status
+    except Exception as e:
+        return getattr(e, "code", None)
 
 
 def _http_status(url: str, timeout: float = 6.0, allowed_host: str | None = None):
@@ -1153,17 +1186,8 @@ async def h_ops_health(request):
         "service-probe": f"{PROBE}/health",
     }
 
-    def check(url):
-        import urllib.request
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        try:
-            with opener.open(url, timeout=5) as r:
-                return r.status
-        except Exception as e:
-            return getattr(e, "code", None)
-
     results = await asyncio.gather(*[
-        loop.run_in_executor(None, check, u) for u in deps.values()
+        loop.run_in_executor(None, _dep_http_status, u) for u in deps.values()
     ])
     return web.json_response({
         "state": "KNOWN" if all(isinstance(value, int) for value in results) else "UNKNOWN",

@@ -88,5 +88,24 @@ class StallWatchdogTests(unittest.TestCase):
             self.assertTrue(stall_watchdog._ssh_check({"id": "x", "ssh": "root@127.0.0.1"})[0])
 
 
+    def test_via_host_probe_wraps_whole_script_inside_pct_sh_c(self):
+        import shlex
+        captured = {}
+        def fake_run(cmd, timeout):
+            captured["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout="active\n1.104.7\nRunning\n", stderr="")
+        target = {"id": "x", "ssh": None, "via_host": "root@hv", "pct": "100"}
+        with mock.patch.object(stall_watchdog, "_run", side_effect=fake_run):
+            ok, _, _ = stall_watchdog._ssh_check(target)
+        self.assertTrue(ok)
+        inner = captured["cmd"][-1]
+        toks = shlex.split(inner)
+        self.assertEqual(toks[:7 - 1], ["pct", "exec", "100", "--", "sh", "-c"])
+        self.assertEqual(len(toks), 7)
+        script = toks[6]
+        self.assertIn("systemctl is-active tailscaled", script)
+        self.assertIn("BackendState", script)
+
+
 if __name__ == "__main__":
     unittest.main()

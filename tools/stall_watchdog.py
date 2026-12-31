@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -98,13 +99,16 @@ def _ssh_check(target: dict) -> tuple[bool, str, str]:
     # 远端 python3 缺失时输出空串（不误判失败），读到非 Running 的明确状态则判不健康。
     probe = (
         "systemctl is-active tailscaled; tailscaled --version 2>/dev/null | head -1; "
-        "(timeout 8 tailscale status --json 2>/dev/null || tailscale status --json 2>/dev/null) | "
+        "timeout 8 tailscale status --json 2>/dev/null | "
         "python3 -c 'import sys,json; print(json.load(sys.stdin).get(\"BackendState\",\"\"))' 2>/dev/null || true"
     )
     if target.get("ssh"):
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT}", target["ssh"], probe]
     else:
-        inner = f"pct exec {target['pct']} -- {probe}"
+        # 必须用 shlex.quote 整体包住 probe：否则外层宿主 shell 按 ; 切分，
+        # 只有第一条 systemctl 在 LXC 内跑，后续 tailscaled/tailscale 命令全跑到 PVE 宿主上
+        # （2026-12-31 用 systemd-detect-virt 实测复现：容器输出 lxc、分号后输出宿主 none）。
+        inner = f"pct exec {target['pct']} -- sh -c {shlex.quote(probe)}"
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT}", target["via_host"], inner]
     try:
         r = _run(cmd, SSH_TIMEOUT + 15)

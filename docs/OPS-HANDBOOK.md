@@ -187,6 +187,12 @@
 - **保护**：发送端有界队列（2000 行，满丢最旧）绝不阻塞 journald，发送成功才弹队列；断流指数退避重连并补发队列内缓存。接收端 `umask 077` 写 `unit-node-04-YYYYMMDD.jsonl` 于 LXC `/opt/genesis/monitoring/i9-forensics/data/`，每行 `O_APPEND` + 关闭落页缓存，自动保留 3 天。
 - **排查用法**：i9 掉线时直接在 LXC 查断线前尾部：`tail -n 60 /opt/genesis/monitoring/i9-forensics/data/unit-node-04-$(date +%Y%m%d).jsonl`，或过滤内核告警 `grep -iE "kernel:.*(error|mce|panic|thermal|watchdog|BUG)" ...`。
 
+### 5.5.4 vip_health 降级、HawkUI Prometheus 认证与 service 分类口径（2026-12-31 实测入库）
+
+- **vip_health.py（VIP 定义端口巡检）**：TSKEY（环境变量或 `~/.config/fleet-ops/tskey`）失效（HTTP 401）或缺失时，不再直接退 1 让自检变 UNKNOWN；改为 stderr 提示原因后**降级读取仓内 `config/tailscale-service-registry.toml` 的 `vip`/`vip_port` 去重端口清单**做真实探测，JSON 每项带 `source` 字段（`tailscale-api` / `registry-fallback`）。实测 `mac-03` 21/21 VIP 有响应（`source=registry-fallback`），`ops_selfcheck.py` 输出 `VIP 健康: 21/21 有响应`；待补一枚有效 Tailscale API key 后自动回到官方 API 数据源。`ops_selfcheck` 只在 `~/.config/fleet-ops/tskey` 文件存在时调用它（保持单测 hermetic）。
+- **HawkUI（MBP:3000）访问 Prometheus**：`hawkui/server.py` 的 `_http_json` 与 `_dep_http_status`（含 `/api/ops-center`、`/api/ops-firing`、`/api/ops-health` 依赖检查）通过 `_prom_headers(url)` 仅对与 `PROM` **同 netloc** 的请求附 Basic Auth（读 `~/.config/genesis/prometheus-admin-password.txt`，环境变量 `FLEET_PROM_USER`/`FLEET_PROM_PASS` 兜底），修复此前 Prometheus 401 导致中枢页指标全 0、firing 空列表。修复后 `/api/ops-health` 四依赖全 200、`/api/ops-center` Prometheus 32/32、`/api/ops-firing` 返回真实活跃告警。注意 HawkUI 页面本身无需登录密码，页面底部快捷链接（Grafana:3300 / Prometheus:9091 / Alertmanager:9093）才各自要凭据。
+- **classify_services.py 分类口径**：`expose="none"`（且非 `svc:` VIP 项）或 `expected="stopped"` 的服务归入新分类 **`by_design`**（单列展示、不做无谓端口探测、不计入 `dead`/`node_down` 失败退出码）。修复此前 13 个声明不对外暴露的服务被当作 `dead` 且退出码恒 1 的假告警；修复后 dead/node_down 为 0、退出码 0，`AGENTS.md` §5 已同步口径。
+
 ### 5.6 采集目标漂移检测
 
 | 项 | 值 |

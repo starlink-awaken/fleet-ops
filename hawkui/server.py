@@ -1328,30 +1328,39 @@ async def h_ops_changes(request):
 
 
 async def h_ops_backup(request):
-    """中枢主备状态：MBP（主）+ obs-01（备）"""
+    """中枢主备状态：默认本机主端 + obs-01 备端，URL/标签均可用环境覆盖。
+
+    备端机器本机 3000 端口可能是 Grafana 而非主 HawkUI，故不能用写死的 127.0.0.1:3000
+    在备端冒充主端探针；在备端部署时通过 FLEET_OPS_PRIMARY_OPS_URL 指定真实主端地址。
+    """
     import time as _t
     import asyncio
     loop = asyncio.get_event_loop()
+
+    primary_url = _os.environ.get("FLEET_OPS_PRIMARY_OPS_URL") or "http://127.0.0.1:3000/api/ops-center"
+    backup_url = _os.environ.get("FLEET_OPS_BACKUP_OPS_URL") or "http://100.108.26.53:3010/api/ops-center"
+    primary_label = _os.environ.get("FLEET_OPS_PRIMARY_LABEL") or "中枢 HawkUI"
+    backup_label = _os.environ.get("FLEET_OPS_BACKUP_LABEL") or "obs-01 观测中枢"
 
     def check(url):
         import urllib.request
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(url, timeout=5) as r:
+            with opener.open(url, timeout=12) as r:
                 return r.status
         except Exception:
             return None
 
-    mbp_ops, obs_ops = await asyncio.gather(
-        loop.run_in_executor(None, check, "http://127.0.0.1:3000/api/ops-center"),
-        loop.run_in_executor(None, check, "http://100.108.26.53:3010/api/ops-center"),
+    pri_code, bak_code = await asyncio.gather(
+        loop.run_in_executor(None, check, primary_url),
+        loop.run_in_executor(None, check, backup_url),
     )
 
     return web.json_response({
         "ts": _t.time(),
-        "primary": {"label": "MBP 中枢", "status": "正常" if mbp_ops == 200 else "异常", "ok": mbp_ops == 200},
-        "backup": {"label": "obs-01 观测中枢", "status": "正常" if obs_ops == 200 else "异常", "ok": obs_ops == 200},
-        "note": "MBP 负责舰队全景采集；obs-01 负责观测栈自监控。主备互为冷备。",
+        "primary": {"label": primary_label, "status": "正常" if pri_code == 200 else "异常", "ok": pri_code == 200},
+        "backup": {"label": backup_label, "status": "正常" if bak_code == 200 else "异常", "ok": bak_code == 200},
+        "note": "中枢负责舰队全景与运维总览，obs-01 负责观测栈自监控。主备互为冷备（按各自 /api/ops-center HTTP 200 判可达）。",
     })
 
 

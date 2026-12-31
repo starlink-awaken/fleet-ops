@@ -74,8 +74,10 @@ ensure() {
   return 1
 }
 
+# 可选本地环境覆盖文件（如 FLEET_PROM_URL 指向远端可认证 Prometheus；不入库密钥，密钥仍走 0600 密码文件）
 ensure hawkui 3000 "$REPO/hawkui" \
-  "exec ./.venv/bin/python -B server.py"
+  "if [ -f \"\$HOME/.config/fleet-ops/hawkui.env\" ]; then . \"\$HOME/.config/fleet-ops/hawkui.env\"; fi; exec ./.venv/bin/python -B server.py"
+
 
 ensure world-observatory 18633 "$REPO" \
   "export PYTHONPATH='$REPO'; exec /opt/homebrew/bin/python3.13 -B -m world_observatory.server --port 18633 --genesis-root '$HOME/Project/genesis-ops' --allow-host 'unit-mac-03.starling-lungfish.ts.net:18633' --allow-host 'unit-mac-03.starling-lungfish.ts.net' --allow-host 'world-observatory.starling-lungfish.ts.net' --allow-host 'world-observatory'"

@@ -441,3 +441,65 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["rules"]["state"], "NORMAL")
         self.assertEqual(data["rules"]["total"], 1)
         self.assertEqual(data["services"]["state"], "UNKNOWN")
+
+
+class OpsBackupEndpointTest(unittest.IsolatedAsyncioTestCase):
+    def _fake_opener_factory(self, status_by_url, calls, timeouts):
+        from unittest.mock import MagicMock
+
+        class FakeResp:
+            def __init__(self, status):
+                self.status = status
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        def factory(*a, **kw):
+            m = MagicMock()
+            def _open(url, timeout=None):
+                calls.append(url)
+                timeouts.append(timeout)
+                st = status_by_url.get(url)
+                if st is None or isinstance(st, Exception):
+                    raise (st or OSError("connection failed"))
+                return FakeResp(st)
+            m.open = _open
+            return m
+        return factory
+
+    async def test_backup_urls_and_labels_env_override_and_12s_timeout(self):
+        import json as _json
+        from unittest.mock import patch
+        calls, timeouts = [], []
+        status_map = {"http://pri.local:9999/api/ops-center": 200, "http://bak.local:9998/api/ops-center": 502}
+        env = {
+            "FLEET_OPS_PRIMARY_OPS_URL": "http://pri.local:9999/api/ops-center",
+            "FLEET_OPS_BACKUP_OPS_URL": "http://bak.local:9998/api/ops-center",
+            "FLEET_OPS_PRIMARY_LABEL": "mac-03 主中枢",
+        }
+        with patch.dict("os.environ", env, clear=False), patch("urllib.request.build_opener", side_effect=self._fake_opener_factory(status_map, calls, timeouts)):
+            resp = await server.h_ops_backup(None)
+        body = _json.loads(resp.text)
+        self.assertEqual(body["primary"]["label"], "mac-03 主中枢")
+        self.assertTrue(body["primary"]["ok"])
+        self.assertFalse(body["backup"]["ok"])
+        self.assertEqual(body["backup"]["status"], "异常")
+        self.assertIn("http://pri.local:9999/api/ops-center", calls)
+        self.assertIn("http://bak.local:9998/api/ops-center", calls)
+        self.assertTrue(all(t == 12 for t in timeouts))
+
+    async def test_default_labels_updated_and_unreachable_backup_flagged(self):
+        import json as _json
+        from unittest.mock import patch
+        calls, timeouts = [], []
+        for k in ("FLEET_OPS_PRIMARY_OPS_URL", "FLEET_OPS_BACKUP_OPS_URL", "FLEET_OPS_PRIMARY_LABEL", "FLEET_OPS_BACKUP_LABEL"):
+            import os
+            os.environ.pop(k, None)
+        with patch("urllib.request.build_opener", side_effect=self._fake_opener_factory({"http://127.0.0.1:3000/api/ops-center": 200}, calls, timeouts)):
+            resp = await server.h_ops_backup(None)
+        body = _json.loads(resp.text)
+        self.assertEqual(body["primary"]["label"], "中枢 HawkUI")
+        self.assertTrue(body["primary"]["ok"])
+        self.assertFalse(body["backup"]["ok"])
+

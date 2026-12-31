@@ -464,6 +464,14 @@ Grafana 侧：`/opt/homebrew/etc/grafana/provisioning/alerting/*.yaml`
 
 ### 11.3 中枢切换（MBP ↔ obs-01）
 
+- **2026-12-31 深夜 HawkUI 与主备接口修复（C）**：
+  - HawkUI 部署在 `unit-mac-03`（由 cron `*/2` 的 `tools/watchdog-ops-hub.sh` 拉起，plist `com.fleetops.hawkui` 已 `.disabled-by-cron`）。当磁盘 `hawkui/server.py` 更新后路由 404（如 `/api/ops-center`）时，重启旧 `server.py` 子进程并执行一次 `sh tools/watchdog-ops-hub.sh` 即可让新路由生效（勿手动 nohup 绕过看门狗）。
+  - `watchdog-ops-hub.sh` 启动 HawkUI 前若存在 `$HOME/.config/fleet-ops/hawkui.env` 会自动 source（放 `FLEET_PROM_URL`/`FLEET_PROM_USER` 等非密钥配置；密码仍只读 `~/.config/genesis/prometheus-admin-password.txt`（0600），不入库不进进程参数）。因主 fleet Prometheus（32 targets）在 MBP 回环 `127.0.0.1:9091`，MBP 已通过 `tailscale serve --bg --https=19443 http://127.0.0.1:9091` 暴露 **tailnet-only** HTTPS（未认证 401，Basic Auth 保留，MAC 为 `mobile-mac-01`）；回滚 MBP 转发：`tailscale serve --https=19443 off`（原 serve 配置已先备份 JSON 至 `~/.local/state/fleet-ops/serve-status-mbp-backup-*.json`）。
+  - `/api/ops-backup` 不再写死把 `127.0.0.1:3000` 标成 `"MBP 中枢"`：URL/标签可由 `FLEET_OPS_PRIMARY_OPS_URL`、`FLEET_OPS_BACKUP_OPS_URL`、`FLEET_OPS_PRIMARY_LABEL` 覆盖，默认标签 `中枢 HawkUI`，HTTP 探测超时 12s（避免跨机慢响应误报「异常」）。
+  - LXC `genesis-standby-sync.timer`（每日 04:00 跑 `sync_backup_to_standby.sh`，即 manifest 中已标注 `broken-legacy` 写死旧 IP `100.88.20.78`、自 12-15 每日 exit 255 失败的旧链）已于 2026-12-31 经 `systemctl disable --now` 退役并 `reset-failed`（unit 与状态备份在 LXC `/var/backups/genesis-standby-sync-retire-*`；回滚：`systemctl enable --now genesis-standby-sync.timer`）。现行生产异地备份为每日 04:45 的 `lxc_obs_backup_to_nas.py`（NAS 备份）+ 05:52 恢复演练，均在 `guard-watchdog` 守护内。
+
+
+
 **主**：MBP:3000（HawkUI，舰队全景，27 targets）  
 **备**：obs-01:3010（HawkUI，观测栈自监控，只读）
 

@@ -1,0 +1,69 @@
+"""stall_watchdog 在 cron 极简 PATH 下的健壮性契约测试（2026-12-31）。"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import stall_watchdog  # noqa: E402
+
+
+class StallWatchdogTests(unittest.TestCase):
+    def test_peer_view_uses_resolved_tailscale_command(self):
+        payload = json.dumps({"Peer": {"k1": {"HostName": "unit-hv-02", "Online": True, "LastSeen": "x"}}})
+        cp = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
+        with mock.patch.object(stall_watchdog, "tailscale_command",
+                               return_value=["/opt/homebrew/bin/tailscale", "--socket=/tmp/ts.sock", "status", "--json"]) as tc, \
+             mock.patch.object(stall_watchdog, "_run", return_value=cp) as run:
+            got = stall_watchdog._peer_view()
+        tc.assert_called_once_with("status", "--json", require_binary=False)
+        self.assertNotEqual(run.call_args.args[0][0], "tailscale")
+        self.assertEqual(got["unit-hv-02"]["online"], True)
+
+    def test_peer_view_degrades_safely_on_missing_cli_timeout_and_bad_json(self):
+        for effect in [
+            FileNotFoundError("tailscale"),
+            subprocess.TimeoutExpired(cmd=["tailscale"], timeout=15),
+            OSError("boom"),
+            subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="denied"),
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="not-json", stderr=""),
+            subprocess.CompletedProcess(args=[], returncode=0, stdout="[]", stderr=""),
+        ]:
+            with mock.patch.object(stall_watchdog, "tailscale_command", return_value=["/x/tailscale", "status", "--json"]), \
+                 mock.patch.object(stall_watchdog, "_run", side_effect=effect if isinstance(effect, Exception) else None,
+                                   return_value=None if isinstance(effect, Exception) else effect):
+                self.assertEqual(stall_watchdog._peer_view(), {})
+
+    def test_peer_view_no_cli_returns_empty_without_running(self):
+        with mock.patch.object(stall_watchdog, "tailscale_command", return_value=[]), \
+             mock.patch.object(stall_watchdog, "_run") as run:
+            self.assertEqual(stall_watchdog._peer_view(), {})
+            run.assert_not_called()
+
+    def test_ssh_check_catches_oserror(self):
+        with mock.patch.object(stall_watchdog, "_run", side_effect=FileNotFoundError("ssh")):
+            ok, detail, ver = stall_watchdog._ssh_check({"id": "x", "ssh": "root@127.0.0.1"})
+        self.assertFalse(ok)
+        self.assertIn("ssh-err", detail)
+        self.assertEqual(ver, "")
+
+    def test_peer_view_real_subprocess_under_cron_minimal_path(self):
+        env = {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/tmp")}
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import stall_watchdog; r = stall_watchdog._peer_view(); "
+            "assert isinstance(r, dict); print('MINIMAL_PATH_OK')"
+        )
+        r = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "tools")],
+                           env=env, capture_output=True, text=True, timeout=25)
+        self.assertEqual(r.returncode, 0, f"stderr={r.stderr}")
+        self.assertIn("MINIMAL_PATH_OK", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

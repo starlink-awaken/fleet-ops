@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from fleetlib import state_dir
+from tailscale_runtime import tailscale_command
 
 STALL_THRESHOLD = 2          # 连续失败次数达此值触发动作(10 分钟确认窗)
 RESTART_COOLDOWN = 1800      # 自愈后 30 分钟静默窗
@@ -62,10 +63,24 @@ def _run(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
 
 def _peer_view() -> dict[str, dict]:
     """本机 tailscale status 的控制面视图: peer 名 → {online, lastseen}。"""
-    r = _run(["tailscale", "status", "--json"], 15)
+    # 2026-12-31 修：hub crontab 未声明 PATH(cron 默认 /usr/bin:/bin)，裸 "tailscale" 在
+    # macOS 上位于 /opt/homebrew/bin ⇒ 每 5 分钟 FileNotFoundError 崩掉整轮看门狗。
+    # 统一走 tailscale_command 解析全路径/socket；CLI 缺失、超时、非 JSON 一律安全降级为空视图。
+    cmd = tailscale_command("status", "--json", require_binary=False)
+    if not cmd:
+        return {}
+    try:
+        r = _run(cmd, 15)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
     if r.returncode != 0:
         return {}
-    data = json.loads(r.stdout)
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
     out = {}
     for peer in (data.get("Peer") or {}).values():
         name = peer.get("HostName") or ""
@@ -86,6 +101,8 @@ def _ssh_check(target: dict) -> tuple[bool, str, str]:
         r = _run(cmd, SSH_TIMEOUT + 15)
     except subprocess.TimeoutExpired:
         return False, "ssh-timeout", ""
+    except OSError as exc:
+        return False, f"ssh-err:{type(exc).__name__}", ""
     lines = (r.stdout or "").strip().splitlines()
     active = bool(lines) and lines[0].strip() == "active"
     version = lines[1].strip() if len(lines) > 1 else ""

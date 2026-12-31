@@ -91,6 +91,33 @@ else:
         self.assertEqual(rc2, 0)
         self.assertEqual(rec2["status"], "already-verified")
 
+    def test_dry_run_does_not_write_production_receipt(self):
+        import json as _json
+        state_dir = self.d / "state"
+        state_dir.mkdir(exist_ok=True)
+        receipt = state_dir / "lxc-obs-nas-backup.jsonl"
+        receipt.write_text('{"status":"ok","stamp":"old"}\n', encoding="utf-8")
+        env = dict(os.environ, LXC_BK_SSH_BIN=str(self.fake_ssh), FAKE_LXC_SRC=str(self.src),
+                   FAKE_NAS_DIR=str(self.nas), FAKE_MODE="ok", FAKE_PATH=str(self.shim) + ":/usr/bin:/bin",
+                   LXC_BK_STATE_DIR=str(state_dir), PATH="/usr/bin:/bin")
+        r = _run_guard.run([sys.executable, str(SCRIPT), "--dry-run"], env=env, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, msg=r.stderr)
+        out = _json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertEqual(out["status"], "dry-run-ok")
+        self.assertTrue(out["dry_run"])
+        self.assertEqual(receipt.read_text(encoding="utf-8"), '{"status":"ok","stamp":"old"}\n',
+                         "--dry-run 不得改写生产回执文件")
+
+    def test_receipts_carry_boolean_ok_field(self):
+        rc, rec = self.run_bk()
+        self.assertEqual(rc, 0, rec)
+        self.assertIs(rec.get("ok"), True)
+        rc_bad, rec_bad = self.run_bk(mode="bad_src")
+        self.assertNotEqual(rc_bad, 0)
+        self.assertEqual(rec_bad["status"], "failed")
+        self.assertIs(rec_bad.get("ok"), False)
+
     def test_failed_source_backup_log_is_refused(self):
         rc, rec = self.run_bk(mode="bad_src")
         self.assertNotEqual(rc, 0)

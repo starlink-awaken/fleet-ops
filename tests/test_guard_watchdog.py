@@ -194,6 +194,28 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertEqual(row2["sem_ok"], 0)
         self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
 
+    def test_failed_status_without_ok_field_is_sem_failure(self):
+        content = json.dumps({"ts": iso_now(), "status": "failed", "error": "nas write failed"}) + "\n"
+        logs, _, _ = self.run_gw({"lxc-obs-nas-backup": content})
+        row = [l for l in logs if l.get("node") == "lxc-nas-backup"][0]
+        self.assertEqual(row["sem_ok"], 0)
+        self.assertNotEqual(row["status"], "ok")
+
+    def test_dry_run_ok_receipt_is_not_treated_as_real_backup(self):
+        content = (json.dumps({"ts": iso_now(-5), "status": "already-verified", "ok": True, "nas_verified": True}) + "\n"
+                   + json.dumps({"ts": iso_now(), "status": "dry-run-ok"}) + "\n")
+        logs, _, _ = self.run_gw({"lxc-obs-nas-backup": content})
+        row = [l for l in logs if l.get("node") == "lxc-nas-backup"][0]
+        self.assertEqual(row["sem_ok"], 0)
+        self.assertNotEqual(row["status"], "ok")
+
+    def test_already_verified_status_with_nas_verified_stays_ok(self):
+        content = json.dumps({"ts": iso_now(), "status": "already-verified", "nas_verified": True}) + "\n"
+        logs, _, _ = self.run_gw({"lxc-obs-nas-backup": content})
+        row = [l for l in logs if l.get("node") == "lxc-nas-backup"][0]
+        self.assertEqual(row["sem_ok"], 1)
+        self.assertEqual(row["status"], "ok")
+
     def test_fresh_ok_true_cron_receipt_stays_ok(self):
         good = json.dumps({"ts": iso_now(), "ok": True}) + "\n"
         logs, _, _ = self.run_gw({"lxc-obs-nas-restore-drill": good})

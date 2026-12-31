@@ -156,7 +156,7 @@ check() {
   return 2
 }
 
-# cron 驱动的回执（无 launchd job 可 kickstart）：只判新鲜度，连续 2 次陈旧才告警。
+# cron 驱动的回执（无 launchd job 可 kickstart）：判新鲜度 + 结果语义（ok=false、status=failed/error/dry-run-ok 或 dry_run=true 均算语义失败），连续 2 次异常才告警。
 # 支持回执行以 "ts" 或 "checked_at" 作为时间戳字段。
 check_cron_receipt() {
   local name="$1" file="$2" maxage="$3" age fails sem
@@ -177,7 +177,14 @@ for line in reversed(lines[-50:]):
     if isinstance(obj, dict):
         found = obj
         break
-print(0 if (found is not None and found.get("ok") is False) else 1)
+bad_status = ("failed", "error", "dry-run-ok")
+bad = False
+if found is not None:
+    if found.get("ok") is False or found.get("dry_run") is True:
+        bad = True
+    elif str(found.get("status") or "") in bad_status:
+        bad = True
+print(0 if bad else 1)
 PYEOF
 )
   [ -z "$sem" ] && sem=1

@@ -225,14 +225,14 @@ def main() -> int:
         if not source_stamp_ok(pve_dir, stamp):
             raise RuntimeError(f"最新源备份 {stamp} 的 backup.log 非 ok=true，拒绝异地归档")
         if args.dry_run:
-            append_receipt({"status": "dry-run-ok", "stamp": stamp})
-            print(json.dumps({"status": "dry-run-ok", "stamp": stamp}))
+            # 干跑绝不写生产回执文件：防止 dry-run-ok 覆盖最近真实备份结果造成守护假绿
+            print(json.dumps({"status": "dry-run-ok", "stamp": stamp, "dry_run": True}))
             return 0
 
         run_cap(nas_ssh_args() + [f"mkdir -p '{rdir}'"])
         if nas_archive_verified(rdir, stamp):
             prune_remote(rdir, keep)
-            append_receipt({"status": "already-verified", "stamp": stamp, "nas_verified": True})
+            append_receipt({"status": "already-verified", "ok": True, "stamp": stamp, "nas_verified": True})
             print(json.dumps({"status": "already-verified", "stamp": stamp}))
             return 0
 
@@ -246,11 +246,11 @@ def main() -> int:
         hr = run_cap(nas_ssh_args() + [f"cd '{rdir}' && cut -d' ' -f1 '{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
         sha = hr.stdout.decode().strip() if hr.returncode == 0 else ""
         prune_remote(rdir, keep)
-        append_receipt({"status": "ok", "stamp": stamp, "nas_verified": True, "sha256": sha, "keep": keep})
+        append_receipt({"status": "ok", "ok": True, "stamp": stamp, "nas_verified": True, "sha256": sha, "keep": keep})
         print(json.dumps({"status": "ok", "stamp": stamp, "nas_verified": True}))
         return 0
     except Exception as exc:
-        append_receipt({"status": "failed", "error": str(exc)[:240]})
+        append_receipt({"status": "failed", "ok": False, "error": str(exc)[:240]})
         print(f"lxc_obs_backup_to_nas FAILED: {exc}", file=sys.stderr)
         return 1
 

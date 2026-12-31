@@ -62,6 +62,7 @@ jobs:
         # 以及缓存旧版/选择器错三类假象——这一步全挡。
         run: |
           node --check hawkui/web/app.js
+          node --test tests/test_hawkui_observation_summary.mjs tests/test_hawkui_service_health.mjs tests/test_hawkui_discovery_freshness.mjs
           if rg -n '^<<<<<<<' hawkui/web/; then echo "✗ 冲突标记入库"; exit 1; fi
           rg -c 'id="app"' hawkui/web/index.html
           rg -c 'src="app.js"' hawkui/web/index.html

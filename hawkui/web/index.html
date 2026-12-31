@@ -878,10 +878,10 @@
 
       <!-- 服务健康 -->
       <section class="obs-block" v-if="serviceHealth && serviceHealth.state !== 'DISABLED'">
-        <div class="obs-block-head" :class="obsTone(serviceHealth.state)">
+        <div class="obs-block-head" :class="serviceObservation.tone">
           <h3>服务健康</h3>
           <span class="obs-block-state">
-            <template v-if="serviceHealth.state === 'FRESH'">最新样本 <template v-if="serviceHealth.age_seconds != null">{{ fmtAge(serviceHealth.age_seconds) }}</template></template>
+            <template v-if="serviceHealth.state === 'FRESH'">{{ serviceObservation.label }} · 最新样本 <template v-if="serviceHealth.age_seconds != null">{{ fmtAge(serviceHealth.age_seconds) }}</template></template>
             <template v-else-if="serviceHealth.state === 'STALE'">样本已过期 <template v-if="serviceHealth.age_seconds != null">{{ fmtAge(serviceHealth.age_seconds) }}</template></template>
             <template v-else>暂无法读取检查结果</template>
             <template v-if="serviceHealth.access_path === 'a-ssh'"> · 主入口不可用，运维中枢直读</template>
@@ -903,9 +903,9 @@
 
       <!-- 235H 中枢 -->
       <section class="obs-block" v-if="roleHealth">
-        <div class="obs-block-head" :class="obsTone(roleHealth.state)">
+        <div class="obs-block-head" :class="roleObservation.tone">
           <h3>235H 中枢</h3>
-          <span class="obs-block-state">快照 {{ roleStateText(roleHealth.state, roleHealth.age_seconds) }}</span>
+          <span class="obs-block-state">{{ roleObservation.label }} · 快照 {{ roleStateText(roleHealth.state, roleHealth.age_seconds) }}</span>
         </div>
         <div class="obs-rows">
           <div class="obs-row" v-if="opsRole">
@@ -928,17 +928,17 @@
 
       <!-- 配置备份 -->
       <section class="obs-block" v-if="configBackup">
-        <div class="obs-block-head" :class="obsTone(configBackup.state)">
+        <div class="obs-block-head" :class="backupObservation.tone">
           <h3>配置备份</h3>
           <span class="obs-block-state">
-            <template v-if="configBackup.state === 'FRESH'">来源 M6<template v-if="configBackup.attempted_at != null"> · 最近尝试 {{ fmtBackupTs(configBackup.attempted_at) }}</template></template>
+            <template v-if="configBackup.state === 'FRESH'">{{ backupObservation.label }} · 来源 M6<template v-if="configBackup.attempted_at != null"> · 最近尝试 {{ fmtBackupTs(configBackup.attempted_at) }}</template></template>
             <template v-else>{{ configBackup.state === 'STALE' ? '样本已过期' : '暂无法读取备份状态' }}</template>
           </span>
         </div>
         <div class="obs-rows" v-if="configBackup.state === 'FRESH'">
           <div class="obs-row" v-for="(backup, id) in configBackup.hosts" :key="id">
             <strong>{{ CONFIG_BACKUP_HOSTS[id] }}</strong>
-            <span class="pill" :class="backup.attempt === 'FAILED' ? 'crit' : 'ok'">最近尝试 {{ CONFIG_BACKUP_ATTEMPTS[backup.attempt] }}</span>
+            <span class="pill" :class="backup.attempt === 'PASS' ? 'ok' : backup.attempt === 'FAILED' ? 'crit' : 'idle'">最近尝试 {{ CONFIG_BACKUP_ATTEMPTS[backup.attempt] }}</span>
             <span class="pill" :class="backup.archive === 'VERIFIED' ? 'ok' : 'warn'">{{ CONFIG_BACKUP_ARCHIVES[backup.archive] }}</span>
             <span class="obs-row-text" v-if="backup.last_good_at != null">最近通过校验 {{ fmtBackupTs(backup.last_good_at) }} · {{ backup.file_count }} 件</span>
             <span class="pill warn" v-if="backup.late">已超期</span>
@@ -1046,9 +1046,9 @@
 
       <!-- 单位应用健康 -->
       <section class="obs-block" v-if="unitServiceHealth">
-        <div class="obs-block-head" :class="obsTone(unitServiceHealth.state)">
+        <div class="obs-block-head" :class="unitObservation.tone">
           <h3>单位应用健康 <small>运维 A · 单位 LAN</small></h3>
-          <span class="obs-block-state">{{ roleStateText(unitServiceHealth.state, unitServiceHealth.age_seconds) }}</span>
+          <span class="obs-block-state">{{ unitObservation.label }} · {{ roleStateText(unitServiceHealth.state, unitServiceHealth.age_seconds) }}</span>
         </div>
         <div class="obs-rows" v-if="unitServiceHealth.hosts">
           <div class="obs-row" v-for="(row, id) in unitServiceHealth.hosts" :key="id">
@@ -1060,10 +1060,10 @@
       </section>
 
       <section class="obs-block" v-if="unitEndpointHealth">
-        <div class="obs-block-head" :class="obsTone(unitEndpointHealth.state)">
+        <div class="obs-block-head" :class="unitEndpointObservation.tone">
           <h3>单位 Worker 与 PBS <small>M4 · 单位 LAN</small></h3>
           <span class="obs-block-state">
-            {{ roleStateText(unitEndpointHealth.state, unitEndpointHealth.age_seconds) }}
+            {{ unitEndpointObservation.label }} · {{ roleStateText(unitEndpointHealth.state, unitEndpointHealth.age_seconds) }}
             <template v-if="unitEndpointAlerts.state === 'FRESH'"> · 当前触发告警 {{ unitEndpointAlerts.firing.length }}</template>
             <template v-else-if="unitEndpointAlerts.state === 'STALE'"> · 告警样本已过期</template>
             <template v-else> · 告警状态不可用</template>
@@ -1119,22 +1119,22 @@
 
       <!-- 服务事件 -->
       <section class="obs-block" v-if="serviceIncidents">
-        <div class="obs-block-head" :class="obsTone(serviceIncidents.ledger_status)">
+        <div class="obs-block-head" :class="incidentObservation.tone">
           <h3>服务事件 <small>影子记录</small></h3>
-          <span class="obs-block-state">事件账本 {{ incidentLedgerText(serviceIncidents) }}</span>
+          <span class="obs-block-state">{{ incidentObservation.label }} · 事件账本 {{ incidentLedgerText(serviceIncidents) }}</span>
         </div>
         <div class="obs-rows">
           <div class="obs-row">
             <span class="obs-row-text">采集源 {{ incidentSourceText(serviceIncidents.source) }}</span>
-            <span class="obs-row-text" v-if="serviceIncidents.counts">未恢复服务事件 {{ serviceIncidents.counts.open_service }}<template v-if="serviceIncidents.counts.open_source"> · 采集源事件待恢复</template></span>
+            <span class="obs-row-text" v-if="serviceIncidents.counts">账本记录未恢复服务事件 {{ serviceIncidents.counts.open_service }}<template v-if="serviceIncidents.counts.open_source"> · 采集源事件待恢复</template></span>
           </div>
           <div class="obs-row" v-if="latestServiceIncident">
-            <span class="obs-row-text">最近事件 {{ latestServiceIncident.reason === 'RETIRED' ? '退役关闭' : latestServiceIncident.action === 'OPEN' ? '触发' : '恢复' }}</span>
+            <span class="obs-row-text">最近记录 {{ latestServiceIncident.reason === 'RETIRED' ? '退役关闭' : latestServiceIncident.action === 'OPEN' ? '触发' : '恢复' }}</span>
             <span class="obs-row-text" v-if="latestServiceIncident.kind === 'SOURCE'">采集源 {{ incidentSourceText({ status: latestServiceIncident.reason }) }}</span>
             <span class="obs-row-text" v-else>{{ incidentEndpointText(latestServiceIncident) }} · {{ serviceCheckName(latestServiceIncident.check) }} · {{ serviceCheckResult(latestServiceIncident.reason) }}</span>
             <time class="obs-row-text" :datetime="new Date(latestServiceIncident.at * 1000).toISOString()">{{ incidentEventTime(latestServiceIncident.at) }}</time>
           </div>
-          <div class="obs-row" v-else><span class="obs-row-text">暂无事件转换</span></div>
+          <div class="obs-row" v-else><span class="obs-row-text">{{ incidentObservation.state === "OBSERVED" ? "当前账本暂无事件转换" : "暂无可核实的事件转换" }}</span></div>
         </div>
       </section>
 

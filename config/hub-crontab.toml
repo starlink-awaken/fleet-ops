@@ -194,3 +194,10 @@ schedule = "*/30 * * * *"
 command = "/bin/sh $REPO/tools/sync-fleet-repo.sh"
 redirect = ">> $HOME/Library/Logs/fleet-ops/repo-sync.log 2>&1"
 note = "全仓周期同步(2026-12-30 补登记并接线): 此前 sync-fleet-repo.sh 从未在中枢有周期调度入口，HEAD 曾停滞 13 天而无人知；每30min fetch+G1-G7门禁快进，所有非 dry-run 结果写 repo-sync/state.json 供 drift_check 巡检。"
+
+[[entry]]
+name = "sync-standby-uptime-cache"
+schedule = "*/5 * * * *"
+command = "/bin/sh $REPO/tools/sync-standby-uptime-cache.sh"
+redirect = ">> $HOME/Library/Logs/fleet-ops/standby-cache-sync.log 2>&1"
+note = "每5min将中枢 standby-uptime.jsonl 经 rsync 原子推送到 unit-ops-01 services-api 读取目录（2026-12-31 补入：原跨机同步漏该文件导致 VIP /v1/standby 恒为 samples=0，实测中枢417条）"

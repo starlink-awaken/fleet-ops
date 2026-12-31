@@ -69,12 +69,13 @@ class Manifest(unittest.TestCase):
         # (中枢该条目无效), 清单删去该块 ⇒ 净 21→20。清单为准。
         # 2026-12-30 由 20 改 22: 新增 fleet-log-rotate(每日日志原地轮转，补登记已上线行)
         # 与 sync-fleet-repo(每30min全仓周期同步，此前无调度入口致HEAD停滞13天)两条。
-        self.assertEqual(len(entries), 22, "中枢 crontab 的 22 条都必须在清单里")
+        # 2026-12-31 由 22 改 23: 新增 sync-standby-uptime-cache(补 unit-ops-01 /v1/standby 缺失的数据文件)。
+        self.assertEqual(len(entries), 23, "中枢 crontab 的 23 条都必须在清单里")
         names = {e["name"] for e in entries}
         for must in ("cycle", "sync-fleet-inventory", "sync-genesis-data", "watchdog-ops-hub",
                      "slo_monitor", "daily-report", "station-gateway-observer",
                      "service-inventory", "task-inventory",
-                     "fleet-log-rotate", "sync-fleet-repo"):
+                     "fleet-log-rotate", "sync-fleet-repo", "sync-standby-uptime-cache"):
             self.assertIn(must, names, f"{must} 没有在清单里 ⇒ ⇒ 它的 cron 条目没人管")
 
     def test_fleet_log_rotate_uses_single_standard_rotate_logs_entry(self):

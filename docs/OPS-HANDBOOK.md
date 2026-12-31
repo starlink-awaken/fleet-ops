@@ -101,24 +101,36 @@
 - `group_wait: 0s`（critical）/ `5s`（其他）
 - `group_interval: 1m`
 
-### 3.4 Prometheus / Alertmanager / Grafana 两套栈与 VIP 归属（2026-12-31 实测，C）
+### 3.4 Prometheus / Alertmanager / Grafana 实例拓扑与 VIP 归属（2026-12-31 实测，C）
 
-| 组件 | 入口 / 承载 | 规模与内容 | 正确凭据（密码不打印，只读文件） |
+现役共有 **三套** Prometheus（另有 mac-04 的 AM/Loki 本地实例；mac-04 本地 Grafana 已于 2026-12-18 退役）：
+
+| 实例 | 入口 / 承载 | 规模与内容 | 正确凭据与告警去向 |
 |---|---|---|---|
-| 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；jobs：`node-exporter-fleet`(24)、`hub-domain-observability`、`fleet-service-probe`、`obs-board/evidence/hub-exporter`、`obs-stack-federation`、`grafana-fleet` 等 | `admin` + `~/.config/genesis/prometheus-admin-password.txt` |
-| obs 栈 Prometheus | VIP `genesis-prometheus`（LXC `genesis-obs-01` 发布 → LXC `127.0.0.1:9090`） | `count(up)`=14；jobs：`blackbox`(7)、`blackbox-auth`(2)、`alertmanager`、`grafana`、`loki`、`omlx-metrics`、`prometheus`；自身 firing 仅 `Watchdog` | `~/.config/genesis/obs-prometheus-auth.txt`（整行 `user:pass` 传给 `curl -u`） |
-| Alertmanager（共用） | VIP `genesis-alertmanager` → LXC `127.0.0.1:9093` | MBP 主 Prometheus 告警发往 `http://100.75.140.191:9093/api/v2/alerts`（AM VIP，实测累计 sent=21587）；LXC 自身 Prometheus 发 `127.0.0.1:9093`（同一台 AM） | `prometheus-am.username` + `prometheus-am.password` |
-| Grafana | VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2） | obs 栈 Grafana；MBP 本地 Grafana 在 `127.0.0.1:3300`（用 `grafana-admin.txt`） | `admin` + `~/.config/genesis/grafana-obs01-admin.txt` |
+| ① 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；`node-exporter-fleet`(24)、`hub-domain-observability`、`fleet-service-probe`、`obs-*`、`obs-stack-federation` 等；SLO 类告警在这里触发 | `admin` + `~/.config/genesis/prometheus-admin-password.txt`；告警发往 AM VIP `http://100.75.140.191:9093/api/v2/alerts`（累计 sent=21587，已实测投递正常） |
+| ② obs 栈 Prometheus | VIP `genesis-prometheus` → LXC `genesis-obs-01` 本机 `127.0.0.1:9090` | `count(up)`=14；`blackbox`(7)、`blackbox-auth`(2)、`alertmanager`、`grafana`、`loki`、`omlx-metrics`、`prometheus`；自身 firing 仅 `Watchdog` | `~/.config/genesis/obs-prometheus-auth.txt`（**整行 `user:pass`** 传给 `curl -u`）；告警发往本机 `127.0.0.1:9093` |
+| ③ mac-04 本地 Prometheus | `unit-mac-04` 本机 `127.0.0.1:9090`（`com.genesis.prometheus`，**不进 VIP**） | `count(up)`=13（清理后）；`omlx-metrics`→`127.0.0.1:9100`（真 oMLX exporter）、`prometheus`、`alertmanager`、`loki`、`blackbox`(6)、`blackbox-auth`(2) | 凭据在 mac-04 `~/monitoring/prometheus/prometheus.yml` 的 `basic_auth`（`username: genesis`）；⚠ **其配置没有 `alerting` 段，本机评估出的告警不会发往任何 AM**（告警孤岛） |
+
+AM（Alertmanager）侧：MBP 与 LXC 的告警都汇到 LXC `127.0.0.1:9093`（即 VIP `genesis-alertmanager`），查询用 `prometheus-am.username` + `prometheus-am.password`。
+Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `admin` + `~/.config/genesis/grafana-obs01-admin.txt`（200 实测）；MBP 本地 Grafana 在 `127.0.0.1:3300`（用 `grafana-admin.txt`）；**unit-mac-04 本地 Grafana 已退役**（`/Library/LaunchDaemons/com.genesis.grafana.plist.retired-de-mac-20261218`）。
 
 **凭据防踩坑（实测 401）**：
-- VIP `genesis-prometheus`（LXC）用 `admin + prometheus-admin-password.txt` 或 `service-auth.txt` 均 **401**，那是 MBP 本地 9091 的凭据。
-- `obs-prometheus-auth.txt` 是 `user:pass` 整行格式，要 `-u "$(cat ...)"`，不要再加 `admin:` 前缀或 `admin` 账号。
-- MBP 主 Prometheus 通过 job `obs-stack-federation` 联邦拉取 `100.96.80.6:9090`（obs 栈）指标；在 MBP 9091 查 `up` 看到的 32 个目标里包含 obs 栈拉取目标。
+- VIP `genesis-prometheus`（②，LXC）用 ① 的 `admin + prometheus-admin-password.txt` 或 `service-auth.txt` 均 401。
+- `obs-prometheus-auth.txt` 是 `user:pass` 整行格式，直接 `-u "$(cat ...)"`，不要再加 `admin:` 或改用 `admin` 账号。
+- ① 通过 job `obs-stack-federation` 联邦拉取 `100.96.80.6:9090`（②）指标，所以在 MBP 9091 查 `up` 能看到联邦进来的序列。
 
-**`genesis-metrics-exporter` VIP 与 `omlx-metrics` 名称错位（重要）**：
-- `svc:genesis-metrics-exporter`（端口 9100）由 **unit-ops-01** 发布 → `unit-ops-01:9100` 的 **node_exporter**（实测 `node_uname_info.nodename="unit-ops-01"`，Linux x86_64）。
-- LXC Prometheus 里 job 名叫 `omlx-metrics` 的 target 就是这个 VIP ⇒ **`up{job="omlx-metrics"}==1` 不代表 oMLX 自定义 exporter 已被采集**，它实际证明的是 ops-01 的 node_exporter 在线。
-- 真正的 oMLX/launchd/备份自定义指标脚本在 unit-mac-04 `~/monitoring/metrics_exporter.py`（只绑 mac-04 `127.0.0.1:9100`，KeepAlive 常驻、已纳入 16 项脚本漂移清单），**但当前两套 Prometheus 都没有抓它**（LXC 14 个 job 与 MBP 32 个 target 均无指向 mac-04 9100 的抓取配置）⇒ oMLX/备份自定义指标目前未入库。要纳入采集需先规划独立 target（本机绑定限制 + 与 ops-01 的 9100 区分），改 Prometheus 配置须走 §3 变更纪律与 `promtool check config`。
+**两套同名 `omlx-metrics` 与 `genesis-metrics-exporter` VIP（最易误读）**：
+- 在 **② LXC** 上，`omlx-metrics` job 的 target 是 `genesis-metrics-exporter.starling-lungfish.ts.net:9100`，而 VIP `svc:genesis-metrics-exporter` 由 **unit-ops-01** 发布 → `unit-ops-01:9100` 的 **node_exporter**（`node_uname_info.nodename="unit-ops-01"`）⇒ ② 里 **`count({__name__=~"omlx_.+"})` = 0**，`up{job="omlx-metrics"}==1` 只证明 ops-01 的 node_exporter 在线。
+- 在 **③ mac-04 本地** 上，`omlx-metrics` job 抓的是 `127.0.0.1:9100` 的 `~/monitoring/metrics_exporter.py`（KeepAlive 常驻、已纳入 16 项脚本漂移清单），**确实抓到了 oMLX 指标**：`omlx_healthy=1`、`omlx_model_count=2`、`omlx_aliases=20`、`genesis_service_up` 等序列都在。
+  - 勘误（2026-12-31 早前版本手册误写「两套 Prometheus 都没抓 metrics_exporter.py」）：当时漏查了 mac-04 本地这第三套实例，**实际它在本机已被 ③ 采集**；准确结论是「仅 ③ 本机有，① 与 ② 的 `omlx_*` 序列为 0（未被联邦汇总）」。
+  - 若要评估 oMLX 指标，需要到 ③ 本机查，或把 ③ 的 omlx 指标联邦/抓取接入 ①（改 scrape 配置须走变更纪律）。
+
+**判探针健康用 `probe_success`，不要看 blackbox 的 `up`**：
+- blackbox job 的 `up` 只表示「Prometheus 抓到了 blackbox_exporter」，目标挂了它照样是 1；真实探针结果看 `probe_success`（认证探针在 `blackbox-auth`）。
+- 实测：② LXC 的 9 个探针（blackbox 7 + blackbox-auth 2）`probe_success` 全为 1。
+- 本机 ③ 的清理记录：③ 原先还保留已退役 Grafana 的 `grafana` job（`127.0.0.1:3000`）与 blackbox 探针 `http://127.0.0.1:3000/api/health`，导致 `InstanceDown`（critical）与 `BlackboxProbeFailing`（warning）本机 firing（因无 `alerting` 未外发）。2026-12-31 已备份（`prometheus.yml.bak-20261231T080709Z`）、`promtool check config` 通过后 SIGHUP 移除这两处退役 target（变更台账 `CHG-20261231T080742Z-cf0c1416`，未改任何告警阈值/规则）。
+
+**遗留观察（P，待属主决策，未改）**：③ mac-04 本地 Prometheus 有 `OMLXServerDown`/`GenesisServiceDown`/`BackupAgeHigh` 等告警规则却没有 `alerting` 配置，告警不会外发。如要接入通知，需先核实其 AM（mac-04 `127.0.0.1:9093`）的路由配置与接收通道，避免把沉睡告警直接打通到手机/外部渠道。
 
 ## 四、服务覆盖
 

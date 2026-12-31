@@ -444,3 +444,45 @@ class VipFallbackSourceNoteTest(unittest.TestCase):
         self.assertTrue(any('VIP 健康: 1/1 有响应' in i for i in r['info']), r['info'])
         self.assertTrue(any('本地注册表降级' in i for i in r['info']), r['info'])
         self.assertIn(r['verdict'], ('OK', 'ISSUES'))
+
+
+class VipHealthInterpreterTest(unittest.TestCase):
+    """vip_health 降级读注册表需要 tomllib（Python ≥3.11）。
+
+    实测 2026-12-31：macOS 裸 python3 是 Xcode 3.9.6，既无 tomllib 也没装 tomli
+    ⇒ ops_selfcheck 用它跑 vip_health 会 ModuleNotFoundError，VIP 健康误报「未核验」。
+    """
+
+    def test_skips_interpreter_without_tomllib(self):
+        import subprocess
+        from unittest import mock
+
+        seen = []
+
+        def fake_run(cmd, **kw):
+            seen.append(cmd[0])
+            rc = 0 if cmd[0].endswith("python3.13") else 1
+            return subprocess.CompletedProcess(cmd, rc, "", "")
+
+        with mock.patch.object(sc.sys, "executable", "/usr/bin/python3"), \
+             mock.patch.object(sc.shutil, "which",
+                               side_effect=lambda n: "/opt/homebrew/bin/" + n if n == "python3.13" else None), \
+             mock.patch.object(sc.subprocess, "run", side_effect=fake_run):
+            chosen = sc._vip_python()
+
+        self.assertEqual(chosen, "/opt/homebrew/bin/python3.13")
+        self.assertEqual(seen[0], "/usr/bin/python3")
+
+    def test_falls_back_to_sys_executable_when_none_supports_tomllib(self):
+        import subprocess
+        from unittest import mock
+
+        def fake_run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with mock.patch.object(sc.sys, "executable", "/usr/bin/python3"), \
+             mock.patch.object(sc.shutil, "which", return_value=None), \
+             mock.patch.object(sc.subprocess, "run", side_effect=fake_run):
+            chosen = sc._vip_python()
+
+        self.assertEqual(chosen, "/usr/bin/python3")

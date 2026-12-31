@@ -34,6 +34,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -86,6 +87,39 @@ def _is_local_host(host: str) -> bool:
         return host in local
     except Exception:
         return False
+
+
+def _vip_python() -> str:
+    """给 vip_health 挑一个能解析 TOML 的解释器。
+
+    实测 2026-12-31：macOS 裸 `python3` 指向 Xcode 3.9.6（无 tomllib 也没装 tomli）
+    ⇒ 用 `python3 tools/ops_selfcheck.py` 跑时，vip_health 降级读注册表直接
+    ModuleNotFoundError，VIP 健康被误报成「未核验」。正常 cron 用 3.13 才没暴露。
+    """
+    candidates = [sys.executable]
+    for name in ("python3.13", "python3.12", "python3.11", "python3"):
+        p = shutil.which(name)
+        if p:
+            candidates.append(p)
+    candidates += [
+        "/opt/homebrew/bin/python3.13",
+        "/opt/homebrew/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
+        "/opt/homebrew/bin/python3",
+    ]
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            r = subprocess.run([cand, "-c", "import tomllib"],
+                               capture_output=True, timeout=10)
+        except Exception:  # noqa: BLE001
+            continue
+        if r.returncode == 0:
+            return cand
+    return sys.executable
 
 
 def _ssh_argv(host: str, cmd: str, jump: str = "") -> list[str]:
@@ -498,7 +532,7 @@ def main() -> int:
         vip_reason = "仓内缺 vip_health.py"
     else:
         try:
-            pv = subprocess.run([sys.executable, vh, "--json"],
+            pv = subprocess.run([_vip_python(), vh, "--json"],
                                 capture_output=True, text=True, timeout=240,
                                 errors="replace")
             vips = json.loads(pv.stdout) if pv.stdout.strip().startswith("[") else []

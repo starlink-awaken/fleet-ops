@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """classify_services.py — 服务可达性分类与处置建议
 
-对注册表 60 个服务做三次探测，输出四类：
+对注册表服务做三次探测，输出分类：
   healthy   稳定可达（≥2/3 成功）
   flaky     抖动（1/3 成功）
   dead      稳定不可达，但节点存活（服务侧问题）
   node_down 节点本身不可达（节点离线）
+  by_design 按设计不对 tailnet 暴露（expose=none）或预期停服（expected=stopped），不计故障
 
 用法：python3 classify_services.py [--json PATH]
 """
@@ -43,6 +44,7 @@ def parse_registry(path):
             'vip_port': int(vp.group(1)) if vp else None,
             'vip': g('vip'),
             'expose': g('expose') or 'none',
+            'expected': g('expected') or '',
             'health_path': g('health_path') or '/',
             'tier': g('tier') or '-',
         })
@@ -78,6 +80,10 @@ def probe_node(ip):
 
 
 def classify(svc):
+    if svc.get('expected') == 'stopped':
+        return {**svc, 'category': 'by_design', 'detail': '按预期停服（expected=stopped）'}
+    if svc.get('expose') == 'none' and not (svc.get('vip') or '').startswith('svc:'):
+        return {**svc, 'category': 'by_design', 'detail': '按注册表声明不对外暴露（expose=none）'}
     results = [probe_once(svc) for _ in range(3)]
     results = [r for r in results if r is not None]
     if not results:
@@ -113,7 +119,7 @@ def main():
     for r in results:
         groups.setdefault(r['category'], []).append(r)
 
-    order = ['healthy', 'flaky', 'dead', 'node_down', 'no-addr']
+    order = ['healthy', 'flaky', 'dead', 'node_down', 'no-addr', 'by_design']
     print('=' * 78)
     print('服务可达性分类')
     print('=' * 78)
@@ -122,7 +128,7 @@ def main():
         if not items:
             continue
         icon = {'healthy': '✅', 'flaky': '⚠️', 'dead': '❌',
-                'node_down': '🔴', 'no-addr': '➖'}[cat]
+                'node_down': '🔴', 'no-addr': '➖', 'by_design': '⚪'}[cat]
         print(f'\n{icon} {cat} ({len(items)})')
         for it in sorted(items, key=lambda x: x['name']):
             print(f"   {it['name']:<44} {it['detail']}")

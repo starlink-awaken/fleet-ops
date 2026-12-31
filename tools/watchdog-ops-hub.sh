@@ -74,6 +74,11 @@ ensure() {
   return 1
 }
 
+# 舰队主 Prometheus 在 MBP 回环 127.0.0.1:9091（Basic Auth），而 tailnet 19443 等端口受 ACL 限制未放行，
+# 端口 22（SSH）已放行且免密可用：经 SSH 建 mac-03 回环 127.0.0.1:19091 → MBP 127.0.0.1:9091 转发并纳入 ensure 守护。
+ensure prom-forward 19091 "$HOME" \
+  "exec /usr/bin/ssh -N -T -i \"\$HOME/.ssh/id_ed25519\" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o GatewayPorts=no -L 127.0.0.1:19091:127.0.0.1:9091 xiamingxing@100.68.80.44"
+
 # 可选本地环境覆盖文件（如 FLEET_PROM_URL 指向远端可认证 Prometheus；不入库密钥，密钥仍走 0600 密码文件）
 ensure hawkui 3000 "$REPO/hawkui" \
   "if [ -f \"\$HOME/.config/fleet-ops/hawkui.env\" ]; then . \"\$HOME/.config/fleet-ops/hawkui.env\"; fi; exec ./.venv/bin/python -B server.py"

@@ -74,5 +74,12 @@ class WatchdogOpsHubTests(unittest.TestCase):
         self.assertEqual(self._log_text(), "")
 
 
+    def test_prom_forward_uses_loopback_and_existing_ssh_key(self):
+        body = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('ensure prom-forward 19091', body)
+        self.assertIn('127.0.0.1:19091:127.0.0.1:9091', body)
+        self.assertIn('GatewayPorts=no', body)
+        self.assertIn('id_ed25519', body)
+
 if __name__ == "__main__":
     unittest.main()

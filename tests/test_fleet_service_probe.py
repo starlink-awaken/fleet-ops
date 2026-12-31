@@ -23,7 +23,7 @@ class FleetServiceProbeTests(unittest.TestCase):
         probe.LAST_SUCCESSFUL_REFRESH = self.original_refresh
 
     def test_metrics_publish_only_the_last_successful_refresh_timestamp(self):
-        services = [{"name": "one", "expose": "serve", "address": "10.0.0.1", "local_port": 9100}]
+        services = [{"name": "one", "expose": "native", "address": "10.0.0.1", "local_port": 9100}]
         with patch.object(probe, "parse_registry", return_value=services), patch.object(probe, "probe_service", return_value=(True, 0.01)), patch.object(probe.time, "time", return_value=1234.5):
             self.assertEqual(probe.refresh(), 1)
         self.assertEqual(probe.LAST_SUCCESSFUL_REFRESH, 1234.5)
@@ -45,7 +45,7 @@ class FleetServiceProbeTests(unittest.TestCase):
     def test_unprobeable_exposed_service_does_not_advance_success_or_replace_last_good(self):
         probe.CACHE["one"] = (1, 0.01, {"name": "one", "host": "node", "local_port": 9100})
         probe.LAST_SUCCESSFUL_REFRESH = 1234.5
-        services = [{"name": "reachable", "expose": "serve", "address": "10.0.0.1", "local_port": 9100}, {"name": "unreachable", "expose": "serve", "address": "", "local_port": None}]
+        services = [{"name": "reachable", "expose": "native", "address": "10.0.0.1", "local_port": 9100}, {"name": "unreachable", "expose": "native", "address": "", "local_port": None}]
         with patch.object(probe, "parse_registry", return_value=services):
             with self.assertRaisesRegex(ValueError, "unprobeable exposed services"):
                 probe.refresh()

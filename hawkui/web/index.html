@@ -23,15 +23,15 @@
 
     <!-- 全局摘要：顶栏直接回答"现在有没有事" —— 大读数形态, 数字是主角 -->
     <div class="headline" v-if="hosts.length">
-      <div class="hstat" :class="stale ? 'idle' : attention.length ? 'warn' : 'ok'">
-        <span class="hstat-num">{{ liveCountBy('up') ?? '—' }}<em>/{{ stale ? '—' : liveHostCount }}</em></span>
-        <span class="hstat-label">{{ stale ? '最后已知在线' : '在线' }}</span>
+      <div class="hstat" :class="attentionUnknown ? 'idle' : attention.length ? 'warn' : 'ok'">
+        <span class="hstat-num">{{ attentionUnknown ? '—' : liveCountBy('up') }}<em>/{{ attentionUnknown ? '—' : liveHostCount }}</em></span>
+        <span class="hstat-label">{{ attentionUnknown ? '最近样本未知' : '在线' }}</span>
       </div>
-      <div class="hstat" :class="attention.length ? 'crit' : 'idle'">
-        <span class="hstat-num">{{ attention.length }}</span>
+      <div class="hstat" :class="stale ? 'idle' : attention.length ? 'crit' : 'idle'">
+        <span class="hstat-num">{{ stale || attentionUnknown ? '—' : attention.length }}</span>
         <span class="hstat-label">待处理</span>
       </div>
-      <div class="hstat hstat-sm" :class="transientCount ? 'warn' : 'idle'" v-if="transientCount">
+      <div class="hstat hstat-sm" :class="transientCount ? 'warn' : 'idle'" v-if="transientCount && !attentionUnknown">
         <span class="hstat-num">{{ transientCount }}</span>
         <span class="hstat-label">瞬时抖动</span>
       </div>
@@ -40,14 +40,18 @@
       </span>
     </div>
 
-    <nav class="tabs" role="tablist">
-      <button :class="{active: tab==='center'}" @click="tab='center'" role="tab">中枢</button>
-      <button :class="{active: tab==='overview'}" @click="tab='overview'" role="tab">总览</button>
-      <button :class="{active: tab==='topology'}" @click="tab='topology'" role="tab">拓扑</button>
-      <button :class="{active: tab==='domains'}" @click="tab='domains'" role="tab">观察</button>
-      <button :class="{active: tab==='admin'}" @click="tab='admin'" role="tab">管理</button>
+    <nav class="tabs-wrap" aria-label="HawkUI主导航">
+    <div class="tabs" role="tablist" aria-label="HawkUI主视图">
+      <button type="button" id="tab-center" :class="{active: tab==='center'}" :aria-selected="tab==='center'" aria-controls="panel-center" :tabindex="tab==='center' ? 0 : -1" @click="tab='center'" @keydown="onTabKeydown($event, 'center')" role="tab">中枢</button>
+      <button type="button" id="tab-overview" :class="{active: tab==='overview'}" :aria-selected="tab==='overview'" aria-controls="panel-overview" :tabindex="tab==='overview' ? 0 : -1" @click="tab='overview'" @keydown="onTabKeydown($event, 'overview')" role="tab">总览</button>
+      <button type="button" id="tab-topology" :class="{active: tab==='topology'}" :aria-selected="tab==='topology'" aria-controls="panel-topology" :tabindex="tab==='topology' ? 0 : -1" @click="tab='topology'" @keydown="onTabKeydown($event, 'topology')" role="tab">拓扑</button>
+      <button type="button" id="tab-domains" :class="{active: tab==='domains'}" :aria-selected="tab==='domains'" aria-controls="panel-domains" :tabindex="tab==='domains' ? 0 : -1" @click="tab='domains'" @keydown="onTabKeydown($event, 'domains')" role="tab">观察</button>
+      <button type="button" id="tab-admin" :class="{active: tab==='admin'}" :aria-selected="tab==='admin'" aria-controls="panel-admin" :tabindex="tab==='admin' ? 0 : -1" @click="tab='admin'" @keydown="onTabKeydown($event, 'admin')" role="tab">管理</button>
+    </div>
+    <div class="tabs-ext-group">
       <a class="tabs-ext" href="http://127.0.0.1:3300/d/fleet-overview/fleet-overview" target="_blank" rel="noopener" title="Grafana 深度分析（CPU/内存/磁盘/告警）">图表 ↗</a>
-      <a class="tabs-ext" href="http://127.0.0.1:3300/d/fleet-logs/fleet-logs" target="_blank" rel="noopener" title="Grafana 日志查询（Loki 实时日志/错误监控）">日志 ↗</a>
+      <a class="tabs-ext" href="http://127.0.0.1:3300/d/fleet-logs/fleet-logs" target="_blank" rel="noopener" title="Grafana 日志查询（Loki 实时日志）">日志 ↗</a>
+    </div>
     </nav>
 
     <div class="conn">
@@ -74,51 +78,51 @@
   </header>
 
   <!-- ══════════ 总览 ══════════ -->
-  <main v-show="tab==='overview'" class="page">
+  <main v-show="tab==='overview'" id="panel-overview" class="page" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
 
     <!-- 舰队摘要 -->
     <section class="summary" aria-label="舰队摘要">
-      <p v-if="stale" class="stale-summary-banner" role="status">当前采样已过期：以下故障/阈值统计是最近一次成功采集快照，不代表当前实时健康。请先刷新采集或核验数据源。</p>
-      <div class="sum-card sum-online" :class="stale ? 'quiet' : 'ok'">
-        <div class="donut" :style="{'--p': stale ? 0 : (upRatio ?? 0)}" role="img" :aria-label="stale ? '当前状态未知；最近成功快照 ' + lastKnownUpCount + '/' + lastKnownHostCount + ' 台在线' : '在线率 ' + (upRatio ?? '未知') + (upRatio == null ? '' : '%')">
+      <p v-if="stale" class="stale-summary-banner" role="status">当前采样已过期：最近一次成功采集快照仅供历史参考，不代表当前实时健康。请先刷新采集或核验数据源。</p>
+      <div class="sum-card sum-online" :class="attentionUnknown ? 'quiet' : 'ok'">
+        <div class="donut" :style="{'--p': attentionUnknown ? 0 : (upRatio ?? 0)}" role="img" :aria-label="attentionUnknown ? '当前在线率未知' : '在线率 ' + (upRatio ?? '未知') + (upRatio == null ? '' : '%')">
           <svg viewBox="0 0 44 44"><circle class="donut-bg" cx="22" cy="22" r="19"/><circle class="donut-fg" cx="22" cy="22" r="19"/></svg>
-          <span class="donut-num">{{ stale ? '—' : upRatio }}<i v-if="!stale">%</i></span>
+          <span class="donut-num">{{ attentionUnknown ? '—' : upRatio }}<i v-if="!attentionUnknown">%</i></span>
         </div>
         <div class="sum-online-side">
-          <div class="sum-label">{{ stale ? '最后已知在线（当前未知）' : '实时在线' }}</div>
-          <div class="sum-value">{{ stale ? lastKnownUpCount : liveUpCount }}<span class="sum-sub" style="display:inline">/{{ stale ? lastKnownHostCount : liveHostCount ?? '—' }}</span></div>
+          <div class="sum-label">{{ attentionUnknown ? '在线率（当前未知）' : '实时在线' }}</div>
+          <div class="sum-value">{{ attentionUnknown ? '—' : liveUpCount }}<span class="sum-sub" style="display:inline">/{{ attentionUnknown ? '—' : liveHostCount ?? '—' }}</span></div>
         </div>
       </div>
-      <div class="sum-card" :class="faultCount ? 'crit' : ''">
-        <div class="sum-label">持续故障</div>
-        <div class="sum-value">{{ faultCount }}</div>
-        <div class="sum-sub">
+      <div class="sum-card" :class="attentionUnknown ? 'idle' : faultCount ? 'crit' : ''">
+        <div class="sum-label">{{ attentionUnknown ? '持续故障（未知）' : '持续故障' }}</div>
+        <div class="sum-value">{{ attentionUnknown ? '—' : faultCount }}</div>
+        <div class="sum-sub" v-if="!attentionUnknown">
           不可达 {{ faultStatusCounts.down }} · 超时 {{ faultStatusCounts.timeout }} · 无权限 {{ faultStatusCounts.noaccess }}
           <template v-if="faultStatusCounts.metric"> · 越线 {{ faultStatusCounts.metric }}</template>
         </div>
-        <div class="sum-sub">
-          瞬时抖动 {{ transientCount }}<template v-if="expectedOfflineCount"> · 预期离线 {{ expectedOfflineCount }}</template><template v-if="notCollectedCount"> · 按清单不采集 {{ notCollectedCount }}</template>
-        </div>
-      </div>
-      <div class="sum-card warn">
-        <div class="sum-label">越阈值</div>
-        <div class="sum-value">{{ thresholdHitCount }}</div>
-        <div class="sum-sub">阈值命中主机数</div>
+        <div class="sum-sub" v-else>分类计数未知 · 最近成功快照仅供历史参考</div>
       </div>
       <div class="sum-card">
         <div class="sum-label">{{ stale ? '采集数据过期 · 当前未知' : '采集新鲜度' }}</div>
         <div class="sum-value" :class="stale ? 'warn' : ''">{{ fmtAge(age) }}</div>
         <div class="sum-sub">来源 {{ collectorName || '—' }}</div>
       </div>
-      <div class="sum-card quiet">
-        <div class="sum-label">T0 核心节点</div>
-        <div class="sum-value">{{ countTier('T0') }}</div>
-        <div class="sum-sub">T1 {{ countTier('T1') }} · T2 {{ countTier('T2') }}</div>
+      <div class="sum-card quiet" :class="attentionUnknown ? 'idle' : ''">
+        <div class="sum-label">{{ attentionUnknown ? 'T0 核心节点（未知）' : 'T0 核心节点' }}</div>
+        <div class="sum-value">{{ attentionUnknown ? '—' : countTier('T0') }}</div>
+        <div class="sum-sub">{{ attentionUnknown ? '舰队库存摘要暂不可用' : 'T1 ' + countTier('T1') + ' · T2 ' + countTier('T2') }}</div>
       </div>
     </section>
 
     <!-- 需要关注 -->
-    <section v-if="attention.length" class="attention" aria-label="需要关注">
+    <section v-if="attentionUnknown" class="attention" aria-label="需要关注">
+      <div class="section-head">
+        <h2>当前待处理状态未知</h2>
+        <span class="section-sub">保留最近成功快照；恢复新鲜采集后重新计算</span>
+      </div>
+      <p class="center-note">此处不把沿用的故障、阈值或 firing 状态当成当前告警，也不将未知视作零。</p>
+    </section>
+    <section v-else-if="attention.length" class="attention" aria-label="需要关注">
       <div class="section-head">
         <h2>需要关注</h2>
         <span class="section-sub">{{ attention.length }} 台 · 点击进入单机详情</span>
@@ -263,7 +267,7 @@
   </main>
 
   <!-- ══════════ 拓扑 ══════════ -->
-  <main v-show="tab==='topology'" class="page">
+  <main v-show="tab==='topology'" id="panel-topology" class="page" role="tabpanel" aria-labelledby="tab-topology" tabindex="0">
     <!-- 工具条: 控制行(视图/筛选/搜索) + 事实行(观测端/中枢/现场网段) -->
     <div class="topo-bar">
       <div class="topo-bar-row">
@@ -441,7 +445,7 @@
   </main>
 
   <!-- ══════════ 观察(算力/存储/网络三域) ══════════ -->
-  <main v-show="tab==='domains'" class="page">
+  <main v-show="tab==='domains'" id="panel-domains" class="page" role="tabpanel" aria-labelledby="tab-domains" tabindex="0">
     <div class="obs-dom-head">
       <div class="obs-dom-tabs" role="tablist" aria-label="观察域">
         <button v-for="d in domainList" :key="d.key" class="obs-dom-tab" :class="{active: domainKey===d.key}" @click="domainKey=d.key" role="tab">
@@ -529,7 +533,7 @@
   </main>
 
   <!-- ══════════ 管理 ══════════ -->
-  <main v-show="tab==='admin'" class="page">
+  <main v-show="tab==='admin'" id="panel-admin" class="page" role="tabpanel" aria-labelledby="tab-admin" tabindex="0">
     <div class="admin">
 
       <!-- 危险操作 -->
@@ -655,7 +659,7 @@
   </main>
 
   <!-- 运维中枢：聚合 Prometheus / 服务覆盖 / 守护 / 告警 -->
-  <main v-show="tab==='center'" class="page" aria-label="运维中枢">
+  <main v-show="tab==='center'" id="panel-center" class="page" role="tabpanel" aria-labelledby="tab-center" tabindex="0" aria-label="运维中枢">
 
     <section class="center-head" aria-label="中枢状态">
       <div class="center-title">
@@ -674,7 +678,7 @@
 
     <!-- 四宫格总览 -->
     <section class="center-grid" aria-label="四项核心指标">
-      <p v-if="center.dataState !== 'KNOWN'" class="center-note" role="status">当前中枢读取失败；显示最近一次成功读数（{{ center.lastSuccessfulCenterTs ? fmtAge(centerAge) : '无成功记录' }}），下方指标不可作为当前状态。</p>
+      <p v-if="center.dataState !== 'KNOWN'" class="center-note" role="status">当前中枢读取失败；显示最近一次成功读数（{{ center.lastSuccessfulCenterTs ? centerAge : '无成功记录' }}），下方指标不可作为当前状态。</p>
       <div class="center-card"
            :class="center.dataState !== 'KNOWN' || !center.prometheus || center.prometheus.state === 'UNKNOWN' ? 'unknown' : center.prometheus.state === 'DEGRADED' ? 'warn' : center.prometheus.state === 'ERROR' ? 'crit' : center.prometheus.total - center.prometheus.up > 0 ? 'warn' : 'ok'">
         <div class="cc-label">节点采集</div>
@@ -749,18 +753,21 @@
     </section>
     <section v-if="center.dataState === 'KNOWN' && center.rules && center.rules.firing.length" class="center-section" aria-label="活跃告警">
       <div class="section-head"><h2>活跃告警</h2></div>
-      <div class="center-table-wrap">
+      <p v-if="firingDetailUnavailable" class="center-note">告警摘要确认存在；明细暂不可用，列表内容如有保留仅供参考。</p>
+      <div class="center-table-wrap" v-if="firingDetail.length">
         <table class="center-table">
           <thead><tr><th>规则</th><th>实例</th><th>值</th></tr></thead>
           <tbody>
             <tr v-for="(f, i) in firingDetail" :key="i">
               <td class="ct-rule">{{ f.rule }}</td>
-              <td>{{ f.labels.instance || f.labels.alertname || '—' }}</td>
+              <td>{{ f.labels?.instance || f.labels?.alertname || '—' }}</td>
               <td class="ct-val">{{ f.value || '—' }}</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <p v-else-if="firingDetailUnavailable" class="center-note">规则摘要仍显示 {{ center.rules.firing.length }} 条 firing 规则；明细源未确认实例与值。</p>
+      <p v-else class="center-note">已确认 firing 规则；当前实例明细为空。</p>
     </section>
 
     <!-- 服务不可达清单 -->
@@ -811,8 +818,8 @@
     <section class="center-section" aria-label="依赖健康">
       <div class="section-head"><h2>依赖健康</h2></div>
       <div class="center-chips" v-if="centerHealth">
-        <span v-for="(code, name) in centerHealth" :key="name" class="ct-chip" :class="code === 200 ? 'ok' : code === 401 || code === 403 ? 'unknown' : 'down'">
-          {{ name }} {{ code }}<template v-if="code === 401 || code === 403"> · 需认证，应用健康未验证</template>
+        <span v-for="(code, name) in centerHealth" :key="name" class="ct-chip" :class="code === 200 ? 'ok' : code === 401 || code === 403 || code == null ? 'unknown' : 'down'">
+          {{ name }} {{ code == null ? '状态未知' : code }}<template v-if="code === 401 || code === 403"> · 需认证，应用健康未验证</template><template v-else-if="code == null"> · 未取得 HTTP 观测</template>
         </span>
       </div>
       <p v-else>依赖探测暂不可用，状态未知。</p>
@@ -864,7 +871,8 @@
     <section class="center-section" aria-label="工具入口目录">
       <div class="section-head"><h2>产品入口</h2><span class="section-sub">与 fleet 运行健康分离，不证明目标应用可用</span></div>
       <p v-if="center.productEntriesState === 'ERROR'" class="center-note">入口目录配置错误；固定工具链接仍可通过上方现有入口访问。</p>
-      <p v-else-if="center.productEntriesState !== 'KNOWN' || productEntriesStale" class="center-note">入口目录未知或观测过期；端点状态不代表应用健康。</p>
+      <p v-else-if="center.productEntriesState !== 'KNOWN'" class="center-note">入口目录未知；已验证入口暂不展示。</p>
+      <p v-else-if="productEntriesStale" class="center-note">入口观测已过期；以下链接保留仅作导航，端点状态不代表当前健康。</p>
       <div v-else-if="productEntryGroups" class="product-entry-groups">
         <section class="product-entry-group" aria-label="Fleet Ops 工具">
           <h3>Fleet Ops</h3>
@@ -872,7 +880,7 @@
             <a v-for="entry in productEntryGroups.fleetOps" :key="entry.id"
                class="ct-link" :href="entry.href || undefined" :aria-disabled="!entry.href" :class="entry.probe.state.toLowerCase()"
                :target="entry.access === 'desktop' ? undefined : '_blank'" :rel="entry.access === 'desktop' ? undefined : 'noopener noreferrer'">
-              {{ entry.label }} <small>{{ entry.role }} · owner {{ entry.owner_state }} · {{ entry.probe.state === 'KNOWN' ? (entry.probe.reason === 'auth_required' ? '端点需认证；应用健康未验证' : '端点响应；不代表完整健康') : '入口/探测 ' + entry.probe.state }}</small>
+              {{ entry.label }} <small>{{ entry.role }} · owner {{ entry.owner_state }} · {{ entryProbeNote(entry) }}</small>
             </a>
           </div>
         </section>
@@ -881,7 +889,7 @@
           <div class="product-entry-list">
             <a v-for="entry in productEntryGroups.monitoring" :key="entry.id"
                class="ct-link" :href="entry.href || undefined" target="_blank" rel="noopener noreferrer">
-              {{ entry.label }} <small>{{ entry.role }} · owner {{ entry.owner_state }} · {{ entry.probe.reason === 'auth_required' ? '需认证；应用健康未验证' : entry.probe.state === 'KNOWN' ? '端点响应；不代表完整健康' : entry.probe.state }}</small>
+              {{ entry.label }} <small>{{ entry.role }} · owner {{ entry.owner_state }} · {{ entry.probe.reason === 'auth_required' ? '需认证；应用健康未验证' : entryProbeNote(entry) }}</small>
             </a>
           </div>
         </section>

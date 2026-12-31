@@ -465,6 +465,7 @@ createApp({
   const centerHealth = ref(null);
   const centerBackup = ref(null);
   const firingDetail = ref([]);
+  const firingDetailUnavailable = ref(false);
   const centerTs = ref(0);
   const centerSampleAt = ref(0);
   const centerAge = computed(() => {
@@ -478,9 +479,14 @@ createApp({
   const guardUnknownCount = computed(() =>
     (center.value.guards || []).filter(g => g.running === null || g.running === undefined).length);
   const productEntriesStale = computed(() => (Number.isFinite(center.value.productEntriesReceivedAt) && centerFreshnessClock.value - center.value.productEntriesReceivedAt > 30000) || (Array.isArray(center.value.productEntries) && center.value.productEntries.some(entry => entry.probe.state === "KNOWN" && (!Number.isFinite(entry.probe.observed_at) || centerFreshnessClock.value / 1000 - entry.probe.observed_at > (entry.stale_after_s || 60)))));
+  const entryProbeNote = entry => {
+    if (entry.probe.state !== "KNOWN") return "入口/探测 " + entry.probe.state;
+    if (productEntriesStale.value) return "观测过期 · 仅作历史参考";
+    return entry.probe.reason === "auth_required" ? "端点需认证；应用健康未验证" : "端点响应；不代表完整健康";
+  };
   const productEntryGroups = computed(() => {
     const entries = center.value.productEntries;
-    if (!Array.isArray(entries) || productEntriesStale.value) return null;
+    if (!Array.isArray(entries)) return null;
     return {
       fleetOps: entries.filter(entry => entry.domain === "fleet-ops" && ["hawkui", "swiftbar"].includes(entry.id)),
       monitoring: entries.filter(entry => ["grafana-local", "prometheus", "alertmanager", "loki"].includes(entry.id)),
@@ -554,8 +560,7 @@ createApp({
           ? entriesRes.data.entries.filter(entry => entry && typeof entry.id === "string" && typeof entry.domain === "string" && ["fleet-ops", "project-governance"].includes(entry.domain) && (entry.access === "desktop" ? entry.href === null && entry.probe?.state === "UNKNOWN" : typeof entry.href === "string" && entry.href.length < 512 && !/[\r\n]/.test(entry.href)) && entry.probe && ["KNOWN", "UNKNOWN", "STALE", "UNAVAILABLE", "NOT_CONFIGURED"].includes(entry.probe.state) && (entry.probe.state !== "KNOWN" || Number.isFinite(entry.probe.observed_at))) : null,
         productEntriesState: entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN",
       };
-      centerState.value = center.value;
-      centerHealth.value = hRes.ok && hRes.data && hRes.data.deps && typeof hRes.data.deps === "object" ? hRes.data.deps : null;
+      const validatedDeps = hRes.ok && hRes.data && hRes.data.deps && typeof hRes.data.deps === "object" ? hRes.data.deps : null;
       if (entriesRes.ok && entriesRes.data?.state === "KNOWN" && Array.isArray(entriesRes.data.entries)) {
         center.value.productEntries = entriesRes.data.entries;
         center.value.productEntriesState = "KNOWN";
@@ -564,8 +569,11 @@ createApp({
         center.value.productEntriesState = entriesRes.ok ? entriesRes.data?.state || "UNKNOWN" : "UNKNOWN";
       }
       center.value.productEntriesReceivedAt = Date.now();
-      centerState.value = center.value;
-      firingDetail.value = fRes.ok && Array.isArray(fRes.data?.firing) ? fRes.data.firing : [];
+      centerHealth.value = validatedDeps;
+      firingDetail.value = cRes.ok && Array.isArray(cRes.data?.firing_details?.items)
+        ? cRes.data.firing_details.items.flatMap(item => Array.isArray(item.alerts) ? item.alerts.map(alert => ({...alert, rule: item.rule})) : [{rule: item.rule, activeAt: item.activeAt}])
+        : fRes.ok && Array.isArray(fRes.data?.firing) ? fRes.data.firing : [];
+      firingDetailUnavailable.value = !cRes.ok || cRes.data?.firing_details?.state !== "KNOWN";
       if (centerShapeValid && Number.isFinite(cRes.data?.ts)) { centerTs.value = cRes.data.ts; centerSampleAt.value = Date.now(); }
     } catch (e) {
       console.error("loadCenter failed", e);
@@ -787,11 +795,13 @@ createApp({
     const projectedObservationAge = host => typeof host.observation_age_s !== "number"
       ? null
       : Math.max(0, host.observation_age_s + Math.max(0, (freshnessClock.value - host.snapshot_received_at) / 1000));
-    const lastKnownUpCount = computed(() => hosts.value.filter(host => host.status === "up").length);
-    const lastKnownHostCount = computed(() => hosts.value.length);
+    const lastKnownUpCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
+      ? hosts.value.filter(host => host.status === "up").length : null);
+    const lastKnownHostCount = computed(() => dataState.value === "KNOWN" && hosts.value.filter(host => typeof host.status === "string").length
+      ? hosts.value.filter(host => typeof host.status === "string").length : null);
     const liveSampledHosts = computed(() => stale.value ? [] : hosts.value.filter(host => projectedObservationAge(host) !== null && projectedObservationAge(host) <= fleetStaleAfter.value && !host.carried_forward));
     const liveCountBy = s => stale.value ? null : liveSampledHosts.value.filter(host => host.status === s).length;
-    const countTier = t => hosts.value.filter(h => h.tier === t).length;
+    const countTier = t => dataState.value === "KNOWN" ? hosts.value.filter(h => h.tier === t).length : null;
     const liveHostCount = computed(() => stale.value ? null : liveSampledHosts.value.length);
     const liveUpCount = computed(() => liveCountBy("up"));
     const upRatio = computed(() => {
@@ -843,6 +853,7 @@ createApp({
     /* 越线判定归属服务端：custom_alerts（含 for_minutes 语义）+ 主机 breaches */
     const alertSeverityByHost = computed(() => {
       const map = new Map();
+      if (dataState.value !== "KNOWN" || stale.value) return map;
       for (const a of customAlerts.value) {
         map.set(a.host + "|" + a.metric, a.severity === "crit" ? "crit" : "warn");
       }
@@ -906,34 +917,38 @@ createApp({
      * 清单声明"预期离线"的机器不进这里 —— 那是预期状态, 不是故障。 */
     const alertsByHost = computed(() => {
       const map = new Map();
+      if (dataState.value !== "KNOWN" || stale.value) return map;
       for (const a of customAlerts.value) {
         if (!map.has(a.host)) map.set(a.host, []);
         map.get(a.host).push(a);
       }
       return map;
     });
+    const currentAlertSamples = computed(() => hosts.value.filter(host => !host.carried_forward));
     const attention = computed(() => hosts.value
-      .filter(h => !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
+      .filter(h => dataState.value === "KNOWN" && !stale.value && !h.carried_forward && !isExpectedOffline(h) && !isNotCollected(h) && !isTransient(h)
         && (PROBLEM_STATUSES.has(h.status) || alertsByHost.value.has(h.id)))
       .slice()
       .sort((a, b) => (STATUS_SEVERITY[a.status] ?? 9) - (STATUS_SEVERITY[b.status] ?? 9)
         || (alertsByHost.value.has(a.id) ? 0 : 1) - (alertsByHost.value.has(b.id) ? 0 : 1)
         || a.id.localeCompare(b.id)));
-    const thresholdHitCount = computed(() => alertsByHost.value.size);
+    const thresholdHitCount = computed(() => dataState.value === "KNOWN" && !stale.value
+      ? [...alertsByHost.value.keys()].filter(id => currentAlertSamples.value.some(host => host.id === id)).length
+      : null);
     /* 故障分层计数: 持续故障 / 瞬时抖动 / 预期离线 三者互斥, 不重复计入 */
-    const faultCount = computed(() => hosts.value.filter(h => isFault(h)).length);
-    const transientCount = computed(() => hosts.value.filter(h => isTransient(h)).length);
+    const faultCount = computed(() => hosts.value.filter(h => !h.carried_forward && isFault(h)).length);
+    const transientCount = computed(() => hosts.value.filter(h => !h.carried_forward && isTransient(h)).length);
     const expectedOfflineCount = computed(() => hosts.value.filter(isExpectedOffline).length);
     const notCollectedCount = computed(() => hosts.value.filter(isNotCollected).length);
     /* 真实不可达: 持续故障里的采集失败类(不含预期离线) */
     const realDownCount = computed(() => hosts.value
-      .filter(h => isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
+      .filter(h => !h.carried_forward && isFault(h) && UNREACHABLE_STATUSES.has(h.status)).length);
     /* 持续故障的构成(按失败类型拆开, 让摘要卡不必反推) */
     const faultStatusCounts = computed(() => ({
-      down: hosts.value.filter(h => isFault(h) && h.status === "down").length,
-      timeout: hosts.value.filter(h => isFault(h) && h.status === "timeout").length,
-      noaccess: hosts.value.filter(h => isFault(h) && h.status === "noaccess").length,
-      metric: hosts.value.filter(h => isFault(h) && (h.status === "crit" || h.status === "warn")).length,
+      down: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "down").length,
+      timeout: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "timeout").length,
+      noaccess: hosts.value.filter(h => !h.carried_forward && isFault(h) && h.status === "noaccess").length,
+      metric: hosts.value.filter(h => !h.carried_forward && isFault(h) && (h.status === "crit" || h.status === "warn")).length,
     }));
     /* 关注区默认只铺最严重的一批，避免异常机器多时把首屏吃光 */
     const ATTENTION_PREVIEW = 6;
@@ -1092,7 +1107,7 @@ createApp({
       return "";
     };
     const firingAlerts = computed(() => Object.entries(fleetAlerts.value)
-      .filter(([k, v]) => v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
+      .filter(([k, v]) => dataState.value === "KNOWN" && !stale.value && v.status === "firing" && (v.severity === "warn" || v.severity === "crit"))
       .map(([key, v]) => ({
         key, count: v.count || 1, msg: (v.msg || "").slice(0, 90),
         host: (v.host || key.split("/")[0]), check: (v.check || key.split("/")[1] || ""),
@@ -1105,7 +1120,7 @@ createApp({
     /* 信息级 firing(reach 的 optional/mobile 策略、drift 提示): 引擎在报, 但不叫醒人。
      * 徽章要把它算进去 —— 只写"6 条 firing"而 hub 实际 10 条, 数字对不上。 */
     const infoFiringAlerts = computed(() => Object.entries(fleetAlerts.value)
-      .filter(([k, v]) => v.status === "firing" && v.severity === "info").length);
+      .filter(([k, v]) => dataState.value === "KNOWN" && !stale.value && v.status === "firing" && v.severity === "info").length);
     const alertGroups = computed(() => [
       { id: "crit", label: "严重", items: firingAlerts.value.filter(a => a.severity === "crit" && !a.note) },
       { id: "warn", label: "警告", items: firingAlerts.value.filter(a => a.severity === "warn" && !a.note) },
@@ -1182,8 +1197,11 @@ createApp({
             }
           }
           collectorName.value = msg.collector || "";
-          customAlerts.value = snapshotDataState === "KNOWN" ? msg.custom_alerts || [] : [];
+          if (snapshotDataState === "KNOWN") customAlerts.value = msg.custom_alerts || [];
           if (snapshotDataState === "KNOWN") fleetAlerts.value = msg.fleet_alerts || {};
+          else if (msg.fleet_alerts && typeof msg.fleet_alerts === "object") {
+            fleetAlerts.value = Object.fromEntries(Object.entries(msg.fleet_alerts).map(([key, alert]) => [key, {...alert, status: "unknown", severity: "info", current_state: "UNKNOWN"}]));
+          }
           if (snapshotDataState === "KNOWN" && Array.isArray(msg.thresholds)) thresholds.value = msg.thresholds;
           if (detail.value && msg.hosts[detail.value.id]) {
             detail.value = { id: detail.value.id, ...msg.hosts[detail.value.id] };
@@ -2050,6 +2068,19 @@ createApp({
     watch(detailRange, () => { if (detail.value) drawDetailCharts(detail.value.id); });
 
     /* ── 生命周期 ── */
+    const onTabKeydown = (event, currentTab) => {
+      const tabs = ["center", "overview", "topology", "domains", "admin"];
+      const index = tabs.indexOf(currentTab);
+      const targetIndex = event.key === "ArrowRight" ? (index + 1) % tabs.length
+        : event.key === "ArrowLeft" ? (index - 1 + tabs.length) % tabs.length
+          : event.key === "Home" ? 0
+            : event.key === "End" ? tabs.length - 1
+              : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      tab.value = tabs[targetIndex];
+      document.getElementById("tab-" + tabs[targetIndex])?.focus();
+    };
     const onKeydown = e => {
       const tag = (e.target?.tagName || "").toUpperCase();
       const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
@@ -2147,7 +2178,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, onTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), attentionUnknown: computed(() => dataState.value !== "KNOWN" || stale.value), age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,

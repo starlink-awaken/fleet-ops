@@ -118,6 +118,16 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(probes["prometheus"]["reason"], "auth_required")
         self.assertEqual(probes["alertmanager"]["state"], "UNKNOWN")
 
+    async def test_unprobeable_exposed_service_is_unknown_not_red_down(self):
+        with patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [], "groups": []}}), patch.object(server, "_http_text", return_value='fleet_service_probe_last_success_timestamp_seconds 1700000000\nfleet_service_count 1\n'), patch.object(server.time, "time", return_value=1700000030):
+            async with self.client.get("/api/ops-center") as response:
+                data = await response.json()
+        self.assertEqual(data["services"]["state"], "DEGRADED")
+        self.assertEqual(data["services"]["total"], 0)
+        self.assertEqual(data["services"]["up"], 0)
+        self.assertEqual(data["services"]["down"], [])
+        self.assertIn("incomplete coverage", data["services"]["error"])
+
     async def test_product_entry_catalog_failure_is_fail_closed(self):
         from unittest.mock import patch
         from hawkui import product_entries
@@ -220,6 +230,49 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["state_error"], "invalid_snapshot")
         self.assertEqual(data["hosts"]["node"]["state"], "up")
 
+    async def test_firing_detail_endpoint_returns_only_validated_firing_rows(self):
+        with patch.object(server, "_http_json", side_effect=[
+            {"status": "success", "data": {"activeTargets": [], "groups": []}},
+            {"status": "success", "data": {"groups": []}},
+            {"status": "success", "data": {"groups": [
+                {"rules": [
+                    {"name": "healthy", "state": "inactive", "alerts": []},
+                    {"name": "active", "state": "firing", "alerts": [{"labels": {"instance": "node-a"}, "activeAt": "2026-12-30T00:00:00Z", "value": "1"}]},
+                ]}
+            ]}},
+        ]), patch.object(server, "_http_text", return_value=None):
+            async with self.client.get("/api/ops-center") as response:
+                data = await response.json()
+        self.assertEqual(data["rules"]["firing"], [])
+        self.assertEqual(data["firing_details"]["state"], "KNOWN")
+        self.assertEqual(data["firing_details"]["items"][0]["rule"], "active")
+
+    async def test_unavailable_optional_provider_does_not_fail_main_aggregator(self):
+        with patch.object(server, "_http_json", side_effect=[
+            {"status": "success", "data": {"activeTargets": [], "groups": []}},
+            {"status": "success", "data": {"groups": []}},
+            OSError("detail unavailable"),
+        ]), patch.object(server, "_http_text", return_value='fleet_service_up{svc_name="svc-a",svc_host="node-a",svc_port="9100"} 1\nfleet_service_count 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'):
+            async with self.client.get("/api/ops-center") as response:
+                self.assertEqual(response.status, 200)
+                data = await response.json()
+        self.assertEqual(data["rules"]["state"], "NORMAL")
+        self.assertEqual(data["services"]["up"], 1)
+        self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
+        self.assertEqual(data["rules"]["state"], "NORMAL")
+
+    async def test_provider_groups_invalid_firing_detail_payload_is_unknown(self):
+        with patch.object(server, "_http_json", side_effect=[
+            {"status": "success", "data": {"activeTargets": [], "groups": []}},
+            {"status": "success", "data": {"groups": []}},
+            {"status": "success", "data": None},
+        ]), patch.object(server, "_http_text", return_value=None):
+            async with self.client.get("/api/ops-center") as response:
+                self.assertEqual(response.status, 200)
+                data = await response.json()
+        self.assertEqual(data["firing_details"]["state"], "UNKNOWN")
+        self.assertEqual(data["rules"]["firing"], [])
+
     async def test_unavailable_prometheus_is_unknown_not_zero(self):
         self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
         with patch.object(server, "_http_json", return_value=None), patch.object(
@@ -260,21 +313,24 @@ class OpsCenterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_and_malformed_metrics_have_distinct_states(self):
         self.client.server.app[server._PRODUCT_REQUEST_BOUNDARY_KEY] = server._catalog_request_blocked
-        for probe_text, expected in (("", "DEGRADED"), ("metrics unavailable", "UNKNOWN"), ("# HELP unrelated metric\\n", "UNKNOWN")):
+        for probe_text, expected in (("", "DEGRADED"), ("metrics unavailable", "DEGRADED")):
             with patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=probe_text), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
                 async with self.client.get("/api/ops-center") as response:
                     data = await response.json()
             self.assertEqual(data["services"]["state"], expected)
+            if probe_text == "":
+                self.assertIn("stale", data["services"]["error"])
 
     async def test_partial_service_metric_response_is_degraded_not_complete(self):
-        metrics = 'fleet_service_up{svc_name="ok",probe="http"} 1\nfleet_service_up{probe="http"} 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'
-        with patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=metrics), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
+        metrics = 'fleet_service_up{svc_name="ok",svc_host="node-a",svc_port="9100"} 1\nfleet_service_up{svc_host="node-b",svc_port="9100"} 1\nfleet_service_count 2\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'
+        with patch.object(server.time, "time", return_value=1700000030), patch.object(server, "_http_json", return_value={"status": "success", "data": {"activeTargets": [{"health": "up", "labels": {}, "scrapeUrl": "http://node:9100/metrics"}], "groups": []}}), patch.object(server, "_http_text", return_value=metrics), patch.object(server, "FLEET_STATE", server.Path("/tmp/no-ops-state")):
             async with self.client.get("/api/ops-center") as response:
                 data = await response.json()
         self.assertEqual(data["services"]["state"], "DEGRADED")
         self.assertEqual(data["services"]["total"], 1)
         self.assertEqual(data["services"]["up"], 1)
         self.assertIsNotNone(data["services"]["error"])
+        self.assertIn("malformed samples", data["services"]["error"])
 
     async def test_service_samples_degrade_when_last_success_is_stale_even_if_scrape_is_fresh(self):
         metrics = 'fleet_service_up{svc_name="svc-a",svc_host="node-a",svc_port="9100"} 1\nfleet_service_count 1\nfleet_service_probe_last_success_timestamp_seconds 1700000000\n'

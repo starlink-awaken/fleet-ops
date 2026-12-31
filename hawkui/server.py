@@ -190,7 +190,7 @@ def read_state() -> dict:
     except OSError:
         _cache["state_error"] = "unavailable"
         return _cache["state"] or {"ts": 0, "hosts": {}}
-    if mtime != _cache["state_mtime"] or _cache["state"] is None:
+    if mtime != _cache["state_mtime"] or _cache["state"] is None or _cache.get("state_error") is not None:
         try:
             candidate = json.loads(p.read_text(encoding="utf-8"))
             if not isinstance(candidate, dict) or not isinstance(candidate.get("hosts"), dict) or not candidate["hosts"] or any(
@@ -200,7 +200,7 @@ def read_state() -> dict:
                 for host_id, host in candidate["hosts"].items()
             ):
                 raise ValueError("invalid_snapshot_shape")
-            if not isinstance(candidate.get("ts"), (int, float)) or isinstance(candidate.get("ts"), bool):
+            if not isinstance(candidate.get("ts"), (int, float)) or isinstance(candidate.get("ts"), bool) or not math.isfinite(candidate["ts"]) or candidate["ts"] <= 0:
                 raise ValueError("invalid_snapshot_timestamp")
             _cache["state"] = candidate
             _cache["state_mtime"] = mtime
@@ -684,6 +684,7 @@ async def watcher_loop():
     global _last_alert_sig
     last_mtime = 0.0
     last_broadcast_signature = None
+    last_broadcast_check = 0.0
     last_health = 0.0
     while True:
         try:
@@ -700,11 +701,12 @@ async def watcher_loop():
             except OSError:
                 pass
         state_error = _cache.get("state_error")
-        if mtime != last_mtime or state_error is not None:
+        if mtime != last_mtime or state_error is not None or now - last_broadcast_check >= 5:
+            last_broadcast_check = now
             last_mtime = mtime
             try:
                 snap = build_snapshot()
-                snapshot_payload = json.dumps(snap, sort_keys=True, separators=(",", ":"))
+                snapshot_payload = json.dumps({key: value for key, value in snap.items() if key not in {"age_s", "age_seconds", "watcher_updated_at"}}, sort_keys=True, separators=(",", ":"))
                 signature = hashlib.sha256(snapshot_payload.encode()).hexdigest()
                 if signature != last_broadcast_signature:
                     last_broadcast_signature = signature
@@ -889,11 +891,18 @@ async def h_ops_center(request):
     def fetch_probe_text(url: str):
         return _http_text(url)
 
+    def fetch_optional_json(url: str):
+        try:
+            return _http_json(url)
+        except Exception:
+            return None
+
     loop = asyncio.get_event_loop()
-    targets, rules, probe_text = await asyncio.gather(
+    targets, rules, probe_text, firing_detail = await asyncio.gather(
         loop.run_in_executor(None, fetch_targets),
         loop.run_in_executor(None, fetch_rules),
         loop.run_in_executor(None, fetch_probe_text, f"{PROBE}/metrics"),
+        loop.run_in_executor(None, fetch_optional_json, f"{PROM}/api/v1/rules"),
     )
 
     tg = provider_state(targets, "activeTargets")
@@ -943,6 +952,25 @@ async def h_ops_center(request):
     r_errors = [r for r in rl if r["error"]]
     r_total = sum(len(g["rules"]) for g in groups) if rules_state != "UNKNOWN" else None
     rule_state = "UNKNOWN" if rules_state == "UNKNOWN" else "DEGRADED" if r_errors else "NORMAL"
+    firing_detail_payload = firing_detail if isinstance(firing_detail, dict) and firing_detail.get("status") == "success" and isinstance(firing_detail.get("data"), dict) else None
+    firing_detail_groups = firing_detail_payload["data"].get("groups") if firing_detail_payload else None
+    firing_detail_state = "KNOWN" if isinstance(firing_detail_groups, list) else "UNKNOWN"
+    firing_details = []
+    if firing_detail_state == "KNOWN":
+        for group in firing_detail_groups:
+            if not isinstance(group, dict):
+                firing_detail_state, firing_details = "UNKNOWN", []
+                break
+            group_rules = group.get("rules")
+            if not isinstance(group_rules, list):
+                firing_detail_state, firing_details = "UNKNOWN", []
+                break
+            for rule in group_rules:
+                if not isinstance(rule, dict) or not isinstance(rule.get("alerts", []), list):
+                    firing_detail_state, firing_details = "UNKNOWN", []
+                    break
+                if rule.get("state") == "firing":
+                    firing_details.append({"rule": rule.get("name"), "alerts": rule.get("alerts", [])})
 
     # service-probe metrics
     svc_total = svc_up = 0
@@ -970,7 +998,7 @@ async def h_ops_center(request):
             labels = {}
             for label in re.finditer(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"', label_match.group(1)):
                 labels[label.group(1)] = re.sub(r'\\([\\"n])', lambda m: {"n": "\n", '"': '"', "\\": "\\"}[m.group(1)], label.group(2))
-            if not labels.get("svc_name"):
+            if not labels.get("svc_name") or not labels.get("svc_host") or not labels.get("svc_port"):
                 service_malformed_samples += 1
                 continue
             service_samples += 1
@@ -1040,7 +1068,7 @@ async def h_ops_center(request):
     elif service_malformed_samples:
         service_error = f"service-probe response incomplete ({service_malformed_samples} malformed samples)"
     elif service_samples == 0:
-        service_error = "service-probe returned no samples"
+        service_error = "service-probe returned no samples or incomplete coverage"
     elif svc_up == 0:
         service_error = "no service probe is reachable"
     else:
@@ -1058,8 +1086,11 @@ async def h_ops_center(request):
                       "all Prometheus targets are down or unknown" if all_targets_down else None),
         },
         "rules": {"state": rule_state, "total": r_total, "firing": r_firing, "errors": r_errors, "error": None if rules_state != "UNKNOWN" else "Prometheus rules unavailable"},
+        "firing_details": {"state": firing_detail_state, "items": firing_details, "error": None if firing_detail_state == "KNOWN" else "firing detail provider unavailable or malformed"},
+        "changes": {"recent": [], "total": 0, "error": "provider not included in aggregate"},
+        "backup": {"primary": {"reachable": None}, "backup": {"reachable": None}, "error": "provider not included in aggregate"},
         "services": {
-            "state": "UNKNOWN" if probe_text is None or (probe_text.strip() and service_samples == 0) else "DEGRADED" if service_stale or service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
+            "state": "UNKNOWN" if probe_text is None else "DEGRADED" if service_stale or service_malformed_samples or service_samples == 0 or svc_up == 0 else "NORMAL",
             "observed_at": service_sample_at,
             "age_s": round(service_sample_age, 1) if service_sample_age is not None else None,
             "stale_after_s": service_max_age,

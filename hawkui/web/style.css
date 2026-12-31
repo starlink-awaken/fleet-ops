@@ -120,6 +120,9 @@ body {
 .mono { font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace; }
 
 /* ══════════════ 2. 顶栏 ══════════════ */
+.tabs-wrap { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); min-width: 0; }
+.tabs { display: flex; flex-wrap: wrap; gap: var(--s1); margin-left: auto; }
+.tabs-ext-group { display: flex; flex: 0 0 auto; gap: var(--s1); }
 .topbar {
   position: sticky; top: 0; z-index: 50;
   display: flex; align-items: center; gap: var(--s3) var(--s4);
@@ -197,7 +200,6 @@ body {
 .pulse-seg.idle { background: var(--idle); opacity: .32; }
 .pulse-seg.expected-offline { background: var(--idle); opacity: .2; }
 
-.tabs { display: flex; gap: var(--s1); margin-left: auto; }
 .tabs button {
   background: none; border: 1px solid transparent; color: var(--ink-3);
   font-size: var(--fs-13); font-family: inherit;
@@ -1087,11 +1089,22 @@ body {
 .chart-foot { margin-top: var(--s4); padding-top: var(--s3); border-top: 1px solid var(--border); font-size: var(--fs-12); color: var(--ink-3); }
 
 /* ══════════════ 15. 响应式与动效降级 ══════════════ */
+@media (max-width: 420px) {
+  #app { padding-inline: var(--s3); }
+  .tabs { width: 100%; margin-left: 0; }
+  .tabs button { flex: 1 1 auto; min-width: 0; padding-inline: var(--s2); }
+  .tabs-ext-group { width: 100%; }
+  .tabs-ext-group .tabs-ext { flex: 1 1 0; justify-content: center; min-width: 0; }
+  .topbar { align-items: flex-start; }
+}
+
 @media (max-width: 900px) {
   #app { padding: 0 var(--s4) var(--s6); }
   .topbar { flex-wrap: wrap; }
   .headline { order: 3; width: 100%; }
-  .tabs { margin-left: auto; }
+  .tabs-wrap { order: 4; width: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .tabs { margin-left: 0; min-width: 0; }
+  .tabs button, .tabs-ext-group .tabs-ext { padding-inline: var(--s3); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
 }
 

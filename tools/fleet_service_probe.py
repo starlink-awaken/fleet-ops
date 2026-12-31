@@ -136,7 +136,16 @@ def refresh():
         except Exception:
             return (svc['name'], (0, 0.0, svc))
 
-    unprobeable = [svc['name'] for svc in services if svc.get('expose') != 'none' and not (svc.get('address') and svc.get('local_port')) and not (str(svc.get('vip', '')).startswith('svc:') and svc.get('vip_port'))]
+    def can_probe(service):
+        if service.get('expose') == 'none':
+            return True
+        if service.get('expose') == 'native':
+            return bool(service.get('address') and service.get('local_port'))
+        if service.get('expose') == 'vip':
+            return bool(str(service.get('vip', '')).startswith('svc:') and service.get('vip_port'))
+        return False
+
+    unprobeable = [service['name'] for service in services if not can_probe(service)]
     if unprobeable:
         raise ValueError(f"unprobeable exposed services: {', '.join(unprobeable)}")
 

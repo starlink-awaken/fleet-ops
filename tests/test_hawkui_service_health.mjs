@@ -27,8 +27,10 @@ function startOverview(serviceFetch) {
     },
     clearInterval: token => intervals.delete(token),
     fetch(url, options) {
-      if (url.startsWith('/api/ops-center')) requestCount += 1;
-      if (url === '/api/service-health') requests.push(options);
+      if (url === '/api/service-health') {
+        requestCount += 1;
+        requests.push(options);
+      }
       return serviceFetch(url, options);
     },
   });
@@ -52,6 +54,7 @@ function startOverview(serviceFetch) {
     centerInFlight: () => setup.centerInFlight.value,
     calls: () => setup.centerCalls(),
     requestsTotal: () => requestCount,
+    serviceRequests: () => requests,
     poll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes("loadServiceHealth")); },
     centerPoll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes('loadCenter')); },
     get centerCallCount() { return setup.centerCalls(); },
@@ -78,6 +81,7 @@ test('center polling ignores an older response that completes after a newer obse
   await new Promise(resolve => setImmediate(resolve));
   const center = ts => ({
     ts,
+    firing_details: {state: "KNOWN", items: []},
     prometheus: {state: "NORMAL", up: 1, total: 1, down: []},
     rules: {state: "NORMAL", total: 0, firing: [], errors: []},
     services: {state: "NORMAL", total: 1, up: 1, down: []},
@@ -93,11 +97,12 @@ test('center polling ignores an older response that completes after a newer obse
   assert.equal(overview.centerInFlight(), 2);
   settleCenter(1, center(2));
   await later;
-  assert.equal(overview.centerTs(), 2);
+  assert.equal(overview.setup.centerTs.value, 2);
   await new Promise(resolve => setImmediate(resolve));
   settleCenter(0, center(1));
   await earlier;
-  assert.equal(overview.centerTs(), 2);
+  assert.equal(overview.setup.centerTs.value, 2);
+  assert.equal(overview.setup.firingDetailUnavailable.value, false);
 });
 
 test('Overview polls immediately, avoids concurrent requests, and refreshes on return', async t => {
@@ -118,6 +123,7 @@ test('Overview polls immediately, avoids concurrent requests, and refreshes on r
   } }));
   await settle();
   assert.equal(overview.setup.serviceHealth.value?.state, 'FRESH');
+  assert.equal(overview.serviceRequests()[0].signal.aborted, false);
   assert.equal(overview.setup.serviceHealth.value?.age_seconds, 42);
   assert.equal(overview.setup.serviceHealth.value?.endpoints['infra-net-01-coredns'].checks.tcp, 'TIMEOUT');
 
@@ -131,6 +137,7 @@ test('Overview polls immediately, avoids concurrent requests, and refreshes on r
   await overview.tab('overview');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(overview.centerCallCount, 1);
+  assert.equal(overview.requestsTotal(), requestsBeforeAdmin + 1);
   overview.stop();
   assert.equal(overview.poll(), undefined);
   finish(response({ state: 'DISABLED' }));
@@ -138,22 +145,33 @@ test('Overview polls immediately, avoids concurrent requests, and refreshes on r
   assert.equal(overview.setup.serviceHealth.value?.state, 'FRESH');
 });
 
-test('Overview preserves stale and disabled states and recovers from failed fetches', async t => {
+test('Overview preserves stale and failure states and recovers from failed fetches', async t => {
   const outcomes = [
     () => response({ state: 'STALE', age_seconds: 360 }),
-    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
     () => { throw new Error('disconnected'); },
+    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
     () => ({ ok: true, json: async () => { throw new SyntaxError('bad JSON'); } }),
+    () => ({ ok: false, json: async () => ({ state: 'FRESH' }) }),
+    () => response({ state: 'FRESH', age_seconds: 42 }),
     () => response({ state: 'DISABLED' }),
   ];
-  const overview = startOverview(async () => outcomes.shift()());
+  const overview = startOverview((url) => {
+    if (url !== "/api/service-health") return Promise.resolve(response({groups: [], thresholds: []}));
+    const outcome = outcomes.shift();
+    return Promise.resolve(outcome ? outcome() : response({ state: 'FRESH', age_seconds: 42 }));
+  });
   t.after(overview.stop);
 
   await settle();
   assert.equal(overview.setup.serviceHealth.value.state, 'STALE');
-  for (const expected of ['UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE', 'UNAVAILABLE']) {
+  assert.equal(outcomes.length, 6);
+  for (let index = 0; index < 6; index += 1) {
     overview.poll().callback();
     await settle();
-    assert.equal(overview.setup.serviceHealth.value.state, expected);
+    await settle();
+    const actual = overview.setup.serviceHealth.value.state;
+    assert.equal(outcomes.length, 5 - index);
+    const expected = index < 4 ? 'UNAVAILABLE' : index === 4 ? 'FRESH' : 'DISABLED';
+    assert.equal(actual, expected);
   }
 });

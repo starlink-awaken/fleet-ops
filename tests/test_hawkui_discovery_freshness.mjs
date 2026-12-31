@@ -88,12 +88,22 @@ function mountDiscovery() {
     get dataState() { return context.__mountedSetup.dataState.value; },
     get receiptAt() { return context.__mountedSetup.hosts.value[0]?.snapshot_received_at; },
     get carriedForward() { return context.__mountedSetup.hosts.value.find(host => host.id === "infra-ops-02")?.carried_forward; },
+    get alertCount() { return context.__mountedSetup.customAlerts.value.length; },
     isFresh(snapshotAt, snapshotAge, samples, now, ttl) { return context.__mountedSetup.isFleetSnapshotFresh(snapshotAt, snapshotAge, samples, now, ttl); },
     get freshnessTick() { return [...intervals.values()].find(({ delay }) => delay === 1000); },
     setFleet(value) {
       const snapshotAge = (now - value.ts * 1000) / 1000;
       const hosts = Object.fromEntries(Object.entries(context.__mountedSetup.hosts.value).map(([id, host]) => [id, {...host, snapshot_age_s: snapshotAge, snapshot_received_at: now}]));
       context.__wsInstances.at(-1).emit({type: "snapshot", hosts, ts: value.ts, age_s: snapshotAge, stale_after_s: 900});
+      return vue.nextTick();
+    },
+    pushMalformedState() {
+      const hosts = {
+        "infra-ops-01": {id: "infra-ops-01", state: "up", status: "crit", breaches: {cpu_used_pct: "crit"}, observation_age_s: 0, collection_state: "collected", collected: true},
+        "infra-ops-02": {id: "infra-ops-02", state: "down", status: "down", carried_forward: true, observation_age_s: 60, collection_state: "collected", collected: true},
+      };
+      const alerts = [{host: "infra-ops-01", metric: "cpu_used_pct", severity: "crit"}];
+      context.__latestWebSocket.onmessage({data: JSON.stringify({type: "snapshot", ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"], data_state: "UNKNOWN", state_error: "invalid_snapshot", hosts, custom_alerts: alerts, fleet_alerts: {cpu: {state: "firing"}}, thresholds: [], collector: "test"})});
       return vue.nextTick();
     },
     push(value) {
@@ -108,8 +118,12 @@ function mountDiscovery() {
       context.__wsInstances.at(-1).emit({type: "snapshot", hosts: {"infra-ops-01": active, "infra-ops-02": carried}, ts: now / 1000, age_s: 0, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"]});
       return vue.nextTick();
     },
-    pushMalformedState() {
-      context.__wsInstances.at(-1).emit({type: "snapshot", ts: now / 1000, age_s: 0, stale_after_s: 900, data_state: "UNKNOWN", state_error: "invalid_snapshot", hosts: {}, fleet_alerts: {stale: {status: "firing"}}});
+    pushMalformedState({dataState = "UNKNOWN", ts = now / 1000, stale = false} = {}) {
+      const hosts = {
+        "infra-ops-01": {id: "infra-ops-01", status: "crit", state: "up", breaches: {cpu_used_pct: "crit"}, observation_age_s: 0},
+        "infra-ops-02": {id: "infra-ops-02", status: "down", state: "down", carried_forward: true, observation_age_s: 30},
+      };
+      context.__wsInstances.at(-1).emit({type: "snapshot", ts, age_s: 0, stale, stale_after_s: 900, collection_scope: "partial", selected_host_ids: ["infra-ops-01"], data_state: dataState, state_error: dataState === "UNKNOWN" ? "invalid_snapshot" : null, hosts, custom_alerts: [{host: "infra-ops-01", metric: "cpu_used_pct", severity: "crit"}], fleet_alerts: {stale: {status: "firing"}}});
       return vue.nextTick();
     },
     mount() { context.__runMounted.forEach(callback => callback()); return vue.nextTick(); },
@@ -141,7 +155,6 @@ test('device counts expire without a new WebSocket sample, after the independent
   assert.equal(discovery.view.status, 'ok');
   assert.equal(discovery.view.counts.present, 28);
   assert.equal(discovery.view.receipts.total, 1);
-
   await discovery.advanceTo(base + 11 * minute);
   assert.equal(discovery.view.receipts.total, undefined);
   assert.equal(discovery.view.counts.present, 28);
@@ -153,7 +166,7 @@ test('device counts expire without a new WebSocket sample, after the independent
   assert.equal(discovery.view.counts, null);
 });
 
-test('mounted WebSocket snapshot starts fresh and times out without another message', async t => {
+test('mounted WebSocket unknown snapshot preserves prior alerts but gates live counts', async t => {
   const discovery = mountDiscovery();
   t.after(() => discovery.stop());
   await discovery.mount();
@@ -164,6 +177,10 @@ test('mounted WebSocket snapshot starts fresh and times out without another mess
   assert.equal(discovery.projectAge({observation_age_s: 480, snapshot_age_s: 240, snapshot_received_at: base + 240 * 1000}), 480);
   assert.equal(discovery.liveSampledCount, 1);
   assert.equal(discovery.liveUpCount, 1);
+  const previousAlerts = discovery.alertCount;
+  await discovery.pushMalformedState({dataState: "KNOWN", ts: base / 1000});
+  assert.equal(discovery.stale, false);
+  assert.equal(discovery.alertCount, previousAlerts + 1);
   await discovery.advanceTo(base + 15 * minute + 1);
   assert.equal(discovery.stale, true);
   assert.equal(discovery.liveUpRatio, null);
@@ -175,6 +192,7 @@ test('mounted WebSocket snapshot starts fresh and times out without another mess
   assert.equal(discovery.dataState, "UNKNOWN");
   assert.equal(discovery.liveHostCount, null);
   assert.deepEqual(discovery.view, null);
+  assert.equal(discovery.alertCount, previousAlerts + 1);
   await discovery.pushPartial();
   assert.equal(discovery.carriedForward, true);
 });

@@ -56,3 +56,16 @@ class ServiceInventoryExpandVarsTest(unittest.TestCase):
             mod.ssh_run("1.2.3.4", "echo", user="ops", timeout=10)
             cmd = m_run.call_args.args[0]
             self.assertEqual(cmd[cmd.index("-i") + 1], "/Users/testu/.ssh/k")
+
+
+class ServiceInventoryAtomicWriteTest(unittest.TestCase):
+    def test_atomic_write_roundtrip_no_tmp_left(self):
+        import tempfile
+        mod = _load()
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            out = mod._write_inventory_state(state, {"ok": True, "counts": {"OK": 3}})
+            self.assertTrue(out.exists())
+            self.assertFalse((state / ".service-inventory.json.tmp").exists())
+            import json
+            self.assertEqual(json.loads(out.read_text())["counts"]["OK"], 3)

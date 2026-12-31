@@ -377,6 +377,16 @@ def pick_targets(hosts_cfg: dict, registry: dict, only: str | None) -> list[tupl
     return in_reg + others
 
 
+def _write_inventory_state(state_dir: Path, res: dict) -> Path:
+    """同目录写临时文件后原子替换，防读端并发读到半截 JSON。"""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    target = state_dir / "service-inventory.json"
+    tmp = state_dir / ".service-inventory.json.tmp"
+    tmp.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="服务清单聚合与对账")
     ap.add_argument("--json", action="store_true")
@@ -427,10 +437,8 @@ def main() -> int:
     res = reconcile(disc, registry, alias)
 
     if args.write:
-        STATE.mkdir(parents=True, exist_ok=True)
-        (STATE / "service-inventory.json").write_text(
-            json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        res["written_to"] = str(STATE / "service-inventory.json")
+        written = _write_inventory_state(STATE, res)
+        res["written_to"] = str(written)
 
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))

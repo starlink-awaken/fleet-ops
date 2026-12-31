@@ -12,9 +12,8 @@ set -u
 
 # cron 默认 PATH=/usr/bin:/bin 不含 /usr/sbin（macOS lsof 在 /usr/sbin/lsof）——
 # 2026-12-31 实测中枢 cron 每 2min 因 lsof rc127 全部走 TCP 兜底并刷 5 条"lsof 不可见" note。
-PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/bin"
+PATH="${FLEET_OPS_EXTRA_PATH:+$FLEET_OPS_EXTRA_PATH:}/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/bin"
 export PATH
-LSOF="${LSOF:-/usr/sbin/lsof}"
 
 REPO="${FLEET_REPO:-$HOME/Project/fleet-ops}"
 STATE="${FLEET_OPS_STATE:-$HOME/.local/state/fleet-ops}"
@@ -38,7 +37,7 @@ ensure() {
   #   ⇒ 试图拉起 ⇒ **Address already in use** ⇒ 误报"自动恢复失败" crit。
   #   （实测 events.jsonl 里 5 个服务 count=47、age=0，全在跑却全报失败）
   # 修法：lsof 看不到时用 **TCP 探测兜底**（与 SERVICE-OPS §11.3 同思路）。
-  if "$LSOF" -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
+  if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1; then
     return 0   # 已在跑
   fi
   if nc -z -w 1 127.0.0.1 "$_port" >/dev/null 2>&1; then
@@ -48,7 +47,7 @@ ensure() {
   echo "$(stamp) [restart] $_name (port $_port 无监听)" >> "$LOG"
   ( cd "$_cwd" && nohup sh -c "$_cmd" > "$LOG_DIR/$_name.out" 2>&1 & )
   sleep 3
-  if "$LSOF" -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1 \
+  if lsof -nP -iTCP:"$_port" -sTCP:LISTEN >/dev/null 2>&1 \
      || nc -z -w 1 127.0.0.1 "$_port" >/dev/null 2>&1; then
     echo "$(stamp) [ok] $_name 已拉起" >> "$LOG"
     # 恢复成功则清除可能存在的历史告警

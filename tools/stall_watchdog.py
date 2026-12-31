@@ -47,7 +47,10 @@ TARGETS = [
     },
     {
         "id": "unit-ops-02",
-        "tailnet_peer": "unit-ops-02",
+        # tailnet_peer 必须是 tailscale Peer.HostName（台账 tailnet_name=genesis-obs-01），
+        # 不是 access_name/unit id（unit-ops-02 是 genesis-obs-01 的 access_name，tailnet 里无此节点名，
+        # 原配置使 pv 永远落空 {} ⇒ 双信号退化成纯 SSH 单信号，2026-12-31 实测修正）。
+        "tailnet_peer": "genesis-obs-01",
         # LXC 100 无独立 ssh: 经宿主 unit-hv-01 进 pct exec(与 N1-A 同通道)
         "ssh": None,
         "via_host": "root@100.101.117.120",   # unit-hv-01
@@ -91,7 +94,13 @@ def _peer_view() -> dict[str, dict]:
 
 def _ssh_check(target: dict) -> tuple[bool, str, str]:
     """实况侧: tailscaled 是否 active + 版本。返回 (ok, detail, version)。"""
-    probe = "systemctl is-active tailscaled; tailscaled --version 2>/dev/null | head -1"
+    # 第 3 行补 BackendState：systemctl is-active 只代表进程活着，NeedsLogin/NoState 时 daemon 仍 active。
+    # 远端 python3 缺失时输出空串（不误判失败），读到非 Running 的明确状态则判不健康。
+    probe = (
+        "systemctl is-active tailscaled; tailscaled --version 2>/dev/null | head -1; "
+        "(timeout 8 tailscale status --json 2>/dev/null || tailscale status --json 2>/dev/null) | "
+        "python3 -c 'import sys,json; print(json.load(sys.stdin).get(\"BackendState\",\"\"))' 2>/dev/null || true"
+    )
     if target.get("ssh"):
         cmd = ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={SSH_TIMEOUT}", target["ssh"], probe]
     else:
@@ -104,9 +113,13 @@ def _ssh_check(target: dict) -> tuple[bool, str, str]:
     except OSError as exc:
         return False, f"ssh-err:{type(exc).__name__}", ""
     lines = (r.stdout or "").strip().splitlines()
-    active = bool(lines) and lines[0].strip() == "active"
+    active_svc = bool(lines) and lines[0].strip() == "active"
     version = lines[1].strip() if len(lines) > 1 else ""
+    bs = lines[2].strip() if len(lines) > 2 else ""
+    active = active_svc and (bs in ("", "Running"))
     detail = lines[0].strip() if lines else f"rc{r.returncode}"
+    if bs and bs != "Running":
+        detail = f"{detail} BackendState={bs}"
     return active, detail, version
 
 

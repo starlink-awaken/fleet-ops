@@ -65,5 +65,28 @@ class StallWatchdogTests(unittest.TestCase):
         self.assertIn("MINIMAL_PATH_OK", r.stdout)
 
 
+    def test_targets_tailnet_peer_matches_inventory_tailnet_name(self):
+        import tomllib
+        inv = tomllib.loads((ROOT / "inventory" / "hosts.toml").read_text(encoding="utf-8"))["host"]
+        for t in stall_watchdog.TARGETS:
+            matches = [h for h in inv if t["id"] in (h.get("id"), h.get("access_name")) or h.get("tailnet_name") == t["id"]]
+            self.assertTrue(matches, f"target id 不在台账: {t['id']}")
+            expected = matches[0].get("tailnet_name")
+            self.assertEqual(t["tailnet_peer"], expected,
+                             f"{t['id']} tailnet_peer 必须等于台账 tailnet_name({expected})")
+
+    def test_ssh_check_requires_running_backendstate_when_present(self):
+        def run_out(text):
+            return subprocess.CompletedProcess([], 0, stdout=text, stderr="")
+        with mock.patch.object(stall_watchdog, "_run", return_value=run_out("active\n1.104.7\nRunning\n")):
+            self.assertTrue(stall_watchdog._ssh_check({"id": "x", "ssh": "root@127.0.0.1"})[0])
+        with mock.patch.object(stall_watchdog, "_run", return_value=run_out("active\n1.104.7\nNeedsLogin\n")):
+            ok, detail, _ = stall_watchdog._ssh_check({"id": "x", "ssh": "root@127.0.0.1"})
+            self.assertFalse(ok)
+            self.assertIn("NeedsLogin", detail)
+        with mock.patch.object(stall_watchdog, "_run", return_value=run_out("active\n1.104.7\n")):
+            self.assertTrue(stall_watchdog._ssh_check({"id": "x", "ssh": "root@127.0.0.1"})[0])
+
+
 if __name__ == "__main__":
     unittest.main()

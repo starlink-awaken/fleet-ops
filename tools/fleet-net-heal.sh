@@ -15,6 +15,7 @@ DRY_RUN=0
 LOG_DIR="${NET_HEAL_LOG_DIR:-$HOME/.local/state/fleet-ops}"
 EVIDENCE="$LOG_DIR/net-heal.jsonl"
 LAST_FAILED_FILE="$LOG_DIR/.net-heal-last-failed"
+ALERTED_FILE="$LOG_DIR/.net-heal-alerted"
 ALERT_URL="http://100.75.140.191:9093/api/v2/alerts"
 CRED_U_FILE="$HOME/.config/genesis/prometheus-am.username"
 CRED_P_FILE="$HOME/.config/genesis/prometheus-am.password"
@@ -226,35 +227,48 @@ fi
 RESULT="up=$((COUNT - FAIL_COUNT))/down=$FAIL_COUNT"
 emit "_summary" "\"status\":\"$RESULT\",\"checked\":$COUNT"
 
-# 处理告警：resolve 上一轮已恢复的，发本轮失败的
-if [ "$DRY_RUN" -eq 0 ] && [ -f "$LAST_FAILED_FILE" ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
-  LAST=$(cat "$LAST_FAILED_FILE" 2>/dev/null || echo "")
-  if [ -n "$LAST" ]; then
-    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    USER_C=$(cat "$CRED_U_FILE"); PASS_C=$(cat "$CRED_P_FILE")
-    AUTH=$(printf '%s:%s' "$USER_C" "$PASS_C" | base64)
-    for node in $LAST; do
-      still_failed=0
-      for f in ${FAILED[@]+"${FAILED[@]}"}; do [ "$f" = "$node" ] && still_failed=1; done
-      if [ $still_failed -eq 0 ]; then
-        payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"endsAt":"%s"}]' \
-          "$node" "$node" "$now")
-        "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
-          -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
-          emit "_resolve" "\"status\":\"resolved\",\"target_node\":\"$node\""
-      fi
-    done
-  fi
+# 处理告警：防抖（连续两轮失败或已在告警中才发/续发；单次探针瞬断不告警）
+# 背景（2026-12-31 实测）：studio-01 单次 9100 探针瞬断（tailscale 正常、几分钟即恢复、Prometheus up=1）
+# 旧逻辑一轮失败即发 NetHealUnreachable，制造告警噪声。真实故障最多延后一轮（~5 分钟）确认。
+in_list() {
+  local n="$1" l="$2" x
+  for x in $l; do [ "$x" = "$n" ] && return 0; done
+  return 1
+}
+
+LAST=$(cat "$LAST_FAILED_FILE" 2>/dev/null || echo "")
+if [ -f "$ALERTED_FILE" ]; then
+  ALERTED=$(cat "$ALERTED_FILE" 2>/dev/null || echo "")
+else
+  ALERTED="$LAST"
 fi
 
-if [ "$DRY_RUN" -eq 0 ] && [ "$FAIL_COUNT" -gt 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
-  end=$(date -u -v+30M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ)
+# 本轮应告警集合：本轮失败 且（上轮也失败 或 已在告警中）
+CONFIRM=()
+for f in ${FAILED[@]+"${FAILED[@]}"}; do
+  if in_list "$f" "$LAST" || in_list "$f" "$ALERTED"; then CONFIRM+=("$f"); fi
+done
+
+if [ "$DRY_RUN" -eq 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   USER_C=$(cat "$CRED_U_FILE"); PASS_C=$(cat "$CRED_P_FILE")
   AUTH=$(printf '%s:%s' "$USER_C" "$PASS_C" | base64)
-  # 每个失败节点一个独立 alert（instance=单节点名），禁止把所有失败节点拼进同一个 instance
-  # （原写法集合一变就产生新 fingerprint，Alertmanager 里多个列表实例并存残留；省略 startsAt
-  #   让 Alertmanager 在刷新时保留首次触发时间）。
-  payload=$(python3 - "$end" "${FAILED[@]}" <<'PYEOF'
+  # 1) resolve：上轮已告警但本轮恢复的
+  for node in $ALERTED; do
+    still_failed=0
+    for f in ${FAILED[@]+"${FAILED[@]}"}; do [ "$f" = "$node" ] && still_failed=1; done
+    if [ $still_failed -eq 0 ]; then
+      payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"endsAt":"%s"}]' \
+        "$node" "$node" "$now")
+      "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+        -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
+        emit "_resolve" "\"status\":\"resolved\",\"target_node\":\"$node\""
+    fi
+  done
+  # 2) alert：连续两轮失败或已在告警中的节点（每个独立 instance，省略 startsAt 保留首次触发时间）
+  if [ "${#CONFIRM[@]}" -gt 0 ]; then
+    end=$(date -u -v+30M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ)
+    payload=$(python3 - "$end" "${CONFIRM[@]}" <<'PYEOF'
 import json, sys
 end = sys.argv[1]
 alerts = [{
@@ -265,12 +279,17 @@ alerts = [{
 print(json.dumps(alerts, ensure_ascii=False))
 PYEOF
 )
-  "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
-    -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
-    emit "_alert" "\"status\":\"sent\",\"count\":$FAIL_COUNT,\"failed\":\"${FAILED[*]}\""
+    "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+      -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
+      emit "_alert" "\"status\":\"sent\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+  fi
 fi
 
-if [ "$DRY_RUN" -eq 1 ]; then :; elif [ "$FAIL_COUNT" -gt 0 ]; then printf '%s\n' "${FAILED[*]}" > "$LAST_FAILED_FILE" 2>/dev/null || true; else : > "$LAST_FAILED_FILE"; fi
+if [ "$DRY_RUN" -eq 1 ]; then :
+else
+  if [ "$FAIL_COUNT" -gt 0 ]; then printf '%s\n' "${FAILED[*]}" > "$LAST_FAILED_FILE" 2>/dev/null || true; else : > "$LAST_FAILED_FILE"; fi
+  printf '%s\n' "${CONFIRM[*]:-}" > "$ALERTED_FILE" 2>/dev/null || true
+fi
 
 echo "net-heal: $COUNT 节点检查完成，$FAIL_COUNT 个失败"
 exit 0

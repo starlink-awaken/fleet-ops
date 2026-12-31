@@ -114,7 +114,7 @@ print(json.dumps({"Peer": {str(i): p for i, p in enumerate(peers)}}))
 
 
 class NetHealScopeAlertTests(unittest.TestCase):
-    def _run(self, with_targets_json):
+    def _run(self, with_targets_json, runs=1):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             ts = t / "ts"; ts.write_text(FAKE_TS_EXTRA); ts.chmod(0o755)
@@ -136,20 +136,22 @@ class NetHealScopeAlertTests(unittest.TestCase):
                        NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
                        NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(targets_json),
                        FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"))
-            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env,
-                               capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-            self.assertEqual(r.returncode, 0, msg=r.stderr)
+            for _ in range(runs):
+                r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env,
+                                   capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
             ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
             posts_path = t / "posts.jsonl"
             posts = [json.loads(l) for l in posts_path.read_text().splitlines()] if posts_path.exists() else []
             return ev, posts
 
     def test_targets_json_scope_and_per_node_alert_instances(self):
-        ev, posts = self._run(with_targets_json=True)
+        ev, posts = self._run(with_targets_json=True, runs=2)
         ev_nodes = {e.get("node") for e in ev}
         self.assertIn("compute-i9-01", ev_nodes)
         self.assertNotIn("cloud-vps-01", ev_nodes, "有目标清单时不应把清单外 Tailscale 节点纳入守护")
-        self.assertEqual(len(posts), 1, f"期望 1 批发送告警、0 批恢复，实际 posts={posts}")
+        # 防抖：第 1 轮失败不发，第 2 轮仍失败才发 1 批
+        self.assertEqual(len(posts), 1, f"期望连续两轮失败后发 1 批告警，实际 posts={posts}")
         batch = posts[0]
         self.assertEqual(len(batch), 1)
         self.assertEqual(batch[0]["labels"]["instance"], "compute-i9-01")
@@ -158,6 +160,13 @@ class NetHealScopeAlertTests(unittest.TestCase):
         summary = [e for e in ev if e.get("node") == "_summary"]
         self.assertIn("vm-browser-01", ev_nodes, "策展清单内的目标不应被旧前缀黑名单剔除")
         self.assertEqual(summary[-1]["checked"], 3)
+
+    def test_single_round_failure_does_not_alert(self):
+        """单次探针瞬断（1 轮失败、下一轮即恢复）不得发 NetHealUnreachable。"""
+        ev, posts = self._run(with_targets_json=True, runs=1)
+        self.assertEqual(posts, [], f"单轮失败应防抖不发告警，实际 posts={posts}")
+        ev_nodes = {e.get("node") for e in ev}
+        self.assertIn("compute-i9-01", ev_nodes)
 
     def test_fallback_discovery_applies_is_excluded_and_emits_clean_resolve_json(self):
         ev, posts = self._run(with_targets_json=False)

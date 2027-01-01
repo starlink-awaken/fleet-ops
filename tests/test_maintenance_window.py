@@ -60,3 +60,15 @@ class MaintenanceWindowTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class ActiveMaintenanceQueryTests(unittest.TestCase):
+    def test_status_uses_valid_label_matcher_filter_not_literal_active(self):
+        with patch.object(mw, "_request", return_value=(200, [])) as mreq:
+            with patch.object(sys, "argv", ["mw", "--status"]):
+                rc = mw.main()
+        self.assertEqual(rc, 0)
+        path_arg = mreq.call_args[0][2]
+        self.assertIn("filter=alertname%3D%22MaintenanceMode%22", path_arg)
+        self.assertNotIn("filter=active", path_arg)

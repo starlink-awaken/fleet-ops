@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -81,7 +82,8 @@ def _request(am_url: str, method: str, path: str, payload: object | None = None)
 
 
 def active_maintenance(am_url: str, now: float) -> list[dict]:
-    alerts = _request(am_url, "GET", "/api/v2/alerts?filter=active")[1]
+    path = "/api/v2/alerts?filter=" + urllib.parse.quote('alertname="MaintenanceMode"')
+    alerts = _request(am_url, "GET", path)[1]
     out = []
     for a in alerts if isinstance(alerts, list) else []:
         lbl = (a or {}).get("labels") or {}

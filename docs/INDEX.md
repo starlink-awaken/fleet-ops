@@ -43,7 +43,7 @@
 | [`RUNBOOK-linux-baseline.md`](RUNBOOK-linux-baseline.md) | Linux 机器应用 `ansible/roles/base`（`--check --diff` 先行） |
 | [`RUNBOOK-troubleshooting.md`](RUNBOOK-troubleshooting.md) | 常见故障快速分诊与根因排查卡片（SSH / 代理 / DNS / DERP / 心跳锁） |
 | [`RECOVERY-PLAYBOOK.md`](RECOVERY-PLAYBOOK.md) | 实验网停电/断网恢复操作手册 |
-| [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01` 零中断撤收手册（DERP-903 / 看门狗 / 凭据清理）；⚠ 撤收已于 2026-12-03 完成，实例 2026-12-09 续费一年 → 到期 `2027-12-15` |
+| [`RUNBOOK-tencent-light-decommission.md`](RUNBOOK-tencent-light-decommission.md) | `tencent-light-01` 零中断撤收手册（DERP-903 / 看门狗 / 凭据清理）；⚠ 撤收已于 2026-12-03 完成（历史记录），实例 2026-12-09 续费一年 → 到期 `2027-12-15`；**注意（2027-01-01 实测订正）**：该 VPS 后续仍在役承担主力 DERP `tencent-light`（`82.156.154.76`，实测 `tailscale netcheck` 最近 DERP `Tencent-Light` 19.6ms），勿因历史「撤收完成」字样误当作已退役机清理 |
 | [`RUNBOOK-derp-bj-migrate-to-bd-bj.md`](RUNBOOK-derp-bj-migrate-to-bd-bj.md) | `derp-bj`（Region 901）从阿里云北京 `bj-aly` 零中断迁至百度云 `bd-bj` 手册 |
 | [`RUNBOOK-unit-mac-04-recovery.md`](RUNBOOK-unit-mac-04-recovery.md) | unit-mac-04 现场恢复手册：带外/采集通道被拒、重启后 tailnet 离线、内存告警的三分诊 + 判读表 |
 | [`MACOS-BASELINE.md`](MACOS-BASELINE.md) | macOS CLI 基线与 `Brewfile.common` 对齐规范 |
@@ -71,7 +71,7 @@
 
 **独立项目治理观察者**：Genesis Gap / World Observatory 观察项目治理，不属于舰队实时状态提供者，不可用其治理信号替代主机、服务健康证据。
 
-**Fleet Hub：`UNKNOWN`**。本次观察窗口内未能识别或连通该服务，属主、健康状态及与 HawkUI、采集中枢或其他服务的等价关系均未确认。须由具名属主/创建者提供调查路径；不在此列出完整 Tailnet URL，不据此执行 DNS、ACL 或生产变更。
+**Fleet Hub（舰队统一导航门户）**：源码入口为仓内 [`tools/fleet_hub.py`](../tools/fleet_hub.py)（零依赖只读渲染 `services-api` 服务清单，接口不可达时有静态兜底列表），注册表条目见 `config/tailscale-service-registry.toml` 的 `name="fleet-hub"`（`vip="svc:fleet-hub"`、宿主 `unit-ops-01:18637`、网关根路径 `/` 的后端、`tier=T0`）。2027-01-01 实测 `svc:fleet-hub` VIP 返回 HTTP 200 且 `fleet_service_up` 为 `1`，服务可达性已确认（非 UNKNOWN）。注册表 `owner` 字段仍标 `UNKNOWN`（具名业务属主未指定），不据健康在线推断属主；与 HawkUI（`tools/` 运维工作台）分工不同，Fleet Hub 是轻量导航门户。中枢 `mac-03` 的 `:18637` 备用实例亦由 `watchdog-ops-hub.sh` 守护。
 
 ### 配置文件（[`config/`](../config/)）
 
@@ -100,6 +100,11 @@
 | `omlx_smart_gateway.py` | MBP 本地推理智能路由与 Prefix-Affinity 网关（`:18080`） | `curl -s http://127.0.0.1:18080/gateway/status` |
 | `swiftbar/fleet.1m.py` | SwiftBar 全舰队运维菜单栏插件（只读状态，支持一键 SSH/寻机） | `make install-swiftbar` |
 | `hawkui/` | Fleet Ops 工作台：舰队总览与拓扑/服务健康观测（`http://127.0.0.1:3000`） | 见 [`hawkui/README.md`](../hawkui/README.md) |
+| `monitoring_scripts_drift.py` | 只读核对 23 项监控/代理/看门狗脚本线上与仓内快照 SHA-256（含 exec-host-01 与 fleet-svc-b 代理脚本），每 4h cron 自动核对 | `python3 tools/monitoring_scripts_drift.py --git-repo .` |
+| `prometheus_rules_drift.py` | 只读核对 Prometheus 告警规则与主 `prometheus.yml` 快照（[`deploy/prometheus-rules/`](../deploy/prometheus-rules/) · [`deploy/prometheus-config/`](../deploy/prometheus-config/)），已纳入 `fleet-task-audit` 周期输出 | `python3 tools/prometheus_rules_drift.py --include-config` |
+| `alertmanager_policy_drift.py` | 只读核对 Alertmanager 路由/抑制策略与脱敏快照 [`deploy/alertmanager-config/`](../deploy/alertmanager-config/) 是否一致 | `python3 tools/alertmanager_policy_drift.py` |
+| `maintenance_window.py` | 安全的 AM 维护窗口工具（触发既有 `MaintenanceMode` 抑制规则，强制 `endsAt` 自动到期恢复、5m–240m 限长、默认 dry-run） | `python3 tools/maintenance_window.py --status` |
+| `test-linux-1g-link.py` | 2.5G 网卡降 1G 链路隔离诊断（自动恢复原速率 + 独立看门狗兜底恢复，仅人工显式执行） | 见手册 §15.6（`--dry-run` 只读） |
 | iTerm2 Profiles | 将 `generated/iterm2-fleet.json` 原子同步至本机 iTerm2 | `make sync-iterm2` |
 
 ---

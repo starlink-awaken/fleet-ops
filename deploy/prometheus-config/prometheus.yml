@@ -123,3 +123,32 @@ scrape_configs:
         labels:
           instance: fleet-svc-b
           zone: lxc-loopback
+  - job_name: node-exporter-vps
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets:
+          - 127.0.0.1:19107
+        labels:
+          instance: tencent-sv
+          zone: vps-loopback
+      - targets:
+          - 127.0.0.1:19108
+        labels:
+          instance: hk-vm
+          zone: vps-loopback
+      - targets:
+          - 127.0.0.1:19109
+        labels:
+          instance: tencent-sh
+          zone: vps-loopback
+      - targets:
+          - 127.0.0.1:19110
+        labels:
+          instance: bj-aly
+          zone: vps-loopback
+      - targets:
+          - 127.0.0.1:19111
+        labels:
+          instance: bd-bj
+          zone: vps-loopback

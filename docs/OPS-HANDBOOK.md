@@ -184,6 +184,16 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - **MBP 隧道与守护**：经 ACL 已放行的 SSH 22 建回环隧道 `127.0.0.1:19105`→`.205` 回环 `9100`、`127.0.0.1:19106`→`.208` 回环 `9100`。守护脚本 `tools/lxc_nodeexporter_tunnel_keepalive.sh` 安装于 `~/.local/share/fleet-ops/bin/`，由 MBP crontab 每分钟幂等守护（注释标记 `# fleetops-lxc-nodeexp-tunnels`）。该安装副本已纳入 `deploy/monitoring-scripts/manifest.json` SHA 漂移钉值。已做受控故障注入：kill `19106` 隧道后守护脚本立即拉起恢复、32 个 CPU 序列贯通、`up` 保持 1。
 - **Prometheus ① 抓取口径**：独立 job **`node-exporter-containers`**（`static_configs` 两目标钉 `instance="fleet-svc-a"` / `instance="fleet-svc-b"`、`zone="lxc-loopback"`），实测两目标 `up=1`。该 job **不属于** `node-exporter-fleet`，因此不进入 `SLO_NodeAvailabilityLow`/`SLO_FleetAvailabilityLow`/`FleetTargetDown` 分母，也未改任何告警规则或阈值。**仪表盘已同步纳入（同日实测）**：LXC Grafana 与 MBP 本机 `3300` 的 `fleet-overview`/`fleet-alerts`/`node-detail`（含 `node` 下拉变量）选择器已扩展为 `job=~"node-exporter-fleet|node-exporter-mac04|node-exporter-containers"`，实测 LXC 代理 `up` 共 27 个序列含两台新容器。
 
+### 3.10 5 台 VPS 回环 node_exporter 经 SSH 隧道接入与 `hk-vm` 脱离公网明文抓取（2027-01-01 上线，C）
+
+- **背景与关键实测**：`tencent-sv`（`100.74.71.119`）、`hk-vm`（`100.102.71.17`）、`tencent-sh`（`100.84.129.26`）、`bj-aly`（`100.105.22.93`）、`bd-bj`（`100.72.90.8`）这 5 台 VPS 上 `node_exporter` 本机早已运行（实测 SSH 登录后 `127.0.0.1:9100/metrics` 全返回真实指标，多数本身仅绑回环），但 MBP 直连其 tailnet `9100` 失败，此前只有 `hk-vm` 通过**公网 IP 无鉴权 `143.203.52.36:9100`** 被抓取。实测它们的 **tailnet SSH 22** 均可从 MBP 用显式密钥 `~/.ssh/id_ed25519`（`IdentitiesOnly=yes`）免密登录（注意：均**不接受** `id_ed25519_um870` 密钥，与 `.205`/`.208` 两台 LXC 不同，脚本按隧道分别绑定密钥）。
+- **纯 MBP 侧加密隧道接入（零 VPS 改动、零 ACL/安全组/防火墙改动）**：复用并扩展 `tools/lxc_nodeexporter_tunnel_keepalive.sh`（安装于 `~/.local/share/fleet-ops/bin/` 同名文件），守护 7 条 MBP 本地回环隧道，远端全部指向对端 `127.0.0.1:9100`：
+  - `19105` → `.205`（`fleet-svc-a`）、`19106` → `.208`（`fleet-svc-b`）（沿用 `id_ed25519_um870`）；
+  - `19107` → `tencent-sv`、`19108` → `hk-vm`、`19109` → `tencent-sh`、`19110` → `bj-aly`、`19111` → `bd-bj`（均用 `id_ed25519`）。
+  该脚本已更新 `manifest.json` 的 `sha256` 与 `deploy/` 快照（保持 `local` 7 项不变），逐端口核对 `node_uname_info` 节点名与预期一致（防端口错配），crontab 标记 `# fleetops-lxc-nodeexp-tunnels` 不变。
+- **Prometheus 与面板口径**：① 新增独立 job **`node-exporter-vps`** 抓这 5 个隧道目标并钉 `instance` 为台账 `id`（`tencent-sv`、`hk-vm`、`tencent-sh`、`bj-aly`、`bd-bj`），实测 **5/5 `up=1`**；同时把 `hk-vm` 从 `node-fleet.json` 移除，**不再通过公网 `143.203.52.36:9100` 明文拉取指标**（`node-fleet.json` 由 24 减至 23 组，`fleet-targets-drift.sh` `removed=0` ✅，`node-exporter-fleet` 的 `up=0` 仍只有 i9）。本 job 独立于 `node-exporter-fleet`，不进入其 SLO 分母、未改任何告警规则或阈值。
+- **面板与后续安全收敛建议**：LXC Grafana 与 MBP `3300` 的 `fleet-overview`/`fleet-alerts`/`node-detail`（含变量）选择器已统一扩展为 `job=~"node-exporter-fleet|node-exporter-mac04|node-exporter-containers|node-exporter-vps"`（LXC 字段级读回 7/7、3/3、11/11 实测通过）。**安全建议（P，未改防火墙）**：既然主 Prometheus 已不再抓公网 `143.203.52.36:9100`，属主可在云安全组/主机防火墙把 `hk-vm` 公网 `9100` 关闭（消除无鉴权指标公网暴露），本次按红线未自行变更。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

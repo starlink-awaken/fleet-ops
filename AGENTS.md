@@ -34,6 +34,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 |---|---|---|---|
 | `* * * * *` | mac-04 真 node_exporter SSH 回环隧道守护（MBP `19104` → mac-04 `19100`；详见手册 §3.5） | `~/.local/share/fleet-ops/bin/mac04_nodeexporter_tunnel_keepalive.sh`（源 `tools/mac04_nodeexporter_tunnel_keepalive.sh`） | `# fleetops-mac04-nodeexp-tunnel` |
 | `* * * * *` | LXC Grafana 取主 ① 数据的反向 SSH 隧道守护（LXC 回环 `19091` → MBP `9091`，远端 `nc` 端到端探活；详见 §3.6） | `~/.local/share/fleet-ops/bin/obs_lxc_prom_forward.sh`（源 `tools/obs_lxc_prom_forward.sh`，已纳入 `deploy/monitoring-scripts` 漂移清单） | `# fleetops-obs-lxc-prom-forward` |
+| `* * * * *` | LXC 与 VPS 回环 node_exporter 隧道守护（MBP `19105`–`19111` → 各端回环 `9100`；VPS 用 `id_ed25519`、两台 LXC 用 `id_ed25519_um870`） | `~/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh`（源 `tools/` 同名文件，已纳入 manifest 漂移钉值） | `# fleetops-lxc-nodeexp-tunnels` |
 | `23 */4 * * *` | 监控脚本线上 SHA 漂移核对（按主机 4 路并发，输出 `drifted`；供 `guard-watchdog` `drift` 模式消费） | `~/.local/share/fleet-ops/bin/monitoring_scripts_drift.py --git-repo ~/.local/share/fleet-ops/runtime-repo`（源 `tools/monitoring_scripts_drift.py`，改它必须同步 deploy 快照 + manifest + 安装副本） | `# fleetops-monitoring-scripts-drift` |
 | `7,37 * * * *` | 专用干净运行仓 `runtime-repo` 定时保鲜（不在共享脏工作树上做 `git pull`） | `runtime-repo/tools/sync-fleet-repo.sh --repo ~/.local/share/fleet-ops/runtime-repo`（行内带 `http_proxy`） | `# fleetops-runtime-repo-sync` |
 | `*/10 * * * *` | i9 取证链健康检查与自动修复（仅 i9 可达时修 forwarder/receiver，不碰 i9 电源） | `~/.local/share/fleet-ops/bin/i9_forensics_health.py --json --repair` | `# fleetops-i9-forensics-health` |

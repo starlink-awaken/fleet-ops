@@ -222,9 +222,9 @@
       "file": "lxc_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "ec5ef2c9b7d640b82cdf22662eda313ca8a872a5f406443160df1198e05b369f",
-      "captured_at_utc": "2027-01-01T09:55:01Z",
-      "status_note": "MBP->LXC fleet-svc-a/fleet-svc-b 回环 node_exporter 双隧道(19105/19106)每分钟守护安装副本；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels"
+      "sha256": "3b96b16d1412baebe56932ed65053f7d8a7e3c9345c7fce6584ce7446da9f4b8",
+      "captured_at_utc": "2027-01-01T10:07:19Z",
+      "status_note": "MBP 回环 node_exporter 隧道守护安装副本（覆盖 LXC 19105-19106 与 VPS 19107-19111，共 7 隧道，远端均 127.0.0.1:9100）；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels"
     }
   ]
 }

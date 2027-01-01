@@ -234,12 +234,86 @@ sys.exit(0)
 PYEOF
 }
 
+# item=summary 型回执（backup-verify.jsonl / offsite-verify.jsonl）：最后一条有效记录必须是 item=summary、
+# status=ok、summary 自身 ts 在 maxage 内（防半途中断后只剩新 item 行而 summary 是旧的）。文件 mtime 不能代表成功。
+item_summary_semantic_ok() {
+  local file="$1" maxage="$2"
+  [ -f "$file" ] || return 1
+  python3 - "$file" "$maxage" <<'PYIS'
+import datetime, json, sys, time
+try:
+    lines = open(sys.argv[1], encoding="utf-8", errors="ignore").read().splitlines()[-200:]
+except OSError:
+    sys.exit(1)
+maxage = float(sys.argv[2])
+parsed = []
+for l in lines:
+    if not l.strip():
+        continue
+    try:
+        o = json.loads(l)
+    except Exception:
+        continue
+    if isinstance(o, dict):
+        parsed.append(o)
+if not parsed or parsed[-1].get("item") != "summary":
+    sys.exit(1)
+s = parsed[-1]
+if str(s.get("status") or "") != "ok" or s.get("ok") is False:
+    sys.exit(1)
+raw = str(s.get("ts") or "").strip()
+ep = None
+try:
+    ep = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+except ValueError:
+    try:
+        ep = datetime.datetime.strptime(raw, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        sys.exit(1)
+now = time.time()
+if ep > now + 300 or (now - ep) > maxage:
+    sys.exit(1)
+sys.exit(0)
+PYIS
+}
+
+# Grafana 备份回执（backup.jsonl）：最新一条须 db_bytes>0 且 ds_rows>=1（防空库/0 行备份仅 mtime 新即判绿）
+grafana_db_semantic_ok() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  python3 - "$file" <<'PYGD'
+import json, sys
+lines = open(sys.argv[1], encoding="utf-8", errors="ignore").read().splitlines()[-50:]
+found = None
+for l in reversed(lines):
+    try:
+        o = json.loads(l)
+    except Exception:
+        continue
+    if isinstance(o, dict):
+        found = o
+        break
+if found is None:
+    sys.exit(1)
+try:
+    if float(found.get("db_bytes") or 0) <= 0 or int(found.get("ds_rows") or 0) < 1:
+        sys.exit(1)
+except Exception:
+    sys.exit(1)
+sys.exit(0)
+PYGD
+}
+
 check() {
   local name="$1" file="$2" maxage="$3" label="$4" mode="${5:-age}"
   local age sem_ok=1
   age=$(age_of "$file")
   if [ "$mode" = "round" ]; then
     round_semantic_ok "$file" || sem_ok=0
+  elif [ "$mode" = "item_summary" ]; then
+    item_summary_semantic_ok "$file" "$maxage" || sem_ok=0
+  elif [ "$mode" = "grafana_db" ]; then
+    grafana_db_semantic_ok "$file" || sem_ok=0
   fi
 
   if [ "$age" -le "$maxage" ] && [ "$sem_ok" -eq 1 ]; then
@@ -266,6 +340,10 @@ check() {
   age2=$(age_of "$file")
   if [ "$mode" = "round" ]; then
     round_semantic_ok "$file" || sem2=0
+  elif [ "$mode" = "item_summary" ]; then
+    item_summary_semantic_ok "$file" "$maxage" || sem2=0
+  elif [ "$mode" = "grafana_db" ]; then
+    grafana_db_semantic_ok "$file" || sem2=0
   fi
   if [ "$age2" -le "$maxage" ] && [ "$sem2" -eq 1 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"recovered\",\"age_before\":$age,\"age_after\":$age2"
@@ -276,7 +354,7 @@ check() {
   # 仍未恢复
   if [ "$fails" -ge 2 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age,\"sem_ok\":$sem2"
-    send_alert "$name" "$age" "$sem"
+    send_alert "$name" "$age" "$sem2"
   else
     emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails,\"sem_ok\":$sem2"
   fi
@@ -317,6 +395,8 @@ elif mode == "i9forensics":
         bad = True
     elif str(found.get("status") or "") in bad_status:
         bad = True
+elif mode == "verify":
+    bad = (found is None) or (str(found.get("verify") or "") != "ok")
 elif found is not None:
     if found.get("ok") is False or found.get("dry_run") is True:
         bad = True
@@ -458,13 +538,13 @@ run_check() { check "$@"; CHECKED_COUNT=$((CHECKED_COUNT+1)); }
 run_check "net-heal"     "$HOME/.local/state/fleet-ops/net-heal.jsonl"      "$MAX_AGE_NETHEAL"   "com.local.fleet-net-heal" round
 run_check "task-audit"   "$HOME/.local/state/fleet-ops/task-audit.jsonl"    "$MAX_AGE_TASKAUDIT" "com.local.fleet-task-audit"
 run_check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$MAX_AGE_TSGUARD" "com.local.fleet-tailscale-guard" round
-run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
-run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify"
-run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify"
+run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup" grafana_db
+run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify" item_summary
+run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify" item_summary
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$HOME/.local/state/fleet-ops/i9-forensics-health.jsonl" "$MAX_AGE_I9FORENSICS" i9forensics
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP" drift
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-backup" "$HOME/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl" "$MAX_AGE_BACKUP"
-CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "tsdb-backup" "$HOME/.local/state/prometheus-backup/backup.jsonl" "$MAX_AGE_BACKUP"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "tsdb-backup" "$HOME/.local/state/prometheus-backup/backup.jsonl" "$MAX_AGE_BACKUP" verify
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-restore-drill" "$HOME/.local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_service "sh.brew.grafana" "grafana"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_tailscale_health

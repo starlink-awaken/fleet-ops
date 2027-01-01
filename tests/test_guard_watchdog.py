@@ -59,6 +59,19 @@ def healthy_round(ts: str | None = None) -> str:
     )
 
 
+
+def default_receipt_for(rel: str) -> str:
+    now = iso_now()
+    if rel.endswith(("offsite-verify.jsonl", "backup-verify.jsonl")):
+        return json.dumps({"ts": now, "item": "summary", "status": "ok", "detail": "healthy"}) + "\n"
+    if rel.endswith("grafana-backup/backup.jsonl"):
+        return json.dumps({"ts": now, "db_bytes": 2166784, "ds_rows": 2, "config_bytes": 122955}) + "\n"
+    if rel.endswith("prometheus-backup/backup.jsonl"):
+        return json.dumps({"ts": now, "bytes": 562776908, "verify": "ok"}) + "\n"
+    if rel.endswith("lxc-obs-nas-backup.jsonl"):
+        return json.dumps({"ts": now, "status": "ok", "ok": True}) + "\n"
+    return healthy_round(now)
+
 class GuardWatchdogTests(unittest.TestCase):
     def run_gw(self, files: dict[str, str], extra_args=None, kick_map=None, state_init: str = "",
                pre_lock_age=None, explicit_paths=True, launchctl_body=None, extra_env=None):
@@ -78,6 +91,8 @@ class GuardWatchdogTests(unittest.TestCase):
 
             fmap = {}
             for name, content in files.items():
+                if "/" in name:
+                    continue
                 fp = t / f"{name}.jsonl"
                 fp.write_text(content)
                 fmap[name] = str(fp)
@@ -99,7 +114,7 @@ class GuardWatchdogTests(unittest.TestCase):
                 p = home / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 key = rel.split("/")[-1].replace(".jsonl", "")
-                content = files.get(key) or healthy_round()
+                content = files.get(rel) or files.get(key) or default_receipt_for(rel)
                 p.write_text(content)
             lock_dir = home / ".local/state/fleet-ops/guard-watchdog.lock.d"
             if pre_lock_age is not None:
@@ -108,7 +123,7 @@ class GuardWatchdogTests(unittest.TestCase):
                 os.utime(lock_dir, (ts_lock, ts_lock))
             lc_calls = t / "lc_calls.jsonl"
             km = t / "kick_map.json"
-            km.write_text(json.dumps(kick_map or {
+            km.write_text(json.dumps(kick_map if kick_map is not None else {
                 "com.local.fleet-tailscale-guard": str(home / ".local/state/fleet-ops/tailscale-guard.jsonl"),
             }))
             if state_init:
@@ -418,6 +433,68 @@ class GuardWatchdogHardeningTests(GuardWatchdogTests):
         dt = _t.monotonic() - t0
         self.assertLess(dt, 30, f"挂死 launchctl 未被封顶（耗时 {dt:.1f}s）")
         self.assertTrue(any(l.get("node") == "_summary" for l in logs), "超时后仍须完成整轮检查")
+
+
+class GuardWatchdogBackupSemanticTests(unittest.TestCase):
+    run_gw = GuardWatchdogTests.run_gw
+
+    def test_offsite_summary_fail_triggers_kickstart_and_alert_without_unbound_crash(self):
+        bad = json.dumps({"ts": iso_now(), "item": "summary", "status": "fail", "detail": "2 ok / 1 fail"}) + "\n"
+        logs, calls, _ = self.run_gw({"offsite-verify": bad}, kick_map={"noop": "/nonexistent"})
+        row = [l for l in logs if l.get("node") == "offsite-verify"][0]
+        self.assertEqual(row["sem_ok"], 0, msg=str(row))
+        self.assertNotEqual(row["status"], "ok")
+        self.assertTrue(any(a[0] == "kickstart" and "com.genesis.offsite-verify" in a[-1] for a in calls))
+
+        logs2, _, curl2 = self.run_gw({"offsite-verify": bad}, kick_map={"noop": "/nonexistent"},
+                                      state_init="offsite-verify=1\n")
+        row2 = [l for l in logs2 if l.get("node") == "offsite-verify"][0]
+        self.assertEqual(row2["status"], "alerting", msg=str(row2))
+        self.assertEqual(row2["sem_ok"], 0)
+        self.assertTrue(any("GuardWatchdogStale" in c and "offsite-verify" in c for c in curl2), msg=str(curl2))
+
+    def test_offsite_real_healthy_summary_stays_ok(self):
+        good = json.dumps({"ts": iso_now(), "item": "summary", "status": "ok", "detail": "3 ok / 0 fail"}) + "\n"
+        logs, calls, curl = self.run_gw({"offsite-verify": good}, kick_map={})
+        row = [l for l in logs if l.get("node") == "offsite-verify"][0]
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["sem_ok"], 1)
+        self.assertEqual(curl, [])
+
+    def test_trailing_item_after_summary_or_stale_summary_ts_is_sem_bad(self):
+        # 半途中断/失败后追加 item，最后一行不是 summary
+        trailing = (json.dumps({"ts": iso_now(), "item": "summary", "status": "ok"}) + "\n"
+                    + json.dumps({"ts": iso_now(), "item": "nas-tsdb", "status": "fail"}) + "\n")
+        logs, _, _ = self.run_gw({"offsite-verify": trailing}, kick_map={})
+        row = [l for l in logs if l.get("node") == "offsite-verify"][0]
+        self.assertEqual(row["sem_ok"], 0)
+        # 文件 mtime 很新但 summary 自身 ts 超龄（旧 summary 被新写入/触碰文件掩盖）
+        old_summary = json.dumps({"ts": iso_now(-40 * 3600), "item": "summary", "status": "ok"}) + "\n"
+        logs2, _, _ = self.run_gw({"offsite-verify": old_summary}, kick_map={})
+        row2 = [l for l in logs2 if l.get("node") == "offsite-verify"][0]
+        self.assertEqual(row2["sem_ok"], 0)
+
+    def test_backup_verify_fail_summary_is_sem_bad(self):
+        bad = json.dumps({"ts": iso_now(), "item": "summary", "status": "fail", "detail": "4 ok / 1 fail"}) + "\n"
+        logs, _, _ = self.run_gw({"backup-verify": bad}, kick_map={})
+        row = [l for l in logs if l.get("node") == "backup-verify"][0]
+        self.assertEqual(row["sem_ok"], 0)
+        self.assertNotEqual(row["status"], "ok")
+
+    def test_grafana_backup_zero_rows_or_bytes_is_sem_bad(self):
+        bad = json.dumps({"ts": iso_now(), "db_bytes": 0, "ds_rows": 0, "config_bytes": 10}) + "\n"
+        logs, _, _ = self.run_gw({".local/state/grafana-backup/backup.jsonl": bad}, kick_map={})
+        row = [l for l in logs if l.get("node") == "grafana-backup"][0]
+        self.assertEqual(row["sem_ok"], 0)
+
+    def test_tsdb_backup_verify_failed_is_sem_bad(self):
+        bad = json.dumps({"ts": iso_now(), "bytes": 500, "verify": "failed"}) + "\n"
+        logs, _, curl2 = self.run_gw(
+            {".local/state/prometheus-backup/backup.jsonl": bad}, state_init="tsdb-backup=1\n")
+        row = [l for l in logs if l.get("node") == "tsdb-backup"][0]
+        self.assertEqual(row["sem_ok"], 0)
+        self.assertEqual(row["status"], "alerting")
+        self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
 
 
 if __name__ == "__main__":

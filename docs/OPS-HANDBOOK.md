@@ -170,6 +170,13 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - **方案**：`hawkui/server.py` 新增可选环境变量 `FLEET_GUARDS_SSH_TARGET`（默认空＝本地模式，MBP 本机行为与原有测试完全不变）与 `FLEET_GUARDS_SSH_KEY`（默认 `~/.ssh/id_ed25519`）。设置目标后通过一次批量 SSH（`timeout=15`、`BatchMode=yes`、远端 Python 3.9 兼容探针）读取 MBP `launchctl` 与各台账真实 `age_s`，进程内 TTL 45s 缓存防并发请求起 SSH 风暴；`service-probe` 的 `age_s` 优先用本地 `FLEET_PROBE_URL` 隧道拿到的 `fleet_service_probe_last_success_timestamp_seconds`（约几十秒实时新鲜度）。SSH 失败时 `running` 返回 `null`（前端显示「远端」并计入「状态未知」，绝不谎报 `false` 已停止）。
 - **mac-03 部署步骤（已执行）**：`~/.config/fleet-ops/hawkui.env` 增加 `export FLEET_GUARDS_SSH_TARGET="xiamingxing@100.68.80.44"`；确认 `~/Project/fleet-ops` 干净后 `git fetch && git pull --ff-only`；因运行进程不重载磁盘代码，重启 HawkUI（kill 监听 PID 后手动跑 `watchdog-ops-hub.sh` 触发 `ensure` 拉起，约 3s 恢复，避免等 cron 2 分钟空窗）。实测 mac-03 `/api/ops-center` `guards` 6/6 `running=True` 且 `age_s` 全部真实秒数。
 
+### 3.8 `guard-watchdog` 备份类回执语义漏判与 `$sem` 未绑定变量崩溃修复（2027-01-01，C）
+
+- **漏判根因（C）**：`offsite-verify` 与 `backup-verify` 在 `fleet-guard-watchdog.sh` 中走默认 `mode=age`（只查文件 mtime 新鲜度），`grafana-backup` 同理；`tsdb-backup` 走 `check_cron_receipt` 默认分支但记录写的是 `verify="failed"`（不是 `ok=false`/`status=failed`）。而前两类回执每次跑完都重写文件、mtime 必新，且 `summary` 失败写 `"status":"fail"`（不在 `bad_status` 的 `failed` 名单里）⇒ **真实验证失败被看门狗长期判 `status=ok, sem_ok=1`，从不 kickstart、从不告警**。
+- **潜在崩溃点（C）**：`check()` 在告警分支调用 `send_alert "$name" "$age" "$sem"`，但函数内局部变量名是 `sem_ok`/`sem2`（`$sem` 未定义），在 `set -u` 下一旦进入 `fails>=2` 告警分支会直接 `unbound variable` 中断，告警发不出去。
+- **修复（不改告警阈值、周期与接收方）**：新增 `item_summary_semantic_ok`（要求最后一条有效 JSON 为 `item=summary`、`status=ok`、且 summary 自身 `ts` 年龄在 `maxage` 内，覆盖 `offsite-verify`/`backup-verify`）与 `grafana_db_semantic_ok`（最新行 `db_bytes>0` 且 `ds_rows>=1`），在 `check()` 首次与 kickstart 后复查两处同时生效；`tsdb-backup` 用 `check_cron_receipt` 新增 `verify` 模式要求最新行 `verify="ok"`；`send_alert` 第 3 参修正为 `$sem2`。连续失败防抖（`fails>=2`）与送达后冷却机制保持原样。
+- **验证（C）**：新增 6 个防回归测试（含 fresh mtime + `summary=fail` 触发 kickstart 与第二轮告警送达、尾部 item 非 summary 或旧 summary ts 判异常、`grafana` 0 行拒绝、`tsdb verify=failed` 触发告警），本地全套 46 测试绿；并用真实 MBP 生产回执在隔离临时日志/状态下跑 `--dry-run` 实测 12 个回执项全部 `sem_ok=1`。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

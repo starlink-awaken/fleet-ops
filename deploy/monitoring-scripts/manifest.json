@@ -217,6 +217,14 @@
       "sha256": "ae73abc59f0066f5940d7bb2f503a2a2f93d3f8b2f09ec69863ed7cd1458b8dc",
       "captured_at_utc": "2027-01-01T06:23:00Z",
       "status_note": "mac-04 真 node_exporter 回环 19100 每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # node-exporter-loopback-19100"
+    },
+    {
+      "file": "lxc_nodeexporter_tunnel_keepalive.sh",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
+      "sha256": "ec5ef2c9b7d640b82cdf22662eda313ca8a872a5f406443160df1198e05b369f",
+      "captured_at_utc": "2027-01-01T09:55:01Z",
+      "status_note": "MBP->LXC fleet-svc-a/fleet-svc-b 回环 node_exporter 双隧道(19105/19106)每分钟守护安装副本；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels"
     }
   ]
 }

@@ -115,7 +115,7 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
     def test_local_host_manifest_entries_match_tools_source(self):
         manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
         local_items = [x for x in manifest["scripts"] if x["live_host"] == self.mod.LOCAL_HOST]
-        self.assertEqual(len(local_items), 6)
+        self.assertEqual(len(local_items), 7)
         for item in local_items:
             src = ROOT / "tools" / item["file"]
             self.assertTrue(src.is_file(), item["file"])
@@ -145,9 +145,10 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
             "mac04_nodeexporter_tunnel_keepalive.sh",
             "obs_lxc_prom_forward.sh",
             "mac04_node_exporter_loopback.sh",
+            "lxc_nodeexporter_tunnel_keepalive.sh",
         }
         items = [x for x in manifest["scripts"] if x["file"] in expected]
-        self.assertEqual(len(items), 3)
+        self.assertEqual(len(items), 4)
         for item in items:
             src = ROOT / "tools" / item["file"]
             self.assertTrue(src.is_file(), str(src))

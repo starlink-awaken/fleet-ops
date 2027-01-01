@@ -177,6 +177,13 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - **修复（不改告警阈值、周期与接收方）**：新增 `item_summary_semantic_ok`（要求最后一条有效 JSON 为 `item=summary`、`status=ok`、且 summary 自身 `ts` 年龄在 `maxage` 内，覆盖 `offsite-verify`/`backup-verify`）与 `grafana_db_semantic_ok`（最新行 `db_bytes>0` 且 `ds_rows>=1`），在 `check()` 首次与 kickstart 后复查两处同时生效；`tsdb-backup` 用 `check_cron_receipt` 新增 `verify` 模式要求最新行 `verify="ok"`；`send_alert` 第 3 参修正为 `$sem2`。连续失败防抖（`fails>=2`）与送达后冷却机制保持原样。
 - **验证（C）**：新增 6 个防回归测试（含 fresh mtime + `summary=fail` 触发 kickstart 与第二轮告警送达、尾部 item 非 summary 或旧 summary ts 判异常、`grafana` 0 行拒绝、`tsdb verify=failed` 触发告警），本地全套 46 测试绿；并用真实 MBP 生产回执在隔离临时日志/状态下跑 `--dry-run` 实测 12 个回执项全部 `sem_ok=1`。
 
+### 3.9 `fleet-svc-a` / `fleet-svc-b` LXC 容器 node_exporter 接入（2027-01-01 上线，C）
+
+- **背景**：`hosts.toml` 里 `active` 的 `fleet-svc-a`（LXC101，LAN `.205`、tailnet `100.124.26.48`）与 `fleet-svc-b`（LAN `.208`、tailnet `100.120.125.119`）此前**未安装 node_exporter**，主机 CPU/内存/文件系统完全无指标（其中 `fleet-svc-b` 承载 `.10` 控制面代理的 HTTP 上游 `17894`）。tailnet `9100` 又受 ACL 未放行直连，按红线不改 ACL、不改防火墙。
+- **部署拓扑（零对外新增监听端口）**：两台容器均安装 v1.13.1 二进制 `/usr/local/bin/node_exporter`（sha256 `5c7887543589…`，与 `.10` 同源）并由独立 systemd 单元 **`fleet-node-exporter.service`** 托管，只绑 **`127.0.0.1:9100`**（`ss -ltnp` 实测仅 `127.0.0.1` 监听，`active`+`enabled`）。每台机器回滚脚本与备份在 `/var/backups/fleet-node-exporter-*/rollback.sh`。
+- **MBP 隧道与守护**：经 ACL 已放行的 SSH 22 建回环隧道 `127.0.0.1:19105`→`.205` 回环 `9100`、`127.0.0.1:19106`→`.208` 回环 `9100`。守护脚本 `tools/lxc_nodeexporter_tunnel_keepalive.sh` 安装于 `~/.local/share/fleet-ops/bin/`，由 MBP crontab 每分钟幂等守护（注释标记 `# fleetops-lxc-nodeexp-tunnels`）。该安装副本已纳入 `deploy/monitoring-scripts/manifest.json` SHA 漂移钉值。已做受控故障注入：kill `19106` 隧道后守护脚本立即拉起恢复、32 个 CPU 序列贯通、`up` 保持 1。
+- **Prometheus ① 抓取口径**：独立 job **`node-exporter-containers`**（`static_configs` 两目标钉 `instance="fleet-svc-a"` / `instance="fleet-svc-b"`、`zone="lxc-loopback"`），实测两目标 `up=1`。该 job **不属于** `node-exporter-fleet`，因此不进入 `SLO_NodeAvailabilityLow`/`SLO_FleetAvailabilityLow`/`FleetTargetDown` 分母，也未改任何告警规则或阈值；仪表盘若按 `job="node-exporter-fleet"` 过滤需显式包含本 job 或按 `instance` 查询。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

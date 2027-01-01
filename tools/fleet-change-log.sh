@@ -76,7 +76,7 @@ rec = {
     "actor": os.environ.get("USER", "?"),
     "host": os.uname().nodename,
 }
-with open(ledger, "a", encoding="utf-8") as f:
+with open(ledger, "a", encoding="utf-8", errors="replace") as f:
     fcntl.flock(f, fcntl.LOCK_EX)
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     f.flush()
@@ -120,11 +120,15 @@ cmd_list() {
 import json, sys
 ledger, comp, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
 rows = []
-for line in open(ledger, encoding="utf-8"):
+for line in open(ledger, encoding="utf-8", errors="replace"):
     line = line.strip()
     if not line: continue
-    try: rows.append(json.loads(line))
-    except: pass
+    try:
+        obj = json.loads(line)
+        if isinstance(obj, dict) and "id" in obj and "ts" in obj and "reason" in obj:
+            rows.append(obj)
+    except Exception:
+        pass
 if comp:
     rows = [r for r in rows if r.get("component") == comp]
 rows = rows[-limit:]

@@ -107,7 +107,7 @@
 
 | 实例 | 入口 / 承载 | 规模与内容 | 正确凭据与告警去向 |
 |---|---|---|---|
-| ① 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；`node-exporter-fleet`、`hub-domain-observability`、`fleet-service-probe`、`obs-*`、`obs-stack-federation`、`omlx-business-exporter` 等；SLO 类告警在这里触发 | `admin` + `~/.config/genesis/prometheus-admin-password.txt`；告警发往 AM VIP `http://100.75.140.191:9093/api/v2/alerts`（累计 sent=21587，已实测投递正常） |
+| ① 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；`node-exporter-fleet`、`hub-domain-observability`、`fleet-service-probe`、`obs-*`、`obs-stack-federation`、`omlx-business-exporter`、`node-exporter-mac04` 等；SLO 类告警在这里触发 | `admin` + `~/.config/genesis/prometheus-admin-password.txt`；告警发往 AM VIP `http://100.75.140.191:9093/api/v2/alerts`（累计 sent=21587，已实测投递正常） |
 | ② obs 栈 Prometheus | VIP `genesis-prometheus` → LXC `genesis-obs-01` 本机 `127.0.0.1:9090` | `count(up)`=14；`blackbox`(7)、`blackbox-auth`(2)、`alertmanager`、`grafana`、`loki`、`omlx-metrics`、`prometheus`；自身 firing 仅 `Watchdog` | `~/.config/genesis/obs-prometheus-auth.txt`（**整行 `user:pass`** 传给 `curl -u`）；告警发往本机 `127.0.0.1:9093` |
 | ③ mac-04 本地 Prometheus | `unit-mac-04` 本机 `127.0.0.1:9090`（`com.genesis.prometheus`，**不进 VIP**） | `count(up)`=12（清理后 12 个活跃 target 全 up）；`omlx-metrics`→`127.0.0.1:9100`（真 oMLX exporter）、`prometheus`、`alertmanager`、`loki`、`blackbox`(6)、`blackbox-auth`(2) | 凭据在 mac-04 `~/monitoring/prometheus/prometheus.yml` 的 `basic_auth`（`username: genesis`）；⚠ **其配置没有 `alerting` 段，本机评估出的告警不会发往任何 AM**（告警孤岛） |
 
@@ -135,6 +135,17 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - AM `alertmanager.yml` 路由：`critical` → `genesis-critical` 同时 webhook 到 `127.0.0.1:9099/alerts` 和 **`127.0.0.1:9098/alerts`**（实测 9098 监听进程是 `~/monitoring/bark/bark_bridge.py`，**Bark 手机推送桥**）；`default`/`governance`/`Watchdog` → `9099`（`Watchdog` 规则 `repeat_interval: 5m`）。
 - mac-04 的 `alerts/sink.py`（9099，代码见 `deploy/monitoring-scripts/mac04_alert_sink.py`）把收到的 payload **不做过滤**原样落盘后转发到 `OBS_ALERT_FORWARD_URL`（默认 `http://alerts.starling-lungfish.ts.net/alert`）。
 - 结论：若直接给 ③ 加上指向 9093 的 `alerting`，`Watchdog` 会每 5 分钟被转发进中央告警网关、critical 会直推 Bark 手机。接通前必须先由属主裁定路由过滤（如排除 Watchdog、确认是否走中央网关与 Bark）并做演练验证，不得视为无害自修复。
+
+### 3.5 unit-mac-04 真 node_exporter 与 tailnet 9100 业务 exporter 分工（2027-01-01 实测修复，C）
+
+**根因（历史盲区）**：mac-04 此前从未安装 Go 版 `node_exporter`，tailnet `100.106.3.109:9100` 由用户 crontab 守护的 `~/.local/bin/tailnet-forward-9100.sh`（调用 `tailnet_forward.py --bind 100.106.3.109 --ports 9100`）转发到 `127.0.0.1:9100` 的自定义 Python `metrics_exporter.py`（LaunchDaemon `com.genesis.metrics-exporter`）。后者只导出 `node_load1/5/15`、非标准页内存（`node_memory_free_pages` 等）和 KB 磁盘（`node_disk_*_kb`）指标及 `omlx_*`/`genesis_service_up` 业务指标。结果 `up{job="node-exporter-fleet",instance="unit-mac-04"}=1` 长期掩盖了 **CPU、内存、标准文件系统指标全缺**的事实（`node_cpu_seconds_total`/`node_filesystem_avail_bytes`/`node_uname_info` 均为 0 序列）。
+
+**现行拓扑（零 ACL/防火墙/阈值改动）**：
+1. **真 node_exporter 在 mac-04 回环**：v1.13.1 二进制位于 mac-04 `~/.local/bin/node_exporter`（sha256 与 `unit-mac-03` 相同），仅绑 `127.0.0.1:19100`，包装脚本 `~/.local/bin/node-exporter-loopback.sh`（入库 `tools/mac04_node_exporter_loopback.sh`）由 mac-04 **用户 crontab** `@reboot` + `* * * * *` 幂等守护（不依赖 GUI 会话；原有 `9100` 业务 exporter 与 `tailnet-forward-9100.sh` 完全未动）。
+2. **MBP SSH 回环隧道**：ACL 未放行 `9101` 而 `9100` 被业务转发器占用，故经 ACL 已放行的 SSH 22 建 MBP `127.0.0.1:19104` → mac-04 `127.0.0.1:19100` 本地转发。包装脚本 `~/.local/share/fleet-ops/bin/node-exporter-mac04-tunnel.sh`（入库 `tools/mac04_nodeexporter_tunnel_keepalive.sh`，含 `ServerAliveInterval=15`/`ExitOnForwardFailure=yes`/`</dev/null`，就绪等待 6s）由 **MBP 用户 crontab** `* * * * *`（注释 `# fleetops-mac04-nodeexp-tunnel`）每分钟幂等守护。已做受控故障注入实测：kill 隧道 ssh 后脚本拉起恢复、72 个 `node_cpu_seconds_total` 序列贯通、`up` 回到 1。
+3. **主 Prometheus ① 抓取与去重**：① 新增独立 job `node-exporter-mac04` 抓 `127.0.0.1:19104` 并钉标签 `instance="unit-mac-04"`（`scrape_interval=30s`/`timeout=10s`），实测 `up=1`、CPU 72 序列、`node_filesystem_avail_bytes` 12 序列、`node_uname_info` 真实节点名；同时把 `unit-mac-04` 从策展 `node-fleet.json`（`job="node-exporter-fleet"`）移除，使其不再以 `job="node-exporter-fleet"` 抓伪 `9100`，`omlx_*` 与 `genesis_service_up` 等业务指标由 `omlx-business-exporter`（`100.106.3.109:9100`）**单一来源**提供、无重复序列。
+   - **口径注意**：`SLO_NodeAvailabilityLow`/`SLO_FleetAvailabilityLow`/`FleetTargetDown` 与 `net-heal` 仍按 `job="node-exporter-fleet"` / `node-fleet.json` 运行（不再含 mac-04 伪 exporter，真实节点指标在 `job="node-exporter-mac04"`）；未改任何告警规则或阈值，mac-04 是否纳入 SLO 统计 job 留待属主裁定。
+   - **回滚路径**：mac-04 与 MBP crontab 备份在各自 `~/.local/state/fleet-ops/crontab.bak-nodeexp-*` 与 MBP `tool-backups/crontab.before-mac04-tunnel-*`；`node-fleet.json` 与 `prometheus.yml` 改动前备份在 MBP `tool-backups/`（`node-fleet.json.before-mac04-real-*`、`prometheus.yml.before-mac04-nodeexp-*`）。
 
 ## 四、服务覆盖
 

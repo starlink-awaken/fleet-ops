@@ -100,10 +100,13 @@
 | `omlx_smart_gateway.py` | MBP 本地推理智能路由与 Prefix-Affinity 网关（`:18080`） | `curl -s http://127.0.0.1:18080/gateway/status` |
 | `swiftbar/fleet.1m.py` | SwiftBar 全舰队运维菜单栏插件（只读状态，支持一键 SSH/寻机） | `make install-swiftbar` |
 | `hawkui/` | Fleet Ops 工作台：舰队总览与拓扑/服务健康观测（`http://127.0.0.1:3000`） | 见 [`hawkui/README.md`](../hawkui/README.md) |
-| `monitoring_scripts_drift.py` | 只读核对 23 项监控/代理/看门狗脚本线上与仓内快照 SHA-256（含 exec-host-01 与 fleet-svc-b 代理脚本），每 4h cron 自动核对 | `python3 tools/monitoring_scripts_drift.py --git-repo .` |
+| `monitoring_scripts_drift.py` | 只读按 manifest 核对全部在管脚本线上与仓内快照 SHA-256（项数以 [`manifest.json`](../deploy/monitoring-scripts/manifest.json) 为准，含代理/看门狗与新建隧道守护脚本），按主机 4 路并发、每 4h cron 自动核对 | `python3 tools/monitoring_scripts_drift.py --git-repo .` |
 | `prometheus_rules_drift.py` | 只读核对 Prometheus 告警规则与主 `prometheus.yml` 快照（[`deploy/prometheus-rules/`](../deploy/prometheus-rules/) · [`deploy/prometheus-config/`](../deploy/prometheus-config/)），已纳入 `fleet-task-audit` 周期输出 | `python3 tools/prometheus_rules_drift.py --include-config` |
-| `alertmanager_policy_drift.py` | 只读核对 Alertmanager 路由/抑制策略与脱敏快照 [`deploy/alertmanager-config/`](../deploy/alertmanager-config/) 是否一致 | `python3 tools/alertmanager_policy_drift.py` |
+| `alertmanager_policy_drift.py` | 只读核对 Alertmanager 路由/抑制策略与脱敏快照 [`deploy/alertmanager-config/`](../deploy/alertmanager-config/) 是否一致，已纳入 `fleet-task-audit` 周期输出 | `python3 tools/alertmanager_policy_drift.py` |
 | `maintenance_window.py` | 安全的 AM 维护窗口工具（触发既有 `MaintenanceMode` 抑制规则，强制 `endsAt` 自动到期恢复、5m–240m 限长、默认 dry-run） | `python3 tools/maintenance_window.py --status` |
+| `mac04_node_exporter_loopback.sh` | mac-04 真 node_exporter（仅绑 `127.0.0.1:19100`）幂等守护脚本，已纳入 manifest SHA 漂移钉值 | 安装于 mac-04 `~/.local/bin/`，由该机 crontab 每分钟守护（手册 §3.5） |
+| `mac04_nodeexporter_tunnel_keepalive.sh` | MBP→mac-04 真 node_exporter SSH 回环隧道（`19104`→`19100`）每分钟幂等守护，已纳入 manifest SHA 漂移钉值 | MBP crontab 标记 `fleetops-mac04-nodeexp-tunnel`（手册 §3.5） |
+| `obs_lxc_prom_forward.sh` | LXC `obs-01` 反向 SSH 隧道（LXC 回环 `19091`→MBP `9091`）每分钟端到端活性守护，已纳入 manifest SHA 漂移钉值 | MBP crontab 标记 `fleetops-obs-lxc-prom-forward`（手册 §3.6） |
 | `test-linux-1g-link.py` | 2.5G 网卡降 1G 链路隔离诊断（自动恢复原速率 + 独立看门狗兜底恢复，仅人工显式执行） | 见手册 §15.6（`--dry-run` 只读） |
 | iTerm2 Profiles | 将 `generated/iterm2-fleet.json` 原子同步至本机 iTerm2 | `make sync-iterm2` |
 

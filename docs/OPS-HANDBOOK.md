@@ -720,6 +720,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **前兆早警指标 `tb_ip_acio`（2026-12-31 新增，不改存量阈值）**：`probes.d/thunderbolt_acio.sh` 仅在 `bridge0` 为 UP 且绑定非 169.254 IPv4 时统计近 2 分钟 `ACIO FW IS READY` 次数（3s 封顶，超时整行不输出），否则输出 `0`。阈值 `[tb_ip_acio_fw_2m]` `warn=20` `crit=40`（正常 `unit-mac-02` 约 1 次/2m，panic 风暴约 90~110 次/2m；中枢 `mac-03` 桥未绑 IPv4 输出 0 不误报）。关闭 `Thunderbolt Bridge` 后指标归零并自动 resolve（T1 机器 crit 按路由推手机，冷却 600s）。中枢仓库经 `sync-fleet-repo.sh` 同步后下一轮采集自动生效。
 
 - **联动保护**：`svc:omlx-studio-01` VIP 已于早前从故障反复的 `unit-mac-01` 摘除（§14.4），现由健康的 `unit-mac-02` 单后端承载，不受本机 panic 影响；`unit-mac-01` 上的 oMLX 负载在 panic 根除前不宜承接关键唯一后端角色。
+- **2027-01-01 复发证据（19:24:30，C）**：当日 `02:25:43`、`05:09:11`、`05:14:41`、`05:25:06` 共 4 次之后，`19:24:30` 再次发生第 5 次 panic（`panic-full-2027-01-01-192430.0002.panic`），`panicString` 仍为 `LLC Bus error (SLVERR) ... FAR=0x2a9fd0010 ... cmd=0x18`（与 §15.3 同一 `acio1` NHI 寄存器偏移 `+0xD0010`），内核回溯 kext 栈为 `IOThunderboltFamily` / `AppleThunderboltNHI` / `AppleThunderboltIP`。`Thunderbolt Bridge` 仍为 `Enabled`、`bridge0` 仍桥接 4 个雷电接口（`en2/en3/en4/en9`）；19:25 实测桥接段无活动业务连接（`ESTABLISHED=0`），而 19:24–19:25 平静窗口近 2m `FW IS READY` 暂为 0（风暴间歇性发作，平静期不代表已根治）。已把 `origin/main` 的 `tools/fix-studio-01-thunderbolt-bridge-panic.sh` 免 sudo 预置到 `studio-01:/tmp/fix-tb-bridge.sh`（0755）并真机 `--dry-run` 通过（默认路由 `en0`、0 条桥网段连接），只待属主执行 `ssh -t studio-01 'sudo bash /tmp/fix-tb-bridge.sh'`（该机 `sudo` 需密码，助手不代跑）。
 
 ### 15.4 中枢 `t0_audit` 延时复测并行化（2026-12-31，消除 5min 主环隔轮 skip）
 

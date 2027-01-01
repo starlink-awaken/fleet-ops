@@ -1,23 +1,35 @@
 """子进程运行辅助：在 macOS 多线程父进程下抵御 fork+exec 的偶发死锁。
 
 背景（2026-12-31 定位）：父进程存活多线程时，`fork+exec` 出的脚本 bash 会在
-dyld 装载阶段概率性停滞（卡在 `_dyld_start`，后续管道全空等），本机复现率约
-10%。根因在宿主 OS 的多线程 fork 语义，不在被调脚本；表现是整套单测里偶发
-`TimeoutExpired`（单独重跑恒绿）。
+dyld 装载阶段概率性停滞（卡在 `_dyld_start`，后续管道全空等）。本机复现率
+约 10%，整套单测里表现为偶发 `TimeoutExpired`（单独重跑恒绿）。根因在宿主
+OS 的多线程 fork 语义，不在被调脚本。
 
-处置：
-  ① 独立会话启动（start_new_session=True），由包装 bash 先落自己的 PID，
-     超时后按 PGID **连组杀掉** —— 只杀父进程会让管道里的孙进程残留成孤儿
-     进程（实测一次会话累积 30+ 个）。
-  ② 超时后**有界重试一次**（默认开启，调用方可关）。死锁发生在被调进程装载
-     阶段、尚未执行任何逻辑；单次重试足以过滤这类瞬时故障。任何持续性问题
-     会第二次再次超时并如实报错，不会被掩盖。
+处置（两层，缺一不可）：
+  ① 优先走 `os.posix_spawn`（不经 fork，绕开上述死锁）；仅在需要 `input=`
+     等 posix_spawn 不支持的参数时才退回 subprocess。
+  ② 独立会话启动（`setsid`），由包装 shell 先落自己的 PID，超时后按 PGID
+     **连组杀掉** —— 只杀父进程会让管道里的孙进程残留成孤儿（实测一次
+     会话累积 30+ 个）。
+  ③ 超时后**有界重试一次**（默认开启，调用方可关）。死锁发生在被调进程装载
+     阶段、尚未执行任何逻辑；单次重试足以过滤这类瞬时故障。持续性问题会第二次
+     再次超时并如实报错，不会被掩盖。
 """
 import os
 import pathlib
 import signal
 import subprocess
 import tempfile
+import time
+
+PIDFILE_VAR = "_SUBPROCESS_GUARD_PIDFILE"
+RETRYABLE_MARKER = "timed out after"
+
+
+def _text(value) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
 
 
 def _kill_recorded_group(pidfile: pathlib.Path) -> None:
@@ -39,8 +51,8 @@ def run(argv, *, timeout, retry_on_timeout=True, **kwargs):
 
     两类可重试的瞬时故障（都源于上述加载阶段停滞，不是被测脚本逻辑）：
       a) 外层 `TimeoutExpired` 且**零输出** —— 进程从未执行过任何逻辑，不会重复副作用；
-      b) 进程正常退出但输出含 `timed out after` —— 是脚本**内部**的子进程碰到同样的
-         停滞（例：工具脚本内部调用假 tailscale 超时）。整个脚本重跑一次即可。
+      b) 进程正常退出但输出含 `timed out after` —— 脚本**内部**的子进程碰到同样的
+         停滞。整个脚本重跑一次即可。
     有输出但仍超时的挂起会直接失败，不重试（可能已产生副作用）。
     """
     last_error = None
@@ -51,7 +63,7 @@ def run(argv, *, timeout, retry_on_timeout=True, **kwargs):
             if _text(last_error.stdout) or _text(last_error.stderr):
                 break
             continue
-        if "timed out after" in (_text(last_error.stdout) + _text(last_error.stderr)):
+        if RETRYABLE_MARKER in (_text(last_error.stdout) + _text(last_error.stderr)):
             continue
         return last_error
     if isinstance(last_error, subprocess.TimeoutExpired):
@@ -59,26 +71,95 @@ def run(argv, *, timeout, retry_on_timeout=True, **kwargs):
     return last_error
 
 
-def _text(value) -> str:
-    if isinstance(value, bytes):
-        return value.decode("utf-8", "replace")
-    return value or ""
-
-
-
 def _run_once(argv, *, timeout, **kwargs):
     with tempfile.TemporaryDirectory(prefix="subproc-guard-") as directory:
         pidfile = pathlib.Path(directory) / "pid"
         env = dict(kwargs.pop("env", None) or os.environ)
-        kwargs.pop("stdin", None)  # 恒为 DEVNULL：防子进程读 stdin 挂死（§0.53）
-        env["_SUBPROCESS_GUARD_PIDFILE"] = str(pidfile)
-        command = ["bash", "-c", 'echo $$ > "$_SUBPROCESS_GUARD_PIDFILE"; exec "$@"',
-                   "subprocess-guard", *argv]
+        has_input = "input" in kwargs
+        kwargs.pop("stdin", None)  # 默认断 stdin：防子进程读 stdin 挂死（§0.53）
+        if has_input:
+            return _run_with_input(argv, timeout=timeout, env=env, pidfile=pidfile, **kwargs)
         try:
-            return subprocess.run(
-                command, env=env, timeout=timeout,
-                start_new_session=True, stdin=subprocess.DEVNULL, **kwargs,
-            )
+            return _posix_spawn_run(argv, timeout=timeout, env=env, pidfile=pidfile, **kwargs)
         except subprocess.TimeoutExpired as exc:
             _kill_recorded_group(pidfile)
             return exc
+
+
+def _wrap_command(argv, pidfile, cwd=None):
+    """包装命令：落 PID（exec 后仍是同一 PID ⇒ 独立会话 leader）并 exec 目标。"""
+    body = 'echo $$ > "$%s"' % PIDFILE_VAR
+    if cwd:
+        body += ' && cd "$SUBPROCESS_GUARD_CWD"'
+    body += '; exec "$@"'
+    return ["/bin/bash", "-c", body, "subprocess-guard", *argv]
+
+
+def _posix_spawn_run(argv, *, timeout, env, pidfile, **kwargs):
+    """用 posix_spawn 启动（不经 fork），并把输出收进临时文件。"""
+    capture = kwargs.pop("capture_output", False)
+    text = kwargs.pop("text", False)
+    stdout = kwargs.pop("stdout", None)
+    stderr = kwargs.pop("stderr", None)
+    check = kwargs.pop("check", None)
+    cwd = kwargs.pop("cwd", None)
+    if kwargs:
+        raise TypeError(f"unsupported kwargs for posix_spawn path: {sorted(kwargs)}")
+    if stdout is not None or stderr is not None:
+        raise TypeError("posix_spawn path only supports capture_output")
+
+    argv = list(argv)
+    if not argv:
+        raise ValueError("empty argv")
+    env = dict(env)
+    env[PIDFILE_VAR] = str(pidfile)
+    if cwd:
+        env["SUBPROCESS_GUARD_CWD"] = str(cwd)
+    command = _wrap_command(argv, pidfile, cwd)
+
+    out_path = pidfile.parent / "out"
+    err_path = pidfile.parent / "err"
+    file_actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0o644)]
+    if capture:
+        file_actions.append((os.POSIX_SPAWN_OPEN, 1, str(out_path),
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))
+        file_actions.append((os.POSIX_SPAWN_OPEN, 2, str(err_path),
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644))
+    pid = os.posix_spawn(command[0], command, env, file_actions=file_actions, setsid=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        waited, status = os.waitpid(pid, os.WNOHANG)
+        if waited == pid:
+            break
+        if time.monotonic() >= deadline:
+            _kill_recorded_group(pidfile)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+            out = out_path.read_text(errors="replace") if capture and out_path.exists() else ""
+            err = err_path.read_text(errors="replace") if capture and err_path.exists() else ""
+            raise subprocess.TimeoutExpired(command, timeout, output=out, stderr=err)
+        time.sleep(0.005)
+
+    returncode = os.waitstatus_to_exitcode(status)
+    out = out_path.read_text(errors="replace") if capture and out_path.exists() else ""
+    err = err_path.read_text(errors="replace") if capture and err_path.exists() else ""
+    if not text:
+        out = out.encode()
+        err = err.encode()
+    if check and returncode != 0:
+        raise subprocess.CalledProcessError(returncode, command, output=out, stderr=err)
+    return subprocess.CompletedProcess(command, returncode, out, err)
+
+
+def _run_with_input(argv, *, timeout, env, pidfile, **kwargs):
+    """需要 stdin 输入的调用退回 subprocess：posix_spawn 无法直接喂 stdin 内容。"""
+    kwargs.pop("stdin", None)
+    env[PIDFILE_VAR] = str(pidfile)
+    command = _wrap_command(list(argv), pidfile)
+    try:
+        return subprocess.run(command, env=env, timeout=timeout, start_new_session=True, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        _kill_recorded_group(pidfile)
+        return exc

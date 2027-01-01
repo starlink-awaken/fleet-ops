@@ -249,6 +249,16 @@ class UiContract(unittest.TestCase):
         self.assertIn("domainsTimer = setInterval(loadDomains, 30000);", script)
         self.assertNotIn('setInterval(() => { if (tab.value === "domains") loadDomains(); }, 60000)', script)
 
+    def test_network_layer_expires_and_gates_facility_counts(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn("const expireNetworkLayer = (layer, nowMs) => {", script)
+        self.assertIn("const netLayerFresh = computed(() => {", script)
+        self.assertIn("if (!netLayerFresh.value) return \"未知（观测已过期）\";", script)
+        self.assertIn("netLayerFresh ? netFacilityCount : '—'", text)
+        self.assertIn("netLayerFresh ? netUnregisteredCount : '—'", text)
+        self.assertIn('v-else-if="netLayer.state === \'STALE\'">观测已过期', text)
+
     def test_service_health_sample_expires_locally_before_next_poll(self):
         script = (WEB / "app.js").read_text()
         self.assertIn("const expireServiceHealth = (reading, nowMs) => {", script)

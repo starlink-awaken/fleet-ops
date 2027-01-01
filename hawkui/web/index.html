@@ -320,10 +320,10 @@
         <span>采集中枢 <b>{{ topoHubLabel }}</b></span>
         <span>Tailnet peer <b>{{ topoPeerCount }}</b></span>
         <i class="sep"></i>
-        <span>现场网段 <b>{{ netSegmentText }}</b></span>
-        <span>网关 <b>{{ netGatewayText }}</b></span>
-        <span>已登记设施 <b>{{ netFacilityCount }}</b></span>
-        <span :class="{warn: netUnregisteredCount > 0}">待确认设备 <b>{{ netUnregisteredCount }}</b></span>
+        <span>现场网段 <b>{{ netLayerFresh ? netSegmentText : '—' }}</b></span>
+        <span>网关 <b>{{ netLayerFresh ? netGatewayText : '—' }}</b></span>
+        <span>已登记设施 <b>{{ netLayerFresh ? netFacilityCount : '—' }}</b></span>
+        <span :class="{warn: netLayerFresh && netUnregisteredCount > 0}">待确认设备 <b>{{ netLayerFresh ? netUnregisteredCount : '—' }}</b></span>
       </div>
     </div>
 
@@ -335,9 +335,10 @@
         <section class="net-layer" v-if="netLayer">
           <header class="net-layer-head">
             <h3>现场网络设施层</h3>
-            <span class="net-layer-meta" v-if="netLayer.state === 'FRESH'">
+            <span class="net-layer-meta" v-if="netLayerFresh">
               采集中枢 {{ netLayer.vantage }} 视角 · 观测 {{ fmtTs(netLayer.observed_at) }} · ARP / 默认路由 / ping 存活 / 管理口 四路交叉
             </span>
+            <span class="net-layer-meta" v-else-if="netLayer.state === 'STALE'">观测已过期，以下为最近一次成功观测的参考，不代表当前网络</span>
             <span class="net-layer-meta" v-else>暂不可用：{{ netLayer.reason || '未知原因' }}</span>
           </header>
           <div class="net-segments" v-if="netLayer.segments && netLayer.segments.length">

@@ -297,6 +297,18 @@ const expireServiceHealth = (reading, nowMs) => {
   }
   return result;
 };
+/* 现场网络设施层是后台预热产物(一次 20~25s), 缓存里留着旧样本时会仍以 FRESH
+   返回。按自身 ttl_seconds 在本地即时降级, 不把过期现场当当前网络。 */
+const expireNetworkLayer = (layer, nowMs) => {
+  if (!layer || layer.state !== "FRESH") return layer;
+  const observed = layer.observed_at;
+  const ttl = layer.ttl_seconds;
+  const now = nowMs / 1000;
+  if (!Number.isFinite(observed) || observed <= 0 || !Number.isFinite(ttl) || ttl <= 0) return layer;
+  if (now < observed + ttl) return layer;
+  return { ...layer, state: "STALE", reason: "观测已过期（后台尚未刷新）",
+           age_seconds: Math.max(0, Math.floor(now - observed)) };
+};
 const hasExactKeys = (value, expected) => value && typeof value === "object" && !Array.isArray(value) &&
   Object.keys(value).length === Object.keys(expected).length && Object.keys(expected).every(key => Object.hasOwn(value, key));
 const passiveFleetCoverage = (snapshot, nowMs) => {
@@ -1860,9 +1872,22 @@ createApp({
     async function loadNetwork() {
       try {
         const r = await fetch("/api/network");
-        netLayer.value = await r.json();
+        if (r.ok === false) throw new Error(`network ${r.status}`);
+        const body = await r.json();
+        if (!body || typeof body !== "object") throw new Error("network malformed");
+        netLayer.value = expireNetworkLayer(body, Date.now());
       } catch { netLayer.value = null; }
     }
+    /* 现场层可用 = 有数据、state 为 FRESH、未过期。不可用时侧栏计数不得给具体数字。 */
+    const netLayerFresh = computed(() => {
+      const layer = netLayer.value;
+      if (!layer || layer.state !== "FRESH") return false;
+      const observed = layer.observed_at;
+      const ttl = layer.ttl_seconds;
+      const now = freshnessClock.value / 1000;
+      if (!Number.isFinite(observed) || observed <= 0 || !Number.isFinite(ttl) || ttl <= 0) return false;
+      return now < observed + ttl;
+    });
     const NET_KIND_LABELS = {
       gateway: "默认网关", managed: "管理型设备", unregistered: "待确认设备",
       host: "已登记机器", self: "采集中枢本机",
@@ -1882,6 +1907,7 @@ createApp({
     const netDeviceState = d => {
       if (!d) return "—";
       if (d.kind === "facility_offline") return "现场未见";
+      if (!netLayerFresh.value) return "未知（观测已过期）";
       return d.alive ? "在线" : "无响应";
     };
     /* 设施层只呈现"不是机器"的那部分: 网关 / 管理型设备 / 待确认设备 / 已登记设施。
@@ -2487,7 +2513,7 @@ createApp({
       topoView, topoStatusFilter, topoQuery, topoLanes, topoTotals, topoVisible, topoStale, topoUnavailable, topoObservedAt, loadTopo,
       topoRelayOf, topoRelayStats, topoObserverLabel, topoHubLabel, topoTone,
       topoSelectedLanInfo,
-      netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
+      netLayer, netLayerFresh, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount, loadNetwork,
       netSegmentText, netGatewayText, netUnregisteredCount,
       domains, domainKey, domainList, currentDomain, domainsStale, domainsObservedAt, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,

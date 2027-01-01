@@ -56,7 +56,7 @@ function startOverview(serviceFetch) {
     requestsTotal: () => requestCount,
     serviceRequests: () => requests,
     poll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes("loadServiceHealth")); },
-    helpers() { return runInContext("({ expireServiceHealth, passiveFleetCoverage })", context); },
+    helpers() { return runInContext("({ expireServiceHealth, passiveFleetCoverage, expireNetworkLayer })", context); },
     centerPoll() { return [...intervals.values()].find(({ callback }) => callback.toString().includes('loadCenter')); },
     get centerCallCount() { return setup.centerCalls(); },
     async tab(name) { setup.tab.value = name; await vue.nextTick(); },
@@ -469,4 +469,50 @@ test('service health polling does not own the domains timer', async t => {
   const block = app.slice(app.indexOf('function syncServiceHealthPolling()'));
   const end = block.indexOf('}');
   assert.ok(!block.slice(0, end).includes('domainsTimer'), '服务健康轮询不得清理观察域定时器');
+});
+
+test('network facility layer expires locally at observed_at + ttl_seconds', async t => {
+  const overview = startOverview(() => Promise.resolve(response({ groups: [], thresholds: [] })));
+  t.after(overview.stop);
+  const { expireNetworkLayer } = overview.helpers();
+  const fresh = { state: 'FRESH', observed_at: 1000, ttl_seconds: 120, devices: [], segments: [] };
+  assert.equal(expireNetworkLayer(fresh, 1_119_999).state, 'FRESH');
+  const expired = expireNetworkLayer(fresh, 1_120_000);
+  assert.equal(expired.state, 'STALE', '超过 ttl 必须降级');
+  assert.equal(expired.reason, '观测已过期（后台尚未刷新）');
+  assert.equal(expireNetworkLayer({ state: 'UNAVAILABLE' }, 2_000_000).state, 'UNAVAILABLE');
+  assert.equal(expireNetworkLayer({ state: 'FRESH', observed_at: 1000 }, 2_000_000).state, 'FRESH',
+    '缺 ttl 的旧样本不猜过期');
+});
+
+test('network facility counts and device states show unknown when the layer is not fresh', async t => {
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = { state: 'FRESH', observed_at: now, ttl_seconds: 120, vantage: 'm',
+    segments: [{ iface: 'en0', cidr: '10.0.0.0/24', gateway: '10.0.0.1', neighbors: 2, alive: 2, hosts: 1, facilities: 1, managed: 0, unregistered: 0 }],
+    devices: [{ ip: '10.0.0.5', kind: 'unregistered', alive: true, alive_at: now }],
+    gateways: [{ ip: '10.0.0.1' }], unregistered: [{ ip: '10.0.0.5', kind: 'unregistered', alive: true }] };
+  const overview = startOverview((url) => url === '/api/network'
+    ? Promise.resolve(response(fresh))
+    : Promise.resolve(response({ groups: [], thresholds: [] })));
+  t.after(overview.stop);
+  await settle();
+  await overview.setup.loadNetwork();
+  assert.equal(overview.setup.netLayerFresh.value, true, '新鲜观测必须可用');
+  assert.equal(overview.setup.netLayer.value.state, 'FRESH');
+  assert.equal(overview.setup.netDeviceState(fresh.devices[0]), '在线', '新鲜时按实况显示');
+
+  // 本地到期 ⇒ 计数与状态必须降级为未知
+  overview.setup.netLayer.value = { ...fresh, observed_at: now - 121 };
+  assert.equal(overview.setup.netLayerFresh.value, false, '超过 ttl 必须标为不可用');
+  assert.equal(overview.setup.netDeviceState(fresh.devices[0]), '未知（观测已过期）');
+});
+
+test('network layer load failure never leaves a stale layer marked fresh', async t => {
+  const overview = startOverview((url) => url === '/api/network'
+    ? Promise.resolve({ ok: false, json: async () => ({}) })
+    : Promise.resolve(response({ groups: [], thresholds: [] })));
+  t.after(overview.stop);
+  await overview.setup.loadNetwork();
+  assert.equal(overview.setup.netLayer.value, null);
+  assert.equal(overview.setup.netLayerFresh.value, false);
 });

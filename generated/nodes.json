@@ -514,6 +514,7 @@
       "aliases": [],
       "display_name": "云端 VPS 02",
       "id": "hk-vm",
+      "lan_ip": "143.203.52.36",
       "node_types": [
         "network",
         "ops"

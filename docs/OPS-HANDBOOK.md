@@ -147,6 +147,23 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
    - **口径注意**：`SLO_NodeAvailabilityLow`/`SLO_FleetAvailabilityLow`/`FleetTargetDown` 与 `net-heal` 仍按 `job="node-exporter-fleet"` / `node-fleet.json` 运行（不再含 mac-04 伪 exporter，真实节点指标在 `job="node-exporter-mac04"`）；未改任何告警规则或阈值，mac-04 是否纳入 SLO 统计 job 留待属主裁定。
    - **回滚路径**：mac-04 与 MBP crontab 备份在各自 `~/.local/state/fleet-ops/crontab.bak-nodeexp-*` 与 MBP `tool-backups/crontab.before-mac04-tunnel-*`；`node-fleet.json` 与 `prometheus.yml` 改动前备份在 MBP `tool-backups/`（`node-fleet.json.before-mac04-real-*`、`prometheus.yml.before-mac04-nodeexp-*`）。
 
+### 3.6 LXC Grafana 舰队面板数据源修复与跨平台内存表达式（2027-01-01 实测上线，C）
+
+**根因（假绿/失明）**：LXC Grafana（VIP `genesis-grafana` → `obs-01:3000`）唯一 Prometheus 数据源 `Prometheus`（uid `PBFA97CFB590B2093`）指向本机 ②（`127.0.0.1:9090`，仅 14 个 obs 栈自监控/blackbox job），而 `fleet-overview` 等面板查询 `up{job="node-exporter-fleet"}`。② 中该类序列数为 0，导致 `Down Targets`（含 `or vector(0)`）**长期显示 0**（i9 硬断电时也显示 0）、`Node Status` 与 CPU/磁盘面板 No data。另有两处表达式/引用缺陷：`node-detail` 与 `fleet-overview` 内存查询用 Linux 专属的 `node_memory_MemAvailable_bytes`（所有 Mac 均缺该指标）；`fleet-alerts` 的 `Watchdog 心跳年龄` 写成非法指标后缀 `ALERTS{...}_starts_at_timestamps`（语法错误），且 Loki 面板 datasource 误写为 `name: 'Prometheus'`。
+
+**现行架构（零 ACL/防火墙/阈值改动）**：
+1. **MBP → LXC 反向 SSH 隧道**：MBP 主动经 SSH 22 建立 `-R 127.0.0.1:19091:127.0.0.1:9091`（LXC 回环 `19091` → MBP 主 ① `9091`）。MBP 守护脚本 `~/.local/share/fleet-ops/bin/obs-lxc-prom-forward.sh`（入库 `tools/obs_lxc_prom_forward.sh`）由 MBP crontab 每分钟守护（注释 `# fleetops-obs-lxc-prom-forward`；用远端 `ssh ... nc -z 127.0.0.1 19091` 做端到端活性检查而非只看本地 pgrep，防 ssh 假活）。
+2. **LXC Grafana 新数据源**：新增 `Prometheus-Fleet`（uid **`prom-fleet-main`**，`url=http://127.0.0.1:19091`，basic auth 用户 `admin`，密码存于 Grafana `secureJsonData`——与 MBP ① `~/.config/genesis/prometheus-admin-password.txt` 同一份，轮换 ① 密码时需同步更新本数据源）。原默认数据源 `Prometheus`（uid `PBFA97CFB590B2093` → ②）保持默认不动，供 `genesis-selfobs`、`blackbox` 与 `Watchdog` 类自监控查询继续使用。
+3. **三张舰队面板（LXC 与 MBP 本机 `3300` 同步修正）**：
+   - `fleet-overview`、`node-detail`（含 `node` 下拉变量查询）及 `fleet-alerts` 的 Prometheus 面板：LXC 侧面板/变量 `datasource` 统一钉显式 uid `prom-fleet-main`（Loki 面板钉 `{"type":"loki","uid":"P8E80F9AEF21F6940"}`）；本机 `3300` 侧保持本机 uid `PBFA97CFB590B2093`（已指向 ①）。
+   - `job="node-exporter-fleet"` 统一放宽为 `job=~"node-exporter-fleet|node-exporter-mac04"`，覆盖 ① 新接入的 mac-04 真 node_exporter。
+   - 内存使用率改为 Linux 与 Darwin 兼容并集表达式：`100*(1-MemAvailable/MemTotal)`（Linux）`or` `100*(1-(free+inactive+purgeable)/total)`（macOS `node_memory_*_bytes` 小写名），实测覆盖全部 24 个在线节点。
+   - `Watchdog 心跳年龄`：LXC 侧保留 ② 数据源 uid `PBFA97CFB590B2093`（`Watchdog` 规则在 ② 评估，① 无 `Watchdog` `ALERTS` 序列），表达式修正为 `time() - max(timestamp(ALERTS{alertname="Watchdog",alertstate="firing"})) or vector(0)`，实测返回约 2–10s 真实心跳年龄。本机 `3300` 无 ② 数据源，仅修正其语法保持合法（如需本机看 Watchdog 心跳另加 ② 数据源）。
+   - **持久化方式**：LXC Grafana 无 provisioning 文件，API 写入 SQLite DB 持久保存（已含进既有 obs 栈备份）；本机 `3300` 有活跃 file provider（`/opt/homebrew/etc/grafana/provisioning/dashboards/`，`updateIntervalSeconds=60`、`allowUiUpdates=true`），故同时更新了磁盘 provisioning 源文件并等 60s 监听器自动载入（重启不回退）。
+   - **实测验收（C）**：LXC 代理查询 `Down Targets`=1（i9）、`Node Status` 共 25 个 `up` 序列（24 个为 1、i9 为 0）、内存面板 24 个实例含 `unit-mac-04`、Watchdog 心跳约 2.7s、Loki `/ready` 200。
+   - **回滚**：原 LXC 三张面板 JSON 与本机三份 provisioning 文件备份于 MBP `~/.local/share/fleet-ops/tool-backups/grafana-fleet-fix-*/`，crontab 备份 `crontab.before-lxc-prom-tunnel-*`。
+   - **遗留未动**：LXC `genesis-fullstack` 的 16 个 Platform/Business/Track/Governance 面板引用的指标（`omlx_engine_pool_*`、`litellm_*`、`hub_debt_count`、`j03_*` 等）在任何 Prometheus 中均无序列（属未落地的埋点蓝图），本次未篡改其业务语义，后续按实际埋点另立项清理或补指标；`genesis-slo` 仍指向 ②（其 `probe_success` 在 ②）。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

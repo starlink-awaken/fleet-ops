@@ -1,0 +1,60 @@
+# CANDIDATE ONLY — 未部署。合并进 Prometheus rule_files 前须 promtool check rules 验证并 reload。
+# 设计纪律（harness/SERVICE-OPS.md §5 / §5.1）：
+# - 所有规则条件消失后由 Prometheus 自动 resolve（满足「正常自清」，无只 send 不 resolve 残留）；
+# - scan_error（采集失败）与目标 DOWN 分开告警，采集通道断绝不判目标业务宕机；
+# - 已知结构性待决策状态（MOS fixture）只报 info 不进 crit/warn，避免告警脱敏；
+# - KOS 计数差设 1h 持续窗，过滤 1800s 周期任务中间态的正常短暂偏差；
+# - 节点 down 已由既有 InstanceDown / up==0 规则覆盖，不重复告警。
+groups:
+  - name: genesis-hub-domain-observability
+    interval: 60s
+    rules:
+      - alert: HubDomainExporterDown
+        expr: up{job="hub-domain-observability"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: track-i
+        annotations:
+          summary: "hub-domain-observability exporter (9205) 抓取失败 >5m"
+          description: "Prometheus 无法抓取 127.0.0.1:9205/metrics；先查本地进程，不据此判六域后端故障。"
+
+      - alert: HubDomainCollectorStaleOrFailing
+        expr: obs_collector_cache_fresh{job="hub-domain-observability"} == 0
+        for: 10m
+        labels:
+          severity: warning
+          team: track-i
+        annotations:
+          summary: "hub-domain exporter 缓存连续 10m 非新鲜"
+          description: "最近一轮采集抛异常或超 TTL；检查 /snapshot.json 中 scan_error 与 probe duration。"
+
+      - alert: HubDomainProbeScanError
+        expr: max by (probe_id, domain) (obs_hub_probe_scan_error{job="hub-domain-observability"}) == 1
+        for: 30m
+        labels:
+          severity: warning
+          team: track-i
+        annotations:
+          summary: "探针采集持续失败 30m: {{ $labels.domain }}/{{ $labels.probe_id }}"
+          description: "探针返回 scan_error（超时/SSH/解析失败），对应域观测盲区持续超 30 分钟；查 /snapshot.json detail。"
+
+      - alert: HubDomainKosDocCountDivergence
+        expr: abs(obs_hub_kos_doc_count_gap{job="hub-domain-observability"}) > 0
+        for: 1h
+        labels:
+          severity: warning
+          team: track-b
+        annotations:
+          summary: "KOS health 与 stats 文档计数差持续 1h 未收敛"
+          description: "health 与 stats 相差 {{ $value }} 篇持续 1 小时；排除 30m 周期中间态，核查索引器/检索表同步。"
+
+      - alert: HubDomainMemoryFixtureOnly
+        expr: obs_hub_memory_fixture_mode{job="hub-domain-observability"} == 1
+        for: 30m
+        labels:
+          severity: info
+          team: track-b
+        annotations:
+          summary: "MOS 仍处于 fixture 数据面模式（非生产数据）"
+          description: "unit-mac-02 MOS data_mode=fixture（0 活后端）；属已知结构状态，待 D-4/记忆小样授权后切换并验证自清。"

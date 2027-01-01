@@ -1,0 +1,87 @@
+groups:
+  - name: node-exporter-fleet
+    interval: 30s
+    rules:
+      # 抓取目标不可达（ACL/防火墙/主机离线/服务未起）
+      - alert: FleetTargetDown
+        expr: up{job="node-exporter-fleet"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          team: observability
+        annotations:
+          summary: "fleet 指标目标 {{ $labels.instance }} 不可达"
+          description: "prometheus-fleet 抓取 {{ $labels.instance }} 连续 5 分钟失败。排查顺序：tailscale status 是否在线 → 该主机 9100 是否监听 → ACL 是否放行 mbp→9100。"
+          runbook_url: "http://127.0.0.1:9091/targets"
+
+      # 抓取成功率异常（区分“单点抖动”与“整体采集面退化”）
+      - alert: FleetScrapeSuccessLow
+        expr: (sum(up{job="node-exporter-fleet"}) / count(up{job="node-exporter-fleet"})) < 0.8
+        for: 10m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "fleet 指标采集成功率低于 80%"
+          description: "当前成功率 {{ $value | humanizePercentage }}，说明采集面整体退化（可能是 ACL 批量回退或网络故障）。"
+
+      # Prometheus 自身存活（防止“没人看告警”）
+      - alert: PrometheusFleetSelfDown
+        expr: up{job="prometheus-fleet-self"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          team: observability
+        annotations:
+          summary: "prometheus-fleet 自监控不可用"
+          description: "本机 Prometheus 自抓取失败，告警面本身失效。"
+
+      # 注：NodeDiskUsageHigh 统一由 capacity-prediction.rules.yml 单一定义，此处不再重复注册同名告警。
+
+      # 内存使用告警
+      - alert: NodeMemoryHigh
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 内存使用率超过 90%"
+          description: "Prometheus 抓取到 {{ $labels.instance }} 内存使用率超过 90%。"
+          runbook_url: "http://127.0.0.1:9091/targets"
+
+      # CPU 使用告警
+      - alert: NodeCpuHigh
+        expr: (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.9
+        for: 15m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} CPU 使用率超过 90%"
+          description: "Prometheus 抓取到 {{ $labels.instance }} CPU 使用率超过 90%。"
+          runbook_url: "http://127.0.0.1:9091/targets"
+
+      # 网络接口下线
+      - alert: NodeNetworkDown
+        expr: up{job="node-exporter-fleet"} == 1 and node_netif_admin_status{device!="lo"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 网络接口下线"
+          description: "Prometheus 检测到 {{ $labels.instance }} 网络接口处于 down 状态。"
+          runbook_url: "http://127.0.0.1:9091/targets"
+
+      # 节点重启检测
+      - alert: NodeRebooted
+        expr: node_boot_time_seconds > 0 and node_boot_time_seconds > (node_boot_time_seconds offset 1h)
+        for: 1m
+        labels:
+          severity: info
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 重启"
+          description: "Prometheus 检测到 {{ $labels.instance }} 已重启。"
+          runbook_url: "http://127.0.0.1:9091/targets"

@@ -1,0 +1,79 @@
+groups:
+  - name: "fleet-capacity-recording"
+    interval: 5m
+    rules:
+      # 内存已用量（供预测与趋势使用，避免在告警表达式里重复运算）
+      - record: node_memory_used_bytes
+        expr: node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes
+
+      # 磁盘使用率（0~1）
+      - record: node_filesystem_used_ratio
+        expr: |
+          1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+               / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"})
+
+      # 归一化负载（load1 / CPU 核数）
+      - record: node_load1_per_cpu
+        expr: |
+          node_load1 / on(instance) count by (instance) (node_cpu_seconds_total{mode="idle"})
+
+  - name: "fleet-capacity-prediction"
+    interval: 1m
+    rules:
+      # 内存：按 24h 趋势预测 7 天后已用内存超过总量
+      - alert: NodeMemoryWillFillIn7d
+        expr: |
+          (predict_linear(node_memory_used_bytes[24h], 604800)
+            > on(instance) node_memory_MemTotal_bytes)
+          and on(instance) (node_memory_used_bytes / on(instance) node_memory_MemTotal_bytes > 0.80)
+        for: 1h
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 内存预计 7 天内耗尽"
+          description: "按近 24h 增长趋势，节点 {{ $labels.instance }} 内存将在 7 天内耗尽。请排查内存泄漏或扩容。"
+
+      # 磁盘：当前使用率临界
+      - alert: NodeDiskUsageCritical
+        expr: (node_filesystem_used_ratio > 0.90) unless on(instance, mountpoint) (node_filesystem_readonly == 1)
+        for: 10m
+        labels:
+          severity: critical
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 磁盘使用率超 90%"
+          description: "挂载点 {{ $labels.mountpoint }} 磁盘使用率 {{ $value | humanizePercentage }}，请立即清理。"
+
+      # 磁盘：使用率偏高（提前预警）
+      - alert: NodeDiskUsageHigh
+        expr: (node_filesystem_used_ratio > 0.80) unless on(instance, mountpoint) (node_filesystem_readonly == 1)
+        for: 30m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 磁盘使用率超 80%"
+          description: "挂载点 {{ $labels.mountpoint }} 磁盘使用率 {{ $value | humanizePercentage }}，建议规划清理或扩容。"
+
+      # 负载：归一化负载持续偏高
+      - alert: NodeLoadHighPersistent
+        expr: node_load1_per_cpu > 2
+        for: 30m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 负载持续偏高"
+          description: "归一化负载 {{ $value | printf \"%.2f\" }}（load1/核数）持续 30 分钟超 2，CPU 长期饱和。"
+
+      # 采集面：节点大规模失联（区分网络故障与单点故障）
+      - alert: FleetMassTargetDown
+        expr: count(up{job="node-exporter-fleet"} == 0) > 5
+        for: 5m
+        labels:
+          severity: critical
+          team: observability
+        annotations:
+          summary: "舰队大面积采集失联"
+          description: "{{ $value }} 个节点不可达，超过 5 个，疑似网络或采集面故障（非单点）。"

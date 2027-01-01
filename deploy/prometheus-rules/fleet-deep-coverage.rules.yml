@@ -1,0 +1,155 @@
+groups:
+  - name: node-exporter-deep
+    interval: 60s
+    rules:
+      # inode 耗尽（日志/小文件场景，df 看不出但写入会失败）
+      - alert: NodeInodeUsageHigh
+        expr: |
+          (
+            1 - (
+              node_filesystem_files_free{fstype!~"tmpfs|overlay|squashfs"}
+              /
+              node_filesystem_files{fstype!~"tmpfs|overlay|squashfs"}
+            )
+          ) > 0.9
+        for: 15m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} inode 使用率超 90%"
+          description: "挂载点 {{ $labels.mountpoint }} 的 inode 已用超 90%。inode 耗尽会导致写入失败，即使磁盘空间充足。排查：find <挂载点> -xdev | wc -l 与 du --inodes。"
+
+      # OOM 事件（内核杀进程，通常是内存泄漏或配置过大）
+      - alert: NodeOomKill
+        expr: increase(node_vmstat_oom_kill[1h]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 发生 OOM 杀进程"
+          description: "最近 1 小时有 {{ $value }} 次 OOM kill。排查：dmesg -T | grep -i oom 找被 Kill 的进程，核对内存占用与配置。"
+
+      # 系统负载过高（相对 CPU 核数）
+      - alert: NodeLoadHigh
+        expr: |
+          node_load1
+          / on(instance)
+          count by(instance) (node_cpu_seconds_total{mode="idle"})
+          > 2
+        for: 15m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 负载超核数 2 倍"
+          description: "load1 {{ $value }} 倍于 CPU 核数，持续 15 分钟。排查：top 看 D 状态进程（IO 等待）或 CPU 密集型进程。"
+
+      # 证书即将过期（30 天内）
+      - alert: NodeCertExpiringSoon
+        expr: |
+          (
+            node_textfile_ssl_certificate_expiry_timestamp_seconds
+            or
+            probe_ssl_earliest_cert_expiry
+          ) - time() < 2592000
+        for: 1h
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 证书 30 天内过期"
+          description: "剩余 {{ $value }} 秒。提前续期避免服务中断。"
+
+      # 磁盘突变（突发写入，如编译/下载/日志暴增）
+      # 用短窗口陡降检测，而非线性外推（后者对稳定数据会误判）
+      - alert: NodeDiskSuddenDrop
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            -
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} offset 1h
+          ) / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} < -0.05
+        for: 10m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 磁盘 1 小时内突降超 5%"
+          description: "挂载点 {{ $labels.mountpoint }} 可用空间 1 小时内下降超 5%（当前 {{ $value }}）。排查：谁在写大文件（lsof +L1 / du -sh * | sort -h）。"
+
+      # 容量耗尽预测（用 24h 稳定趋势，只在持续下降时触发）
+      - alert: NodeDiskWillFillSoon
+        expr: |
+          predict_linear(
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}[24h],
+            86400 * 7
+          ) < 0
+          and
+          deriv(
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}[24h]
+          ) < -1e-4
+        for: 2h
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 磁盘预计 7 天内写满"
+          description: "挂载点 {{ $labels.mountpoint }} 按 24h 趋势将在 7 天内耗尽。当前可用 {{ $value }} 字节。"
+
+      # 抓取耗时过长（慢节点，数据可能缺失）
+      - alert: NodeScrapeSlow
+        expr: |
+          scrape_duration_seconds{job="node-exporter-fleet"} > 5
+          unless
+          up{job="node-exporter-fleet"} == 0
+        for: 15m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 抓取耗时超 5 秒"
+          description: "当前 {{ $value }} 秒。慢节点可能导致数据点缺失，排查负载与网络。"
+
+      # SLO: 节点可用性低于 99%（24h 窗口）
+      - alert: SLO_NodeAvailabilityLow
+        expr: |
+          avg_over_time(up{job="node-exporter-fleet"}[24h]) < 0.99
+          unless
+          up{job="node-exporter-fleet"} == 0
+        for: 30m
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "节点 {{ $labels.instance }} 24h 可用性低于 99%"
+          description: "当前 {{ $value }}。SLO 目标 99%，错误预算已消耗。"
+
+      # SLO: 全网抓取可用性低于 99.5%
+      - alert: SLO_FleetAvailabilityLow
+        expr: |
+          avg_over_time(
+            (sum(up{job="node-exporter-fleet"}) / count(up{job="node-exporter-fleet"}))[24h:5m]
+          ) < 0.995
+        for: 1h
+        labels:
+          severity: critical
+          team: observability
+        annotations:
+          summary: "全网 24h 可用性低于 99.5%"
+          description: "当前 {{ $value }}。SLO 目标 99.5%。"
+
+      # SLO: 服务覆盖可用性低于 80%（当前 86%，留 6% 缓冲）
+      - alert: SLO_ServiceCoverageLow
+        expr: |
+          avg_over_time(
+            (sum(fleet_service_up) / count(fleet_service_up))[24h:5m]
+          ) < 0.80
+        for: 1h
+        labels:
+          severity: warning
+          team: observability
+        annotations:
+          summary: "服务覆盖 24h 可用性低于 80%"
+          description: "当前 {{ $value }}。基线 86%，跌破 80% 需排查。"

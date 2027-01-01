@@ -721,6 +721,11 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 
 - **联动保护**：`svc:omlx-studio-01` VIP 已于早前从故障反复的 `unit-mac-01` 摘除（§14.4），现由健康的 `unit-mac-02` 单后端承载，不受本机 panic 影响；`unit-mac-01` 上的 oMLX 负载在 panic 根除前不宜承接关键唯一后端角色。
 - **2027-01-01 复发证据（19:24:30，C）**：当日 `02:25:43`、`05:09:11`、`05:14:41`、`05:25:06` 共 4 次之后，`19:24:30` 再次发生第 5 次 panic（`panic-full-2027-01-01-192430.0002.panic`），`panicString` 仍为 `LLC Bus error (SLVERR) ... FAR=0x2a9fd0010 ... cmd=0x18`（与 §15.3 同一 `acio1` NHI 寄存器偏移 `+0xD0010`），内核回溯 kext 栈为 `IOThunderboltFamily` / `AppleThunderboltNHI` / `AppleThunderboltIP`。`Thunderbolt Bridge` 仍为 `Enabled`、`bridge0` 仍桥接 4 个雷电接口（`en2/en3/en4/en9`）；19:25 实测桥接段无活动业务连接（`ESTABLISHED=0`），而 19:24–19:25 平静窗口近 2m `FW IS READY` 暂为 0（风暴间歇性发作，平静期不代表已根治）。已把 `origin/main` 的 `tools/fix-studio-01-thunderbolt-bridge-panic.sh` 免 sudo 预置到 `studio-01:/tmp/fix-tb-bridge.sh`（0755）并真机 `--dry-run` 通过（默认路由 `en0`、0 条桥网段连接），只待属主执行 `ssh -t studio-01 'sudo bash /tmp/fix-tb-bridge.sh'`（该机 `sudo` 需密码，助手不代跑）。
+- **勘误与升级（19:34:37 第 6 次 panic 与持久路径，2027-01-01 19:41 C）**：
+  - ① 上一条给出的 `/tmp/fix-tb-bridge.sh` 路径已因 19:34 重启被 macOS 清空（`/tmp` 非持久）——**勿再用 `/tmp` 命令**。现脚本已改放到持久家目录 **`studio-01:/Users/xiamingxing/fix-tb-bridge.sh`**（0755，重启后已实测 `--dry-run` 通过）。正确属主命令：**`ssh -t studio-01 'sudo bash /Users/xiamingxing/fix-tb-bridge.sh'`**（或人在机旁时执行 `sudo networksetup -setnetworkserviceenabled "Thunderbolt Bridge" off`）。对端 `unit-mac-02` 桥也为 Enabled 但 `up 3 days` 稳定未 panic，先不动对端。
+  - ② 当日第 **6** 次 panic：`panic-full-2027-01-01-193437.0002.panic`（内核启动 `19:34:31`、panic `19:34:37`，距 `19:24:25` 上次启动仅 **10 分 12 秒**），同一 `FAR=0x2a9fd0010` LLC SLVERR；AM 已触发 `NodeRebooted{instance="studio-01"}`（info）与 `panic` / `tb_ip_acio`（均 `push-ok` 送达）。发作间隔已缩短到约 10 分钟量级。
+  - ③ **实时风暴确认（`19:39–19:41` 用 `/usr/bin/log` 实测近 15 分钟）**：`ACIO FW IS READY` **631 次**、`Dead-End` **276 次**、`out of logout retries` **391 次**，`ACIO0` 与 `ACIO1` 固件每秒级交替重启，正在形成下一次 panic 窗口。
+  - ④ **诊断坑（新 agent 必读）**：`studio-01` 默认登录 shell 为 **zsh**，SSH 单行里直接写 `log show` 会命中 zsh 内建 `log`（报 `zsh:log:1: too many arguments`），若配 `2>/dev/null` 会返回**假的 0 计数**。SSH 查系统日志必须写绝对路径 **`/usr/bin/log show ...`**，且不要盲吞 stderr。早警探针 `probes.d/thunderbolt_acio.sh` 由 `sh` 执行不受 zsh 内建影响，保持原样。
 
 ### 15.4 中枢 `t0_audit` 延时复测并行化（2026-12-31，消除 5min 主环隔轮 skip）
 

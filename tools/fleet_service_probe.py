@@ -21,7 +21,7 @@ import time
 from urllib.parse import urlparse
 
 REGISTRY = os.path.expanduser(
-    '~/Project/fleet-ops/config/tailscale-service-registry.toml')
+    os.environ.get('FLEET_SERVICE_REGISTRY') or '~/Project/fleet-ops/config/tailscale-service-registry.toml')
 
 # 探测结果缓存：{service_key: (up, duration, service)}
 CACHE = {}

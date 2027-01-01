@@ -176,3 +176,39 @@ health_path = "/v1/models"
             self.assertEqual(names, ["active-native"])
 if __name__ == "__main__":
     unittest.main()
+
+class VpsPublicTcpProbeTests(unittest.TestCase):
+    def test_registry_env_override(self):
+        import os
+        with patch.dict(os.environ, {"FLEET_SERVICE_REGISTRY": "/tmp/custom-reg.toml"}):
+            spec = importlib.util.spec_from_file_location("probe_env_test", ROOT / "tools/fleet_service_probe.py")
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            self.assertEqual(m.REGISTRY, "/tmp/custom-reg.toml")
+
+    def test_new_vps_tcp_entries_parse_and_probe_real_network(self):
+        import tomllib
+        reg = tomllib.loads((ROOT / "config/tailscale-service-registry.toml").read_text())
+        expected = {
+            "derp-tencent-sv-pub": ("43.173.115.36", 8443),
+            "derp-hk-vm-pub": ("143.203.52.36", 8443),
+            "derp-tencent-light-01-pub": ("82.156.154.76", 8443),
+            "derp-aly-pub": ("47.253.89.56", 8443),
+            "derp-tencent-sh-pub": ("43.142.115.242", 8443),
+            "ssh-bj-aly-pub": ("39.105.203.11", 22),
+        }
+        by_name = {s["name"]: s for s in reg["service"]}
+        parsed = {s["name"]: s for s in probe.parse_registry(str(ROOT / "config/tailscale-service-registry.toml"))}
+        for name, (addr, port) in expected.items():
+            self.assertIn(name, by_name)
+            self.assertEqual(by_name[name].get("address"), addr)
+            self.assertEqual(by_name[name].get("local_port"), port)
+            self.assertEqual(by_name[name].get("expose"), "native")
+            self.assertEqual(by_name[name].get("health_path"), "/")
+            self.assertIsNone(by_name[name].get("vip"))
+            # live TCP probe (must succeed — these were pre-verified before registration)
+            p = parsed[name]
+            with patch.object(probe, "parse_registry", return_value=[p]):
+                n = probe.refresh()
+            self.assertEqual(n, 1)
+            self.assertEqual(probe.CACHE[name][0], 1, f"{name} TCP probe must be up before registration")

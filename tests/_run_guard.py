@@ -25,6 +25,10 @@ import time
 PIDFILE_VAR = "_SUBPROCESS_GUARD_PIDFILE"
 RETRYABLE_MARKER = "timed out after"
 
+# 冻结真实 subprocess.run：tests/conftest.py 会把 subprocess.run 换成守卫版本，
+# 守卫内部再调 subprocess.run 就会无限递归。导入期捕获一次后固定引用。
+_real_subprocess_run = subprocess.run
+
 
 _SPAWN_SETSID_SUPPORTED = None
 
@@ -115,10 +119,10 @@ def _subprocess_run(argv, *, timeout, env, pidfile, **kwargs):
         return _posix_spawn_run(argv, timeout=timeout, env=env, pidfile=pidfile, cwd=cwd, **kwargs)
     command = _wrap_command(list(argv), pidfile, cwd)
     if "input" in kwargs:
-        return subprocess.run(command, env=env, timeout=timeout,
-                              start_new_session=True, **kwargs)
-    return subprocess.run(command, env=env, timeout=timeout,
-                          start_new_session=True, stdin=subprocess.DEVNULL, **kwargs)
+        return _real_subprocess_run(command, env=env, timeout=timeout,
+                                    start_new_session=True, **kwargs)
+    return _real_subprocess_run(command, env=env, timeout=timeout,
+                                start_new_session=True, stdin=subprocess.DEVNULL, **kwargs)
 
 
 def _wrap_command(argv, pidfile, cwd=None):
@@ -135,6 +139,10 @@ def _posix_spawn_run(argv, *, timeout, env, pidfile, cwd=None, **kwargs):
     capture = kwargs.pop("capture_output", False)
     text = kwargs.pop("text", False)
     check = kwargs.pop("check", None)
+    encoding = kwargs.pop("encoding", None)
+    errors = kwargs.pop("errors", None)
+    if encoding is not None or errors is not None:
+        text = True  # subprocess 语义：传 encoding/errors 即隐含文本模式
     if kwargs:
         raise TypeError(f"unsupported kwargs for posix_spawn path: {sorted(kwargs)}")
 

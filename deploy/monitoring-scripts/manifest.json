@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "purpose": "将只存在于服务器本地、未入版本管理的告警与观测备份脚本快照纳入 git（原样快照不改线上）。后续修改线上组件须先改此处并走评审部署，勿在服务器上直接热改。",
+  "purpose": "\u5c06\u53ea\u5b58\u5728\u4e8e\u670d\u52a1\u5668\u672c\u5730\u3001\u672a\u5165\u7248\u672c\u7ba1\u7406\u7684\u544a\u8b66\u4e0e\u89c2\u6d4b\u5907\u4efd\u811a\u672c\u5feb\u7167\u7eb3\u5165 git\uff08\u539f\u6837\u5feb\u7167\u4e0d\u6539\u7ebf\u4e0a\uff09\u3002\u540e\u7eed\u4fee\u6539\u7ebf\u4e0a\u7ec4\u4ef6\u987b\u5148\u6539\u6b64\u5904\u5e76\u8d70\u8bc4\u5ba1\u90e8\u7f72\uff0c\u52ff\u5728\u670d\u52a1\u5668\u4e0a\u76f4\u63a5\u70ed\u6539\u3002",
   "scripts": [
     {
       "file": "bark_bridge.py",
@@ -8,7 +8,7 @@
       "live_path": "/Users/xiamingxing/monitoring/bark/bark_bridge.py",
       "sha256": "45bfa307b3d81d8c11b076539a7b5b24491500eac785255629ebe5ca3e69c297",
       "captured_at_utc": "2026-12-31T04:26:30Z",
-      "status_note": "active-live 关键告警 Bark 手机推送桥（critical 双通道之一，实测 Bark 返回 code=200）；v2 增加瞬时网络异常第2次有界尝试（HTTP 状态码不重试），已同步上线(2026-12-31T04:29Z实测pid=13257生效)",
+      "status_note": "active-live \u5173\u952e\u544a\u8b66 Bark \u624b\u673a\u63a8\u9001\u6865\uff08critical \u53cc\u901a\u9053\u4e4b\u4e00\uff0c\u5b9e\u6d4b Bark \u8fd4\u56de code=200\uff09\uff1bv2 \u589e\u52a0\u77ac\u65f6\u7f51\u7edc\u5f02\u5e38\u7b2c2\u6b21\u6709\u754c\u5c1d\u8bd5\uff08HTTP \u72b6\u6001\u7801\u4e0d\u91cd\u8bd5\uff09\uff0c\u5df2\u540c\u6b65\u4e0a\u7ebf(2026-12-31T04:29Z\u5b9e\u6d4bpid=13257\u751f\u6548)",
       "original_snapshot_sha256": "322c89e2f83c83c9a09bf83663a7bcd0b81c446e026ed104ad572daaa408164b"
     },
     {
@@ -17,7 +17,7 @@
       "live_path": "/opt/genesis/monitoring/alerts/sink.py",
       "sha256": "c087d2d9bd68719d35327409c4c0940052158cf17b80d7ee40df8eb1abd2be4a",
       "captured_at_utc": "2026-12-31T11:56:01Z",
-      "status_note": "active-live AM 审计落盘 sink（9099）；v2 ThreadingHTTPServer、直连绕代理、fwd_status 写入审计 JSONL、失败写 stderr；访问日志改为仅非 2xx 写 stderr，防 sink-error.log 被常规 200 访问行无限撑大",
+      "status_note": "active-live AM \u5ba1\u8ba1\u843d\u76d8 sink\uff089099\uff09\uff1bv2 ThreadingHTTPServer\u3001\u76f4\u8fde\u7ed5\u4ee3\u7406\u3001fwd_status \u5199\u5165\u5ba1\u8ba1 JSONL\u3001\u5931\u8d25\u5199 stderr\uff1b\u8bbf\u95ee\u65e5\u5fd7\u6539\u4e3a\u4ec5\u975e 2xx \u5199 stderr\uff0c\u9632 sink-error.log \u88ab\u5e38\u89c4 200 \u8bbf\u95ee\u884c\u65e0\u9650\u6491\u5927",
       "original_snapshot_sha256": "a2cb44e89f1eb2a67073122d3cec1e2a9cdd4aff2ad05b89d5c59c30feb3110b"
     },
     {
@@ -26,7 +26,7 @@
       "live_path": "/home/ops/genesis-observability/alert_gateway.py",
       "sha256": "47b5dc6bc9dc56e8bccef3d124a10a35ce503241c57fd570e8bda4f4f3e3407a",
       "captured_at_utc": "2026-12-31T04:26:31Z",
-      "status_note": "active-live 中央告警网关（svc:alerts 后端 9210）；v2 默认开启 alerts.jsonl 追加持久化、重启回填最近1000条并延续计数、写锁与20MB单代轮转",
+      "status_note": "active-live \u4e2d\u592e\u544a\u8b66\u7f51\u5173\uff08svc:alerts \u540e\u7aef 9210\uff09\uff1bv2 \u9ed8\u8ba4\u5f00\u542f alerts.jsonl \u8ffd\u52a0\u6301\u4e45\u5316\u3001\u91cd\u542f\u56de\u586b\u6700\u8fd11000\u6761\u5e76\u5ef6\u7eed\u8ba1\u6570\u3001\u5199\u9501\u4e0e20MB\u5355\u4ee3\u8f6e\u8f6c",
       "original_snapshot_sha256": "f358099ccf210f7d6f3a9474d20b1de1cd1fdde6f6bdc70c1c939a9923f39050"
     },
     {
@@ -35,7 +35,7 @@
       "live_path": "/home/ops/genesis-observability/push.py",
       "sha256": "a9b8d219b70cf22079cc58c9fb4ca92a658a7aaec88fb64eb944776e1de45ea8",
       "captured_at_utc": "2026-12-31T04:26:31Z",
-      "status_note": "active-live 告警网关人通道推送模块（OBS_PUSH_URL/ntfy/Telegram，环境变量注入凭证）"
+      "status_note": "active-live \u544a\u8b66\u7f51\u5173\u4eba\u901a\u9053\u63a8\u9001\u6a21\u5757\uff08OBS_PUSH_URL/ntfy/Telegram\uff0c\u73af\u5883\u53d8\u91cf\u6ce8\u5165\u51ed\u8bc1\uff09"
     },
     {
       "file": "lxc_backup.py",
@@ -43,7 +43,7 @@
       "live_path": "/opt/genesis/monitoring/backup.py",
       "sha256": "b6ab59fb28eeae863755404d209e23cf12402bc779ddffb6ba9356b630dab11d",
       "captured_at_utc": "2026-12-31T04:26:32Z",
-      "status_note": "active-live LXC 本地每日 03:30 备份生成器（genesis-backup.service 调用）"
+      "status_note": "active-live LXC \u672c\u5730\u6bcf\u65e5 03:30 \u5907\u4efd\u751f\u6210\u5668\uff08genesis-backup.service \u8c03\u7528\uff09"
     },
     {
       "file": "sync_backup_to_standby.sh",
@@ -51,7 +51,7 @@
       "live_path": "/opt/genesis/monitoring/sync_backup_to_standby.sh",
       "sha256": "47b7795035658da809086c07f8be5a9df180a5ff40e30284912d19fb4cf93679",
       "captured_at_utc": "2026-12-31T04:26:32Z",
-      "status_note": "broken-legacy 写死旧 IP 100.88.20.78 自 12-15 每日失败；生产异地备份已由 tools/lxc_obs_backup_to_nas.py 承担（仅存档参考，勿当现行链路）"
+      "status_note": "broken-legacy \u5199\u6b7b\u65e7 IP 100.88.20.78 \u81ea 12-15 \u6bcf\u65e5\u5931\u8d25\uff1b\u751f\u4ea7\u5f02\u5730\u5907\u4efd\u5df2\u7531 tools/lxc_obs_backup_to_nas.py \u627f\u62c5\uff08\u4ec5\u5b58\u6863\u53c2\u8003\uff0c\u52ff\u5f53\u73b0\u884c\u94fe\u8def\uff09"
     },
     {
       "file": "backup.py",
@@ -59,7 +59,7 @@
       "live_path": "/Users/xiamingxing/monitoring/backup.py",
       "sha256": "f28bccded69caabcd2b7df48cdf3586812b45ac8726019499cad6f109a85b381",
       "captured_at_utc": "2026-12-31T04:40:00Z",
-      "status_note": "active-live mac-04本机oMLX监控栈每日03:30备份；v2 omlx配置增加sshd回环兜底读取+原子打包消除37B空tar与PARTIAL"
+      "status_note": "active-live mac-04\u672c\u673aoMLX\u76d1\u63a7\u6808\u6bcf\u65e503:30\u5907\u4efd\uff1bv2 omlx\u914d\u7f6e\u589e\u52a0sshd\u56de\u73af\u515c\u5e95\u8bfb\u53d6+\u539f\u5b50\u6253\u5305\u6d88\u966437B\u7a7atar\u4e0ePARTIAL"
     },
     {
       "file": "restore_real.sh",
@@ -67,7 +67,7 @@
       "live_path": "/Users/xiamingxing/monitoring/restore_real.sh",
       "sha256": "56ef3523180fea1e1c6597cd146dd0d7468d620b628c221c60d917dce6c23009",
       "captured_at_utc": "2026-12-31T04:40:00Z",
-      "status_note": "active-live 恢复演练核心；v2 按快照maxTime回溯查询series>0+SQLite integrity_check+动态空闲端口与trap清理，杜绝假绿"
+      "status_note": "active-live \u6062\u590d\u6f14\u7ec3\u6838\u5fc3\uff1bv2 \u6309\u5feb\u7167maxTime\u56de\u6eaf\u67e5\u8be2series>0+SQLite integrity_check+\u52a8\u6001\u7a7a\u95f2\u7aef\u53e3\u4e0etrap\u6e05\u7406\uff0c\u675c\u7edd\u5047\u7eff"
     },
     {
       "file": "restore_drill_scheduled.sh",
@@ -75,7 +75,7 @@
       "live_path": "/Users/xiamingxing/monitoring/restore_drill_scheduled.sh",
       "sha256": "bc5168eb13eadc6a6da78f5601e06faf9adb0141da6048843a3f3c0214b211eb",
       "captured_at_utc": "2026-12-31T04:40:00Z",
-      "status_note": "active-live 月度恢复演练入口；v2 失败返回非零退出码并原子更新latest.json"
+      "status_note": "active-live \u6708\u5ea6\u6062\u590d\u6f14\u7ec3\u5165\u53e3\uff1bv2 \u5931\u8d25\u8fd4\u56de\u975e\u96f6\u9000\u51fa\u7801\u5e76\u539f\u5b50\u66f4\u65b0latest.json"
     },
     {
       "file": "../../tools/i9_journal_forwarder.py",
@@ -83,7 +83,7 @@
       "live_path": "/usr/local/sbin/i9-journal-forwarder.py",
       "sha256": "aaa9c29b31688b34828dfd5d45acb0d8ca0469f4109e026ec7b4d9ab6f2151d6",
       "captured_at_utc": "2026-12-31T06:25:00Z",
-      "status_note": "active-live i9 journal 实时外发转发端（systemd i9-journal-forwarder.service，128M/10%CPU 上限、2000 行有界队列+断流重连补发）"
+      "status_note": "active-live i9 journal \u5b9e\u65f6\u5916\u53d1\u8f6c\u53d1\u7aef\uff08systemd i9-journal-forwarder.service\uff0c128M/10%CPU \u4e0a\u9650\u30012000 \u884c\u6709\u754c\u961f\u5217+\u65ad\u6d41\u91cd\u8fde\u8865\u53d1\uff09"
     },
     {
       "file": "../../tools/i9_journal_receiver.py",
@@ -91,7 +91,7 @@
       "live_path": "/opt/genesis/monitoring/i9-forensics/receiver.py",
       "sha256": "073242164d3e4a85bab01f4da0f427dfc71281e46d3cf88a8a1421f326d45c60",
       "captured_at_utc": "2026-12-31T06:25:00Z",
-      "status_note": "active-live i9 journal 取证接收端（systemd i9-forensics-receiver.service，LAN 192.168.77.214:15140 仅放行 i9，0600 落盘保留 3 天）"
+      "status_note": "active-live i9 journal \u53d6\u8bc1\u63a5\u6536\u7aef\uff08systemd i9-forensics-receiver.service\uff0cLAN 192.168.77.214:15140 \u4ec5\u653e\u884c i9\uff0c0600 \u843d\u76d8\u4fdd\u7559 3 \u5929\uff09"
     },
     {
       "file": "healthcheck.py",
@@ -99,7 +99,7 @@
       "live_path": "/Users/xiamingxing/monitoring/healthcheck.py",
       "sha256": "fe911da85e755bd44ad0e76da5128ad5ea4438b875800fee73fbe5dbb848331c",
       "captured_at_utc": "2026-12-31T07:57:25Z",
-      "status_note": "active-live unit-mac-04 每日健康检查（端点认证感知、authorized_keys、launchd、observations 与保留期），com.genesis.healthcheck 周期触发",
+      "status_note": "active-live unit-mac-04 \u6bcf\u65e5\u5065\u5eb7\u68c0\u67e5\uff08\u7aef\u70b9\u8ba4\u8bc1\u611f\u77e5\u3001authorized_keys\u3001launchd\u3001observations \u4e0e\u4fdd\u7559\u671f\uff09\uff0ccom.genesis.healthcheck \u5468\u671f\u89e6\u53d1",
       "original_snapshot_sha256": "fe911da85e755bd44ad0e76da5128ad5ea4438b875800fee73fbe5dbb848331c"
     },
     {
@@ -108,7 +108,7 @@
       "live_path": "/Users/xiamingxing/monitoring/metrics_exporter.py",
       "sha256": "e9fee29d308a8e584f25d5a2962a1b8dc5731371f9d4835c6538d2c3c4b55ad9",
       "captured_at_utc": "2026-12-31T07:57:25Z",
-      "status_note": "active-live unit-mac-04 自定义指标 exporter（node + oMLX + launchd + 备份指标），KeepAlive 常驻 127.0.0.1:9100（svc:genesis-metrics-exporter 后端）",
+      "status_note": "active-live unit-mac-04 \u81ea\u5b9a\u4e49\u6307\u6807 exporter\uff08node + oMLX + launchd + \u5907\u4efd\u6307\u6807\uff09\uff0cKeepAlive \u5e38\u9a7b 127.0.0.1:9100\uff08svc:genesis-metrics-exporter \u540e\u7aef\uff09",
       "original_snapshot_sha256": "e9fee29d308a8e584f25d5a2962a1b8dc5731371f9d4835c6538d2c3c4b55ad9"
     },
     {
@@ -117,7 +117,7 @@
       "live_path": "/Users/xiamingxing/monitoring/logship/logship.py",
       "sha256": "49c2c25039a867ba6ea645248cca9784752f3d8ac18d8ab10c6da95c536d1107",
       "captured_at_utc": "2026-12-31T07:57:25Z",
-      "status_note": "active-live unit-mac-04 日志尾部推送到 Loki 的 logship，com.genesis.logship 每 60s 周期执行",
+      "status_note": "active-live unit-mac-04 \u65e5\u5fd7\u5c3e\u90e8\u63a8\u9001\u5230 Loki \u7684 logship\uff0ccom.genesis.logship \u6bcf 60s \u5468\u671f\u6267\u884c",
       "original_snapshot_sha256": "49c2c25039a867ba6ea645248cca9784752f3d8ac18d8ab10c6da95c536d1107"
     },
     {
@@ -126,7 +126,7 @@
       "live_path": "/Users/xiamingxing/monitoring/alerts/sink.py",
       "sha256": "9071e06aa3dfb86c08177b09c653a0b16eab796daa27add8f91a6b300215f87c",
       "captured_at_utc": "2026-12-31T07:57:25Z",
-      "status_note": "active-live unit-mac-04 告警审计 sink（Alertmanager webhook 落 JSONL 并转发中央网关），KeepAlive 常驻 127.0.0.1:9099；快照文件名加 mac04_ 前缀以区别 LXC 的 sink.py",
+      "status_note": "active-live unit-mac-04 \u544a\u8b66\u5ba1\u8ba1 sink\uff08Alertmanager webhook \u843d JSONL \u5e76\u8f6c\u53d1\u4e2d\u592e\u7f51\u5173\uff09\uff0cKeepAlive \u5e38\u9a7b 127.0.0.1:9099\uff1b\u5feb\u7167\u6587\u4ef6\u540d\u52a0 mac04_ \u524d\u7f00\u4ee5\u533a\u522b LXC \u7684 sink.py",
       "original_snapshot_sha256": "9071e06aa3dfb86c08177b09c653a0b16eab796daa27add8f91a6b300215f87c"
     },
     {
@@ -135,7 +135,7 @@
       "live_path": "/Users/xiamingxing/monitoring/observations/sampler.py",
       "sha256": "0a85c62d58b9048a5864238c661d32ee89a2acef1db11d72e5a1097ee6bb79d8",
       "captured_at_utc": "2026-12-31T07:57:25Z",
-      "status_note": "active-live unit-mac-04 T01 observation 采样器（小时级 JSONL 追加），com.genesis.observation-sampler 每 3600s 触发",
+      "status_note": "active-live unit-mac-04 T01 observation \u91c7\u6837\u5668\uff08\u5c0f\u65f6\u7ea7 JSONL \u8ffd\u52a0\uff09\uff0ccom.genesis.observation-sampler \u6bcf 3600s \u89e6\u53d1",
       "original_snapshot_sha256": "0a85c62d58b9048a5864238c661d32ee89a2acef1db11d72e5a1097ee6bb79d8"
     },
     {
@@ -144,7 +144,7 @@
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/i9_forensics_health.py",
       "sha256": "103fd4de1ac2a9af1626f9c714c46a320f866921200e177f381103b2bda8a19a",
       "captured_at_utc": "2026-12-31T15:00:00Z",
-      "status_note": "每 10 分钟 cron i9 取证链健康与修复探针安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+      "status_note": "\u6bcf 10 \u5206\u949f cron i9 \u53d6\u8bc1\u94fe\u5065\u5eb7\u4e0e\u4fee\u590d\u63a2\u9488\u5b89\u88c5\u526f\u672c\uff1bsha256 \u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6\u9489\u6b7b\u4e00\u81f4\uff0cCI \u5f3a\u5236\u6821\u9a8c\u9632\u6f0f\u540c\u6b65"
     },
     {
       "file": "lxc_obs_backup_to_nas.py",
@@ -152,7 +152,7 @@
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py",
       "sha256": "31384ce79f16a6a4452511eb05ea94cf563b395174f4c9bf26c445c092eb0ae1",
       "captured_at_utc": "2027-01-01T06:04:08Z",
-      "status_note": "每日 04:45 cron LXC 异地 NAS 备份脚本安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+      "status_note": "\u6bcf\u65e5 04:45 cron LXC \u5f02\u5730 NAS \u5907\u4efd\u811a\u672c\u5b89\u88c5\u526f\u672c\uff1bsha256 \u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6\u9489\u6b7b\u4e00\u81f4\uff0cCI \u5f3a\u5236\u6821\u9a8c\u9632\u6f0f\u540c\u6b65"
     },
     {
       "file": "lxc_obs_nas_restore_drill.py",
@@ -160,7 +160,7 @@
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_obs_nas_restore_drill.py",
       "sha256": "a006a091519678ea44c467a7c31792daa573eccdd655f8d1189b9479d76f217b",
       "captured_at_utc": "2026-12-31T15:00:00Z",
-      "status_note": "每日 05:52 cron LXC NAS 恢复演练脚本安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
+      "status_note": "\u6bcf\u65e5 05:52 cron LXC NAS \u6062\u590d\u6f14\u7ec3\u811a\u672c\u5b89\u88c5\u526f\u672c\uff1bsha256 \u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6\u9489\u6b7b\u4e00\u81f4\uff0cCI \u5f3a\u5236\u6821\u9a8c\u9632\u6f0f\u540c\u6b65"
     },
     {
       "file": "monitoring_scripts_drift.py",
@@ -168,7 +168,7 @@
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/monitoring_scripts_drift.py",
       "sha256": "90a0922cdb6f0a8e2fc5b69a1aebb2ca69a319711eae8c606a34316e1d772f60",
       "captured_at_utc": "2027-01-01T02:20:28Z",
-      "status_note": "每日 05:23 cron 脚本漂移自检工具自身的安装副本（监控者也被监控）；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步；2027-01-01 新增 exec-host-01 与 fleet-svc-b 代理/看门狗 3 项远程漂移监控"
+      "status_note": "\u6bcf\u65e5 05:23 cron \u811a\u672c\u6f02\u79fb\u81ea\u68c0\u5de5\u5177\u81ea\u8eab\u7684\u5b89\u88c5\u526f\u672c\uff08\u76d1\u63a7\u8005\u4e5f\u88ab\u76d1\u63a7\uff09\uff1bsha256 \u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6\u9489\u6b7b\u4e00\u81f4\uff0cCI \u5f3a\u5236\u6821\u9a8c\u9632\u6f0f\u540c\u6b65\uff1b2027-01-01 \u65b0\u589e exec-host-01 \u4e0e fleet-svc-b \u4ee3\u7406/\u770b\u95e8\u72d7 3 \u9879\u8fdc\u7a0b\u6f02\u79fb\u76d1\u63a7"
     },
     {
       "file": "ts_controlplane_proxy.py",
@@ -176,7 +176,7 @@
       "live_path": "/usr/local/bin/ts_controlplane_proxy.py",
       "sha256": "d02852ae43e4bd9c9bf67219ee0551a432bc95cf117413542126681d07e3411d",
       "captured_at_utc": "2027-01-01T00:46:00Z",
-      "status_note": "exec-host-01 控制面共享代理 ts-controlplane-proxy.service；源 tools/ts_controlplane_proxy.py（含 SIGTERM 秒退修复，2027-01-01 线上实测 restart 12-40ms）"
+      "status_note": "exec-host-01 \u63a7\u5236\u9762\u5171\u4eab\u4ee3\u7406 ts-controlplane-proxy.service\uff1b\u6e90 tools/ts_controlplane_proxy.py\uff08\u542b SIGTERM \u79d2\u9000\u4fee\u590d\uff0c2027-01-01 \u7ebf\u4e0a\u5b9e\u6d4b restart 12-40ms\uff09"
     },
     {
       "file": "ts_controlplane_upstream.py",
@@ -184,7 +184,7 @@
       "live_path": "/usr/local/bin/ts_controlplane_upstream.py",
       "sha256": "d02852ae43e4bd9c9bf67219ee0551a432bc95cf117413542126681d07e3411d",
       "captured_at_utc": "2027-01-01T00:46:00Z",
-      "status_note": "fleet-svc-b LAN 白名单上游 ts-controlplane-upstream-lan.service；内容与 tools/ts_controlplane_proxy.py 同源（2027-01-01 同步秒退修复）"
+      "status_note": "fleet-svc-b LAN \u767d\u540d\u5355\u4e0a\u6e38 ts-controlplane-upstream-lan.service\uff1b\u5185\u5bb9\u4e0e tools/ts_controlplane_proxy.py \u540c\u6e90\uff082027-01-01 \u540c\u6b65\u79d2\u9000\u4fee\u590d\uff09"
     },
     {
       "file": "ts_proxy_watchdog.sh",
@@ -192,23 +192,23 @@
       "live_path": "/usr/local/bin/ts_proxy_watchdog.sh",
       "sha256": "22ddf9c4bf7598c572c1900061922586a1460619bf4be3a4278e6953b875900e",
       "captured_at_utc": "2027-01-01T00:46:00Z",
-      "status_note": "exec-host-01 ts-proxy-watchdog.timer 健康守护；源 tools/ts_proxy_watchdog.sh（含代理 300s 冷却与 --noproxy 防假绿，2027-01-01 线上实测 rc=0）"
+      "status_note": "exec-host-01 ts-proxy-watchdog.timer \u5065\u5eb7\u5b88\u62a4\uff1b\u6e90 tools/ts_proxy_watchdog.sh\uff08\u542b\u4ee3\u7406 300s \u51b7\u5374\u4e0e --noproxy \u9632\u5047\u7eff\uff0c2027-01-01 \u7ebf\u4e0a\u5b9e\u6d4b rc=0\uff09"
     },
     {
       "file": "mac04_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/mac04_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "b26cfd23ac01890a282f459200de7658bfbb0de0deb30dc48ad766f6824638ed",
+      "sha256": "9bfebf69c17f39296168a9811656575771301d87632d33cd6444a510de2adb4b",
       "captured_at_utc": "2027-01-01T10:21:06Z",
-      "status_note": "MBP->mac-04 真 node_exporter 回环隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-mac04-nodeexp-tunnel；2027-01-01 升级监听者身份核对（lsof PID+ps 校验 ssh -L 参数，陌生占口不 kill 不抢起，返回1报错）"
+      "status_note": "MBP->mac-04 \u771f node_exporter \u56de\u73af\u96a7\u9053\u6bcf\u5206\u949f\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff1b\u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-mac04-nodeexp-tunnel\uff1b2027-01-01 \u5347\u7ea7\u76d1\u542c\u8005\u8eab\u4efd\u6838\u5bf9\uff08lsof PID+ps \u6821\u9a8c ssh -L \u53c2\u6570\uff0c\u964c\u751f\u5360\u53e3\u4e0d kill \u4e0d\u62a2\u8d77\uff0c\u8fd4\u56de1\u62a5\u9519\uff09"
     },
     {
       "file": "obs_lxc_prom_forward.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/obs_lxc_prom_forward.sh",
-      "sha256": "d0099c37e287e2bd0a233ee9ce65c71e5d3f769e615c8de0359c831f90b0ff6b",
+      "sha256": "a161975b63cd9003aa664aad87b647ec2c63f16fe17d9f4ee58f486a73c493a4",
       "captured_at_utc": "2027-01-01T06:23:00Z",
-      "status_note": "MBP->LXC obs-01 反向 Prom 隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-obs-lxc-prom-forward"
+      "status_note": "MBP->LXC obs-01 \u53cd\u5411 Prom \u96a7\u9053\u6bcf\u5206\u949f\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff1b\u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-obs-lxc-prom-forward"
     },
     {
       "file": "mac04_node_exporter_loopback.sh",
@@ -216,15 +216,15 @@
       "live_path": "/Users/xiamingxing/.local/bin/mac04_node_exporter_loopback.sh",
       "sha256": "ae73abc59f0066f5940d7bb2f503a2a2f93d3f8b2f09ec69863ed7cd1458b8dc",
       "captured_at_utc": "2027-01-01T06:23:00Z",
-      "status_note": "mac-04 真 node_exporter 回环 19100 每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # node-exporter-loopback-19100"
+      "status_note": "mac-04 \u771f node_exporter \u56de\u73af 19100 \u6bcf\u5206\u949f\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff1b\u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # node-exporter-loopback-19100"
     },
     {
       "file": "lxc_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "20bd753a05c992d97c92a349423d6bd4fa2e7c902b23422672c32a6df1070e6f",
+      "sha256": "4262697d4e2e0caeac07a3316c5ff0a2c39c42a41c90ae1711803618781ce8d2",
       "captured_at_utc": "2027-01-01T10:21:06Z",
-      "status_note": "MBP 回环 node_exporter 隧道守护安装副本（覆盖 LXC 19105-19106 与 VPS 19107-19111，共 7 隧道，远端均 127.0.0.1:9100）；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels；2027-01-01 升级监听者身份核对（lsof PID+ps 校验 ssh -L 参数，陌生占口不 kill 不抢起，返回1报错）"
+      "status_note": "MBP \u56de\u73af node_exporter \u96a7\u9053\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff08\u8986\u76d6 LXC 19105-19106 \u4e0e VPS 19107-19111\uff0c\u5171 7 \u96a7\u9053\uff0c\u8fdc\u7aef\u5747 127.0.0.1:9100\uff09\uff1b\u4e0e tools/ \u540c\u540d\u6e90 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-lxc-nodeexp-tunnels\uff1b2027-01-01 \u5347\u7ea7\u76d1\u542c\u8005\u8eab\u4efd\u6838\u5bf9\uff08lsof PID+ps \u6821\u9a8c ssh -L \u53c2\u6570\uff0c\u964c\u751f\u5360\u53e3\u4e0d kill \u4e0d\u62a2\u8d77\uff0c\u8fd4\u56de1\u62a5\u9519\uff09"
     }
   ]
 }

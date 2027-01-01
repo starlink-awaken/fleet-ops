@@ -1133,6 +1133,11 @@ body {
   display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
   margin-bottom: var(--s3);
 }
+.dom-stale-banner {
+  margin: 0 0 var(--s3); padding: var(--s3) var(--s4);
+  border: 1px solid var(--border-2); border-radius: var(--r-card);
+  background: var(--surface-2); color: var(--ink-2); font-size: var(--fs-13);
+}
 .obs-dom-tabs { display: flex; gap: var(--s1); }
 .obs-dom-tab {
   padding: var(--s1) var(--s3); border-radius: var(--r-chip);

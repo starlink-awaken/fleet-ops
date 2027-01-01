@@ -235,6 +235,20 @@ class UiContract(unittest.TestCase):
         self.assertNotIn("!obsOpen.value && detail.value && (e.key", script)
         self.assertIn('if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }', script)
 
+    def test_domains_projection_carries_and_renders_snapshot_freshness(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn('v-if="domainsStale" class="dom-stale-banner"', text)
+        self.assertIn("const domainsStale = computed(() => {", script)
+        self.assertIn('d.source?.data_state !== "KNOWN" || d.source?.stale', script)
+        self.assertIn('if (d.source?.data_state !== "KNOWN" || d.source?.stale) return true;', script)
+        self.assertIn("domainsStale ? '—' : currentDomain.summary.crit", text)
+        self.assertIn("domainsStale ? '分布已过期，当前状态未知'", text)
+        self.assertIn("domainsStale ? 0 : domShare('crit') + '%'", text)
+        # 观察域留在页内时必须自己轮询, 且只能有一个定时器。
+        self.assertIn("domainsTimer = setInterval(loadDomains, 30000);", script)
+        self.assertNotIn('setInterval(() => { if (tab.value === "domains") loadDomains(); }, 60000)', script)
+
     def test_service_health_sample_expires_locally_before_next_poll(self):
         script = (WEB / "app.js").read_text()
         self.assertIn("const expireServiceHealth = (reading, nowMs) => {", script)

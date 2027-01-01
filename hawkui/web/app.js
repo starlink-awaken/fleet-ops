@@ -1638,12 +1638,28 @@ createApp({
      * 阈值判定在服务端已经按 thresholds.toml 做完, 这里不再造第二套标准。 */
     const domains = ref(null);
     const domainKey = ref("compute");
+    const domainsObservedAt = ref(null);
     async function loadDomains() {
       try {
         const r = await fetch("/api/domains");
-        domains.value = await r.json();
-      } catch { domains.value = null; }
+        if (r.ok === false) throw new Error(`domains ${r.status}`);
+        const body = await r.json();
+        if (!body || typeof body !== "object" || !body.domains) throw new Error("domains malformed");
+        domains.value = body;
+        domainsObservedAt.value = Date.now();
+      } catch { domains.value = null; domainsObservedAt.value = null; }
     }
+    /* 观察域三域的「正常」只是各自样本的投影: 主快照读取失败/过期, 或投影自己已老,
+       都不能把它当当前结论展示。 */
+    const domainsStale = computed(() => {
+      const d = domains.value;
+      if (!d) return true;
+      if (d.source?.data_state !== "KNOWN" || d.source?.stale) return true;
+      const staleAfter = Number.isFinite(d.stale_after_s) && d.stale_after_s > 0 ? d.stale_after_s : 600;
+      const since = (freshnessClock.value - (domainsObservedAt.value ?? 0)) / 1000;
+      const generated = Number.isFinite(d.generated_at) ? freshnessClock.value / 1000 - d.generated_at : Infinity;
+      return since > staleAfter || generated > staleAfter;
+    });
     const domainList = computed(() => Object.values(domains.value?.domains || {}));
     const currentDomain = computed(() => domains.value?.domains?.[domainKey.value] || null);
     const DOM_STATUS_TEXT = { ok: "正常", warn: "关注", crit: "异常", stale: "数据过期", unknown: "未知", none: "未采集" };
@@ -1757,7 +1773,15 @@ createApp({
       if (left <= 10) return "tight";
       return "";
     };
-    watch(tab, v => { if (v === "domains") loadDomains(); });
+    let domainsTimer = null;
+    function syncDomainsPolling() {
+      clearInterval(domainsTimer);
+      domainsTimer = null;
+      if (tab.value !== "domains") return;
+      loadDomains();
+      domainsTimer = setInterval(loadDomains, 30000);
+    }
+    watch(tab, syncDomainsPolling);
     const topoLanes = computed(() => {
       const groups = new Map();
       for (const n of topoVisible.value) {
@@ -2420,10 +2444,9 @@ createApp({
       loadTopo();
       loadFleetTrend();
       loadCenter();
-      if (tab.value === "domains") loadDomains();
       fleetTimer = setInterval(() => { if (tab.value === "overview") loadFleetTrend(); }, 60000);
       topoTimer = setInterval(() => { if (tab.value === "topology") loadTopo(); }, 60000);
-      setInterval(() => { if (tab.value === "domains") loadDomains(); }, 60000);
+      syncDomainsPolling();
       window.addEventListener("keydown", onKeydown);
       window.addEventListener("resize", () => {
         if (topoChart) topoChart.resize();
@@ -2444,6 +2467,7 @@ createApp({
       clearInterval(centerFreshnessTimer);
       clearInterval(freshnessTimer);
       clearInterval(serviceHealthTimer);
+      clearInterval(domainsTimer);
       const pendingServiceHealth = serviceHealthRequest;
       serviceHealthRequest = null;
       pendingServiceHealth?.abort();
@@ -2465,7 +2489,7 @@ createApp({
       topoSelectedLanInfo,
       netLayer, netFacilityDevices, netDeviceRows, netDeviceLabel, netDeviceState, netFacilityCount,
       netSegmentText, netGatewayText, netUnregisteredCount,
-      domains, domainKey, domainList, currentDomain, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
+      domains, domainKey, domainList, currentDomain, domainsStale, domainsObservedAt, domStatusText, domMetricName, domMetricShort, domMetricCalm, domSortedMetrics, domSizeText,
       domGroups, domShare, domMarginText, domMarginClass, domThresholdText,
       serviceHealth, serviceHealthClock, serviceCheckName, serviceCheckResult, obsTone, obsChips,
       serviceObservation, roleObservation, backupObservation, unitObservation, incidentObservation, unitEndpointObservation,

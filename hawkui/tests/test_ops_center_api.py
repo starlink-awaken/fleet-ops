@@ -503,3 +503,26 @@ class OpsBackupEndpointTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body["primary"]["ok"])
         self.assertFalse(body["backup"]["ok"])
 
+
+
+class GuardLedgerFreshnessTests(unittest.TestCase):
+    def test_compact_and_iso_and_spaced_ts_formats_parse(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            f = server.Path(td) / "backup.jsonl"
+            f.write_text('{"ts":"20261231T203005Z","status":"ok"}\n')
+            self.assertEqual(server._ledger_age_seconds(f, server._ledger_ts_epoch("20261231T204005Z")), 600)
+            f.write_text('{"ts": "2027-01-01T01:00:00.000Z", "ok": true}\n')
+            age = server._ledger_age_seconds(f, server._ledger_ts_epoch("2027-01-01T01:02:30Z"))
+            self.assertEqual(age, 150)
+
+    def test_fallback_to_previous_valid_line_and_bad_file_returns_none(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            f = server.Path(td) / "x.jsonl"
+            f.write_text('{"ts":"2027-01-01T01:00:00Z","status":"ok"}\n{"node":"no-ts-here"}\n{"ts":"broken"}\n')
+            now = server._ledger_ts_epoch("2027-01-01T01:05:00Z")
+            self.assertEqual(server._ledger_age_seconds(f, now), 300)
+            f.write_text('not json\n{"ts":"bad"}\n')
+            self.assertIsNone(server._ledger_age_seconds(f, now))
+            self.assertIsNone(server._ledger_age_seconds(server.Path(td) / "missing.jsonl", now))

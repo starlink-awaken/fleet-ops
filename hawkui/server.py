@@ -67,6 +67,40 @@ except ImportError:  # python server.py
 
 HAWKUI_DIR = Path(__file__).resolve().parent
 FLEET_STATE = Path.home() / ".local/state/fleet-ops"
+
+
+def _ledger_ts_epoch(raw: str) -> float | None:
+    from datetime import datetime, timezone
+    s = (raw or "").strip()
+    if not s:
+        return None
+    d = None
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            d = datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.timestamp()
+
+
+def _ledger_age_seconds(path: Path, now: float) -> int | None:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return None
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    for line in reversed(lines[-50:]):
+        m = re.search(r'"ts"\s*:\s*"([^"]+)"', line)
+        if not m:
+            continue
+        epoch = _ledger_ts_epoch(m.group(1))
+        if epoch is not None:
+            return int(now - epoch)
+    return None
 # hub 的 ssh 别名(告警操作转发目标; alerts.json 真源在 hub, 本机副本操作会被 rsync 覆盖)
 HUB_ALIAS = ((Path.home() / ".config/fleet-ops/hub").read_text().strip()
              if (Path.home() / ".config/fleet-ops/hub").exists() else "mini")
@@ -1105,17 +1139,9 @@ async def h_ops_center(request):
             running = None
         age = None
         if ledger.endswith(".jsonl"):
-            f = FLEET_STATE / ledger
-            if f.exists():
-                last = f.read_text(errors="replace").strip().splitlines()[-1] if f.read_text(errors="replace").strip() else ""
-                m = re.search(r'"ts":"([^"]+)"', last)
-                if m:
-                    try:
-                        from datetime import datetime, timezone
-                        d = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-                        age = int(_t.time() - d.timestamp())
-                    except Exception:
-                        pass
+            age = _ledger_age_seconds(FLEET_STATE / ledger, _t.time())
+        elif label == "com.local.fleet-service-probe" and service_sample_at is not None:
+            age = int(_t.time() - service_sample_at)
         guards.append({
             "label": label.replace("com.local.", "").replace("com.genesis.", ""),
             "running": running,

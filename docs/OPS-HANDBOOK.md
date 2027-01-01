@@ -740,6 +740,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **背景（C）**：线上主 Prometheus 的 `rule_files` 指向 `/Users/xiamingxing/monitoring/prometheus-fleet/rules/*.rules.yml`（4 个文件、5 个 groups，`reloadConfigSuccess=True`），此前这些核心告警规则（`FleetTargetDown`、`SLO_*`、`NodeDisk*` 等）仅存于 MBP 本地磁盘，仓内无版本化副本；`*.bak` 后缀文件不匹配 `*.rules.yml` 通配不会被加载。
 - **SSOT 落地**：4 个现役 `.rules.yml` 原样字节入库到 `deploy/prometheus-rules/`（附 `README.md` 回写/SIGHUP 热重载纪律；本实例未启用 `--web.enable-lifecycle`）。配套只读核对工具 `tools/prometheus_rules_drift.py` 与 CI 测试 `tests/test_prometheus_rules_snapshot.py`（校验 YAML 结构、规则名全局唯一、哈希一致/缺失/多出漂移检出）。
 - **当前核对结果**：`python3 tools/prometheus_rules_drift.py` 实测 `{"ok": true, "snapshot_count": 4, "live_count": 4, "issues": []}`，未改动线上任何规则或阈值。
+- **AM 策略漂移纳入 30 分钟自动巡检（2027-01-01，C）**：`fleet-task-audit.sh` 在既有「告警规则与主配置快照漂移」检查后新增 `alertmanager_policy_drift.py` 块（经 AM `/api/v2/status` 的 `config.original` 脱敏配置与 `deploy/alertmanager-config/alertmanager.snapshot.yml` 逐字节比对并拒绝非 `<secret>` 明文 url），输出 `Alertmanager 策略快照漂移: ✅/⚠️` 文本行（只报告不处置，`task-audit.sh` 退出码恒为 0）。共享工作树 `tools/alertmanager_policy_drift.py` 与快照已同步至与 `origin/main` 一致。
 
 ### 15.5.4 `guard-watchdog` 告警发送 URL 路径错误导致全部告警被 404 静默吞掉（2027-01-01 修复，C）
 

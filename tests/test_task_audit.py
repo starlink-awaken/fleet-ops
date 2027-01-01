@@ -204,3 +204,42 @@ class TaskAuditFallbackAndLockTests(unittest.TestCase):
             self.assertIn("跳过本轮", r.stdout)
             self.assertEqual(receipt.read_text(), '{"sentinel": "keep-me"}\n')
             self.assertTrue(lock_dir.is_dir(), "非本实例持有的锁不得被退出 trap 删除")
+
+
+class TaskAuditAmDriftBlockTests(unittest.TestCase):
+    def _run_with_am_rc(self, am_rc):
+        import shutil
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            bindir = base / "bin"
+            frepo = base / "frepo"
+            (home / ".local/state/fleet-ops").mkdir(parents=True)
+            bindir.mkdir()
+            (frepo / "tools").mkdir(parents=True)
+            (frepo / "deploy/alertmanager-config").mkdir(parents=True)
+            shutil.copy2(SCRIPT, frepo / "tools" / "fleet-task-audit.sh")
+            # 伪造缺失其它脚本路径（targets-drift 走 $HOME 下不存在目录自然跳过）
+            stub = frepo / "tools" / "alertmanager_policy_drift.py"
+            stub.write_text(f"import sys\nprint('ok' if {am_rc} == 0 else 'fail')\nsys.exit({am_rc})\n")
+            (frepo / "deploy/alertmanager-config/alertmanager.snapshot.yml").write_text("route: {}\n")
+            fake_ssh = bindir / "ssh"
+            fake_ssh.write_text("#!/bin/sh\ncat >/dev/null 2>/dev/null || true\necho '{\"failed\": [], \"enabled_custom\": 3, \"cron\": 5}'\n")
+            fake_ssh.chmod(0o755)
+            env = dict(os.environ, HOME=str(home), FLEET_OPS_REPO=str(frepo),
+                       PATH=str(bindir) + ":/usr/bin:/bin")
+            r = subprocess.run(["/bin/bash", str(frepo / "tools" / "fleet-task-audit.sh")],
+                               env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out_file = home / ".local/state/fleet-ops/task-audit.jsonl"
+            for line in out_file.read_text().splitlines():
+                if line.strip():
+                    json.loads(line)
+            return r.stdout
+
+    def test_am_policy_drift_ok_reported_cleanly(self):
+        self.assertIn("Alertmanager 策略快照漂移: ✅", self._run_with_am_rc(0))
+
+    def test_am_policy_drift_mismatch_reports_warning_without_failing_audit(self):
+        out = self._run_with_am_rc(1)
+        self.assertIn("Alertmanager 策略快照漂移: ⚠️", out)

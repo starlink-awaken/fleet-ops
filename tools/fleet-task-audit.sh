@@ -197,4 +197,12 @@ if [ -f "$FLEET_REPO/tools/prometheus_rules_drift.py" ] && [ -d "$FLEET_REPO/dep
   fi
 fi
 
+if [ -f "$FLEET_REPO/tools/alertmanager_policy_drift.py" ] && [ -f "$FLEET_REPO/deploy/alertmanager-config/alertmanager.snapshot.yml" ]; then
+  if python3 "$FLEET_REPO/tools/alertmanager_policy_drift.py" >/dev/null 2>&1; then
+    echo "Alertmanager 策略快照漂移: ✅ 线上脱敏策略与仓内快照一致"
+  else
+    echo "Alertmanager 策略快照漂移: ⚠️ 存在策略漂移或 AM 拉取失败（详见 tools/alertmanager_policy_drift.py 输出）"
+  fi
+fi
+
 exit 0

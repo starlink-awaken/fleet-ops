@@ -711,6 +711,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **顺带确认的事实**：告警网关 `alert_gateway.py` 的 `OBS_PUSH_ENABLED=1` 与 `OBS_PUSH_URL` 实测处于开启状态，`push.py` 不按 severity 过滤且网关 `do_POST` 无去重冷却——一旦修好 URL，未做收敛的告警会真实推到手机。正因先做了 `scripts-drift`（仅 `drifted` 报警）与 `i9-forensics-health`（`i9-unreachable` 不重复报警）的语义收敛，本次修复通道后才不会产生派生告警刷屏。
 - **修复内容**：默认 sink 地址改为 `http://genesis-alert-sink.starling-lungfish.ts.net:9099/alert`（支持 `GW_SINK_URL` 覆盖）；curl 加 `--noproxy '*'` 与 `-w '%{http_code}'` 显式捕获 HTTP 状态码，**只有 `rc=0` 且 HTTP 2xx 才记录 `"alert":"sent"`**，否则记录 `"alert":"failed"`（含 `http_code`/`rc`）并 `logger` 报错。同时 `summary` 文案按 `sem_ok` 区分「回执结果异常」与「检查未通过/超龄未产出」（改用 `python3 json.dumps` 防引号注入），并避免双引号内 `$name` 紧邻全角中文括号导致 bash 变量名吞字节触发 `unbound variable`（统一用 `${name}`）。
 - **验证**：本地 35 个单测 + shellcheck 零告警通过；用本地真实 HTTP 服务模拟 sink（只收 `/alert`）实测：`/alert` 200 时记录 `sent` 且服务端收到合法 JSON，`/` 404 时记录 `failed` 且 `/alert` 处理器零调用。
+- **重发节流安全闸（同日补充，已上线实测）**：因该通道绕过 Alertmanager 的 `repeat_interval` 直接进推送网关，`send_alert` 增加按告警 `instance`（即守护名）维度的本地重发冷却，默认 **3600s**（`GW_NOTIFY_COOLDOWN_SEC` 可调），冷却记录默认存 `${GW_STATE}.notify-cooldown`（可用 `GW_NOTIFY_COOLDOWN_FILE` 覆盖）。规则：**仅 HTTP 2xx 确认送达后才写入上次发送时间**，冷却期内重发只记 `"alert":"cooldown_skip"` 且不发 HTTP、不计入 `send_alert_failed`；**发送失败（404/超时）绝不写冷却**，下一轮（10 分钟）立即重试防漏报；冷却文件损坏时 fail-open 发送不吞告警。已用真实本地 HTTP 服务验证连续 3 轮告警服务端仅收到 1 次 POST。
 
 ### 15.5.2 控制面代理秒级停机修复与 `50-` 多路径上行竞速（2027-01-01 早晨，C）
 

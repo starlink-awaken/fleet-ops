@@ -352,6 +352,24 @@ PYEOF
 send_alert() {
   local name="$1" age="$2" sem_ok="${3:-1}"
   [ "$DRY_RUN" -eq 1 ] && return 0
+  local cd_file="${GW_NOTIFY_COOLDOWN_FILE:-${STATE}.notify-cooldown}"
+  local cd_sec="${GW_NOTIFY_COOLDOWN_SEC:-3600}"
+  case "$cd_sec" in ''|*[!0-9]*) cd_sec=3600 ;; esac
+  # 发送节流：仅按「上次成功送达时间」冷却同一告警名，防止绕过 AM 后对同一故障每 10 分钟重复推手机。
+  # 冷却文件不可读/损坏时按未发送处理(fail-open 发送)，绝不因节流文件故障吞掉告警。
+  if python3 - "$cd_file" "$name" "$cd_sec" <<'PYCD'
+import json, sys, time
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+    last = float(data.get(sys.argv[2], 0) or 0)
+    sys.exit(0 if (time.time() - last) < float(sys.argv[3]) else 1)
+except Exception:
+    sys.exit(1)
+PYCD
+  then
+    emit "$name" '"node":"'"$name"'","alert":"cooldown_skip","cooldown_sec":'"$cd_sec"
+    return 0
+  fi
   local sink="${GW_SINK_URL:-http://genesis-alert-sink.starling-lungfish.ts.net:9099/alert}"
   local now end summary
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -366,7 +384,25 @@ send_alert() {
   [ -z "$payload" ] && payload=$(printf '[{"labels":{"alertname":"GuardWatchdogStale","instance":"%s","severity":"warning","team":"observability","source":"guard-watchdog"},"annotations":{"summary":"guard-watchdog alert: %s"}}]' "$name" "$name")
   http_code=$("$CURL_BIN" -s -o /dev/null -w '%{http_code}' --noproxy '*' -m 10 -X POST -H "Content-Type: application/json" -d "$payload" "$sink" 2>/dev/null) && rc=0 || rc=$?
   case "$http_code" in
-    2??) [ "$rc" = "0" ] && emit "$name" '"node":"'"$name"'","alert":"sent","http_code":'"$http_code" && return 0 ;;
+    2??) [ "$rc" = "0" ] && python3 - "$cd_file" "$name" <<'PYCDW'
+import json, os, sys, tempfile
+p, key = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(open(p, encoding="utf-8"))
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+d[key] = __import__("time").time()
+try:
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(p)) or ".")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, p)
+except Exception:
+    pass
+PYCDW
+      emit "$name" '"node":"'"$name"'","alert":"sent","http_code":'"$http_code" && return 0 ;;
   esac
   emit "$name" '"node":"'"$name"'","alert":"failed","http_code":"'"${http_code:-000}"'","rc":'"$rc"
   SEND_FAIL_COUNT=$((SEND_FAIL_COUNT+1))

@@ -209,6 +209,56 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertEqual(row2["sem_ok"], 0)
         self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
 
+    def test_send_alert_throttle_only_counts_successful_delivery_and_scoped_per_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            cd_path = str(Path(td) / "cooldown.json")
+            failing_a = json.dumps({"ts": iso_now(), "ok": False, "status": "failed"}) + "\n"
+            # round 1: sends once
+            logs1, _, calls1 = self.run_gw(
+                {"lxc-obs-nas-backup": failing_a}, state_init="lxc-nas-backup=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path})
+            self.assertTrue(any(l.get("alert") == "sent" for l in logs1), msg=str(logs1))
+            self.assertTrue(len(calls1) >= 1)
+
+            # round 2 within cooldown: skipped without HTTP call and without send failure
+            logs2, _, calls2 = self.run_gw(
+                {"lxc-obs-nas-backup": failing_a}, state_init="lxc-nas-backup=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path})
+            self.assertTrue(any(l.get("alert") == "cooldown_skip" for l in logs2), msg=str(logs2))
+            self.assertEqual(calls2, [], "cooldown 内不得再次发起 HTTP 告警请求")
+            self.assertEqual([l for l in logs2 if l.get("node") == "_summary"][-1].get("send_alert_failed"), 0)
+
+            # round 3 with cooldown=0: sends again (throttle expires)
+            logs3, _, calls3 = self.run_gw(
+                {"lxc-obs-nas-backup": failing_a}, state_init="lxc-nas-backup=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path, "GW_NOTIFY_COOLDOWN_SEC": "0"})
+            self.assertTrue(any(l.get("alert") == "sent" for l in logs3), msg=str(logs3))
+            self.assertTrue(len(calls3) >= 1)
+
+    def test_failed_delivery_does_not_set_cooldown_and_other_names_unaffected(self):
+        with tempfile.TemporaryDirectory() as td:
+            cd_path = str(Path(td) / "cooldown.json")
+            fail_a = json.dumps({"ts": iso_now(), "ok": False, "status": "failed"}) + "\n"
+            # first delivery fails 404 -> must NOT write cooldown
+            logs_fail, _, _ = self.run_gw(
+                {"lxc-obs-nas-backup": fail_a}, state_init="lxc-nas-backup=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path, "FAKE_HTTP_CODE": "404"})
+            self.assertTrue(any(l.get("alert") == "failed" for l in logs_fail))
+            # immediate retry must attempt and succeed (not blocked by failed attempt)
+            logs_ok, _, calls_ok = self.run_gw(
+                {"lxc-obs-nas-backup": fail_a}, state_init="lxc-nas-backup=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path})
+            self.assertTrue(any(l.get("alert") == "sent" for l in logs_ok), msg=str(logs_ok))
+            self.assertTrue(len(calls_ok) >= 1)
+
+            # a DIFFERENT failing name must still alert immediately despite A in cooldown
+            fail_b = json.dumps({"ts": iso_now(), "ok": False, "status": "failed"}) + "\n"
+            logs_b, _, calls_b = self.run_gw(
+                {"lxc-obs-nas-restore-drill": fail_b}, state_init="lxc-nas-restore-drill=5\n",
+                extra_env={"GW_NOTIFY_COOLDOWN_FILE": cd_path})
+            self.assertTrue(any(l.get("node") == "lxc-nas-restore-drill" and l.get("alert") == "sent" for l in logs_b))
+            self.assertTrue(len(calls_b) >= 1)
+
     def test_send_alert_uses_alert_endpoint_and_only_reports_sent_on_2xx(self):
         failing = json.dumps({"ts": iso_now(), "ok": False, "status": "failed"}) + "\n"
         logs_ok, _, calls_ok = self.run_gw(

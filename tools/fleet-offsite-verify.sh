@@ -11,13 +11,11 @@ GRAF_DIR="${OFFSITE_GRAF_DIR:-/volume1/backups/office/grafana-offsite}"
 LOG="${OFFSITE_LOG:-$HOME/.local/state/fleet-ops/offsite-verify.jsonl}"
 mkdir -p "$(dirname "$LOG")"
 
-file_size() { stat -f%z "$1" 2>/dev/null || stat -c%s "$1" 2>/dev/null || echo 0; }
+file_size() {
+  python3 -c 'import os,sys; print(os.path.getsize(sys.argv[1]))' "$1" 2>/dev/null || echo 0
+}
 sha256_of() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
-  else
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
-  fi
+  python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1" 2>/dev/null
 }
 
 record() {

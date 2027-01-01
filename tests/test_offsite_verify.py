@@ -78,9 +78,12 @@ class OffsiteVerifyTest(unittest.TestCase):
         sha_shim.chmod(0o755)
         stat_shim = self.bin / "stat"
         stat_shim.write_text(
-            '#!/bin/sh\n'
-            'if [ "${1:-}" = "-c%s" ]; then shift; exec /usr/bin/stat -f%z "$@"; fi\n'
-            'exec /usr/bin/stat "$@"\n',
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'args = sys.argv[1:]\n'
+            'if args and args[0] == "-c%s": args = args[1:]\n'
+            'for p in args:\n'
+            '    if os.path.exists(p): print(os.path.getsize(p))\n',
             encoding="utf-8",
         )
         stat_shim.chmod(0o755)

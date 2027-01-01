@@ -687,7 +687,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 ### 15.5.3d MBP 干净生产运行时仓 `runtime-repo`（2027-01-01，C）
 
 - **背景**：MBP 开发工作树 `~/Project/fleet-ops` 存在本地分叉提交与多会话在途未提交改动，`sync-fleet-repo.sh` 按 G2 安全门禁拒绝快进；而本机部分工具仍指向工作树路径。为提供不受开发工作区污染的干净运行时副本，建立 `~/.local/share/fleet-ops/runtime-repo`（独立 clone，跟踪 `origin/main`），官方同步器在其上 `--dry-run` 与实跑均返回 `in-sync`。
-- **自动保鲜**：已挂 MBP cron `7,37 * * * *`（带注释 `# fleetops-runtime-repo-sync`，与中枢 0/30 同步错峰），调用官方 `sync-fleet-repo.sh --repo <runtime-repo>`（含 G1–G7 门禁、G4 写前备份、G6 仅 `--ff-only`、G7 派生自检不过自动回滚），日志写 `~/.local/state/fleet-ops/runtime-repo-sync.log`；crontab 变更前备份在 `~/.local/share/fleet-ops/tool-backups/crontab-before-rt-sync-*`。
+- **自动保鲜**：已挂 MBP cron `7,37 * * * *`（带注释 `# fleetops-runtime-repo-sync`，与中枢 0/30 同步错峰），调用官方 `sync-fleet-repo.sh --repo <runtime-repo>`（含 G1–G7 门禁、G4 写前备份、G6 仅 `--ff-only`、G7 派生自检不过自动回滚），行内显式注入本机回环 `http_proxy`/`https_proxy=http://127.0.0.1:7890`（实测无代理变量的最小 cron 环境直连 GitHub fetch 不稳会被同步器判 `remote unreachable` 跳过，加回环代理后最小环境连续实测均 2s 返回 `synced`/`in-sync`），日志写 `~/.local/state/fleet-ops/runtime-repo-sync.log`；crontab 变更前备份在 `~/.local/share/fleet-ops/tool-backups/crontab-before-rt-sync-*`。
 - **当前用途**：供只读核对工具、人工干净环境验证与后续逐步解耦使用；未擅自改动现有 17 个 LaunchAgent 的执行路径（因其中部分脚本在工作树仍有真在途未回写改动）。
 
 ### 15.5.3c 安全维护窗口工具 `MaintenanceMode`（2027-01-01，C）

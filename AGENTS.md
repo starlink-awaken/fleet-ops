@@ -39,7 +39,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`（源 `tools/lxc_obs_backup_to_nas.py`；安装到工作区外防 `git clean` 清理，源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（成功 `status=ok/already-verified` 且 `ok=true`、`nas_verified=true`；`--dry-run` 不写生产回执；源端 PVE 自动回退 tailnet）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
 | LXC NAS 异地备份恢复演练 | cron `# fleetops-lxc-obs-nas-restore-drill` | 每日 05:52 | `~/.local/share/fleet-ops/bin/lxc_obs_nas_restore_drill.py`（源 `tools/lxc_obs_nas_restore_drill.py`；NAS 上隔离目录解包最新 .tgz，验 sha256、内层 3 包文件数、grafana.db `integrity_check`、prometheus 成员数及 `/tmp` 残留为 0） | `lxc-obs-nas-restore-drill.jsonl`（`ok=true` 且 `temp_cleaned=true`；已纳入 guard-watchdog 第 13 项新鲜度守护） |
 | unit-mac-04 本机监控栈备份 | `com.genesis.backup` | 每日 03:30 | `/Users/xiamingxing/monitoring/backup.py`（源 `deploy/monitoring-scripts/backup.py`，sshd 回环兜底读外接卷） | `~/monitoring/backups/backup.log`（`OK` / `PARTIAL`） |
-| unit-mac-04 月度恢复演练 | `com.genesis.restore-drill`（需属主 `sudo launchctl bootstrap` 后才生效） | 每月 1 日 04:30 | `~/monitoring/restore_drill_scheduled.sh` → `restore_real.sh`（源 `deploy/monitoring-scripts/`） | `~/monitoring/restore-drills/latest.json`（`ok=true` 且无残留临时目录） |
+| unit-mac-04 月度恢复演练 | `com.genesis.restore-drill`（LaunchDaemon 已生效，2027-01-01 04:30 已按期自动跑通） | 每月 1 日 04:30 | `~/monitoring/restore_drill_scheduled.sh` → `restore_real.sh`（源 `deploy/monitoring-scripts/`） | `~/monitoring/restore-drills/latest.json`（`ok=true` 且无残留临时目录） |
 
 **Agent 使用方式**：任何备份声称"可用"前，先跑 `tools/fleet-backup-verify.sh` 和 `tools/fleet-offsite-verify.sh`，以回执 JSONL 为准，不以文件存在为准。
 

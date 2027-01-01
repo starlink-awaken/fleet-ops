@@ -28,8 +28,13 @@ if mode == "ps":
         sys.stdout.write(f.read_text() + "\n")
     sys.exit(0)
 if mode == "nc":
+    import time
     port = next((a for a in reversed(args) if a.isdigit()), "")
-    sys.exit(0 if (st / f"up.{port}").exists() else 1)
+    for _ in range(60):
+        if (st / f"up.{port}").exists():
+            sys.exit(0)
+        time.sleep(0.02)
+    sys.exit(1)
 if mode == "ssh":
     lp_arg = args[args.index("-L") + 1] if "-L" in args else ""
     port = lp_arg.split(":")[1] if ":" in lp_arg else ""
@@ -59,7 +64,7 @@ class TunnelKeepaliveBehaviorTests(unittest.TestCase):
                 p = fakebin / name
                 p.write_text(MOCK_CODE, encoding="utf-8")
                 p.chmod(0o755)
-            (fakebin / "sleep").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (fakebin / "sleep").write_text("#!/bin/sh\n/bin/sleep 0.1\n", encoding="utf-8")
             (fakebin / "sleep").chmod(0o755)
 
             raw = script_path.read_text(encoding="utf-8")

@@ -14,8 +14,12 @@
   == 777(十进制)⇒ ⇒ 判「组/他可写」必须取十进制表示的末两位**字符**, 不能 format(mode,'o')。
 """
 import sys
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))

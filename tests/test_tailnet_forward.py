@@ -1,8 +1,12 @@
 """Unit tests for tools/tailnet_forward.py (no network: subprocess is mocked)."""
 import importlib.util
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent

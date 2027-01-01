@@ -1,8 +1,12 @@
 """audit-tailscaled-health.sh --fleet 并行延时复测的耗时与判定一致性测试。"""
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from tempfile import TemporaryDirectory
 
 REPO = Path(__file__).resolve().parent.parent

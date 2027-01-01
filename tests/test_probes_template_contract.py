@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PROBES_DIR = ROOT / "probes.d"

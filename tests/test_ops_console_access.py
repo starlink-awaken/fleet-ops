@@ -9,8 +9,12 @@
 
 import json
 import tempfile
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from unittest import mock
 
 import sys

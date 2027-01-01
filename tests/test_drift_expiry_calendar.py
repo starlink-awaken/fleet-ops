@@ -6,8 +6,12 @@ tencent-light 到期日改了, 日历那一行也不会自己跟着改 ⇒ ⇒ �
 这些用例把"日历必须是真源的投影"这条契约钉死。
 """
 import sys
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

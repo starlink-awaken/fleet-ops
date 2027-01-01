@@ -24,8 +24,12 @@ ssh 任何一台机 ⇒ ⇒ 而它**不报错** ⇒ ⇒ 只看「ssh -G 有结�
 用例 hermetic: 全部在临时目录里造配置/生成段/known_hosts ⇒⇒ 不读任何真机状态。
 """
 import tempfile
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 import sys
 

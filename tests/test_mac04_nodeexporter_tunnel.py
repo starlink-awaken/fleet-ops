@@ -1,7 +1,11 @@
 """mac-04 真 node_exporter 回环部署与 MBP SSH 隧道守护脚本测试（hermetic）。"""
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LOOPBACK_SH = ROOT / "tools" / "mac04_node_exporter_loopback.sh"

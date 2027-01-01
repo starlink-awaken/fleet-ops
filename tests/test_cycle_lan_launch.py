@@ -14,8 +14,12 @@ launchd 周期里用 `uv run --script tools/collect.py` 拉起采集器时, 采�
 (中枢上还有 drift_check 的 collect-launch 检查项做运行期兜底, 本用例是仓内/CI 侧的第一道。)
 """
 import sys
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 

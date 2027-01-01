@@ -4,8 +4,12 @@ import json
 import math
 import os
 import tempfile
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from types import SimpleNamespace
 
 from hawkui.observation import is_stale, project_host, state_age, valid_epoch, passive_snapshot_coverage

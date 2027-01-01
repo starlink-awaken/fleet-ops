@@ -16,8 +16,12 @@ ProgramArguments 必须改为经启动器调用（启动器用**非 Cellar** 的
 
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent

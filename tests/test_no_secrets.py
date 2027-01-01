@@ -1,8 +1,12 @@
 """防止密钥误入仓。仓库是私有的,但"私有"不是理由:历史一旦写进 git 就很难彻底清除。"""
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 

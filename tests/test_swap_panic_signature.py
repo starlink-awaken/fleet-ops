@@ -20,8 +20,12 @@
   ③ 机队真值回放 ⇒ ⇒ 判定结果必须与现场事实一致。
 """
 import sys
+import sys
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))

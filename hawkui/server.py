@@ -1130,7 +1130,7 @@ async def h_ops_center(request):
         ("com.local.fleet-guard-watchdog", "guard-watchdog.jsonl", 1800),
         ("com.local.fleet-task-audit", "task-audit.jsonl", 6000),
         ("com.local.fleet-service-probe", "service-probe.pid", 3600),
-        ("com.genesis.grafana-backup", "backup.jsonl", 108000),
+        ("com.genesis.grafana-backup", "grafana-backup/backup.jsonl", 108000),
     ]:
         if is_mac:
             running = label in _launchd_list
@@ -1139,7 +1139,8 @@ async def h_ops_center(request):
             running = None
         age = None
         if ledger.endswith(".jsonl"):
-            age = _ledger_age_seconds(FLEET_STATE / ledger, _t.time())
+            ledger_path = (FLEET_STATE.parent / ledger) if "/" in ledger else (FLEET_STATE / ledger)
+            age = _ledger_age_seconds(ledger_path, _t.time())
         elif label == "com.local.fleet-service-probe" and service_sample_at is not None:
             age = int(_t.time() - service_sample_at)
         guards.append({

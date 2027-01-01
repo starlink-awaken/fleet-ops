@@ -526,3 +526,31 @@ class GuardLedgerFreshnessTests(unittest.TestCase):
             f.write_text('not json\n{"ts":"bad"}\n')
             self.assertIsNone(server._ledger_age_seconds(f, now))
             self.assertIsNone(server._ledger_age_seconds(server.Path(td) / "missing.jsonl", now))
+
+
+
+class GuardLedgerPathResolutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grafana_backup_ledger_reads_from_sibling_state_dir(self):
+        import tempfile, json
+        from datetime import datetime, timezone
+        from unittest.mock import patch as _patch
+        with tempfile.TemporaryDirectory() as td:
+            base = server.Path(td)
+            fleet_state = base / "fleet-ops"
+            graf_dir = base / "grafana-backup"
+            fleet_state.mkdir()
+            graf_dir.mkdir()
+            (graf_dir / "backup.jsonl").write_text(
+                json.dumps({"ts": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"), "ok": True}) + "\n"
+            )
+            import time
+            old_fs = server.FLEET_STATE
+            server.FLEET_STATE = fleet_state
+            try:
+                resp = await server.h_ops_center(None)
+            finally:
+                server.FLEET_STATE = old_fs
+            body = json.loads(resp.text)
+            gb = next(g for g in body["guards"] if g["label"] == "grafana-backup")
+            self.assertIsNotNone(gb["age_s"], body["guards"])
+            self.assertLess(gb["age_s"], 300)

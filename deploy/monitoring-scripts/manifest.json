@@ -206,7 +206,7 @@
       "file": "obs_lxc_prom_forward.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/obs_lxc_prom_forward.sh",
-      "sha256": "d0099c37e287e2bd0a233ee9ce65c71e5d3f769e615c8de0359c831f90b0ff6b",
+      "sha256": "a161975b63cd9003aa664aad87b647ec2c63f16fe17d9f4ee58f486a73c493a4",
       "captured_at_utc": "2027-01-01T06:23:00Z",
       "status_note": "MBP->LXC obs-01 \u53cd\u5411 Prom \u96a7\u9053\u6bcf\u5206\u949f\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff1b\u4e0e tools/ \u540c\u540d\u6e90\u6587\u4ef6 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-obs-lxc-prom-forward"
     },
@@ -222,7 +222,7 @@
       "file": "lxc_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "20bd753a05c992d97c92a349423d6bd4fa2e7c902b23422672c32a6df1070e6f",
+      "sha256": "61d41842cd910b7294c149605841fb4c92b6998c6e86762b74cfe384cef3c461",
       "captured_at_utc": "2027-01-01T10:21:06Z",
       "status_note": "MBP \u56de\u73af node_exporter \u96a7\u9053\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff08\u8986\u76d6 LXC 19105-19106 \u4e0e VPS 19107-19111\uff0c\u5171 7 \u96a7\u9053\uff0c\u8fdc\u7aef\u5747 127.0.0.1:9100\uff09\uff1b\u4e0e tools/ \u540c\u540d\u6e90 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-lxc-nodeexp-tunnels\uff1b2027-01-01 \u5347\u7ea7\u76d1\u542c\u8005\u8eab\u4efd\u6838\u5bf9\uff08lsof PID+ps \u6821\u9a8c ssh -L \u53c2\u6570\uff0c\u964c\u751f\u5360\u53e3\u4e0d kill \u4e0d\u62a2\u8d77\uff0c\u8fd4\u56de1\u62a5\u9519\uff09"
     }

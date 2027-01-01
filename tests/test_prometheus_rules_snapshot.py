@@ -131,7 +131,11 @@ class PrometheusMainConfigSnapshotTests(unittest.TestCase):
             fake_live.write_text("scrape_configs: []\n")
             self.assertFalse(d.check_config(fake_live)["ok"])
             self.assertEqual(d.check_config(Path(td) / "missing.yml")["issues"][0]["type"], "missing_live_config")
-        r = subprocess.run([sys.executable, str(REPO / "tools/prometheus_rules_drift.py"), "--include-config"],
+        r = subprocess.run([
+            sys.executable, str(REPO / "tools/prometheus_rules_drift.py"), "--include-config",
+            "--rules-dir", str(SNAP),
+            "--config-file", str(REPO / "deploy/prometheus-config/prometheus.yml"),
+        ],
                            check=False, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stdout)
         body = json.loads(r.stdout)

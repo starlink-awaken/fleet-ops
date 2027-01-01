@@ -19,7 +19,6 @@ ALERTED_FILE="$LOG_DIR/.net-heal-alerted"
 ALERT_URL="http://100.75.140.191:9093/api/v2/alerts"
 CRED_U_FILE="$HOME/.config/genesis/prometheus-am.username"
 CRED_P_FILE="$HOME/.config/genesis/prometheus-am.password"
-KEY="$HOME/.ssh/id_ed25519"
 JUMP="${NET_HEAL_JUMP:-xiamingxing@100.124.50.75}"
 TS_BIN="${NET_HEAL_TS_BIN:-$(command -v tailscale 2>/dev/null || echo /opt/homebrew/bin/tailscale)}"
 SSH_BIN="${NET_HEAL_SSH_BIN:-ssh}"
@@ -128,7 +127,7 @@ is_in_ssh_whitelist() {
 # 5s 过紧会把慢路径误判 unreachable。
 probe_9100() {
   local ip="$1"
-  "$CURL_BIN" -s -m 10 "http://$ip:9100/metrics" >/dev/null 2>&1
+  "$CURL_BIN" -s -f --noproxy '*' -m 10 "http://$ip:9100/metrics" >/dev/null 2>&1
 }
 
 # 检查远端 node_exporter 进程是否在跑
@@ -156,7 +155,7 @@ restart_process() {
   local out
   out=$("$SSH_BIN" "${opts[@]}" "$user@$ip" \
     'nohup /usr/bin/prometheus-node-exporter --web.listen-address=0.0.0.0:9100 >/var/log/node_exporter.log 2>&1 & sleep 2; curl -s -m 5 http://127.0.0.1:9100/metrics | head -1' 2>&1)
-  echo "$out" | grep -q "^# HELP"
+  grep -q "^# HELP" <<< "$out"
 }
 
 heal_node() {
@@ -264,9 +263,12 @@ if [ "$DRY_RUN" -eq 0 ] && [ -f "$CRED_U_FILE" ] && [ -f "$CRED_P_FILE" ]; then
     if [ $still_failed -eq 0 ]; then
       payload=$(printf '[{"labels":{"alertname":"NetHealUnreachable","instance":"%s","severity":"warning","team":"observability"},"annotations":{"summary":"网络自愈: 节点已恢复: %s"},"endsAt":"%s"}]' \
         "$node" "$node" "$now")
-      "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
-        -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
+      if "$CURL_BIN" -s -f --noproxy '*' -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+        -d "$payload" "$ALERT_URL" >/dev/null 2>&1; then
         emit "_resolve" "\"status\":\"resolved\",\"target_node\":\"$node\""
+      else
+        emit "_resolve" "\"status\":\"resolve_failed\",\"target_node\":\"$node\""
+      fi
     fi
   done
   # 2) alert：连续两轮失败或已在告警中的节点（每个独立 instance，省略 startsAt 保留首次触发时间）
@@ -283,9 +285,12 @@ alerts = [{
 print(json.dumps(alerts, ensure_ascii=False))
 PYEOF
 )
-    "$CURL_BIN" -s -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
-      -d "$payload" "$ALERT_URL" >/dev/null 2>&1 && \
+    if "$CURL_BIN" -s -f --noproxy '*' -m 10 -X POST -H "Authorization: Basic $AUTH" -H "Content-Type: application/json" \
+      -d "$payload" "$ALERT_URL" >/dev/null 2>&1; then
       emit "_alert" "\"status\":\"sent\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+    else
+      emit "_alert" "\"status\":\"send_failed\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+    fi
   fi
 fi
 

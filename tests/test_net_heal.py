@@ -47,11 +47,11 @@ sys.exit(0)
 
 
 class NetHealTests(unittest.TestCase):
-    def run_heal(self, extra_args=None):
+    def run_heal(self, extra_args=None, curl_script=FAKE_CURL):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             ts = t / "ts"; ts.write_text(FAKE_TS); ts.chmod(0o755)
-            cu = t / "curl"; cu.write_text(FAKE_CURL); cu.chmod(0o755)
+            cu = t / "curl"; cu.write_text(curl_script); cu.chmod(0o755)
             ss = t / "ssh"; ss.write_text(FAKE_SSH); ss.chmod(0o755)
             log_dir = t / "state"
             env = dict(os.environ)
@@ -106,6 +106,13 @@ class NetHealTests(unittest.TestCase):
         self.assertEqual(unk[0]["reason"], "no_ssh_whitelist")
         self.assertFalse(any("99.99.99.99" in c["ip"] for c in calls))
 
+    def test_probe_http_404_not_treated_as_up(self):
+        # 模拟真实 curl 对 HTTP 404 的行为：无 -f 时退出码 0，带 -f 时退出码 22
+        curl_404 = '#!/bin/bash\nfor a in "$@"; do [ "$a" = "-f" ] && exit 22; done\nexit 0\n'
+        ev, _ = self.run_heal(curl_script=curl_404)
+        up_rows = [e for e in ev if e.get("status") == "up"]
+        self.assertEqual(up_rows, [], f"HTTP 404 不得判为 up: {up_rows}")
+
 
 POST_CURL = """#!/bin/bash
 set -u
@@ -116,7 +123,7 @@ for a in "$@"; do
 done
 is_post=0
 for a in "$@"; do [ "$a" = "-X" ] && is_post=1; done
-if [ "$is_post" = "1" ]; then exit 0; fi
+if [ "$is_post" = "1" ]; then exit "${FAKE_POST_RC:-0}"; fi
 case "$*" in
   *100.82.35.75*) exit 0 ;;
   *) exit 1 ;;
@@ -135,7 +142,7 @@ print(json.dumps({"Peer": {str(i): p for i, p in enumerate(peers)}}))
 
 
 class NetHealScopeAlertTests(unittest.TestCase):
-    def _run(self, with_targets_json, runs=1):
+    def _run(self, with_targets_json, runs=1, post_rc=0):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
             ts = t / "ts"; ts.write_text(FAKE_TS_EXTRA); ts.chmod(0o755)
@@ -156,7 +163,8 @@ class NetHealScopeAlertTests(unittest.TestCase):
             env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
                        NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
                        NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(targets_json),
-                       FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"))
+                       FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"),
+                       FAKE_POST_RC=str(post_rc))
             for _ in range(runs):
                 r = _run_guard.run(["/bin/bash", str(SCRIPT)], env=env,
                                    capture_output=True, text=True, timeout=30)
@@ -199,6 +207,15 @@ class NetHealScopeAlertTests(unittest.TestCase):
         self.assertEqual(summary[-1]["checked"], 2)
         for p in posts:
             self.assertIsInstance(p, list)
+
+    def test_alert_post_non2xx_records_send_failed_not_sent(self):
+        ev, posts = self._run(with_targets_json=True, runs=2, post_rc=22)
+        self.assertEqual(len(posts), 1, f"POST 尝试一次（即使 HTTP 失败）: {posts}")
+        alert_rows = [e for e in ev if e.get("node") == "_alert"]
+        self.assertFalse(any(e.get("status") == "sent" for e in alert_rows),
+                         f"HTTP 失败不得记 status=sent: {alert_rows}")
+        self.assertTrue(any(e.get("status") == "send_failed" for e in alert_rows),
+                        f"应有 status=send_failed 回执: {alert_rows}")
 
 
 if __name__ == "__main__":

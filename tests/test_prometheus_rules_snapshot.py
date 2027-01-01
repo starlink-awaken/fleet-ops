@@ -97,3 +97,42 @@ class EmptySnapshotGuardTests(unittest.TestCase):
         r = subprocess.run(["bash", "-n", str(REPO / "tools/fleet-task-audit.sh")],
                            check=False, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+
+
+class PrometheusMainConfigSnapshotTests(unittest.TestCase):
+    def test_prometheus_yml_snapshot_structure_and_no_literal_secrets(self):
+        p = REPO / "deploy/prometheus-config/prometheus.yml"
+        self.assertTrue(p.is_file())
+        doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+        self.assertIn("scrape_configs", doc)
+        self.assertIn("rule_files", doc)
+        self.assertIsInstance(doc["scrape_configs"], list) and len(doc["scrape_configs"]) >= 5
+
+        def walk(o):
+            if isinstance(o, dict):
+                for k, v in o.items():
+                    if k in ("password", "bearer_token", "credentials"):
+                        self.fail(f"快照不得含明文敏感字段 {k}")
+                    walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+        walk(doc)
+
+    def test_check_config_detects_drift_and_cli_flag(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import prometheus_rules_drift as d
+        with tempfile.TemporaryDirectory() as td:
+            fake_live = Path(td) / "prometheus.yml"
+            import shutil
+            shutil.copy2(REPO / "deploy/prometheus-config/prometheus.yml", fake_live)
+            self.assertTrue(d.check_config(fake_live)["ok"])
+            fake_live.write_text("scrape_configs: []\n")
+            self.assertFalse(d.check_config(fake_live)["ok"])
+            self.assertEqual(d.check_config(Path(td) / "missing.yml")["issues"][0]["type"], "missing_live_config")
+        r = subprocess.run([sys.executable, str(REPO / "tools/prometheus_rules_drift.py"), "--include-config"],
+                           check=False, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        body = json.loads(r.stdout)
+        self.assertTrue(body["ok"] and body["config"]["ok"])

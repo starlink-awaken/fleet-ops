@@ -190,10 +190,10 @@ fi
 
 
 if [ -f "$FLEET_REPO/tools/prometheus_rules_drift.py" ] && [ -d "$FLEET_REPO/deploy/prometheus-rules" ]; then
-  if python3 "$FLEET_REPO/tools/prometheus_rules_drift.py" >/dev/null 2>&1; then
-    echo "告警规则快照漂移: ✅ 仓内快照与线上 *.rules.yml 一致"
+  if python3 "$FLEET_REPO/tools/prometheus_rules_drift.py" --include-config >/dev/null 2>&1; then
+    echo "告警规则与主配置快照漂移: ✅ 仓内快照与线上 *.rules.yml 及 prometheus.yml 一致"
   else
-    echo "告警规则快照漂移: ⚠️ 存在规则文件漂移（详见 tools/prometheus_rules_drift.py 输出）"
+    echo "告警规则与主配置快照漂移: ⚠️ 存在配置漂移（详见 tools/prometheus_rules_drift.py --include-config 输出）"
   fi
 fi
 

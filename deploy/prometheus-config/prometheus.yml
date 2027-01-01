@@ -1,0 +1,93 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+rule_files:
+  - /Users/xiamingxing/monitoring/prometheus-fleet/rules/*.rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - 100.75.140.191:9093
+      basic_auth:
+        username_file: /Users/xiamingxing/.config/genesis/prometheus-am.username
+        password_file: /Users/xiamingxing/.config/genesis/prometheus-am.password
+
+scrape_configs:
+  - job_name: "node-exporter-fleet"
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    file_sd_configs:
+      - files:
+          - /Users/xiamingxing/monitoring/prometheus-fleet/file_sd/node-fleet.json
+        refresh_interval: 60s
+  - job_name: "prometheus-fleet-self"
+    basic_auth:
+      username: admin
+      password_file: /Users/xiamingxing/.config/genesis/prometheus-admin-password.txt
+    static_configs:
+      - targets: ["127.0.0.1:9091"]
+  - job_name: "fleet-service-probe"
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["127.0.0.1:9200"]
+        labels:
+          service: service-probe
+          team: observability
+  - job_name: "grafana-fleet"
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["127.0.0.1:3300"]
+        labels:
+          service: grafana
+          team: observability
+
+  - job_name: "obs-stack-federation"
+    honor_labels: true
+    scrape_interval: 60s
+    scrape_timeout: 25s
+    metrics_path: /federate
+    params:
+      match[]:
+        - '{__name__=~"prometheus_.*|alertmanager_.*|grafana_.*|loki_.*|probe_.*|node_.*"}'
+    basic_auth:
+      username: genesis
+      password_file: /Users/xiamingxing/.config/genesis/obs-prometheus-password.txt
+    static_configs:
+      - targets: ["100.96.80.6:9090"]
+        labels:
+          source: obs-01
+          team: observability
+
+  - job_name: hub-domain-observability
+    scrape_interval: 60s
+    scrape_timeout: 20s
+    metrics_path: /metrics
+    static_configs:
+    - targets:
+      - 127.0.0.1:9205
+      labels:
+        scope: hub-six-domains-plus-mesh
+        tier: T2
+  - job_name: obs-board-exporter
+    scrape_interval: 300s
+    scrape_timeout: 20s
+    metrics_path: /metrics
+    static_configs:
+    - targets:
+      - 127.0.0.1:9201
+  - job_name: obs-hub-exporter
+    scrape_interval: 300s
+    scrape_timeout: 30s
+    metrics_path: /metrics
+    static_configs:
+    - targets:
+      - 127.0.0.1:9202
+  - job_name: obs-evidence-exporter
+    scrape_interval: 300s
+    scrape_timeout: 30s
+    metrics_path: /metrics
+    static_configs:
+    - targets:
+      - 127.0.0.1:9203

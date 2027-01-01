@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SNAP_DIR = ROOT / "deploy" / "prometheus-rules"
 DEFAULT_LIVE_DIR = Path.home() / "monitoring/prometheus-fleet/rules"
+SNAP_CONFIG = ROOT / "deploy" / "prometheus-config" / "prometheus.yml"
+DEFAULT_LIVE_CONFIG = Path.home() / "monitoring/prometheus-fleet/prometheus.yml"
 
 
 def _sha(p: Path) -> str:
@@ -42,11 +44,33 @@ def check(rules_dir: Path) -> dict:
     return {"ok": not issues, "snapshot_count": len(snap), "live_count": len(live), "issues": issues}
 
 
+def check_config(live_config: Path) -> dict:
+    snap_sha = _sha(SNAP_CONFIG)
+    live_sha = _sha(live_config)
+    issues = []
+    if snap_sha == "MISSING":
+        issues.append({"scope": "config", "type": "missing_snapshot_config", "file": "prometheus.yml"})
+    elif live_sha == "MISSING":
+        issues.append({"scope": "config", "type": "missing_live_config", "file": "prometheus.yml"})
+    elif snap_sha != live_sha:
+        issues.append({"scope": "config", "type": "hash_mismatch", "file": "prometheus.yml",
+                       "expected": snap_sha, "actual": live_sha})
+    return {"ok": not issues, "expected_sha256": snap_sha, "actual_sha256": live_sha, "issues": issues}
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="核对告警规则快照与线上 *.rules.yml 漂移")
+    ap = argparse.ArgumentParser(description="核对告警规则与可选主配置快照与线上的 SHA-256 漂移")
     ap.add_argument("--rules-dir", default=os.environ.get("PROM_RULES_DIR", str(DEFAULT_LIVE_DIR)))
+    ap.add_argument("--include-config", action="store_true", help="同时核对 prometheus.yml 主配置快照")
+    ap.add_argument("--config-file", default=os.environ.get("PROM_CONFIG_FILE", str(DEFAULT_LIVE_CONFIG)))
     args = ap.parse_args()
     res = check(Path(args.rules_dir))
+    if args.include_config:
+        cres = check_config(Path(args.config_file))
+        res["config"] = cres
+        if not cres["ok"]:
+            res["ok"] = False
+            res["issues"] = res["issues"] + cres["issues"]
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res["ok"] else 1
 

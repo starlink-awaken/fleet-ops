@@ -108,7 +108,7 @@ python3 ~/monitoring/service_drift_check.py
 # VIP 定义端口健康（TSKEY 失效/缺失时降级本地注册表端口清单，结果带 source 字段）
 python3 tools/vip_health.py --json
 
-# 监控脚本快照与线上热改漂移核对（4 远程主机 16 脚本 + MBP 本机 ~/.local/share/fleet-ops/bin 4 个安装副本共 20 项 SHA-256；本机项 CI 强制与 tools/ 源一致；远程主通道失败自动回退；一致且全可达退出码 0）
+# 监控脚本快照与线上热改漂移核对（远程 19 项含 exec-host-01 / fleet-svc-b 代理与看门狗 + MBP 本机 4 个安装副本共 23 项 SHA-256；本机项与 3 个代理/看门狗快照 CI 强制与 tools/ 源一致；远程主通道失败自动回退；一致且全可达退出码 0）
 python3 tools/monitoring_scripts_drift.py
 ```
 

@@ -122,6 +122,23 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(src.read_bytes()).hexdigest(), item["sha256"],
                              f"{item['file']} 仓库 tools/ 源文件已改但 manifest 安装钉值未同步")
 
+    def test_proxy_and_watchdog_entries_match_tools_source(self):
+        manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        expected_sources = {
+            "ts_controlplane_proxy.py": "ts_controlplane_proxy.py",
+            "ts_controlplane_upstream.py": "ts_controlplane_proxy.py",
+            "ts_proxy_watchdog.sh": "ts_proxy_watchdog.sh",
+        }
+        items = [x for x in manifest["scripts"] if x["file"] in expected_sources]
+        self.assertEqual(len(items), 3)
+        for item in items:
+            src = ROOT / "tools" / expected_sources[item["file"]]
+            self.assertTrue(src.is_file(), str(src))
+            self.assertEqual(
+                hashlib.sha256(src.read_bytes()).hexdigest(), item["sha256"],
+                f"{item['file']} 的 tools/ 源已变更，请同步 deploy/monitoring-scripts 快照、manifest 与线上",
+            )
+
     def test_unreachable_host_is_never_reported_as_ok(self):
         with mock.patch.object(self.mod.subprocess, "run", side_effect=self._fake_run_factory(fail_host="100.127.82.84")):
             res = self.mod.run_check()

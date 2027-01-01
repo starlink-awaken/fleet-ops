@@ -285,15 +285,15 @@ check() {
 # cron 驱动的回执（无 launchd job 可 kickstart）：判新鲜度 + 结果语义（ok=false、status=failed/error/dry-run-ok 或 dry_run=true 均算语义失败），连续 2 次异常才告警。
 # 支持回执行以 "ts" 或 "checked_at" 作为时间戳字段。
 check_cron_receipt() {
-  local name="$1" file="$2" maxage="$3" age fails sem
+  local name="$1" file="$2" maxage="$3" mode="${4:-receipt}" age fails sem
   age=$(age_of "$file")
-  # 内容判据：回执最后一行若是含布尔 "ok" 字段的 JSON 对象且为 false，说明定时任务跑通了但结果失败。
-  sem=$(python3 - "$file" <<'PYEOF'
+  sem=$(python3 - "$file" "$mode" <<'PYEOF'
 import json, sys
 try:
     lines = open(sys.argv[1], errors="ignore").read().splitlines()
 except OSError:
     lines = []
+mode = sys.argv[2] if len(sys.argv) > 2 else "receipt"
 found = None
 for line in reversed(lines[-50:]):
     try:
@@ -305,7 +305,9 @@ for line in reversed(lines[-50:]):
         break
 bad_status = ("failed", "error", "dry-run-ok")
 bad = False
-if found is not None:
+if mode == "drift":
+    bad = (found is None) or bool(found.get("drifted"))
+elif found is not None:
     if found.get("ok") is False or found.get("dry_run") is True:
         bad = True
     elif str(found.get("status") or "") in bad_status:
@@ -403,7 +405,7 @@ run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MA
 run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify"
 run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$HOME/.local/state/fleet-ops/i9-forensics-health.jsonl" "$MAX_AGE_I9FORENSICS"
-CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP" drift
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-backup" "$HOME/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "tsdb-backup" "$HOME/.local/state/prometheus-backup/backup.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-restore-drill" "$HOME/.local/state/fleet-ops/lxc-obs-nas-restore-drill.jsonl" "$MAX_AGE_BACKUP"

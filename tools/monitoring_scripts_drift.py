@@ -39,6 +39,14 @@ HOST_TRANSPORTS = {
          "-o", "ConnectTimeout=8", "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"),
          "-o", "IdentitiesOnly=yes", "root@192.168.77.215"], "python3", False,
     ),
+    "exec-host-01 (proxy)": (
+        ["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=8", "root@100.100.39.106"], "python3", False,
+    ),
+    "fleet-svc-b (proxy)": (
+        ["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
+         "-o", "ConnectTimeout=8", "root@100.120.125.119"], "python3", False,
+    ),
 }
 
 REMOTE_PY = (
@@ -71,6 +79,14 @@ FALLBACK_TRANSPORTS = {
         (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=none", "-o", "BatchMode=yes",
           "-o", "ConnectTimeout=8", "-i", str(Path.home() / ".ssh" / "id_ed25519_um870"),
           "-o", "IdentitiesOnly=yes", "root@100.99.19.109"], "python3", False),
+    ],
+    "exec-host-01 (proxy)": [
+        (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=ssh -o BatchMode=yes xiamingxing@100.93.88.38 nc %h %p",
+          "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "root@192.168.77.10"], "python3", False),
+    ],
+    "fleet-svc-b (proxy)": [
+        (["ssh", "-F", "/dev/null", "-o", "ProxyCommand=ssh -o BatchMode=yes xiamingxing@100.93.88.38 nc %h %p",
+          "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "root@192.168.77.208"], "python3", False),
     ],
 }
 

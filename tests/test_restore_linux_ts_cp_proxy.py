@@ -3,9 +3,13 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "restore-linux-tailscaled-cp-proxy.sh"
@@ -60,9 +64,9 @@ class RestoreTsCpProxyTest(unittest.TestCase):
         return env, dd, bak_root, direct
 
     def run_script(self, args, env):
-        return subprocess.run(
+        return _run_guard.run(
             ["bash", str(SCRIPT), *args], capture_output=True, text=True,
-            timeout=20, stdin=subprocess.DEVNULL, env=env,
+            timeout=20, env=env,
         )
 
     def test_happy_path_crosses_window_and_rollback_restores(self):

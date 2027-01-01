@@ -243,6 +243,8 @@ class UiContract(unittest.TestCase):
         self.assertIn('d.source?.data_state !== "KNOWN" || d.source?.stale', script)
         self.assertIn('if (d.source?.data_state !== "KNOWN" || d.source?.stale) return true;', script)
         self.assertIn("domainsStale ? '—' : currentDomain.summary.crit", text)
+        self.assertIn("domainsStale ? '分布已过期，当前状态未知'", text)
+        self.assertIn("domainsStale ? 0 : domShare('crit') + '%'", text)
         # 观察域留在页内时必须自己轮询, 且只能有一个定时器。
         self.assertIn("domainsTimer = setInterval(loadDomains, 30000);", script)
         self.assertNotIn('setInterval(() => { if (tab.value === "domains") loadDomains(); }, 60000)', script)

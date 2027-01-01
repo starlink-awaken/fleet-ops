@@ -490,12 +490,12 @@
     <div id="dom-panel" role="tabpanel" :aria-labelledby="'dom-tab-' + domainKey" tabindex="0">
     <!-- 域内分布带: 一条堆叠条讲清"这域里有多少正常/关注/异常" -->
     <div class="dom-dist" v-if="currentDomain && currentDomain.summary.total" role="img"
-         :aria-label="'正常 ' + currentDomain.summary.ok + ' · 关注 ' + currentDomain.summary.warn + ' · 异常 ' + currentDomain.summary.crit">
-      <span class="dom-dist-seg crit" :style="{width: domShare('crit') + '%'}"></span>
-      <span class="dom-dist-seg warn" :style="{width: domShare('warn') + '%'}"></span>
-      <span class="dom-dist-seg stale" :style="{width: domShare('stale') + '%'}"></span>
-      <span class="dom-dist-seg none" :style="{width: domShare('none') + '%'}"></span>
-      <span class="dom-dist-seg ok" :style="{width: domShare('ok') + '%'}"></span>
+         :aria-label="domainsStale ? '分布已过期，当前状态未知' : ('正常 ' + currentDomain.summary.ok + ' · 关注 ' + currentDomain.summary.warn + ' · 异常 ' + currentDomain.summary.crit)">
+      <span class="dom-dist-seg crit" :style="{width: domainsStale ? 0 : domShare('crit') + '%'}"></span>
+      <span class="dom-dist-seg warn" :style="{width: domainsStale ? 0 : domShare('warn') + '%'}"></span>
+      <span class="dom-dist-seg stale" :style="{width: domainsStale ? 0 : domShare('stale') + '%'}"></span>
+      <span class="dom-dist-seg none" :style="{width: domainsStale ? 0 : domShare('none') + '%'}"></span>
+      <span class="dom-dist-seg ok" :style="{width: domainsStale ? 0 : domShare('ok') + '%'}"></span>
     </div>
     <div class="dom-summary" v-if="currentDomain">
       <span class="dom-sum crit">异常 <b>{{ domainsStale ? '—' : currentDomain.summary.crit }}</b></span>

@@ -195,7 +195,7 @@ except ValueError:
   echo $(( $(date +%s) - t ))
 }
 
-# 语义轮校验：最后一轮（最新 ts 分组）不能是 discover_empty / skip_round / checked=0 空转轮。
+# 语义轮校验：最后一轮（最新 ts 分组；尾部 _alert 独占分组时回退尾部真实节点行）不能是 discover_empty / skip_round / checked=0 空转轮。
 # 防止「回执时间戳很新、但每轮都在跳过或零检查」仍被判 ok。
 round_semantic_ok() {
   local file="$1"
@@ -227,7 +227,17 @@ for s in last_group:
                     sys.exit(1)
             except Exception:
                 pass
+summ_rows = [s for s in parsed if str(s.get("node")) == "_summary"]
+if summ_rows and summ_rows[-1].get("checked") is not None:
+    try:
+        if int(summ_rows[-1]["checked"]) == 0:
+            sys.exit(1)
+    except Exception:
+        pass
 work_rows = [o for o in last_group if str(o.get("node")) not in ("_guard", "_summary", "_alert", "_resolve")]
+if not work_rows:
+    # 尾部 _alert 等元行时间戳略晚独占 max(ts) 分组时，回看尾部真实节点行兜底（不误判健康轮为空轮）
+    work_rows = [o for o in parsed[-60:] if str(o.get("node")) not in ("_guard", "_summary", "_alert", "_resolve") and str(o.get("node") or "") != ""]
 if not work_rows:
     sys.exit(1)
 sys.exit(0)

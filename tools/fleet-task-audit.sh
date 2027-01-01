@@ -23,7 +23,9 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   fi
 fi
 trap 'rm -rf "$TMP_DIR" "$LOCK_DIR" 2>/dev/null || true' EXIT
-: > "$OUT"
+# 先写临时文件最后原子 mv：读端与看门狗绝不看到清空/半截中的 task-audit.jsonl（避免误 kickstart -k 杀掉运行中巡检）
+OUT_TMP="$TMP_DIR/task-audit.out.jsonl"
+: > "$OUT_TMP"
 TMP_PY="$TMP_DIR/meta.py"
 TMP_LIST="$TMP_DIR/nodes.txt"
 
@@ -143,7 +145,7 @@ with open(out_path, "w", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 PYAUDIT
   [ -f "$TMP_DIR/linux_rows.jsonl" ] || : > "$TMP_DIR/linux_rows.jsonl"
-  cat "$TMP_DIR/linux_rows.jsonl" >> "$OUT"
+  cat "$TMP_DIR/linux_rows.jsonl" >> "$OUT_TMP"
   n_up_linux=$(grep -c '"ssh_ok":true' "$TMP_DIR/linux_rows.jsonl" 2>/dev/null || true)
 fi
 
@@ -156,7 +158,8 @@ daemons_total=$(ls /Library/LaunchDaemons/*.plist 2>/dev/null | grep -v com.appl
 mbp_cron=$(crontab -l 2>/dev/null | grep -vc "^#" || true)
 [ -z "$agents_failed" ] && agents_failed="(none)"
 [ -z "$mbp_cron" ] && mbp_cron=0
-echo "{\"ts\":\"$(ts)\",\"node\":\"mbp\",\"type\":\"macos\",\"failed_launchagents\":\"$agents_failed\",\"launchagents_total\":${agents_total:-0},\"launchdaemons_total\":${daemons_total:-0},\"cron_entries\":${mbp_cron:-0}}" >> "$OUT"
+echo "{\"ts\":\"$(ts)\",\"node\":\"mbp\",\"type\":\"macos\",\"failed_launchagents\":\"$agents_failed\",\"launchagents_total\":${agents_total:-0},\"launchdaemons_total\":${daemons_total:-0},\"cron_entries\":${mbp_cron:-0}}" >> "$OUT_TMP"
+mv -f "$OUT_TMP" "$OUT"
 
 # ---- 摘要（文本输出到 stdout，不写入 .jsonl 以保持纯 JSONL）----
 fail_linux=$(grep '"type":"linux"' "$OUT" | grep '"ssh_ok":true' | grep -cv '"failed_services":"(none)"' || true)

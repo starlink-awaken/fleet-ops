@@ -206,6 +206,54 @@ class TaskAuditFallbackAndLockTests(unittest.TestCase):
             self.assertTrue(lock_dir.is_dir(), "非本实例持有的锁不得被退出 trap 删除")
 
 
+class TaskAuditAtomicOutputTests(unittest.TestCase):
+    def test_task_audit_jsonl_not_truncated_mid_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            home = base / "home"
+            bindir = base / "bin"
+            frepo = base / "frepo-empty"
+            (home / ".local/state/fleet-ops").mkdir(parents=True)
+            bindir.mkdir()
+            (frepo / "inventory").mkdir(parents=True)
+            import shutil
+            shutil.copy2(REPO / "inventory" / "hosts.toml", frepo / "inventory" / "hosts.toml")
+            out_file = home / ".local/state/fleet-ops/task-audit.jsonl"
+            out_file.write_text('{"ts":"old-sentinel","node":"sentinel"}\n')
+            marker = base / "ssh-started.marker"
+            fake_ssh = bindir / "ssh"
+            fake_ssh.write_text(
+                "#!/bin/bash\n"
+                "if [ ! -f '" + str(marker) + "' ]; then touch '" + str(marker) + "'; /bin/sleep 1; fi\n"
+                "cat >/dev/null 2>/dev/null || true\n"
+                "echo '{\"failed\": [], \"enabled_custom\": 3, \"cron\": 5}'\n"
+            )
+            fake_ssh.chmod(0o755)
+            wrapper = base / "wrap.sh"
+            snap = base / "midrun-snapshot.json"
+            wrapper.write_text(
+                "#!/bin/bash\n"
+                "set -u\n"
+                "/bin/bash '" + str(SCRIPT) + "' > '" + str(base / "run.out") + "' 2>&1 &\n"
+                "APID=$!\n"
+                "for i in $(seq 1 100); do [ -f '" + str(marker) + "' ] && break; /bin/sleep 0.05; done\n"
+                "cp '" + str(out_file) + "' '" + str(snap) + "'\n"
+                "wait $APID\n"
+                "exit $?\n"
+            )
+            env = dict(os.environ, HOME=str(home), FLEET_OPS_REPO=str(frepo),
+                       PATH=f"{bindir}:/usr/bin:/bin")
+            r = subprocess.run(["/bin/bash", str(wrapper)], env=env, capture_output=True, text=True,
+                               timeout=30, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            mid = snap.read_text()
+            self.assertIn('"sentinel"', mid,
+                          "巡检运行中途不得把正式 task-audit.jsonl 清空暴露给读端")
+            final_lines = [json.loads(l) for l in out_file.read_text().splitlines() if l.strip()]
+            self.assertTrue(len(final_lines) >= 14)
+            self.assertFalse(any(x.get("node") == "sentinel" for x in final_lines))
+
+
 class TaskAuditAmDriftBlockTests(unittest.TestCase):
     def _run_with_am_rc(self, am_rc):
         import shutil

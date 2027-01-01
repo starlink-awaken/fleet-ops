@@ -435,6 +435,26 @@ class GuardWatchdogHardeningTests(GuardWatchdogTests):
         self.assertTrue(any(l.get("node") == "_summary" for l in logs), "超时后仍须完成整轮检查")
 
 
+class GuardWatchdogRoundBoundaryTests(unittest.TestCase):
+    run_gw = GuardWatchdogTests.run_gw
+
+    def test_trailing_alert_row_with_newer_ts_not_treated_as_empty_round(self):
+        t0 = iso_now(-120)
+        t_alert = iso_now(-118)
+        rows = [
+            {"ts": t0, "node": "bot-01", "status": "up"},
+            {"ts": t0, "node": "bot-02", "status": "up"},
+            {"ts": t0, "node": "_summary", "status": "up=23/down=1", "checked": 24},
+            {"ts": t_alert, "node": "_alert", "status": "sent"},
+        ]
+        content = "\n".join(json.dumps(r) for r in rows) + "\n"
+        logs, calls, _ = self.run_gw({"net-heal": content}, kick_map={})
+        nh = [l for l in logs if l.get("node") == "net-heal"][0]
+        self.assertEqual(nh["status"], "ok", msg=f"尾部 _alert 时间戳略晚不应误判空轮: {nh}")
+        self.assertFalse(any(a[0] == "kickstart" and "fleet-net-heal" in a[-1] for a in calls),
+                         "健康轮不应被 kickstart")
+
+
 class GuardWatchdogBackupSemanticTests(unittest.TestCase):
     run_gw = GuardWatchdogTests.run_gw
 

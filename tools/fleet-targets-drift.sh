@@ -31,13 +31,13 @@ for entry in file_sd:
 inst_ips = {}
 try:
     text = open(hosts_toml_path, encoding="utf-8").read()
-    parts = re.split(r'(?m)^\[\[([A-Za-z0-9_]+)\]\]\s*$', text)
+    parts = re.split(r'(?m)^[ \t]*\[\[([A-Za-z0-9_]+)\]\][ \t]*$', text)
     for i in range(1, len(parts) - 1, 2):
         if parts[i] != "host":
             continue
         body = parts[i + 1]
         def val(k, b=body):
-            m = re.search(r'(?m)^' + re.escape(k) + r'\s*=\s*"([^"]*)"', b)
+            m = re.search(r'(?m)^[ \t]*' + re.escape(k) + r'[ \t]*=[ \t]*"([^"]*)"', b)
             return m.group(1) if m else ""
         hid = val("id")
         ips = {x for x in (val("tailnet_ip"), val("lan_ip")) if x}

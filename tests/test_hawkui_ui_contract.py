@@ -194,6 +194,15 @@ class UiContract(unittest.TestCase):
         self.assertIn("topoObservedAt.value = Date.now() / 1000", script)
         self.assertIn("const topoStale = computed(() => overviewSnapshotUnknown.value", script)
 
+    def test_heartbeat_beam_degrades_to_unknown_pattern_when_snapshot_untrusted(self):
+        script = (WEB / "app.js").read_text()
+        text = html()
+        style = css()
+        self.assertIn('if (unknown) tone = "unknown";', script)
+        self.assertIn("状态未知（最近一次快照）", script)
+        self.assertIn(".pulse-seg.unknown", style)
+        self.assertIn("(overviewSnapshotUnknown ? ' · 当前状态未知' : '')", text)
+
     def test_service_health_sample_expires_locally_before_next_poll(self):
         script = (WEB / "app.js").read_text()
         self.assertIn("const expireServiceHealth = (reading, nowMs) => {", script)

@@ -1236,12 +1236,17 @@ createApp({
        每台机一格, 按严重度排 —— 10px 高就回答了"整体是否健康",
        同时是一根导航条: 点哪格跳哪台。 */
     const pulseHosts = computed(() => hosts.value.slice().sort(bySeverity).map(h => {
+      /* 快照未知/过期时横梁不许再按 last-known 状态色冒充当前健康: 换成中性未知纹样,
+         但保留每格跳转导航。 */
+      const unknown = dataState.value !== "KNOWN" || stale.value;
       let tone = "idle";
-      if (h.status === "up" && !isExpectedOffline(h)) tone = "ok";
+      if (unknown) tone = "unknown";
+      else if (h.status === "up" && !isExpectedOffline(h)) tone = "ok";
       else if (h.status === "down" || h.status === "crit") tone = "crit";
       else if (h.status === "warn" || h.status === "timeout" || h.status === "noaccess") tone = "warn";
       else if (isExpectedOffline(h) || isNotCollected(h)) tone = "idle";
-      const label = `${hostLabel(h)} · ${statusText(h)}`;
+      const label = unknown ? `${hostLabel(h)} · 状态未知（最近一次快照）`
+        : `${hostLabel(h)} · ${statusText(h)}`;
       const where = [h.zone ? zoneName(h.zone) : null, h.tier || null].filter(Boolean).join(" · ");
       return { id: h.id, tone, host: h, title: where ? `${label} · ${where}` : label };
     }));

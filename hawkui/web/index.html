@@ -65,7 +65,7 @@
     <!-- 机队心跳横梁: 每台机一格, 按站点顺序排成一条, 独占顶栏第二行获得真实长度。
          高度 12px 回答"整体是否健康"; 点任一格直接跳到那台机; 加载时逐格点亮。 -->
     <div class="pulse-beam" v-if="pulseHosts.length">
-      <div class="fleet-pulse" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台'">
+      <div class="fleet-pulse" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台' + (overviewSnapshotUnknown ? ' · 当前状态未知' : '')">
         <button v-for="(p, pi) in pulseHosts" :key="p.id" class="pulse-seg" :class="p.tone"
                 :style="{'--i': pi}" :title="p.title" :aria-label="p.title" @click="openHost(p.host)"></button>
       </div>

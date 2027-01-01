@@ -115,6 +115,8 @@ function mountDiscovery() {
     get dataState() { return context.__mountedSetup.dataState.value; },
     get receiptAt() { return context.__mountedSetup.hosts.value[0]?.snapshot_received_at; },
     get carriedForward() { return context.__mountedSetup.hosts.value.find(host => host.id === "infra-ops-02")?.carried_forward; },
+    get pulseTones() { return Array.from(context.__mountedSetup.pulseHosts.value, p => p.tone); },
+    get pulseTitles() { return Array.from(context.__mountedSetup.pulseHosts.value, p => p.title); },
     get alertCount() { return context.__mountedSetup.customAlerts.value.length; },
     isFresh(snapshotAt, snapshotAge, samples, now, ttl) { return context.__mountedSetup.isFleetSnapshotFresh(snapshotAt, snapshotAge, samples, now, ttl); },
     get freshnessTick() { return [...intervals.values()].find(({ delay }) => delay === 1000); },
@@ -416,4 +418,28 @@ test('rendered metric summary separates breaches from unreachable or unmeasured 
   await discovery.advanceTo(base + 900001);
   assert.equal(discovery.metricSummaryText(), '健康数未知');
   assert.equal(discovery.relaySummaryText(), null);
+});
+
+test('heartbeat beam shows unknown pattern instead of last-known status when snapshot untrusted', async t => {
+  const discovery = mountDiscovery();
+  t.after(() => discovery.stop());
+  await discovery.mount();
+  // 先推送一份已知的、状态各异的快照。
+  const hosts = {
+    "infra-ops-01": { id: "infra-ops-01", status: "up", observation_age_s: 0 },
+    "infra-ops-02": { id: "infra-ops-02", status: "down", observation_age_s: 0 },
+    "infra-ops-03": { id: "infra-ops-03", status: "crit", observation_age_s: 0 },
+  };
+  await discovery.emit({ type: "snapshot", hosts, ts: base / 1000, age_s: 0, stale_after_s: 900,
+    collection_scope: "full", selected_host_ids: Object.keys(hosts), collector: "test" });
+  assert.deepEqual(discovery.pulseTones, ["crit", "crit", "ok"], 'KNOWN 快照下横梁按当前状态着色');
+  assert.ok(discovery.pulseTitles[2].includes("正常"), 'KNOWN 下用状态文案');
+
+  // 再推一份读取失败/未知的快照 ⇒ 全部格变 unknown 纹样, 不再显示 last-known 状态色。
+  await discovery.pushMalformedState({ dataState: "UNKNOWN" });
+  assert.ok(discovery.pulseTones.length > 0);
+  assert.ok(discovery.pulseTones.every(tone => tone === "unknown"),
+    `未知快照下所有格都必须是 unknown 纹样, 实际 ${JSON.stringify(discovery.pulseTones)}`);
+  assert.ok(discovery.pulseTitles.every(title => title.includes("状态未知")),
+    '未知快照下 title 不得再宣称当前状态');
 });

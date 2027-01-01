@@ -602,5 +602,77 @@ class TcpKeepaliveTests(unittest.TestCase):
         proxy._enable_tcp_keepalive(_NoSock())  # type: ignore[arg-type]
 
 
+class ProxyProcessShutdownTests(unittest.TestCase):
+    def test_sigterm_exits_zero_fast_with_stuck_dns_thread_and_long_lived_clients(self):
+        import json
+        import socket as socket_mod
+        import subprocess
+
+        with socket_mod.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+
+        tools_dir = str(Path(__file__).resolve().parent.parent / "tools")
+        child_src = (
+            "import sys, time, asyncio\n"
+            f"sys.path.insert(0, {tools_dir!r})\n"
+            "import ts_controlplane_proxy as proxy\n"
+            "_orig = proxy.run_server\n"
+            "async def _wrapped(*a, **kw):\n"
+            "    srvs = await _orig(*a, **kw)\n"
+            "    asyncio.get_running_loop().run_in_executor(None, time.sleep, 30)\n"
+            "    return srvs\n"
+            "proxy.run_server = _wrapped\n"
+            f"sys.argv = ['proxy', '--bind', '127.0.0.1', '--port', '{port}']\n"
+            "sys.exit(proxy.main())\n"
+        )
+        driver_src = (
+            "import json, signal, socket, subprocess, sys, time\n"
+            f"child_src = {child_src!r}\n"
+            "p = subprocess.Popen([sys.executable, '-c', child_src], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)\n"
+            f"port = {port}\n"
+            "deadline = time.monotonic() + 5\n"
+            "socks = []\n"
+            "while time.monotonic() < deadline:\n"
+            "    try:\n"
+            "        s = socket.create_connection(('127.0.0.1', port), timeout=0.3)\n"
+            "        socks.append(s)\n"
+            "    except OSError:\n"
+            "        time.sleep(0.05)\n"
+            "        continue\n"
+            "    break\n"
+            "for _ in range(3):\n"
+            "    try:\n"
+            "        socks.append(socket.create_connection(('127.0.0.1', port), timeout=0.3))\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "time.sleep(0.4)\n"
+            "t0 = time.monotonic()\n"
+            "p.send_signal(signal.SIGTERM)\n"
+            "try:\n"
+            "    rc = p.wait(timeout=5)\n"
+            "except subprocess.TimeoutExpired:\n"
+            "    p.kill()\n"
+            "    rc = p.wait(timeout=5)\n"
+            "elapsed = time.monotonic() - t0\n"
+            "for s in socks:\n"
+            "    s.close()\n"
+            "out = p.stdout.read() if p.stdout else ''\n"
+            "print(json.dumps({'rc': rc, 'elapsed': elapsed, 'tail': out[-500:]}))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", driver_src],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(result["rc"], 0, result)
+        self.assertLess(result["elapsed"], 3.5, result)
+
+
 if __name__ == "__main__":
     unittest.main()

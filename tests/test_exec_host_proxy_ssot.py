@@ -128,6 +128,22 @@ class ExecHostProxyUnitContractTests(unittest.TestCase):
             "三条 SOCKS 上行的顺序或数量变了",
         )
 
+    def test_proxy_dropin_50_http_upstream_plus_three_socks_racing(self):
+        """当前线上最高优先级 drop-in 50-：HTTP .208:17894 + 三条健康 SOCKS 并行竞速 + 静默日志。"""
+        path = DROPINS / f"{PROXY_UNIT}.d" / "50-http-upstream-fleet-svc-b.conf"
+        self.assertTrue(path.is_file(), "缺线上生效 drop-in 50- 的仓内落账")
+        content = _read(path)
+        self.assertRegex(content, r"(?m)^ExecStart=$")
+        http_upstreams = re.findall(r"--http-upstream\s+(\S+)", content)
+        upstreams = re.findall(r"--upstream\s+(\S+)", content)
+        self.assertEqual(http_upstreams, ["192.168.77.208:17894"])
+        self.assertEqual(
+            upstreams,
+            ["127.0.0.1:17891", "127.0.0.1:17892", "127.0.0.1:17893"],
+        )
+        self.assertIn("--quiet-allow", content)
+        self.assertNotIn("--no-direct-fallback", content)
+
     def test_tunnel_backoff_dropins_all_set_restart_sec_30(self):
         """三条隧道的退避 drop-in 都必须写 RestartSec=30。"""
         for unit in TUNNEL_UNITS:

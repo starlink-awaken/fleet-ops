@@ -1043,12 +1043,23 @@ def main() -> int:
             except NotImplementedError:
                 pass
         await stop.wait()
-        await shutdown_servers(servers, active_tasks)
+        await shutdown_servers(servers, active_tasks, timeout=1.5)
 
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    clean_stop = False
     try:
-        asyncio.run(_serve())
+        loop.run_until_complete(_serve())
+        clean_stop = True
     except KeyboardInterrupt:
         pass
+    finally:
+        asyncio.set_event_loop(None)
+    if clean_stop:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # 不调用 loop.close()/asyncio.run(): 二者会无界等待默认线程池(阻塞 getaddrinfo)退出
+        os._exit(0)
     return 0
 
 

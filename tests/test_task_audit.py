@@ -117,6 +117,7 @@ class TaskAuditParserTests(unittest.TestCase):
             self.assertEqual(len(linux), 14, msg=str(len(linux)))
             self.assertTrue(all(x["ssh_ok"] for x in linux))
             self.assertTrue(any(x.get("node") == "mbp" for x in rows))
+            self.assertIn("Linux 可采集节点: 14 / 14", r.stdout, msg=r.stdout[-600:])
 
     def test_mbp_failed_launchagents_only_counts_not_running_nonzero(self):
         with tempfile.TemporaryDirectory() as td:

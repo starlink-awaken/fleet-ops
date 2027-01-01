@@ -79,31 +79,72 @@ PYMETA
 n_total=0
 n_up_linux=0
 if python3 -B "$TMP_PY" "$FLEET_REPO/inventory/hosts.toml" > "$TMP_LIST" 2>/dev/null && [ -s "$TMP_LIST" ]; then
-  while IFS='|' read -r name ip ts_ip user; do
-    [ -n "$name" ] || continue
-    n_total=$((n_total + 1))
-    used_ip="$ip"
-    data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=4 -o StrictHostKeyChecking=no "$user@$ip" python3 - 2>/dev/null || true)
-    case "$data" in
-      *'"failed"'*) : ;;
-      *)
-        if [ -n "$ts_ip" ] && [ "$ts_ip" != "$ip" ]; then
-          used_ip="$ts_ip"
-          data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=5 -o StrictHostKeyChecking=no "$user@$ts_ip" python3 - 2>/dev/null || true)
-        fi
-        ;;
-    esac
-    if [ -n "$data" ] && [[ "$data" == *'"failed"'* ]]; then
-      failed=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(",".join(d["failed"]) or "(none)")' <<< "$data" 2>/dev/null || echo unreachable)
-      enabled=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["enabled_custom"])' <<< "$data" 2>/dev/null || echo 0)
-      cronn=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["cron"])' <<< "$data" 2>/dev/null || echo 0)
-    else
-      failed="unreachable"; enabled=0; cronn=0
-    fi
-    local_ssh_ok=true; [ "$failed" = "unreachable" ] && local_ssh_ok=false
-    [ "$local_ssh_ok" = "true" ] && n_up_linux=$((n_up_linux + 1))
-    echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_via_ip\":\"$used_ip\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
-  done < "$TMP_LIST"
+  n_total=$(grep -c . "$TMP_LIST" || echo 0)
+  REMOTE_SNIP="$REMOTE_SNIP" python3 -B - "$TMP_LIST" "$TMP_DIR/linux_rows.jsonl" <<'PYAUDIT'
+import concurrent.futures, datetime, json, os, subprocess, sys
+
+list_path, out_path = sys.argv[1], sys.argv[2]
+remote_snip = os.environ.get("REMOTE_SNIP", "")
+rows_in = []
+with open(list_path, encoding="utf-8") as f:
+    for line in f:
+        line = line.rstrip("\n")
+        if not line.strip():
+            continue
+        parts = line.split("|")
+        while len(parts) < 4:
+            parts.append("")
+        rows_in.append(tuple(parts[:4]))
+
+def probe(row):
+    name, ip, ts_ip, user = row
+    def run_one(addr, cto):
+        try:
+            r = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectionAttempts=1", "-o", f"ConnectTimeout={cto}",
+                 "-o", "StrictHostKeyChecking=no", f"{user}@{addr}", "python3", "-"],
+                input=remote_snip, capture_output=True, text=True, timeout=20, check=False,
+            )
+            d = json.loads(r.stdout) if r.stdout and r.stdout.strip().startswith("{") else None
+            if isinstance(d, dict) and isinstance(d.get("failed"), list):
+                return d, addr
+        except Exception:
+            pass
+        return None, addr
+
+    used_ip = ip
+    d, used_ip = run_one(ip, 4)
+    if d is None and ts_ip and ts_ip != ip:
+        d, used_ip = run_one(ts_ip, 5)
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if d is not None:
+        failed = ",".join(str(x) for x in d.get("failed") or []) or "(none)"
+        try:
+            enabled = int(d.get("enabled_custom") or 0)
+        except Exception:
+            enabled = 0
+        try:
+            cronn = int(d.get("cron") or 0)
+        except Exception:
+            cronn = 0
+        ssh_ok = failed != "unreachable"
+    else:
+        failed, enabled, cronn, ssh_ok = "unreachable", 0, 0, False
+    return {
+        "ts": ts, "node": name, "type": "linux", "ssh_via_ip": used_ip,
+        "ssh_ok": ssh_ok, "failed_services": failed,
+        "enabled_custom_services": enabled, "cron_entries": cronn,
+    }
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+    results = list(ex.map(probe, rows_in))
+with open(out_path, "w", encoding="utf-8") as f:
+    for row in results:
+        f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+PYAUDIT
+  [ -f "$TMP_DIR/linux_rows.jsonl" ] || : > "$TMP_DIR/linux_rows.jsonl"
+  cat "$TMP_DIR/linux_rows.jsonl" >> "$OUT"
+  n_up_linux=$(grep -c '"ssh_ok":true' "$TMP_DIR/linux_rows.jsonl" 2>/dev/null || true)
 fi
 
 # ---- MBP ----

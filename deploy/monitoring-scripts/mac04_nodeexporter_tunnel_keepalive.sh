@@ -1,5 +1,6 @@
 #!/bin/sh
 # MBP -> unit-mac-04 真 node_exporter SSH 回环隧道守护（127.0.0.1:19104 -> mac-04 127.0.0.1:19100，由 MBP crontab 每分钟兜底）
+# 超时后连组杀掉，不留孢子进程
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 # 核对监听者确为本隧道 ssh（防本地端口被其他进程占用造成假绿）；陌生占用不 kill 不起新 ssh，返回 1 报警日志
@@ -24,10 +25,15 @@ nohup /usr/bin/ssh -N -T -o BatchMode=yes -o IdentitiesOnly=no -o ExitOnForwardF
   -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o GatewayPorts=no \
   -L 127.0.0.1:19104:127.0.0.1:19100 xiamingxing@100.106.3.109 \
   >> "$HOME/.local/state/fleet-ops/mac04-nodeexp-tunnel.log" 2>&1 </dev/null &
+ssh_pid=$!
+echo "$ssh_pid" > "$HOME/.local/state/fleet-ops/mac04-nodeexp-tunnel.pid"
 sleep 6
 if nc -z -w 2 127.0.0.1 19104 >/dev/null 2>&1; then
-  echo "$(date -u +%FT%TZ) tunnel 19104 started"
+  echo "$(date -u +%FT%TZ) tunnel 19104 started (pid=$ssh_pid)"
   exit 0
 fi
 echo "$(date -u +%FT%TZ) tunnel 19104 FAILED to listen" >&2
+# 超时后清理整个进程组
+kill "$ssh_pid" 2>/dev/null || true
+kill -TERM "-$ssh_pid" 2>/dev/null || true
 exit 1

@@ -199,6 +199,10 @@ body {
 .pulse-seg.crit { background: var(--crit); opacity: 1; animation: pulse 1.3s ease-in-out infinite; }
 .pulse-seg.idle { background: var(--idle); opacity: .32; }
 .pulse-seg.expected-offline { background: var(--idle); opacity: .2; }
+.pulse-seg.unknown {
+  background: repeating-linear-gradient(45deg, var(--idle), var(--idle) 3px, transparent 3px, transparent 6px);
+  opacity: .65; animation: none;
+}
 
 .tabs button {
   background: none; border: 1px solid transparent; color: var(--ink-3);

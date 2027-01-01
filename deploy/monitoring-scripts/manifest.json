@@ -150,8 +150,8 @@
       "file": "lxc_obs_backup_to_nas.py",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py",
-      "sha256": "af82aa7788cd8e2130bacc5dfaa1a7cdaae685258826d7ededd65aa52a5cae45",
-      "captured_at_utc": "2026-12-31T15:00:00Z",
+      "sha256": "31384ce79f16a6a4452511eb05ea94cf563b395174f4c9bf26c445c092eb0ae1",
+      "captured_at_utc": "2027-01-01T06:04:08Z",
       "status_note": "每日 04:45 cron LXC 异地 NAS 备份脚本安装副本；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步"
     },
     {

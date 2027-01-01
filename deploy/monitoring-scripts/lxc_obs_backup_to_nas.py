@@ -236,19 +236,32 @@ def main() -> int:
             print(json.dumps({"status": "already-verified", "stamp": stamp}))
             return 0
 
-        # 清理可能残留的旧 .part 后再传
-        run_cap(nas_ssh_args() + [f"rm -f '{rdir}/.{stamp}.tgz.part'"])
-        stream_backup(pve_dir, stamp, rdir)
-        if not nas_archive_verified(rdir, stamp):
-            run_cap(nas_ssh_args() + [f"rm -f '{rdir}/{stamp}.tgz' '{rdir}/{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
-            raise RuntimeError("传输后 sha256 / 内层归档复核未通过（已清除 NAS 坏包）")
-        # 取 NAS 上 sha256 留证进回执
-        hr = run_cap(nas_ssh_args() + [f"cd '{rdir}' && cut -d' ' -f1 '{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
-        sha = hr.stdout.decode().strip() if hr.returncode == 0 else ""
-        prune_remote(rdir, keep)
-        append_receipt({"status": "ok", "ok": True, "stamp": stamp, "nas_verified": True, "sha256": sha, "keep": keep})
-        print(json.dumps({"status": "ok", "stamp": stamp, "nas_verified": True}))
-        return 0
+        # 传输/传后复核失败属于可自愈的瞬断场景：有界重试（默认额外 2 次），成功只写一条 ok 回执
+        max_extra = max(0, int(_env("LXC_BK_RETRIES", "2")))
+        backoff = max(0.0, float(_env("LXC_BK_RETRY_BACKOFF_SEC", "20")))
+        max_attempts = max_extra + 1
+        last_err: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                # 每次重试前清理可能残留的旧 .part，保证流写入干净起点
+                run_cap(nas_ssh_args() + [f"rm -f '{rdir}/.{stamp}.tgz.part'"])
+                stream_backup(pve_dir, stamp, rdir)
+                if not nas_archive_verified(rdir, stamp):
+                    run_cap(nas_ssh_args() + [f"rm -f '{rdir}/{stamp}.tgz' '{rdir}/{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
+                    raise RuntimeError("传输后 sha256 / 内层归档复核未通过（已清除 NAS 坏包）")
+                # 取 NAS 上 sha256 留证进回执
+                hr = run_cap(nas_ssh_args() + [f"cd '{rdir}' && cut -d' ' -f1 '{stamp}.tgz.sha256'"], timeout=SSH_TIMEOUT)
+                sha = hr.stdout.decode().strip() if hr.returncode == 0 else ""
+                prune_remote(rdir, keep)
+                extra = {"attempts": attempt} if attempt > 1 else {}
+                append_receipt({"status": "ok", "ok": True, "stamp": stamp, "nas_verified": True, "sha256": sha, "keep": keep, **extra})
+                print(json.dumps({"status": "ok", "stamp": stamp, "nas_verified": True, **extra}))
+                return 0
+            except Exception as exc:
+                last_err = exc
+                if attempt < max_attempts and backoff > 0:
+                    time.sleep(backoff * attempt)
+        raise RuntimeError(f"异地传输共尝试 {max_attempts} 次均失败，最后错误: {last_err}")
     except Exception as exc:
         append_receipt({"status": "failed", "ok": False, "error": str(exc)[:240]})
         print(f"lxc_obs_backup_to_nas FAILED: {exc}", file=sys.stderr)

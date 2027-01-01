@@ -52,6 +52,13 @@ if "pct exec" in cmd:
     sys.exit(subprocess.run(["/bin/bash", "-c", inner], env=dict(os.environ, PATH=os.environ["FAKE_PATH"])).returncode)
 else:
     mapped = cmd.replace("/home/xiamingxing/backups/lxc-obs-monitoring", nas_dir)
+    if mapped.strip().startswith("cat >"):
+        marker = os.environ.get("FAKE_FLAKY_MARKER", "")
+        if marker and not os.path.exists(marker):
+            open(marker, "w").write("1")
+            sys.exit(255)
+        if os.environ.get("FAKE_FAIL_CAT") == "1":
+            sys.exit(255)
     sys.exit(subprocess.run(["/bin/bash", "-c", mapped], stdin=sys.stdin, env=dict(os.environ, PATH=os.environ["FAKE_PATH"])).returncode)
 '''
         self.fake_ssh = self.d / "fake-ssh"
@@ -66,10 +73,16 @@ else:
         sa.chmod(0o755)
         self.shim = shim
 
-    def run_bk(self, mode="ok"):
+    def run_bk(self, mode="ok", extra_env=None):
         env = dict(os.environ, LXC_BK_SSH_BIN=str(self.fake_ssh), FAKE_LXC_SRC=str(self.src),
                    FAKE_NAS_DIR=str(self.nas), FAKE_MODE=mode, FAKE_PATH=str(self.shim) + ":/usr/bin:/bin",
-                   LXC_BK_STATE_DIR=str(self.d / "state"), PATH="/usr/bin:/bin")
+                   LXC_BK_STATE_DIR=str(self.d / "state"), LXC_BK_RETRIES="0", LXC_BK_RETRY_BACKOFF_SEC="0",
+                   PATH="/usr/bin:/bin")
+        # 隔离父环境残留，避免本机真实 LXC_BK_* 环境变量干扰测试
+        env.pop("FAKE_FLAKY_MARKER", None)
+        env.pop("FAKE_FAIL_CAT", None)
+        if extra_env:
+            env.update(extra_env)
         r = _run_guard.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True,
                            timeout=60)
         lines = (self.d / "state" / "lxc-obs-nas-backup.jsonl").read_text().splitlines()
@@ -135,6 +148,47 @@ else:
         self.assertEqual(rec["status"], "failed")
         self.assertEqual(list(self.nas.glob("*.tgz")), [], "内层复核失败后不得把坏包留在 NAS 上")
         self.assertEqual(list(self.nas.glob("*.tgz.sha256")), [])
+
+
+    def test_transient_stream_failure_recovers_on_retry_single_receipt(self):
+        marker = str(self.d / "flaked-once.flag")
+        rc, rec = self.run_bk(extra_env={
+            "FAKE_FLAKY_MARKER": marker,
+            "LXC_BK_RETRIES": "2",
+            "LXC_BK_RETRY_BACKOFF_SEC": "0",
+        })
+        self.assertEqual(rc, 0, rec)
+        self.assertEqual(rec["status"], "ok")
+        self.assertEqual(rec["attempts"], 2)
+        self.assertTrue(os.path.exists(marker))
+        lines = (self.d / "state" / "lxc-obs-nas-backup.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 1, "第一次瞬断不应落 failed 回执，全程只写最终一条 ok")
+        self.assertTrue((self.nas / "20261231-033004.tgz").exists())
+
+    def test_persistent_stream_failure_exhausts_retries_and_single_failed_receipt(self):
+        rc, rec = self.run_bk(extra_env={
+            "FAKE_FAIL_CAT": "1",
+            "LXC_BK_RETRIES": "2",
+            "LXC_BK_RETRY_BACKOFF_SEC": "0",
+        })
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(rec["status"], "failed")
+        self.assertIs(rec.get("ok"), False)
+        self.assertIn("3", rec.get("error", ""))
+        lines = (self.d / "state" / "lxc-obs-nas-backup.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 1, "重试耗尽只写一条 failed 回执，避免失败计数放大")
+        self.assertEqual(list(self.nas.glob("*.tgz")), [])
+        self.assertEqual(list(self.nas.glob("*.part")) + list(self.nas.glob(".*.part")), [])
+
+    def test_hard_source_validation_never_retried(self):
+        rc, rec = self.run_bk(mode="bad_src", extra_env={
+            "LXC_BK_RETRIES": "3",
+            "LXC_BK_RETRY_BACKOFF_SEC": "0",
+        })
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(rec["status"], "failed")
+        self.assertNotIn("共尝试", rec.get("error", ""), "源备份未验收属硬拒绝，不得进入重试循环")
+        self.assertEqual(list(self.nas.glob("*.tgz")), [])
 
 
 if __name__ == "__main__":

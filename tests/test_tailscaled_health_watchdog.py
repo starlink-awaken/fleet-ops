@@ -2,9 +2,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 WATCHDOG = ROOT / "deploy" / "net01" / "tailscaled-health-watchdog.sh"
@@ -73,9 +77,9 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
             env.pop("TAILSCALED_WATCHDOG_HOST", None)
         else:
             env["TAILSCALED_WATCHDOG_HOST"] = pin_host
-        return subprocess.run(
+        return _run_guard.run(
             [str(WATCHDOG)], env=env, text=True, capture_output=True, check=False,
-            stdin=subprocess.DEVNULL, timeout=30,
+            timeout=30,
         )
 
     @staticmethod
@@ -173,9 +177,9 @@ class TailscaledHealthWatchdogTests(unittest.TestCase):
 
     def test_shell_syntax(self):
         for path in (WATCHDOG, INSTALLER):
-            result = subprocess.run(
+            result = _run_guard.run(
                 ["bash", "-n", str(path)], capture_output=True, text=True,
-                stdin=subprocess.DEVNULL, timeout=30,
+                timeout=30,
             )
             self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
 
@@ -238,9 +242,9 @@ class TailscaledHealthWatchdogLaunchdTests(unittest.TestCase):
                 "PATH": f"{self.fake}:{env.get('PATH', '')}",
             }
         )
-        return subprocess.run(
+        return _run_guard.run(
             [str(WATCHDOG)], env=env, text=True, capture_output=True, check=False,
-            stdin=subprocess.DEVNULL, timeout=30,
+            timeout=30,
         )
 
     @staticmethod

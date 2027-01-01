@@ -1,0 +1,24 @@
+"""子进程运行守卫：在测试进程启动时统一拦截 subprocess.run。
+
+由 conftest.py 在 pytest/unittest discovery 时自动加载，使全仓所有
+测试自动获得 fork+exec 死锁防护（见 _run_guard 说明），无需逐文件
+改造 86 个 test 文件。
+
+由 conftest.py 在进程启动时先捕获“真实的 subprocess.run”，再安装守卫；
+任何后续 mock.patch.object(subprocess, "run", ...) 仍会覆盖本守卫，那是
+被测代码的明确选择。
+"""
+import subprocess as _subprocess_module
+
+_real_run = _subprocess_module.run
+
+from . import _run_guard  # noqa: E402
+
+
+def _guarded_run(argv, *args, **kwargs):
+    if isinstance(argv, str):
+        argv = [argv]
+    return _run_guard.run(argv, timeout=kwargs.pop("timeout", 60), **kwargs)
+
+
+_subprocess_module.run = _guarded_run

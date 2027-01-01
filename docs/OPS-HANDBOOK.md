@@ -107,7 +107,7 @@
 
 | 实例 | 入口 / 承载 | 规模与内容 | 正确凭据与告警去向 |
 |---|---|---|---|
-| ① 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；`node-exporter-fleet`(24)、`hub-domain-observability`、`fleet-service-probe`、`obs-*`、`obs-stack-federation` 等；SLO 类告警在这里触发 | `admin` + `~/.config/genesis/prometheus-admin-password.txt`；告警发往 AM VIP `http://100.75.140.191:9093/api/v2/alerts`（累计 sent=21587，已实测投递正常） |
+| ① 主 fleet Prometheus | MBP `127.0.0.1:9091`（`com.worldgenesis.prometheus-fleet`，`fleet-monitor-heal.sh` 守护） | `count(up)`=32；`node-exporter-fleet`、`hub-domain-observability`、`fleet-service-probe`、`obs-*`、`obs-stack-federation`、`omlx-business-exporter` 等；SLO 类告警在这里触发 | `admin` + `~/.config/genesis/prometheus-admin-password.txt`；告警发往 AM VIP `http://100.75.140.191:9093/api/v2/alerts`（累计 sent=21587，已实测投递正常） |
 | ② obs 栈 Prometheus | VIP `genesis-prometheus` → LXC `genesis-obs-01` 本机 `127.0.0.1:9090` | `count(up)`=14；`blackbox`(7)、`blackbox-auth`(2)、`alertmanager`、`grafana`、`loki`、`omlx-metrics`、`prometheus`；自身 firing 仅 `Watchdog` | `~/.config/genesis/obs-prometheus-auth.txt`（**整行 `user:pass`** 传给 `curl -u`）；告警发往本机 `127.0.0.1:9093` |
 | ③ mac-04 本地 Prometheus | `unit-mac-04` 本机 `127.0.0.1:9090`（`com.genesis.prometheus`，**不进 VIP**） | `count(up)`=12（清理后 12 个活跃 target 全 up）；`omlx-metrics`→`127.0.0.1:9100`（真 oMLX exporter）、`prometheus`、`alertmanager`、`loki`、`blackbox`(6)、`blackbox-auth`(2) | 凭据在 mac-04 `~/monitoring/prometheus/prometheus.yml` 的 `basic_auth`（`username: genesis`）；⚠ **其配置没有 `alerting` 段，本机评估出的告警不会发往任何 AM**（告警孤岛） |
 
@@ -121,9 +121,10 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 
 **两套同名 `omlx-metrics` 与 `genesis-metrics-exporter` VIP（最易误读）**：
 - 在 **② LXC** 上，`omlx-metrics` job 的 target 是 `genesis-metrics-exporter.starling-lungfish.ts.net:9100`，而 VIP `svc:genesis-metrics-exporter` 由 **unit-ops-01** 发布 → `unit-ops-01:9100` 的 **node_exporter**（`node_uname_info.nodename="unit-ops-01"`）⇒ ② 里 **`count({__name__=~"omlx_.+"})` = 0**，`up{job="omlx-metrics"}==1` 只证明 ops-01 的 node_exporter 在线。
-- 在 **③ mac-04 本地** 上，`omlx-metrics` job 抓的是 `127.0.0.1:9100` 的 `~/monitoring/metrics_exporter.py`（KeepAlive 常驻、已纳入 16 项脚本漂移清单），**确实抓到了 oMLX 指标**：`omlx_healthy=1`、`omlx_model_count=2`、`omlx_aliases=20`、`genesis_service_up` 等序列都在。
-  - 勘误（2026-12-31 早前版本手册误写「两套 Prometheus 都没抓 metrics_exporter.py」）：当时漏查了 mac-04 本地这第三套实例，**实际它在本机已被 ③ 采集**；准确结论是「仅 ③ 本机有，① 与 ② 的 `omlx_*` 序列为 0（未被联邦汇总）」。
-  - 若要评估 oMLX 指标，需要到 ③ 本机查，或把 ③ 的 omlx 指标联邦/抓取接入 ①（改 scrape 配置须走变更纪律）。
+- 在 **③ mac-04 本地** 上，`omlx-metrics` job 抓的是 `127.0.0.1:9100` 的 `~/monitoring/metrics_exporter.py`（KeepAlive 常驻、已纳入 `deploy/monitoring-scripts` 漂移清单），产出 `omlx_healthy`、`omlx_model_count`、`omlx_aliases`、`genesis_service_up` 等序列。
+- **① 主 fleet 已直连采集真实 oMLX exporter（2027-01-01 实测上线，C）**：独立 job `omlx-business-exporter` 抓 `http://100.106.3.109:9100/metrics`（mac-04 tailnet IP，不经 VIP、不抓错成 node_exporter），带 `host="unit-mac-04", service="omlx"` 标签；经 SIGHUP 热加载（零进程重启），实测 `up=1`、`omlx_healthy=1`、`omlx_model_count=2`、`omlx_aliases=20` 均已在 MBP `9091` 可查。
+  - 评估 oMLX 业务健康直接在 **① MBP `9091`** 查 `{job="omlx-business-exporter"}` 即可；② LXC 的 `omlx-metrics` 仍指向 ops-01 node_exporter，勿混用。
+  - 告警影响面：`FleetTargetDown` 表达式限定 `job="node-exporter-fleet"`，不覆盖本 job；本次未改任何告警规则或阈值，③ 的告警孤岛状态也未改动。
 
 **判探针健康用 `probe_success`，不要看 blackbox 的 `up`**：
 - blackbox job 的 `up` 只表示「Prometheus 抓到了 blackbox_exporter」，目标挂了它照样是 1；真实探针结果看 `probe_success`（认证探针在 `blackbox-auth`）。

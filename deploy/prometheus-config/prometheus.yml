@@ -91,3 +91,13 @@ scrape_configs:
     static_configs:
     - targets:
       - 127.0.0.1:9203
+  - job_name: omlx-business-exporter
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - 100.106.3.109:9100
+        labels:
+          host: unit-mac-04
+          service: omlx

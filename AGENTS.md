@@ -44,7 +44,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 | 项 | Label | 周期 | 脚本 | 回执 |
 |---|---|---|---|---|
-| Grafana 备份 | `com.genesis.grafana-backup` | 04:30 | `~/.local/bin/grafana-backup.sh` | `~/.local/state/grafana-backup/backup.jsonl` |
+| Grafana 备份 | `com.genesis.grafana-backup` | 04:30 | `~/.local/bin/grafana-backup.sh`（异机 `.db`/config 独立 `.part` 原子推送 + SHA-256 核验 + 有界重试） | `~/.local/state/grafana-backup/backup.jsonl` |
 | TSDB 备份 | `com.genesis.prometheus-tsdb-backup` | 05:10 | `~/.local/bin/prometheus-tsdb-backup.sh`（本地打包校验；异机推送走 `.part` 原子替换 + SHA-256 核验 + 有界重试，见 `offsite.jsonl`） | `~/.local/state/prometheus-backup/backup.jsonl` |
 | 配置快照 | `com.genesis.config-snapshot` | 05:20 | `tools/fleet-config-snapshot.sh` | `change-snapshots/` |
 | 配置同步 obs-01 | `com.genesis.config-sync` | 05:30 | `tools/fleet-config-sync.sh` | `config-sync.jsonl` |

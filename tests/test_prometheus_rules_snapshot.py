@@ -73,3 +73,27 @@ class PrometheusRulesSnapshotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class EmptySnapshotGuardTests(unittest.TestCase):
+    def test_empty_snapshot_dir_does_not_report_untracked_flood(self):
+        sys.path.insert(0, str(REPO / "tools"))
+        import prometheus_rules_drift as d
+        with tempfile.TemporaryDirectory() as td:
+            orig = d.SNAP_DIR
+            d.SNAP_DIR = Path(td) / "no-snap-dir"
+            try:
+                res = d.check(Path(td))
+            finally:
+                d.SNAP_DIR = orig
+            self.assertFalse(res["ok"])
+            self.assertTrue(any(i["type"] == "empty_snapshot" for i in res["issues"]))
+            self.assertFalse(any(i["type"] == "untracked_live" for i in res["issues"]))
+
+    def test_task_audit_script_contains_rules_drift_block(self):
+        text = (REPO / "tools/fleet-task-audit.sh").read_text(encoding="utf-8")
+        self.assertIn("prometheus_rules_drift.py", text)
+        r = subprocess.run(["bash", "-n", str(REPO / "tools/fleet-task-audit.sh")],
+                           check=False, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, r.stderr)

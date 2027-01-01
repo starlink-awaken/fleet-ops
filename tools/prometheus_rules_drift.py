@@ -26,6 +26,8 @@ def _sha(p: Path) -> str:
 def check(rules_dir: Path) -> dict:
     snap = {p.name: _sha(p) for p in sorted(SNAP_DIR.glob("*.rules.yml")) if p.is_file()}
     issues: list[dict] = []
+    if not snap:
+        issues.append({"type": "empty_snapshot", "dir": str(SNAP_DIR)})
     live = {p.name: _sha(p) for p in rules_dir.glob("*.rules.yml") if p.is_file()} if rules_dir.is_dir() else {}
     if not rules_dir.is_dir():
         issues.append({"type": "missing_rules_dir", "dir": str(rules_dir)})

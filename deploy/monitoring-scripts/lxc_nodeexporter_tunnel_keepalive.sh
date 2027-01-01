@@ -7,7 +7,19 @@ ensure_tunnel() {
   lp="$1"
   target="$2"
   keyf="$3"
-  if lsof -nP -iTCP:"$lp" -sTCP:LISTEN >/dev/null 2>&1 || nc -z -w 1 127.0.0.1 "$lp" >/dev/null 2>&1; then
+  mkdir -p "$HOME/.local/state/fleet-ops"
+  lpid=$(lsof -nP -tiTCP:"$lp" -sTCP:LISTEN 2>/dev/null | head -n 1)
+  if [ -n "$lpid" ]; then
+    largs=$(ps -p "$lpid" -o args= 2>/dev/null || true)
+    case "$largs" in
+      *ssh*"127.0.0.1:${lp}:127.0.0.1:9100"*"$target"*) return 0 ;;
+      *ssh*"$target"*"127.0.0.1:${lp}:127.0.0.1:9100"*) return 0 ;;
+      *)
+        echo "$(date -u +%FT%TZ) port ${lp} occupied by unexpected listener pid=$lpid, not touching it" >&2
+        return 1 ;;
+    esac
+  fi
+  if nc -z -w 1 127.0.0.1 "$lp" >/dev/null 2>&1; then
     return 0
   fi
   mkdir -p "$HOME/.local/state/fleet-ops"

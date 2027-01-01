@@ -38,7 +38,8 @@ class LxcNodeExporterTunnelTests(unittest.TestCase):
         for needle in (
             "-o ServerAliveInterval=15", "-o ServerAliveCountMax=3",
             "-o ExitOnForwardFailure=yes", "-o GatewayPorts=no", "</dev/null",
-            "lsof -nP -iTCP:",
+            "lsof -nP -tiTCP:",
+            "ps -p",
         ):
             self.assertIn(needle, text)
 

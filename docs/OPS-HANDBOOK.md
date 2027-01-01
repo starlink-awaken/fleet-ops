@@ -194,6 +194,12 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 - **Prometheus 与面板口径**：① 新增独立 job **`node-exporter-vps`** 抓这 5 个隧道目标并钉 `instance` 为台账 `id`（`tencent-sv`、`hk-vm`、`tencent-sh`、`bj-aly`、`bd-bj`），实测 **5/5 `up=1`**；同时把 `hk-vm` 从 `node-fleet.json` 移除，**不再通过公网 `143.203.52.36:9100` 明文拉取指标**（`node-fleet.json` 由 24 减至 23 组，`fleet-targets-drift.sh` `removed=0` ✅，`node-exporter-fleet` 的 `up=0` 仍只有 i9）。本 job 独立于 `node-exporter-fleet`，不进入其 SLO 分母、未改任何告警规则或阈值。
 - **面板与后续安全收敛建议**：LXC Grafana 与 MBP `3300` 的 `fleet-overview`/`fleet-alerts`/`node-detail`（含变量）选择器已统一扩展为 `job=~"node-exporter-fleet|node-exporter-mac04|node-exporter-containers|node-exporter-vps"`（LXC 字段级读回 7/7、3/3、11/11 实测通过）。**安全建议（P，未改防火墙）**：既然主 Prometheus 已不再抓公网 `143.203.52.36:9100`，属主可在云安全组/主机防火墙把 `hk-vm` 公网 `9100` 关闭（消除无鉴权指标公网暴露），本次按红线未自行变更。
 
+### 3.11 本地 `-L` 隧道守护防「端口被占假绿」身份核对（2027-01-01 上线，C）
+
+- **隐患**：`mac04_nodeexporter_tunnel_keepalive.sh` 与 `lxc_nodeexporter_tunnel_keepalive.sh` 原先只要 `lsof` 看到本地端口有监听（或 `nc` 能连通）就返回 0 视为健康——若本地回环端口被其他进程（如临时 http.server、别的转发）占用，守护会永远误判「隧道正常」而不再拉起隧道。
+- **修复**：改为用 `lsof -tiTCP:<port>` 取监听 PID，再用 `ps -p <pid> -o args=` 核对命令行中**同时包含 `ssh`、精确 `-L 127.0.0.1:<lp>:127.0.0.1:9100`（mac-04 为 `19104:...:19100`）转发参数与目标主机**才返回 0；若监听 PID 命令行不匹配（陌生进程占口或同端口但转发目标不对的错配），只向 stderr 记录 `unexpected listener` 并返回 `1`，**绝不调用 `kill`、绝不另起 ssh 抢占端口**（不会干扰其他程序）。仅当 `lsof` 读不到 PID 但 `nc` 可连时才保守视为在跑（与仓库既有 lsof 权限盲区兼容口径一致）。反向 `-R` 脚本 `obs_lxc_prom_forward.sh` 本来就查远端 `nc` 端到端端口，无此问题，未改动。
+- **验证（C）**：新增 `tests/test_tunnel_keepalive_behavior.py` 行为级 hermetic mock 测试（mock `lsof`/`ps`/`nc`/`ssh`/`kill`，脚本临时副本内将绝对路径 `/usr/bin/ssh` 也替换为 mock 防误连真机），覆盖「精确匹配不误拉起、转发端口不对识别为错配、陌生进程占口不 kill 不拉起、端口空闲正常拉起」四场景；26 个相关测试全绿，两脚本 `shellcheck -s sh` 0 告警，真实 MBP 运行两脚本 `rc=0` 且各端口监听 ssh 进程仍为 1 个无重复。安装副本与 manifest sha 已同步，未改任何隧道参数或 crontab 行。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

@@ -37,7 +37,8 @@ class Mac04NodeExporterTunnelTests(unittest.TestCase):
         self.assertIn("-o GatewayPorts=no", text)
         self.assertIn("</dev/null", text)
         # 幂等守护：已监听直接退出，避免重复拉起抢占端口
-        self.assertIn("if lsof -nP -iTCP:19104 -sTCP:LISTEN", text)
+        self.assertIn("lsof -nP -tiTCP:19104 -sTCP:LISTEN", text)
+        self.assertIn('ps -p "$LPID" -o args=', text)
         self.assertIn("exit 0", text)
 
 

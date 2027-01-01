@@ -198,9 +198,9 @@
       "file": "mac04_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/mac04_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "e28967700a3ec8cceda485da285aecb2b2237d08b07d33af08ccd01fb247f623",
-      "captured_at_utc": "2027-01-01T06:23:00Z",
-      "status_note": "MBP->mac-04 真 node_exporter 回环隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-mac04-nodeexp-tunnel"
+      "sha256": "b26cfd23ac01890a282f459200de7658bfbb0de0deb30dc48ad766f6824638ed",
+      "captured_at_utc": "2027-01-01T10:21:06Z",
+      "status_note": "MBP->mac-04 真 node_exporter 回环隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-mac04-nodeexp-tunnel；2027-01-01 升级监听者身份核对（lsof PID+ps 校验 ssh -L 参数，陌生占口不 kill 不抢起，返回1报错）"
     },
     {
       "file": "obs_lxc_prom_forward.sh",
@@ -222,9 +222,9 @@
       "file": "lxc_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "3b96b16d1412baebe56932ed65053f7d8a7e3c9345c7fce6584ce7446da9f4b8",
-      "captured_at_utc": "2027-01-01T10:07:19Z",
-      "status_note": "MBP 回环 node_exporter 隧道守护安装副本（覆盖 LXC 19105-19106 与 VPS 19107-19111，共 7 隧道，远端均 127.0.0.1:9100）；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels"
+      "sha256": "20bd753a05c992d97c92a349423d6bd4fa2e7c902b23422672c32a6df1070e6f",
+      "captured_at_utc": "2027-01-01T10:21:06Z",
+      "status_note": "MBP 回环 node_exporter 隧道守护安装副本（覆盖 LXC 19105-19106 与 VPS 19107-19111，共 7 隧道，远端均 127.0.0.1:9100）；与 tools/ 同名源 sha256 一致，crontab 标记 # fleetops-lxc-nodeexp-tunnels；2027-01-01 升级监听者身份核对（lsof PID+ps 校验 ssh -L 参数，陌生占口不 kill 不抢起，返回1报错）"
     }
   ]
 }

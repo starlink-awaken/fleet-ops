@@ -606,7 +606,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - 同期 MBP crontab 中针对 12-30 已退役 SOCKS5 拓扑的 `ts_socks5_tunnel_check.py --notify` 已退役（备份 `~/.local/state/fleet-ops/crontab-backups/crontab.bak-20261231T112224Z`）。
 
 **守护的守护覆盖范围（`com.local.fleet-guard-watchdog`，10 min，13 项检查）**：
-- launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
+- launchd 守护回执（net-heal、task-audit、tailscale-guard、grafana-backup、backup-verify、offsite-verify）：判新鲜度与语义轮（`discover_empty` / `checked=0` 空转判失败；2027-01-01 加固 `847de1e`：新增拒绝最新 `_summary.checked==0`，且当尾部 `_alert` 等元行时间戳略晚独占 `max(ts)` 分组导致 `work_rows` 为空时，回退取尾部最近真实节点行兜底，根治近 20 轮中 8 次健康轮被误判 stale 并无谓 `kickstart` net-heal）；异常先 `launchctl kickstart` 自拉，连续 2 次失败才向 alert-sink 发 `GuardWatchdogStale`。另有 grafana 常驻进程在跑检查、本机 tailscale `_guard` 连续 ≥3 轮判异常。
 - cron 回执判据（无 launchd job 可拉，只判新鲜度 + 回执显式 `ok` 字段 + 连续 2 次异常告警，不做 kickstart）：最大龄超限，或最新 JSON 回执含 `"ok": false`（如恢复演练失败、脚本漂移不一致）均记为失败（`sem_ok=0`），连续 2 次发 `GuardWatchdogStale`；
   | 检查名 | 周期 / 最大龄 | 回执文件（`~/.local/state/fleet-ops/` 下） |
   |---|---|---|
@@ -651,7 +651,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 3. **节点与 LaunchAgent 运维不变量**：
    - `fleet-service-probe` 的 LaunchAgent `com.local.fleet-service-probe` 已改为直接托管 Python 进程 + `KeepAlive=true`（禁止改回 shell `nohup` 包装后自行退出，否则子进程会被 launchd 回收）。
    - `tools/tailnet_forward.py` 的 `serve_port` 开机遇到 `Errno 49`（utun 地址未就绪）会持续重试绑定；主循环检查监听器线程存活、异常退出以 rc=1 让 launchd/cron 拉起，防止僵尸进程占 PID 文件不重启。
-   - `tools/fleet-task-audit.sh` 禁止写 `done < <(python3 <<'EOF')`（macOS bash 3.2 fd 冲突引发递归 fork 风暴）；Python 先落临时文件再循环读清单；输出 `.jsonl` 仅含合法 JSON 行。
+   - `tools/fleet-task-audit.sh` 禁止写 `done < <(python3 <<'EOF')`（macOS bash 3.2 fd 冲突引发递归 fork 风暴）；Python 先落临时文件再循环读清单；输出 `.jsonl` 仅含合法 JSON 行；输出落盘必须走 `$TMP_DIR` 内 `OUT_TMP` 写完后 `mv -f` 原子替换（2027-01-01 `847de1e`，禁止开头 `: > "$OUT"` 先清空，防看门狗读到半截/空文件误 stale 并 `kickstart -k` 杀掉运行中巡检）。
 4. **Tailscale Service VIP 后端摘除与恢复**：
    - 某后端 tailnet 故障拖累 `svc:` VIP 时，可在该后端执行 `tailscale serve clear svc:<name>` 撤下其服务（个人非 Service serve 不受影响）。恢复命令：`tailscale serve set-config --service=svc:<name> <备份.json>`（官方 `get-config`/`set-config` 文件格式为 `{"version":"0.0.1","endpoints":{"tcp:80":"http://127.0.0.1:8000"}}`）。
    - `omlx-studio-01` 在 `unit-mac-02` 的持久恢复备份存于 `unit-mac-02:~/.config/fleet-ops/omlx-svc-restore.json`。**2026-12-31 20:03 变更（C）**：因 `unit-mac-01`（`studio-01`）tailscaled 代理指向失效上游导致 DERP 不可用，anycast VIP `100.83.24.16` 的主路由落在它身上造成 VIP 全超时（MBP 与 mac-03 均 000）；已按上述流程在 `unit-mac-01` 执行 `serve clear svc:omlx-studio-01`（无需 sudo，走 `/var/run/tailscale.brew.sock`），备份已存 `unit-mac-01:~/.config/fleet-ops/omlx-svc-omlx-studio-01-restore-latest.json`（另有时间戳副本）。当前为 `unit-mac-02`（`unit-studio-01`）单后端健康服务，实测 VIP HTTP 0.1s 应答、`anycast_http_probe.py --check` **21/21 全 alive（rc=0）**（台账 `CHG-20261231T120439Z-461e61b0`）。修复 `unit-mac-01` tailscaled 后可恢复双后端：在该机执行 `tailscale --socket=/var/run/tailscale.brew.sock serve set-config --service=svc:omlx-studio-01 ~/.config/fleet-ops/omlx-svc-omlx-studio-01-restore-latest.json`，并确认 `serve status` 已重新包含该项（未自动重新发布则跑 `serve advertise --service=svc:omlx-studio-01`），再复测 VIP 与健康路径。`tailscale serve drain` 仅标记摘流，部分客户端 netmap 仍可能将流量发往旧后端，必要时用 `clear` 彻底摘除。

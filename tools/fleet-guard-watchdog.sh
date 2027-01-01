@@ -275,7 +275,7 @@ check() {
   # 仍未恢复
   if [ "$fails" -ge 2 ]; then
     emit "$name" "\"node\":\"$name\",\"status\":\"alerting\",\"consecutive_fails\":$fails,\"age\":$age,\"sem_ok\":$sem2"
-    send_alert "$name" "$age"
+    send_alert "$name" "$age" "$sem"
   else
     emit "$name" "\"node\":\"$name\",\"status\":\"stale\",\"age\":$age,\"fails\":$fails,\"sem_ok\":$sem2"
   fi
@@ -349,17 +349,27 @@ PYEOF
 }
 
 send_alert() {
-  local name="$1" age="$2"
+  local name="$1" age="$2" sem_ok="${3:-1}"
   [ "$DRY_RUN" -eq 1 ] && return 0
-  local sink="http://genesis-alert-sink.starling-lungfish.ts.net:9099/"
-  local now end
+  local sink="${GW_SINK_URL:-http://genesis-alert-sink.starling-lungfish.ts.net:9099/alert}"
+  local now end summary
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   end=$(date -u -v+30M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "+30 minutes" +%Y-%m-%dT%H:%M:%SZ)
-  local payload
-  payload=$(printf '[{"labels":{"alertname":"GuardWatchdogStale","instance":"%s","severity":"warning","team":"observability","source":"guard-watchdog"},"annotations":{"summary":"自愈守护超过阈值未产出：%s（%d 秒）"},"startsAt":"%s","endsAt":"%s"}]' \
-    "$name" "$name" "$age" "$now" "$end")
-  "$CURL_BIN" -s -m 10 -X POST -H "Content-Type: application/json" -d "$payload" "$sink" >/dev/null 2>&1 \
-    && emit "$name" '"node":"'"$name"'","alert":"sent"'
+  if [ "$sem_ok" = "0" ]; then
+    summary="自愈守护回执结果异常（未通过结果校验）：${name}（age=${age}s）"
+  else
+    summary="自愈守护检查未通过或超龄未产出：${name}（age=${age}s）"
+  fi
+  local payload http_code rc
+  payload=$(python3 -c 'import json,sys; print(json.dumps([{"labels":{"alertname":"GuardWatchdogStale","instance":sys.argv[1],"severity":"warning","team":"observability","source":"guard-watchdog"},"annotations":{"summary":sys.argv[2]},"startsAt":sys.argv[3],"endsAt":sys.argv[4]}], ensure_ascii=False))' "$name" "$summary" "$now" "$end" 2>/dev/null) || payload=""
+  [ -z "$payload" ] && payload=$(printf '[{"labels":{"alertname":"GuardWatchdogStale","instance":"%s","severity":"warning","team":"observability","source":"guard-watchdog"},"annotations":{"summary":"guard-watchdog alert: %s"}}]' "$name" "$name")
+  http_code=$("$CURL_BIN" -s -o /dev/null -w '%{http_code}' --noproxy '*' -m 10 -X POST -H "Content-Type: application/json" -d "$payload" "$sink" 2>/dev/null) && rc=0 || rc=$?
+  case "$http_code" in
+    2??) [ "$rc" = "0" ] && emit "$name" '"node":"'"$name"'","alert":"sent","http_code":'"$http_code" && return 0 ;;
+  esac
+  emit "$name" '"node":"'"$name"'","alert":"failed","http_code":"'"${http_code:-000}"'","rc":'"$rc"
+  logger -t guard-watchdog "ERR send_alert failed for $name http=${http_code:-000} rc=$rc" 2>/dev/null || true
+  return 1
 }
 
 # ---- 常驻服务检查 ----

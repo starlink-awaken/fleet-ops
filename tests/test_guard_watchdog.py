@@ -41,6 +41,8 @@ FAKE_SLEEP = "#!/bin/sh\nexit 0\n"
 
 FAKE_CURL = r"""#!/bin/sh
 [ -n "$FAKE_CURL_LOG" ] && printf '%s\n' "$*" >> "$FAKE_CURL_LOG"
+if [ -n "${FAKE_CURL_RC:-}" ]; then exit "$FAKE_CURL_RC"; fi
+printf '%s' "${FAKE_HTTP_CODE:-200}"
 exit 0
 """
 
@@ -206,6 +208,31 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertEqual(row2["status"], "alerting", msg=str(row2))
         self.assertEqual(row2["sem_ok"], 0)
         self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
+
+    def test_send_alert_uses_alert_endpoint_and_only_reports_sent_on_2xx(self):
+        failing = json.dumps({"ts": iso_now(), "ok": False, "status": "failed"}) + "\n"
+        logs_ok, _, calls_ok = self.run_gw(
+            {"lxc-obs-nas-backup": failing}, state_init="lxc-nas-backup=2\n")
+        rows = [l for l in logs_ok if l.get("alert") is not None and l.get("node") == "lxc-nas-backup"]
+        self.assertTrue(rows, msg=str(logs_ok))
+        self.assertEqual(rows[-1].get("alert"), "sent")
+        self.assertEqual(rows[-1].get("http_code"), 200)
+        self.assertTrue(any(":9099/alert" in c and "--noproxy" in c for c in calls_ok), msg=str(calls_ok))
+
+        logs_404, _, _ = self.run_gw(
+            {"lxc-obs-nas-backup": failing}, state_init="lxc-nas-backup=2\n",
+            extra_env={"FAKE_HTTP_CODE": "404"})
+        rows404 = [l for l in logs_404 if l.get("alert") is not None and l.get("node") == "lxc-nas-backup"]
+        self.assertTrue(rows404)
+        self.assertEqual(rows404[-1].get("alert"), "failed")
+        self.assertEqual(str(rows404[-1].get("http_code")), "404")
+        self.assertFalse(any(l.get("alert") == "sent" for l in rows404))
+
+        logs_conn, _, _ = self.run_gw(
+            {"lxc-obs-nas-backup": failing}, state_init="lxc-nas-backup=2\n",
+            extra_env={"FAKE_CURL_RC": "7"})
+        rows_c = [l for l in logs_conn if l.get("alert") is not None and l.get("node") == "lxc-nas-backup"]
+        self.assertEqual(rows_c[-1].get("alert"), "failed")
 
     def test_i9_forensics_host_offline_suppressed_but_online_fault_alerts(self):
         host_down = json.dumps({

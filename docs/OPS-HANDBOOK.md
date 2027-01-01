@@ -684,6 +684,15 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **补充（同日 09:02，C）**：SSH 只读核查发现 `hk-vm`、`tencent-sv`、`tencent-sh`、`bj-aly` 等 VPS 其实已运行 `node_exporter`（监听 `:9100`），只是未入抓取清单且 tailnet 9100 被 ACL/安全组拦截；其中 `hk-vm` 公网 `143.203.52.36:9100` 从 MBP 实测直接 200。已将 `hk-vm` 公网地址按仓库 VPS 惯例记入 `hosts.toml` 的 `lan_ip` 字段（commit `73b36c99`），并在 Prometheus 策展 `file_sd/node-fleet.json` 中加入 `hk-vm`（`143.203.52.36:9100`，`job=node-exporter-fleet`），1 分钟热加载实测 `up{instance="hk-vm"}=1`、`node_load1` 入库（`node-exporter-fleet` `up==1` 由 23 升至 24，总目标 25、唯一 `up=0` 为硬断电 i9）。同时修复 `fleet-targets-drift.sh` 行首正则未兼容 TOML 缩进字段导致漏读 `lan_ip` 的 bug（commit `cd6683d5`）。其余 VPS（公网 9100 被安全组拦、tailnet 9100 需 ACL 放行）及 `.205`/`.208` 主机指标仍未覆盖，不强行改防火墙/ACL。另核实 `aly`（`47.253.89.56`）本机 tailscaled 未运行，tailnet 中的 `cloud-vps-05`（`100.103.168.72`）为 12-22 起离线的陈旧节点，故 `aly` 的 `tailnet_ip` 保持空不填。
 - **控制面 SOCKS 隧道间歇断连定位（同日 09:19 实证，C/H）**：`.10` 开启 `node_systemd_service_restart_total` 后实测三条隧道累计重启计数为 `17891(sv)=206`、`17892(hk)=198`、`17893(wg-hk)=75`；查近 1h journal 发现走公网直连（经 `192.168.77.1` 移动 5G 出口）的 `sv` 与 `hk` 在 `08:45:50` **同一秒**报 `Connection reset by peer`（另于 `09:04:09`、`09:12:42` 断开），30s 后由 systemd 自动重连成功；而走 tailnet 层的 `wg-hk`（连 `100.102.71.17`）近 1h **0 断连**。服务端 `tencent-sv` 的 `sshd` 自 11 月起 `NRestarts=0`、无 OOM、无主动 kill 会话记录，且重连来源 IP 均为移动出口 `117.136.38.29`——高置信（H）指向移动 5G NAT/CPE 对长 TCP 会话的中间重置（非 VPS sshd 故障）。当前 `ts-controlplane-proxy` 已配 4 路上行并行竞速且单路断连可自动转移，无需改拓扑；观测隧道抖动请用 `increase(node_systemd_service_restart_total{instance="exec-host-01"}[1h])`（看增量，勿用累计值直接告警）。
 
+### 15.5.3c 安全维护窗口工具 `MaintenanceMode`（2027-01-01，C）
+
+- **已有 AM 抑制底座**：Alertmanager `inhibit_rules` 第 5 条定义了源告警 `alertname="MaintenanceMode"` 抑制 `alertname=~".+"` 全部告警（AM 内建跳过相同 fingerprint 自抑制），本工具只发带 `alertname="MaintenanceMode"` 的标记告警触发该既有规则，不改 AM 配置与阈值。
+- **工具 `tools/maintenance_window.py`**（凭据读 `~/.config/genesis/prometheus-am.*` 0600 文件、禁用环境代理、不打印密钥）：
+  - 只读查看当前维护标记：`python3 tools/maintenance_window.py --status`（2027-01-01 实测返回 `ok=true, active_maintenance_count=0`）。
+  - 开启维护窗口（**默认 dry-run 只打印 payload 不发请求**；确认后加 `--apply`）：`python3 tools/maintenance_window.py --duration 30m --apply`。**强制带 `endsAt` 到期自动恢复告警**，时长限 5m–240m，超 4h 需显式 `--allow-long`，最短不得小于 5m。
+  - 提前结束维护：`python3 tools/maintenance_window.py --end --apply`。
+- **注意**：维护窗口生效期间全部告警被抑制，真实故障也不会通知，因此只开完成维护所需的短时长；本工具只被人工显式调用，未接入任何自动周期任务，不会自行开启维护窗口。
+
 ### 15.5.3b 告警规则文件版本化快照与漂移核对（2027-01-01，C）
 
 - **背景（C）**：线上主 Prometheus 的 `rule_files` 指向 `/Users/xiamingxing/monitoring/prometheus-fleet/rules/*.rules.yml`（4 个文件、5 个 groups，`reloadConfigSuccess=True`），此前这些核心告警规则（`FleetTargetDown`、`SLO_*`、`NodeDisk*` 等）仅存于 MBP 本地磁盘，仓内无版本化副本；`*.bak` 后缀文件不匹配 `*.rules.yml` 通配不会被加载。

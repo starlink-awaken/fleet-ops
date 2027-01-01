@@ -79,6 +79,12 @@ ensure() {
 ensure prom-forward 19091 "$HOME" \
   "exec /usr/bin/ssh -N -T -i \"\$HOME/.ssh/id_ed25519\" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o GatewayPorts=no -L 127.0.0.1:19091:127.0.0.1:9091 xiamingxing@100.68.80.44"
 
+# 服务探测器 fleet_service_probe 仅绑 MBP 回环 127.0.0.1:9200（跨机直连不可达），
+# 同样经已放行的 SSH 22 建 mac-03 回环 127.0.0.1:19200 → MBP 127.0.0.1:9200 转发；
+# 中枢 HawkUI 由 hawkui.env 配 FLEET_PROBE_URL=http://127.0.0.1:19200 消费。
+ensure service-probe-forward 19200 "$HOME" \
+  "exec /usr/bin/ssh -N -T -i \"\$HOME/.ssh/id_ed25519\" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=8 -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o GatewayPorts=no -L 127.0.0.1:19200:127.0.0.1:9200 xiamingxing@100.68.80.44"
+
 # 可选本地环境覆盖文件（如 FLEET_PROM_URL 指向远端可认证 Prometheus；不入库密钥，密钥仍走 0600 密码文件）
 ensure hawkui 3000 "$REPO/hawkui" \
   "if [ -f \"\$HOME/.config/fleet-ops/hawkui.env\" ]; then . \"\$HOME/.config/fleet-ops/hawkui.env\"; fi; exec ./.venv/bin/python -B server.py"

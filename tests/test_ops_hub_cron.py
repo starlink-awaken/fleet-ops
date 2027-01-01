@@ -70,6 +70,12 @@ class WatchdogContract(unittest.TestCase):
         self.assertIn("--severity crit", text)
         self.assertIn("ops-hub:", text)
 
+    def test_service_probe_loopback_forward_guarded(self):
+        text = WATCHDOG.read_text()
+        self.assertIn("service-probe-forward", text)
+        self.assertIn("127.0.0.1:19200:127.0.0.1:9200", text)
+        self.assertNotEqual("19200", "19091")
+
     def test_clears_alert_on_recovery(self):
         """恢复成功应清除历史告警, 避免长期误报。"""
         self.assertIn("recover", WATCHDOG.read_text())

@@ -14,6 +14,7 @@ import json
 import shlex
 import subprocess
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,15 +167,26 @@ def run_check(only_host: str | None = None, manifest_path: str | None = None,
             continue
         by_host[item["live_host"]].append(item)
 
+    sorted_hosts = sorted(by_host.items())
+    outcomes: dict[str, dict[str, str] | Exception] = {}
+    with ThreadPoolExecutor(max_workers=min(4, max(1, len(sorted_hosts)))) as pool:
+        future_to_host = {
+            pool.submit(probe_host, live_host, [x["live_path"] for x in items]): live_host
+            for live_host, items in sorted_hosts
+        }
+        for fut, live_host in future_to_host.items():
+            try:
+                outcomes[live_host] = fut.result()
+            except Exception as exc:
+                outcomes[live_host] = exc
+
     in_sync = 0
     drifted: list[dict] = []
     unreachable: list[dict] = []
-    for live_host, items in sorted(by_host.items()):
-        paths = [x["live_path"] for x in items]
-        try:
-            remote_hashes = probe_host(live_host, paths)
-        except Exception as exc:
-            unreachable.append({"live_host": live_host, "error": str(exc)[:200],
+    for live_host, items in sorted_hosts:
+        remote_hashes = outcomes[live_host]
+        if isinstance(remote_hashes, Exception):
+            unreachable.append({"live_host": live_host, "error": str(remote_hashes)[:200],
                                 "files": [x["file"] for x in items]})
             continue
         for item in items:

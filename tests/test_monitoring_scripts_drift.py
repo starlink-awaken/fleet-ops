@@ -145,6 +145,34 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(len(res["unreachable_hosts"]), 1)
 
+    def test_multi_host_probes_concurrent_and_deterministic_order(self):
+        import tempfile
+        import threading
+        barrier = threading.Barrier(4, timeout=5)
+
+        def fake_probe(live_host, paths):
+            barrier.wait()
+            if live_host == "host-b":
+                raise RuntimeError("host-b down")
+            if live_host == "host-d":
+                return {paths[0]: "0" * 64}
+            return {p: next(x["sha256"] for x in items_all if x["live_path"] == p) for p in paths}
+
+        items_all = [
+            {"file": f"{h}.sh", "live_host": h, "live_path": f"/opt/{h}.sh", "sha256": "a" * 64}
+            for h in ("host-d", "host-b", "host-a", "host-c")
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / "m.json"
+            mp.write_text(json.dumps({"scripts": items_all}), encoding="utf-8")
+            with mock.patch.object(self.mod, "probe_host", side_effect=fake_probe):
+                res = self.mod.run_check(manifest_path=str(mp))
+        self.assertFalse(res["ok"])
+        self.assertEqual([u["live_host"] for u in res["unreachable_hosts"]], ["host-b"])
+        self.assertEqual([d["live_host"] for d in res["drifted"]], ["host-d"])
+        self.assertEqual(res["in_sync"], 2)
+        self.assertEqual(res["total_selected"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

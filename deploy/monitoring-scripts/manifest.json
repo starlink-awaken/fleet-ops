@@ -166,8 +166,8 @@
       "file": "monitoring_scripts_drift.py",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/monitoring_scripts_drift.py",
-      "sha256": "619ef314bbdd79cade3a1c295c95a4b148bf2a0a6e2b9a3bf4129cc96c4e7b03",
-      "captured_at_utc": "2027-01-01T00:46:08Z",
+      "sha256": "90a0922cdb6f0a8e2fc5b69a1aebb2ca69a319711eae8c606a34316e1d772f60",
+      "captured_at_utc": "2027-01-01T02:20:28Z",
       "status_note": "每日 05:23 cron 脚本漂移自检工具自身的安装副本（监控者也被监控）；sha256 与 tools/ 同名源文件钉死一致，CI 强制校验防漏同步；2027-01-01 新增 exec-host-01 与 fleet-svc-b 代理/看门狗 3 项远程漂移监控"
     },
     {

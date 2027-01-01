@@ -83,7 +83,7 @@ bridge_is_up() {
   if [ -n "$MOCK_DIR" ]; then
     [ "$(cat "$MOCK_DIR/bridge_up" 2>/dev/null || echo 1)" = "1" ]
   else
-    ifconfig "$IFACE" 2>/dev/null | head -1 | grep -q '<UP,'
+    ifconfig "$IFACE" 2>/dev/null | awk 'NR==1 { f = ($0 ~ /<UP,/) } END { exit(f ? 0 : 1) }'
   fi
 }
 
@@ -102,7 +102,7 @@ restore_from() {
   local prev
   prev=$(cat "$bak/service-enabled.before" 2>/dev/null | tr -d '[:space:]')
   [ "$prev" = "on" ] || prev="off"
-  echo "== 回滚 $SERVICE 至 enabled=$prev（来源 $bak）=="
+  echo "== 回滚 $SERVICE 至 enabled=${prev}（来源 ${bak}）=="
   set_enabled "$prev"
   local i cur=""
   for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -111,7 +111,7 @@ restore_from() {
     sleep 1
   done
   if [ "$cur" != "$prev" ]; then
-    echo "回滚校验失败：当前 enabled=$cur，期望 $prev" >&2
+    echo "回滚校验失败：当前 enabled=${cur}，期望 $prev" >&2
     exit 1
   fi
   echo "回滚完成：enabled=$cur"
@@ -136,7 +136,7 @@ fi
 echo "== 1. 前置安全检查 =="
 def_if=$(get_default_iface)
 if [ "$def_if" = "$IFACE" ]; then
-  echo "拒绝执行：默认路由走 $IFACE，关闭桥会影响本机网络连通性" >&2
+  echo "拒绝执行：默认路由走 ${IFACE}，关闭桥会影响本机网络连通性" >&2
   exit 1
 fi
 echo "默认路由接口: ${def_if:-未知}（非 bridge0，安全）"
@@ -160,7 +160,7 @@ fi
 save_active_conns "$bak/active-conns.txt"
 estab=$(grep -c 'ESTABLISHED' "$bak/active-conns.txt" 2>/dev/null || true)
 case "$estab" in ''|*[!0-9]*) estab=0 ;; esac
-echo "桥网段 10.251.247.0/28 ESTABLISHED TCP 连接数: $estab（明细已存 $bak/active-conns.txt）"
+echo "桥网段 10.251.247.0/28 ESTABLISHED TCP 连接数: ${estab}（明细已存 $bak/active-conns.txt）"
 if [ "$estab" -gt 0 ] && [ "$FORCE" -ne 1 ]; then
   echo "拒绝执行：桥网段存在 $estab 条已建立 TCP 连接，确认无业务依赖后可加 --force 重跑" >&2
   rm -rf "$bak"
@@ -191,7 +191,7 @@ fi
 
 echo "== 3. 验收（最长 15 秒）=="
 ok=0
-for i in $(seq 1 15); do
+for _ in $(seq 1 15); do
   cur=$(get_enabled)
   if [ "$cur" = "off" ] && ! bridge_is_up; then
     ok=1
@@ -218,4 +218,4 @@ echo "RESULT: PASS — $SERVICE 已关闭（enabled=$(get_enabled)）。"
 echo "备份目录: $bak"
 echo "回滚命令: sudo bash $0 --rollback $bak"
 echo "后续观测（60 秒后跑，对比 Dead-End 是否归零）:"
-echo "  log show --last 2m --style compact --predicate 'eventMessage CONTAINS[c] \"Dead-End\"' | wc -l"
+echo "  /usr/bin/log show --last 2m --style compact --predicate 'eventMessage CONTAINS[c] \"Dead-End\"' | wc -l  # 须在 sh/bash 或用绝对路径 /usr/bin/log（zsh 内建 log 会报错）"

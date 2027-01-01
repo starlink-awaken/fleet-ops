@@ -27,6 +27,17 @@ class Studio01TBBridgeScriptTest(unittest.TestCase):
         bak_root.mkdir()
         return mock, bak_root
 
+    def test_no_unbraced_var_adjacent_to_non_ascii(self):
+        # UTF-8 locale 的 bash 会把紧邻 $VAR 的非 ASCII 字节并入变量名，set -u 下报 unbound variable；
+        # 在 unit-mac-04 实测 $estab（ 崩溃 rc=127、回滚路径 $prev（ 同样会崩。一律写 ${VAR}（。
+        import re
+        text = SCRIPT.read_text(encoding="utf-8")
+        bad = []
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for m in re.finditer(r"\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7F])", line):
+                bad.append(f"L{lineno}: {m.group(0)}")
+        self.assertEqual(bad, [], f"未加花括号且紧邻非 ASCII 的变量展开: {bad}")
+
     def test_bash_syntax_ok(self):
         r = subprocess.run(
             ["bash", "-n", str(SCRIPT)],

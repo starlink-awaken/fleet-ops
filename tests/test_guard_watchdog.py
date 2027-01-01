@@ -217,6 +217,7 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertTrue(rows, msg=str(logs_ok))
         self.assertEqual(rows[-1].get("alert"), "sent")
         self.assertEqual(rows[-1].get("http_code"), 200)
+        self.assertEqual([l for l in logs_ok if l.get("node") == "_summary"][-1].get("send_alert_failed"), 0)
         self.assertTrue(any(":9099/alert" in c and "--noproxy" in c for c in calls_ok), msg=str(calls_ok))
 
         logs_404, _, _ = self.run_gw(
@@ -226,6 +227,7 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertTrue(rows404)
         self.assertEqual(rows404[-1].get("alert"), "failed")
         self.assertEqual(str(rows404[-1].get("http_code")), "404")
+        self.assertEqual([l for l in logs_404 if l.get("node") == "_summary"][-1].get("send_alert_failed"), 1)
         self.assertFalse(any(l.get("alert") == "sent" for l in rows404))
 
         logs_conn, _, _ = self.run_gw(

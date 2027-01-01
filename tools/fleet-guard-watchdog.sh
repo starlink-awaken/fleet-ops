@@ -18,6 +18,7 @@
 set -uo pipefail
 
 DRY_RUN=0
+SEND_FAIL_COUNT=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 LC_TIMEOUT="${GW_LC_TIMEOUT_SEC:-12}"
 
@@ -368,6 +369,7 @@ send_alert() {
     2??) [ "$rc" = "0" ] && emit "$name" '"node":"'"$name"'","alert":"sent","http_code":'"$http_code" && return 0 ;;
   esac
   emit "$name" '"node":"'"$name"'","alert":"failed","http_code":"'"${http_code:-000}"'","rc":'"$rc"
+  SEND_FAIL_COUNT=$((SEND_FAIL_COUNT+1))
   logger -t guard-watchdog "ERR send_alert failed for $name http=${http_code:-000} rc=$rc" 2>/dev/null || true
   return 1
 }
@@ -431,6 +433,6 @@ CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-restore-drill" "
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_service "sh.brew.grafana" "grafana"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_tailscale_health
 
-echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":$CHECKED_COUNT}" >> "$LOG"
+echo "{\"ts\":\"$(ts)\",\"node\":\"_summary\",\"checked\":$CHECKED_COUNT,\"send_alert_failed\":$SEND_FAIL_COUNT}" >> "$LOG"
 echo "guard-watchdog: $CHECKED_COUNT 项检查完成$([ "$DRY_RUN" -eq 1 ] && echo ' (dry-run)')"
 exit 0

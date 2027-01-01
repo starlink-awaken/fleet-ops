@@ -118,11 +118,11 @@ def _subprocess_run(argv, *, timeout, env, pidfile, **kwargs):
     if posix_spawn_supported() and not ({"input", "stdout", "stderr"} & set(kwargs)):
         return _posix_spawn_run(argv, timeout=timeout, env=env, pidfile=pidfile, cwd=cwd, **kwargs)
     command = _wrap_command(list(argv), pidfile, cwd)
+    kwargs.setdefault("start_new_session", True)
     if "input" in kwargs:
-        return _real_subprocess_run(command, env=env, timeout=timeout,
-                                    start_new_session=True, **kwargs)
-    return _real_subprocess_run(command, env=env, timeout=timeout,
-                                start_new_session=True, stdin=subprocess.DEVNULL, **kwargs)
+        return _real_subprocess_run(command, env=env, timeout=timeout, **kwargs)
+    kwargs.setdefault("stdin", subprocess.DEVNULL)
+    return _real_subprocess_run(command, env=env, timeout=timeout, **kwargs)
 
 
 def _wrap_command(argv, pidfile, cwd=None):
@@ -141,6 +141,7 @@ def _posix_spawn_run(argv, *, timeout, env, pidfile, cwd=None, **kwargs):
     check = kwargs.pop("check", None)
     encoding = kwargs.pop("encoding", None)
     errors = kwargs.pop("errors", None)
+    kwargs.pop("start_new_session", None)  # posix_spawn 路径本就 setsid=True，语义一致
     if encoding is not None or errors is not None:
         text = True  # subprocess 语义：传 encoding/errors 即隐含文本模式
     if kwargs:

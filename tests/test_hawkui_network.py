@@ -292,3 +292,12 @@ class FacilityCrossCheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CachedLayerContract(unittest.TestCase):
+    def test_unavailable_fallback_advertises_ttl_for_client_expiry(self):
+        """客户端要按自身 ttl 判断现场层是否过期, 降级兜底也必须带 ttl_seconds。"""
+        with patch.object(network, "_cache", {}):
+            layer = network.cached_layer("unit-mac-03")
+        self.assertEqual(layer["state"], "UNAVAILABLE")
+        self.assertEqual(layer["ttl_seconds"], network.CACHE_TTL_SECONDS)

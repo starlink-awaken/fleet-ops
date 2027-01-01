@@ -43,6 +43,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "sync-fleet-inventory.sh"
 PREFLIGHT = REPO / "tools" / "inventory_sync_preflight.py"
@@ -202,9 +205,9 @@ class Harness(unittest.TestCase):
 
     def _run(self, **extra):
         # §0.53: 断 stdin + 兜底超时 ⇒ ⇒ 免得脚本读 stdin 时把整轮单测挂死
-        return subprocess.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True,
-                              env=self._env(**extra),
-                              stdin=subprocess.DEVNULL, timeout=120)
+        # 另经 tests/_run_guard: 整套单测的多线程 fork 死锁会让这里偶发超时假红。
+        return _run_guard.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True,
+                              env=self._env(**extra), timeout=120)
 
     def _log(self) -> str:
         p = self.state / "inventory-sync" / "sync.log"
@@ -487,8 +490,8 @@ class EndToEndWithRealPreflight(Harness):
         env = self._env()
         env["FLEET_PYTHON"] = str(self.bin / "py-real")
         # §0.53: 断 stdin + 兜底超时 ⇒ ⇒ 免得脚本读 stdin 时把整轮单测挂死
-        return subprocess.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True, env=env,
-                              stdin=subprocess.DEVNULL, timeout=120)
+        return _run_guard.run(["/bin/sh", str(SCRIPT)], capture_output=True, text=True, env=env,
+                              timeout=120)
 
     def test_section036_shape_is_rejected(self):
         out = self._run_real(BAD_INVENTORY)

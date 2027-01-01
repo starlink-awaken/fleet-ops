@@ -525,7 +525,8 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
         return _cache["data"]
     empty = {
         "type": "network_layer", "vantage": hub_alias, "observed_at": now,
-        "state": "UNAVAILABLE", "segments": [], "devices": [], "gateways": [],
+        "state": "UNAVAILABLE", "ttl_seconds": CACHE_TTL_SECONDS,
+        "segments": [], "devices": [], "gateways": [],
         "unregistered": [], "managed": [], "reason": "", "swept_at": 0.0,
     }
     if not hub_alias:
@@ -592,6 +593,7 @@ async def fetch_network(hub_alias: str, inventory: dict, *, force: bool = False,
     result = {
         "type": "network_layer", "vantage": hub_alias, "observed_at": now,
         "state": "FRESH", "reason": "",
+        "ttl_seconds": CACHE_TTL_SECONDS,
         "segments": segment_rows(devices, segments, gateways),
         "devices": devices, "gateways": gateways,
         "unregistered": [d for d in devices if d["kind"] == "unregistered"],
@@ -618,6 +620,7 @@ def cached_layer(hub_alias: str = "") -> dict:
         return data
     return {
         "type": "network_layer", "vantage": hub_alias, "observed_at": 0.0,
-        "state": "UNAVAILABLE", "segments": [], "devices": [], "gateways": [],
+        "state": "UNAVAILABLE", "ttl_seconds": CACHE_TTL_SECONDS,
+        "segments": [], "devices": [], "gateways": [],
         "unregistered": [], "managed": [], "reason": "尚未采集(后台预热中)", "swept_at": 0.0,
     }

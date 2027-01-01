@@ -1,9 +1,11 @@
 """tests/_run_guard.py 的确定性用例：超时重试、有输出不重试、按组清理。"""
+import os
 import pathlib
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -102,3 +104,56 @@ class RunGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PosixSpawnPathTests(unittest.TestCase):
+    def test_input_still_works_through_the_subprocess_fallback(self):
+        argv = [sys.executable, "-c", "import sys; data=sys.stdin.read(); print('got:'+data)"]
+        result = _run_guard.run(argv, timeout=30, input="hello", capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("got:hello", result.stdout)
+
+    def test_check_true_raises_called_process_error(self):
+        argv = [sys.executable, "-c", "import sys; print('bad'); sys.exit(7)"]
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            _run_guard.run(argv, timeout=30, capture_output=True, text=True, check=True)
+        self.assertEqual(caught.exception.returncode, 7)
+        self.assertIn("bad", caught.exception.output)
+
+    def test_cwd_is_honoured(self):
+        with tempfile.TemporaryDirectory() as directory:
+            argv = [sys.executable, "-c", "import os; print(os.getcwd())"]
+            result = _run_guard.run(argv, timeout=30, capture_output=True, text=True, cwd=directory)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(pathlib.Path(result.stdout.strip()).resolve(),
+                         pathlib.Path(directory).resolve())
+
+    def test_binary_output_without_text(self):
+        argv = [sys.executable, "-c", "print('bytes')"]
+        result = _run_guard.run(argv, timeout=30, capture_output=True)
+        self.assertIsInstance(result.stdout, bytes)
+        self.assertIn(b"bytes", result.stdout)
+
+    def test_missing_environment_is_inherited_and_overrides_applied(self):
+        argv = [sys.executable, "-c", "import os; print(os.environ.get('GUARD_PROBE'))"]
+        with patch.dict(os.environ, {"GUARD_PROBE": "parent"}):
+            result = _run_guard.run(argv, timeout=30, capture_output=True, text=True,
+                                    env=dict(os.environ, GUARD_PROBE="child"))
+        self.assertIn("child", result.stdout)
+
+    def test_real_timeout_kills_the_whole_group(self):
+        marker = tempfile.mkdtemp(prefix="guard-group-")
+        pidfile = os.path.join(marker, "child.pid")
+        script = (
+            "sleep 30 & echo $! > " + pidfile + " & wait"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired):
+            _run_guard.run(["bash", "-c", script], timeout=0.6)
+        try:
+            time.sleep(0.2)
+            child = pathlib.Path(pidfile).read_text().strip()
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(child), 0)
+        finally:
+            import shutil
+            shutil.rmtree(marker, ignore_errors=True)

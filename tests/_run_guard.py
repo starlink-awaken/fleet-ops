@@ -26,6 +26,9 @@ PIDFILE_VAR = "_SUBPROCESS_GUARD_PIDFILE"
 RETRYABLE_MARKER = "timed out after"
 
 
+_SPAWN_SETSID_SUPPORTED = None
+
+
 def _text(value) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
@@ -42,6 +45,19 @@ def _kill_recorded_group(pidfile: pathlib.Path) -> None:
         os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+def posix_spawn_supported() -> bool:
+    """本平台 `os.posix_spawn(setsid=True)` 是否可用（Linux 上抛 NotImplementedError ⇒ 走 subprocess）。"""
+    global _SPAWN_SETSID_SUPPORTED
+    if _SPAWN_SETSID_SUPPORTED is None:
+        try:
+            pid = os.posix_spawn("/bin/sh", ["/bin/sh", "-c", "exit 0"], os.environ, setsid=True)
+            os.waitpid(pid, 0)
+            _SPAWN_SETSID_SUPPORTED = True
+        except (NotImplementedError, AttributeError, OSError, ValueError):
+            _SPAWN_SETSID_SUPPORTED = False
+    return _SPAWN_SETSID_SUPPORTED
 
 
 def run(argv, *, timeout, retry_on_timeout=True, **kwargs):
@@ -75,15 +91,34 @@ def _run_once(argv, *, timeout, **kwargs):
     with tempfile.TemporaryDirectory(prefix="subproc-guard-") as directory:
         pidfile = pathlib.Path(directory) / "pid"
         env = dict(kwargs.pop("env", None) or os.environ)
-        has_input = "input" in kwargs
         kwargs.pop("stdin", None)  # 默认断 stdin：防子进程读 stdin 挂死（§0.53）
-        if has_input:
-            return _run_with_input(argv, timeout=timeout, env=env, pidfile=pidfile, **kwargs)
         try:
-            return _posix_spawn_run(argv, timeout=timeout, env=env, pidfile=pidfile, **kwargs)
+            return _subprocess_run(argv, timeout=timeout, env=env, pidfile=pidfile, **kwargs)
         except subprocess.TimeoutExpired as exc:
             _kill_recorded_group(pidfile)
             return exc
+
+
+def _subprocess_run(argv, *, timeout, env, pidfile, **kwargs):
+    """通用路径：经 subprocess（fork+exec）启动，独立会话 + 包装 shell 落 PID。
+
+    macOS 上走 posix_spawn 直启（不经 fork，绕开多线程 fork 死锁）；Linux 上
+    `posix_spawn(setsid=)` 不支持（NotImplementedError）⇒ 走本路径。两条路径都
+    落 PID + 独立会话，超时连组杀。
+    """
+    env = dict(env)
+    env[PIDFILE_VAR] = str(pidfile)
+    cwd = kwargs.pop("cwd", None)
+    if cwd:
+        env["SUBPROCESS_GUARD_CWD"] = str(cwd)
+    if posix_spawn_supported() and not ({"input", "stdout", "stderr"} & set(kwargs)):
+        return _posix_spawn_run(argv, timeout=timeout, env=env, pidfile=pidfile, cwd=cwd, **kwargs)
+    command = _wrap_command(list(argv), pidfile, cwd)
+    if "input" in kwargs:
+        return subprocess.run(command, env=env, timeout=timeout,
+                              start_new_session=True, **kwargs)
+    return subprocess.run(command, env=env, timeout=timeout,
+                          start_new_session=True, stdin=subprocess.DEVNULL, **kwargs)
 
 
 def _wrap_command(argv, pidfile, cwd=None):
@@ -95,18 +130,13 @@ def _wrap_command(argv, pidfile, cwd=None):
     return ["/bin/bash", "-c", body, "subprocess-guard", *argv]
 
 
-def _posix_spawn_run(argv, *, timeout, env, pidfile, **kwargs):
+def _posix_spawn_run(argv, *, timeout, env, pidfile, cwd=None, **kwargs):
     """用 posix_spawn 启动（不经 fork），并把输出收进临时文件。"""
     capture = kwargs.pop("capture_output", False)
     text = kwargs.pop("text", False)
-    stdout = kwargs.pop("stdout", None)
-    stderr = kwargs.pop("stderr", None)
     check = kwargs.pop("check", None)
-    cwd = kwargs.pop("cwd", None)
     if kwargs:
         raise TypeError(f"unsupported kwargs for posix_spawn path: {sorted(kwargs)}")
-    if stdout is not None or stderr is not None:
-        raise TypeError("posix_spawn path only supports capture_output")
 
     argv = list(argv)
     if not argv:
@@ -116,7 +146,6 @@ def _posix_spawn_run(argv, *, timeout, env, pidfile, **kwargs):
     if cwd:
         env["SUBPROCESS_GUARD_CWD"] = str(cwd)
     command = _wrap_command(argv, pidfile, cwd)
-
     out_path = pidfile.parent / "out"
     err_path = pidfile.parent / "err"
     file_actions = [(os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0o644)]
@@ -151,15 +180,3 @@ def _posix_spawn_run(argv, *, timeout, env, pidfile, **kwargs):
     if check and returncode != 0:
         raise subprocess.CalledProcessError(returncode, command, output=out, stderr=err)
     return subprocess.CompletedProcess(command, returncode, out, err)
-
-
-def _run_with_input(argv, *, timeout, env, pidfile, **kwargs):
-    """需要 stdin 输入的调用退回 subprocess：posix_spawn 无法直接喂 stdin 内容。"""
-    kwargs.pop("stdin", None)
-    env[PIDFILE_VAR] = str(pidfile)
-    command = _wrap_command(list(argv), pidfile)
-    try:
-        return subprocess.run(command, env=env, timeout=timeout, start_new_session=True, **kwargs)
-    except subprocess.TimeoutExpired as exc:
-        _kill_recorded_group(pidfile)
-        return exc

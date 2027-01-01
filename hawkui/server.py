@@ -101,6 +101,94 @@ def _ledger_age_seconds(path: Path, now: float) -> int | None:
         if epoch is not None:
             return int(now - epoch)
     return None
+_GUARD_SPECS = (
+    ("com.local.fleet-net-heal", "net-heal.jsonl", 1200),
+    ("com.local.fleet-tailscale-guard", "tailscale-guard.jsonl", 1200),
+    ("com.local.fleet-guard-watchdog", "guard-watchdog.jsonl", 1800),
+    ("com.local.fleet-task-audit", "task-audit.jsonl", 6000),
+    ("com.local.fleet-service-probe", "service-probe.pid", 3600),
+    ("com.genesis.grafana-backup", "grafana-backup/backup.jsonl", 108000),
+)
+_REMOTE_GUARDS_CACHE = {"at": 0.0, "data": None}
+_REMOTE_GUARDS_TTL_S = 45
+
+_REMOTE_GUARDS_PY = r"""
+import datetime, json, os, re, subprocess, time
+from pathlib import Path
+labels = set()
+try:
+    r = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=5)
+    for ln in (r.stdout or "").splitlines()[1:]:
+        parts = ln.split()
+        if len(parts) >= 3:
+            labels.add(parts[-1])
+except Exception:
+    pass
+base = Path.home() / ".local/state/fleet-ops"
+def epoch_of(s):
+    s = (s or "").strip()
+    if not s:
+        return None
+    try:
+        d = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            d = datetime.datetime.strptime(s, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=datetime.timezone.utc)
+    return d.timestamp()
+def age_of(path, now):
+    try:
+        lines = [ln for ln in path.read_text(errors="replace").splitlines() if ln.strip()]
+    except OSError:
+        return None
+    for ln in reversed(lines[-50:]):
+        m = re.search(r'"ts"\s*:\s*"([^"]+)"', ln)
+        if m:
+            ep = epoch_of(m.group(1))
+            if ep is not None:
+                return int(now - ep)
+    return None
+now = time.time()
+rows = [
+    ("com.local.fleet-net-heal", age_of(base / "net-heal.jsonl", now)),
+    ("com.local.fleet-tailscale-guard", age_of(base / "tailscale-guard.jsonl", now)),
+    ("com.local.fleet-guard-watchdog", age_of(base / "guard-watchdog.jsonl", now)),
+    ("com.local.fleet-task-audit", age_of(base / "task-audit.jsonl", now)),
+    ("com.local.fleet-service-probe", None),
+    ("com.genesis.grafana-backup", age_of(Path.home() / ".local/state/grafana-backup/backup.jsonl", now)),
+]
+out = {lb: {"running": lb in labels, "age_s": ag} for lb, ag in rows}
+print(json.dumps(out))
+"""
+
+
+def _fetch_remote_guards_via_ssh(target: str, key_path: str, now_ts: float, ttl_s: float = _REMOTE_GUARDS_TTL_S):
+    """从跑守护的主机经一次 SSH 批量读取 6 个守护的 running/age_s；失败返回 None。带 TTL 缓存防请求风暴。"""
+    cache = _REMOTE_GUARDS_CACHE
+    if cache["data"] is not None and 0 <= now_ts - cache["at"] < ttl_s:
+        return cache["data"]
+    import shlex
+    cmd = [
+        "ssh", "-F", "/dev/null", "-i", key_path,
+        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+        target, "python3 -c " + shlex.quote(_REMOTE_GUARDS_PY),
+    ]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False, stdin=subprocess.DEVNULL)
+        if p.returncode != 0 or not (p.stdout or "").strip():
+            return None
+        data = json.loads(p.stdout.strip().splitlines()[-1])
+        if not isinstance(data, dict):
+            return None
+    except Exception:
+        return None
+    cache["at"] = now_ts
+    cache["data"] = data
+    return data
+
 # hub 的 ssh 别名(告警操作转发目标; alerts.json 真源在 hub, 本机副本操作会被 rsync 覆盖)
 HUB_ALIAS = ((Path.home() / ".config/fleet-ops/hub").read_text().strip()
              if (Path.home() / ".config/fleet-ops/hub").exists() else "mini")
@@ -1124,25 +1212,35 @@ async def h_ops_center(request):
         except Exception:
             _launchd_list = ""
 
-    for label, ledger, max_age in [
-        ("com.local.fleet-net-heal", "net-heal.jsonl", 1200),
-        ("com.local.fleet-tailscale-guard", "tailscale-guard.jsonl", 1200),
-        ("com.local.fleet-guard-watchdog", "guard-watchdog.jsonl", 1800),
-        ("com.local.fleet-task-audit", "task-audit.jsonl", 6000),
-        ("com.local.fleet-service-probe", "service-probe.pid", 3600),
-        ("com.genesis.grafana-backup", "grafana-backup/backup.jsonl", 108000),
-    ]:
-        if is_mac:
+    guards_ssh_target = _os.environ.get("FLEET_GUARDS_SSH_TARGET", "").strip()
+    remote_guards = None
+    if guards_ssh_target:
+        guards_ssh_key = _os.environ.get("FLEET_GUARDS_SSH_KEY", "").strip() or str(Path.home() / ".ssh" / "id_ed25519")
+        remote_guards = _fetch_remote_guards_via_ssh(guards_ssh_target, guards_ssh_key, _t.time())
+    for label, ledger, max_age in _GUARD_SPECS:
+        if guards_ssh_target:
+            rinfo = remote_guards.get(label) if isinstance(remote_guards, dict) else None
+            running = rinfo.get("running") if isinstance(rinfo, dict) and isinstance(rinfo.get("running"), bool) else None
+            age = rinfo.get("age_s") if isinstance(rinfo, dict) and isinstance(rinfo.get("age_s"), int) else None
+            if label == "com.local.fleet-service-probe" and service_sample_at is not None:
+                age = int(_t.time() - service_sample_at)
+        elif is_mac:
             running = label in _launchd_list
+            age = None
+            if ledger.endswith(".jsonl"):
+                ledger_path = (FLEET_STATE.parent / ledger) if "/" in ledger else (FLEET_STATE / ledger)
+                age = _ledger_age_seconds(ledger_path, _t.time())
+            elif label == "com.local.fleet-service-probe" and service_sample_at is not None:
+                age = int(_t.time() - service_sample_at)
         else:
             # Linux：守护跑在 MBP 上，这里只能看台账新鲜度（running=None 表示无法判定）
             running = None
-        age = None
-        if ledger.endswith(".jsonl"):
-            ledger_path = (FLEET_STATE.parent / ledger) if "/" in ledger else (FLEET_STATE / ledger)
-            age = _ledger_age_seconds(ledger_path, _t.time())
-        elif label == "com.local.fleet-service-probe" and service_sample_at is not None:
-            age = int(_t.time() - service_sample_at)
+            age = None
+            if ledger.endswith(".jsonl"):
+                ledger_path = (FLEET_STATE.parent / ledger) if "/" in ledger else (FLEET_STATE / ledger)
+                age = _ledger_age_seconds(ledger_path, _t.time())
+            elif label == "com.local.fleet-service-probe" and service_sample_at is not None:
+                age = int(_t.time() - service_sample_at)
         guards.append({
             "label": label.replace("com.local.", "").replace("com.genesis.", ""),
             "running": running,

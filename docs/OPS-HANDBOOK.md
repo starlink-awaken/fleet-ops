@@ -164,6 +164,12 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
    - **回滚**：原 LXC 三张面板 JSON 与本机三份 provisioning 文件备份于 MBP `~/.local/share/fleet-ops/tool-backups/grafana-fleet-fix-*/`，crontab 备份 `crontab.before-lxc-prom-tunnel-*`。
    - **遗留未动**：LXC `genesis-fullstack` 的 16 个 Platform/Business/Track/Governance 面板引用的指标（`omlx_engine_pool_*`、`litellm_*`、`hub_debt_count`、`j03_*` 等）在任何 Prometheus 中均无序列（属未落地的埋点蓝图），本次未篡改其业务语义，后续按实际埋点另立项清理或补指标；`genesis-slo` 仍指向 ②（其 `probe_success` 在 ②）。
 
+### 3.7 远端中枢 HawkUI `guards` 卡片跨机读取 MBP 守护真值（2027-01-01 上线，C）
+
+- **根因**：6 个 `guards`（net-heal / tailscale-guard / guard-watchdog / task-audit / service-probe / grafana-backup）跑在 MBP 上。旧代码用 `is_mac`（是否 Darwin）判断本机守护，在同样 Darwin 的 `unit-mac-03` 中枢上会误查本机 `launchctl`（没有这些 label → 全报 `running=False`「已停止」）和本机 `~/.local/state/fleet-ops`（没有这些台账 → `age_s=None` 且 `stale=False`）。另外 `watchdog-ops-hub.sh` 的 `ensure` 只在端口无监听时拉起，`git pull`/`sync-fleet-repo` 更新了磁盘 `server.py` 但运行中的 HawkUI 进程不重载（曾出现文件 11:30 已更新、进程仍是 09:13 启动的旧代码）。
+- **方案**：`hawkui/server.py` 新增可选环境变量 `FLEET_GUARDS_SSH_TARGET`（默认空＝本地模式，MBP 本机行为与原有测试完全不变）与 `FLEET_GUARDS_SSH_KEY`（默认 `~/.ssh/id_ed25519`）。设置目标后通过一次批量 SSH（`timeout=15`、`BatchMode=yes`、远端 Python 3.9 兼容探针）读取 MBP `launchctl` 与各台账真实 `age_s`，进程内 TTL 45s 缓存防并发请求起 SSH 风暴；`service-probe` 的 `age_s` 优先用本地 `FLEET_PROBE_URL` 隧道拿到的 `fleet_service_probe_last_success_timestamp_seconds`（约几十秒实时新鲜度）。SSH 失败时 `running` 返回 `null`（前端显示「远端」并计入「状态未知」，绝不谎报 `false` 已停止）。
+- **mac-03 部署步骤（已执行）**：`~/.config/fleet-ops/hawkui.env` 增加 `export FLEET_GUARDS_SSH_TARGET="xiamingxing@100.68.80.44"`；确认 `~/Project/fleet-ops` 干净后 `git fetch && git pull --ff-only`；因运行进程不重载磁盘代码，重启 HawkUI（kill 监听 PID 后手动跑 `watchdog-ops-hub.sh` 触发 `ensure` 拉起，约 3s 恢复，避免等 cron 2 分钟空窗）。实测 mac-03 `/api/ops-center` `guards` 6/6 `running=True` 且 `age_s` 全部真实秒数。
+
 ## 四、服务覆盖
 
 | 项 | 值 |

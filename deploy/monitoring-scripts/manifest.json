@@ -222,7 +222,7 @@
       "file": "lxc_nodeexporter_tunnel_keepalive.sh",
       "live_host": "local:mbp-installed-bin",
       "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/lxc_nodeexporter_tunnel_keepalive.sh",
-      "sha256": "61d41842cd910b7294c149605841fb4c92b6998c6e86762b74cfe384cef3c461",
+      "sha256": "4262697d4e2e0caeac07a3316c5ff0a2c39c42a41c90ae1711803618781ce8d2",
       "captured_at_utc": "2027-01-01T10:21:06Z",
       "status_note": "MBP \u56de\u73af node_exporter \u96a7\u9053\u5b88\u62a4\u5b89\u88c5\u526f\u672c\uff08\u8986\u76d6 LXC 19105-19106 \u4e0e VPS 19107-19111\uff0c\u5171 7 \u96a7\u9053\uff0c\u8fdc\u7aef\u5747 127.0.0.1:9100\uff09\uff1b\u4e0e tools/ \u540c\u540d\u6e90 sha256 \u4e00\u81f4\uff0ccrontab \u6807\u8bb0 # fleetops-lxc-nodeexp-tunnels\uff1b2027-01-01 \u5347\u7ea7\u76d1\u542c\u8005\u8eab\u4efd\u6838\u5bf9\uff08lsof PID+ps \u6821\u9a8c ssh -L \u53c2\u6570\uff0c\u964c\u751f\u5360\u53e3\u4e0d kill \u4e0d\u62a2\u8d77\uff0c\u8fd4\u56de1\u62a5\u9519\uff09"
     }

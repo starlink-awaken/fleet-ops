@@ -8,11 +8,7 @@ ensure_tunnel() {
   lp="$1"
   target="$2"
   keyf="$3"
-  # 正常：已经在听，不重复启动
-  if nc -z -w 1 127.0.0.1 "$lp" >/dev/null 2>&1; then
-    return 0
-  fi
-  # 被其他进程占用：不抢，返回 1（报警日志由调用方决定）
+  mkdir -p "$HOME/.local/state/fleet-ops"
   lpid=$(lsof -nP -tiTCP:"$lp" -sTCP:LISTEN 2>/dev/null | head -n 1)
   if [ -n "$lpid" ]; then
     largs=$(ps -p "$lpid" -o args= 2>/dev/null || true)
@@ -23,6 +19,9 @@ ensure_tunnel() {
         echo "$(date -u +%FT%TZ) port ${lp} occupied by unexpected listener pid=$lpid, not touching it" >&2
         return 1 ;;
     esac
+  fi
+  if nc -z -w 1 127.0.0.1 "$lp" >/dev/null 2>&1; then
+    return 0
   fi
   mkdir -p "$HOME/.local/state/fleet-ops"
   nohup /usr/bin/ssh -N -T -o BatchMode=yes -o IdentitiesOnly=yes \

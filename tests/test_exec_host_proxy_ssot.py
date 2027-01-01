@@ -252,3 +252,15 @@ class TencentSvAllowlistContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NodeExporterSystemdCollectorTests(unittest.TestCase):
+    def test_controlplane_systemd_dropin_tracks_deployed_config(self):
+        p = DROPINS / "node_exporter.service.d" / "20-systemd-controlplane-collector.conf"
+        self.assertTrue(p.is_file())
+        text = p.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^ExecStart=$")
+        for flag in ("--collector.systemd ", "--collector.systemd.unit-include=", "--collector.systemd.enable-restarts-metrics", "--collector.systemd.enable-start-time-metrics"):
+            self.assertIn(flag, text)
+        for unit_pat in ("ts-controlplane-proxy", "ts-proxy-", "tailscaled", "node_exporter"):
+            self.assertIn(unit_pat, text)

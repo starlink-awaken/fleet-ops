@@ -107,6 +107,14 @@ if __name__ == "__main__":
 
 
 class PosixSpawnPathTests(unittest.TestCase):
+    def test_start_new_session_is_accepted_on_both_paths(self):
+        # 调用方显式传 start_new_session=True 不得报 TypeError（守卫本就独立会话）
+        argv = [sys.executable, "-c", "import os, sys; print(os.getpid() == os.getsid(0))"]
+        result = _run_guard.run(argv, timeout=30, capture_output=True, text=True,
+                                start_new_session=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("True", result.stdout, "子进程应是自己的会话组长")
+
     def test_input_still_works_through_the_subprocess_fallback(self):
         argv = [sys.executable, "-c", "import sys; data=sys.stdin.read(); print('got:'+data)"]
         result = _run_guard.run(argv, timeout=30, input="hello", capture_output=True, text=True)

@@ -7,10 +7,23 @@ FLEET_REPO="${FLEET_OPS_REPO:-$HOME/Project/fleet-ops}"
 OUT="$HOME/.local/state/fleet-ops/task-audit.jsonl"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 mkdir -p "$(dirname "$OUT")"
-: > "$OUT"
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fleet-task-audit.XXXXXX") || exit 2
-trap 'rm -rf "$TMP_DIR"' EXIT
+LOCK_DIR="$HOME/.local/state/fleet-ops/task-audit.lock.d"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  _now=$(date +%s)
+  _mtime=$(stat -f %m "$LOCK_DIR" 2>/dev/null || stat -c %Y "$LOCK_DIR" 2>/dev/null || echo 0)
+  if [ "${_mtime:-0}" -gt 0 ] 2>/dev/null && [ "$((_now - _mtime))" -gt 900 ]; then
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+  fi
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    rm -rf "$TMP_DIR"
+    echo "fleet-task-audit: 上一轮仍在运行，跳过本轮"
+    exit 0
+  fi
+fi
+trap 'rm -rf "$TMP_DIR" "$LOCK_DIR" 2>/dev/null || true' EXIT
+: > "$OUT"
 TMP_PY="$TMP_DIR/meta.py"
 TMP_LIST="$TMP_DIR/nodes.txt"
 
@@ -51,13 +64,13 @@ for i in range(1, len(parts) - 1, 2):
         continue
     body = parts[i + 1]
     def val(k):
-        m = re.search(r'(?m)^' + re.escape(k) + r'\s*=\s*"([^"]*)"', body)
+        m = re.search(r'(?m)^[ \t]*' + re.escape(k) + r'[ \t]*=[ \t]*"([^"]*)"', body)
         return m.group(1) if m else ""
     hid = val("id")
     label = hid if hid in wanted else (alias_map.get(val("access_name")) or alias_map.get(hid))
     if label and label in wanted and label not in seen:
         seen[label] = True
-        found[label] = f"{label}|{val('lan_ip') or val('tailnet_ip')}|{val('ssh_user') or 'root'}"
+        found[label] = f"{label}|{val('lan_ip') or val('tailnet_ip')}|{val('tailnet_ip')}|{val('ssh_user') or 'root'}"
 for w in wanted:
     if w in found:
         print(found[w])
@@ -66,10 +79,20 @@ PYMETA
 n_total=0
 n_up_linux=0
 if python3 -B "$TMP_PY" "$FLEET_REPO/inventory/hosts.toml" > "$TMP_LIST" 2>/dev/null && [ -s "$TMP_LIST" ]; then
-  while IFS='|' read -r name ip user; do
+  while IFS='|' read -r name ip ts_ip user; do
     [ -n "$name" ] || continue
     n_total=$((n_total + 1))
-    data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=6 -o StrictHostKeyChecking=no "$user@$ip" python3 - 2>/dev/null || true)
+    used_ip="$ip"
+    data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=4 -o StrictHostKeyChecking=no "$user@$ip" python3 - 2>/dev/null || true)
+    case "$data" in
+      *'"failed"'*) : ;;
+      *)
+        if [ -n "$ts_ip" ] && [ "$ts_ip" != "$ip" ]; then
+          used_ip="$ts_ip"
+          data=$(printf '%s\n' "$REMOTE_SNIP" | ssh -o BatchMode=yes -o ConnectionAttempts=1 -o ConnectTimeout=5 -o StrictHostKeyChecking=no "$user@$ts_ip" python3 - 2>/dev/null || true)
+        fi
+        ;;
+    esac
     if [ -n "$data" ] && [[ "$data" == *'"failed"'* ]]; then
       failed=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(",".join(d["failed"]) or "(none)")' <<< "$data" 2>/dev/null || echo unreachable)
       enabled=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["enabled_custom"])' <<< "$data" 2>/dev/null || echo 0)
@@ -79,7 +102,7 @@ if python3 -B "$TMP_PY" "$FLEET_REPO/inventory/hosts.toml" > "$TMP_LIST" 2>/dev/
     fi
     local_ssh_ok=true; [ "$failed" = "unreachable" ] && local_ssh_ok=false
     [ "$local_ssh_ok" = "true" ] && n_up_linux=$((n_up_linux + 1))
-    echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
+    echo "{\"ts\":\"$(ts)\",\"node\":\"$name\",\"type\":\"linux\",\"ssh_via_ip\":\"$used_ip\",\"ssh_ok\":$local_ssh_ok,\"failed_services\":\"$failed\",\"enabled_custom_services\":${enabled:-0},\"cron_entries\":${cronn:-0}}" >> "$OUT"
   done < "$TMP_LIST"
 fi
 

@@ -158,3 +158,48 @@ class TaskAuditParserTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TaskAuditFallbackAndLockTests(unittest.TestCase):
+    def _base_env(self, td):
+        home = Path(td) / "home"
+        bindir = Path(td) / "bin"
+        home.mkdir()
+        bindir.mkdir()
+        (home / ".local/state/fleet-ops").mkdir(parents=True)
+        return home, bindir, dict(os.environ, HOME=str(home), FLEET_OPS_REPO=str(REPO),
+                                  PATH=str(bindir) + ":" + os.environ.get("PATH", "/usr/bin:/bin"))
+
+    def test_lan_unreachable_falls_back_to_tailnet_ip(self):
+        with tempfile.TemporaryDirectory() as td:
+            home, bindir, env = self._base_env(td)
+            fake_ssh = bindir / "ssh"
+            payload = '{"failed": [], "enabled_custom": 2, "cron": 1}'
+            fake_ssh.write_text(
+                "#!/bin/sh\n"
+                "cat >/dev/null 2>/dev/null || true\n"
+                "t=\"\"; for a in \"$@\"; do case \"$a\" in *@*) t=\"$a\" ;; esac; done\n"
+                "case \"$t\" in *@192.168.77.*) exit 255 ;; esac\n"
+                f"echo '{payload}'\n"
+            )
+            fake_ssh.chmod(0o755)
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=40, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, msg=r.stdout[-400:] + "\n" + r.stderr[-400:])
+            rows = [json.loads(l) for l in (home / ".local/state/fleet-ops/task-audit.jsonl").read_text().splitlines() if l.strip()]
+            linux = [x for x in rows if x.get("type") == "linux"]
+            self.assertEqual(len(linux), 14, msg=str(len(linux)))
+            self.assertTrue(all(x["ssh_ok"] for x in linux), msg=str(linux[:2]))
+            self.assertTrue(all(str(x.get("ssh_via_ip", "")).startswith("100.") for x in linux), msg=str(linux[:2]))
+
+    def test_active_lock_skips_without_clobbering_receipt(self):
+        with tempfile.TemporaryDirectory() as td:
+            home, bindir, env = self._base_env(td)
+            lock_dir = home / ".local/state/fleet-ops/task-audit.lock.d"
+            lock_dir.mkdir()
+            receipt = home / ".local/state/fleet-ops/task-audit.jsonl"
+            receipt.write_text('{"sentinel": "keep-me"}\n')
+            r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("跳过本轮", r.stdout)
+            self.assertEqual(receipt.read_text(), '{"sentinel": "keep-me"}\n')
+            self.assertTrue(lock_dir.is_dir(), "非本实例持有的锁不得被退出 trap 删除")

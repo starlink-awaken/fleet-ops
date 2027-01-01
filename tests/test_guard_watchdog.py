@@ -207,6 +207,28 @@ class GuardWatchdogTests(unittest.TestCase):
         self.assertEqual(row2["sem_ok"], 0)
         self.assertTrue(any("GuardWatchdogStale" in c for c in curl2))
 
+    def test_i9_forensics_host_offline_suppressed_but_online_fault_alerts(self):
+        host_down = json.dumps({
+            "checked_at": iso_now(), "ok": False,
+            "i9_reachable": False, "verdict": "i9-unreachable",
+        }) + "\n"
+        logs, _, curl_calls = self.run_gw(
+            {"i9-forensics-health": host_down}, state_init="i9-forensics-health=40\n")
+        row = [l for l in logs if l.get("node") == "i9-forensics-health"][0]
+        self.assertEqual(row["status"], "ok", msg=str(row))
+        self.assertEqual(row["sem_ok"], 1)
+        self.assertEqual(curl_calls, [])
+
+        online_fault = json.dumps({
+            "checked_at": iso_now(), "ok": False,
+            "i9_reachable": True, "verdict": "forwarder-dead", "forwarder_active": "inactive",
+        }) + "\n"
+        logs2, _, curl_calls2 = self.run_gw(
+            {"i9-forensics-health": online_fault}, state_init="i9-forensics-health=2\n")
+        row2 = [l for l in logs2 if l.get("node") == "i9-forensics-health"][0]
+        self.assertEqual(row2["status"], "alerting")
+        self.assertTrue(len(curl_calls2) >= 1)
+
     def test_scripts_drift_ignores_node_unreachable_but_flags_real_drift(self):
         unreachable_only = json.dumps({
             "ts": iso_now(), "ok": False, "in_sync": 22, "total_selected": 23,

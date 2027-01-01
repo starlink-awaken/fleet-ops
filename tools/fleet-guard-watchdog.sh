@@ -307,6 +307,15 @@ bad_status = ("failed", "error", "dry-run-ok")
 bad = False
 if mode == "drift":
     bad = (found is None) or bool(found.get("drifted"))
+elif mode == "i9forensics":
+    if found is None:
+        bad = True
+    elif found.get("i9_reachable") is False and str(found.get("verdict") or "") == "i9-unreachable":
+        bad = False
+    elif found.get("ok") is False or found.get("dry_run") is True:
+        bad = True
+    elif str(found.get("status") or "") in bad_status:
+        bad = True
 elif found is not None:
     if found.get("ok") is False or found.get("dry_run") is True:
         bad = True
@@ -404,7 +413,7 @@ run_check "ts-guard"     "$HOME/.local/state/fleet-ops/tailscale-guard.jsonl" "$
 run_check "grafana-backup" "$HOME/.local/state/grafana-backup/backup.jsonl" "$MAX_AGE_BACKUP"    "com.genesis.grafana-backup"
 run_check "backup-verify" "$HOME/.local/state/fleet-ops/backup-verify.jsonl" "$MAX_AGE_BACKUP"  "com.genesis.backup-verify"
 run_check "offsite-verify" "$HOME/.local/state/fleet-ops/offsite-verify.jsonl" "$MAX_AGE_BACKUP" "com.genesis.offsite-verify"
-CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$HOME/.local/state/fleet-ops/i9-forensics-health.jsonl" "$MAX_AGE_I9FORENSICS"
+CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "i9-forensics-health" "$HOME/.local/state/fleet-ops/i9-forensics-health.jsonl" "$MAX_AGE_I9FORENSICS" i9forensics
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "scripts-drift" "$HOME/.local/state/fleet-ops/monitoring-scripts-drift.jsonl" "$MAX_AGE_BACKUP" drift
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "lxc-nas-backup" "$HOME/.local/state/fleet-ops/lxc-obs-nas-backup.jsonl" "$MAX_AGE_BACKUP"
 CHECKED_COUNT=$((CHECKED_COUNT+1)); check_cron_receipt "tsdb-backup" "$HOME/.local/state/prometheus-backup/backup.jsonl" "$MAX_AGE_BACKUP"

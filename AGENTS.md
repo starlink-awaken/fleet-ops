@@ -15,7 +15,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 |---|---|---|---|---|
 | 网络自愈 | `com.local.fleet-net-heal` | 5min | node_exporter 僵死重启（Tailscale 节点自动发现 + SSH 白名单） | `tools/fleet-net-heal.sh` |
 | Tailscale 守护 | `com.local.fleet-tailscale-guard` | 5min | tailscaled 掉线恢复（LAN 优先双通道） | `tools/fleet-tailscale-guard.sh` |
-| 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 守护自身健康 + 关键回执新鲜度与结果语义 13 项检查（单实例锁防重叠、launchctl 12s 有界封顶、`--dry-run` 默认零生产副作用） | `tools/fleet-guard-watchdog.sh` |
+| 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 守护自身健康 + 关键回执新鲜度与结果语义 13 项检查（单实例锁防重叠、launchctl 12s 有界封顶、`--dry-run` 默认零生产副作用；告警收敛：`scripts-drift` 仅按 `drifted` 非空报警，`i9-forensics-health` 在 i9 主机本身离线 `i9-unreachable` 时不重复报警而由 `FleetTargetDown` 负责、i9 在线但转发/接收故障照常告警） | `tools/fleet-guard-watchdog.sh` |
 | 监控栈自愈 | `com.genesis.monitor-heal` | 5min | **Prometheus/Grafana 进程不在自动拉起** | `tools/fleet-monitor-heal.sh` |
 | 任务面巡检 | `com.local.fleet-task-audit` | 30min | LaunchAgent/服务巡检 + 注册表一致性 + 采集目标漂移 | `tools/fleet-task-audit.sh` |
 | 服务探测 | `com.local.fleet-service-probe` | 60s | 60 注册服务存活（VIP 优先 + 并发） | `tools/fleet_service_probe.py` |

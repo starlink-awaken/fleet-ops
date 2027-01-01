@@ -577,6 +577,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
    - `--allow-partial-bind` 供跨网段移动节点使用：显式绑定地址不在本机网卡上时跳过该地址、保留其余监听；默认未开启时仍严格报错（安全默认不变）；所有绑定均失败则退出。
    - **当前生效救援拓扑**：`exec-host-01:17890` 启用 `20-http-upstream-rescue.conf`（`--http-upstream 192.168.77.2:17890`），借道 MBP `com.fleetops.ts-controlplane-proxy`（绑 `auto`、`127.0.0.1`、`192.168.77.2`）直连干净出口。**撤除前提**：在 `exec-host-01` 实测直连 `82.156.154.76:8443` 5/5 快速可达且 `tailscaled` 不再出现 relay Health 告警后，方可恢复纯隧道/直连模式。
    - `ts_proxy_watchdog.sh` 出口判活除主探针 `http://223.5.5.5/` 外增加备用纯 IP 字面量探针 `http://119.29.29.29/`，任一非 000（TCP 连通）即判出口可达，避免单探针被丢包误判全站无出口而不敢自愈。
+   - `ts_proxy_watchdog.sh` 三类 curl 探针显式钉死 `--noproxy`：出口直连探针 `--noproxy '*'`（防环境 `http_proxy` 污染直连出口判定），SOCKS 隧道与 e2e `--proxy` 探针 `--noproxy ""`（防 `NO_PROXY`/`no_proxy` 使 curl 绕过 `--proxy`/`--socks5-hostname` 直连目标造成假绿；已用真 curl + `NO_PROXY=127.0.0.1` 实测对照复现绕过与修复效果）。
 2. **Prometheus 抓取地址的 macOS 本地网络（TCC）约束**：
    - MBP 上 Prometheus 二进制（非 `utun` 直连套接字）抓取 `192.168.77.0/24` 局域网 IP 会被 macOS 本地网络隐私权限拦截报 `dial tcp ...: connect: no route to host`（errno 65），而同机 shell Python 套接字实测正常。
    - ⇒ **`monitoring/prometheus-fleet/file_sd/node-fleet.json` 目标地址必须保持 tailnet IP（`100.x`）**，不可直接改 LAN IP；`tools/fleet-targets-drift.sh` 同时兼容台账 `lan_ip` 判定以免误报其它消费方。

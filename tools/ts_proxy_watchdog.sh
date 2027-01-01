@@ -126,7 +126,7 @@ SITE_EGRESS_PROBE_URL="${SITE_EGRESS_PROBE_URL:-http://223.5.5.5/}"
 # 备用纯 IP 字面量探针（继续避开域名，防站点 DNS 故障被误判成出口断）：
 # 任一出口探针返回非 000（TCP 连通）即证明本机有工作出口，防止单个探针 IP 被限速/丢包时误判全站无出口而不敢自愈。
 SITE_EGRESS_PROBE_FALLBACK_URLS="${SITE_EGRESS_PROBE_FALLBACK_URLS:-http://119.29.29.29/}"
-SITE_EGRESS_PROBE_TIMEOUT=6
+SITE_EGRESS_PROBE_TIMEOUT=4
 
 log() {
   logger -t ts-proxy-watchdog "$*" || true
@@ -170,7 +170,7 @@ SITE_EGRESS_OK=0
 site_egress_reachable() {
   local code u
   for u in "$SITE_EGRESS_PROBE_URL" $SITE_EGRESS_PROBE_FALLBACK_URLS; do
-    code="$(curl -sS --connect-timeout 3 --max-time 4 \
+    code="$(curl -sS --noproxy '*' --connect-timeout 3 --max-time "$SITE_EGRESS_PROBE_TIMEOUT" \
       -o /dev/null -w '%{http_code}' "$u" 2>/dev/null)" || code=000
     [[ -n "$code" ]] || code=000
     SITE_EGRESS_CODE="$code"
@@ -458,7 +458,7 @@ for entry in "${TARGETS[@]}"; do
   #     7  = CURLE_COULDNT_CONNECT ⇒ 该端口根本没有监听 ⇒ 端口未监听
   #     97 = 代理握手失败 / 28 = 超时 / 0 = 成功 ⇒ 连上了 ⇒ 端口在听
   curl_rc=0
-  code="$(curl -sS --max-time "$TIMEOUT_SEC" --socks5-hostname "127.0.0.1:${port}" -o /dev/null -w '%{http_code}' "$PROBE_URL" 2>/dev/null)" || { curl_rc=$?; code=000; }
+  code="$(curl -sS --noproxy "" --max-time "$TIMEOUT_SEC" --socks5-hostname "127.0.0.1:${port}" -o /dev/null -w '%{http_code}' "$PROBE_URL" 2>/dev/null)" || { curl_rc=$?; code=000; }
   [[ -n "$code" ]] || code=000
   if (( curl_rc == 7 )); then
     port_state="NOT-LISTENING"
@@ -539,6 +539,7 @@ done
 # 代理的失败计数单独一个文件 => 与隧道的失败计数互不干扰。
 proxy_code="$(curl -sS --max-time "${TIMEOUT_SEC}" \
   --proxy "${PROXY_PROBE_URL}" \
+  --noproxy "" \
   -o /dev/null -w '%{http_code}' \
   "${PROBE_URL}" 2>/dev/null)" || proxy_code=000
 [[ -n "$proxy_code" ]] || proxy_code=000

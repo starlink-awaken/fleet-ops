@@ -924,5 +924,71 @@ class WatchdogSiteEgressGateTests(_FakeWatchdogEnv):
             "退出码 7(CURLE_COULDNT_CONNECT) 必须映射为「端口未监听」",
         )
 
+class WatchdogCurlProxyBypassTests(unittest.TestCase):
+    def test_script_pins_noproxy_for_all_curl_probes(self):
+        lines = [
+            line for line in _read_watchdog().splitlines() if not line.lstrip().startswith("#")
+        ]
+        code = "\n".join(lines)
+        self.assertIn("--noproxy '*'", code, "出口直连探针必须 --noproxy '*' 防 http_proxy 环境干扰")
+        code_compact = re.sub(r"\\\n\s*", " ", code)
+        socks_cmds = [l for l in code_compact.splitlines() if "curl" in l and "--socks5-hostname" in l]
+        proxy_cmds = [l for l in code_compact.splitlines() if "curl" in l and "--proxy " in l]
+        self.assertTrue(socks_cmds and proxy_cmds)
+        for cmd in socks_cmds + proxy_cmds:
+            self.assertIn('--noproxy ""', cmd, f"代理/SOCKS 探针必须 --noproxy 空值防 NO_PROXY 绕过: {cmd}")
+
+    def test_real_curl_noproxy_empty_prevents_no_proxy_bypass(self):
+        import http.server
+        import threading
+
+        hits = {"proxy": 0, "target": 0}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.startswith("http://"):
+                    hits["proxy"] += 1
+                    self.send_response(302)
+                else:
+                    hits["target"] += 1
+                    self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        srv_p = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        srv_t = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        for srv in (srv_p, srv_t):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+        env = dict(os.environ)
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+            env.pop(k, None)
+        env["NO_PROXY"] = "127.0.0.1"
+        env["no_proxy"] = "127.0.0.1"
+        purl = f"http://127.0.0.1:{srv_p.server_address[1]}"
+        turl = f"http://127.0.0.1:{srv_t.server_address[1]}/"
+        try:
+            r1 = subprocess.run(
+                ["curl", "-sS", "--max-time", "4", "--proxy", purl, "-o", "/dev/null", "-w", "%{http_code}", turl],
+                check=False, timeout=6, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(hits["target"], 1, "对照组应验证 NO_PROXY 确实让 curl 绕过 --proxy 直连")
+            self.assertNotEqual(hits["proxy"], 1)
+
+            r2 = subprocess.run(
+                ["curl", "-sS", "--max-time", "4", "--proxy", purl, "--noproxy", "", "-o", "/dev/null", "-w", "%{http_code}", turl],
+                check=False, timeout=6, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(r1.stdout, "200")
+            self.assertEqual(r2.stdout, "302", r2.stderr)
+            self.assertEqual(hits["proxy"], 1, "带 --noproxy '' 后请求必须真实经过代理")
+        finally:
+            for srv in (srv_p, srv_t):
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

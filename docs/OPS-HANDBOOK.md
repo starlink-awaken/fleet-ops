@@ -249,8 +249,9 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 |---|---|
 | 脚本 | `fleet-ops/tools/fleet-offsite-verify.sh` |
 | 周期 | 每日 06:10（`com.genesis.offsite-verify`） |
-| 验证项 | NAS TSDB tar 列表含 chunks / Grafana SQLite 文件头 / 备份新鲜度 ≤48h |
+| 验证项 | 与本机最新文件名 stamp **精确同名配对**（不信 `ls -t` mtime，防补传顶乱）：① TSDB 大小相等 + 双端 SHA-256 一致 + NAS 端 `tar -tzf`（gzip CRC 与 `timeout=900`）且每个 block 同时含 `meta.json`/`index`/`chunks`；② Grafana 双端 SHA-256 与大小一致 + NAS 单次只读 SSH `sqlite3.connect("file:...?mode=ro", uri=True)` 跑 `PRAGMA integrity_check`；③ 按 NAS 最新文件名内嵌 UTC stamp 算年龄 ≤48h（>48h 记 `warn` 仍计入 ok 与 `summary=ok` 的既有降级语义，阈值未改）。任一硬项失败 `summary=fail` 且退出码为失败项数（供看门狗 `item_summary` 语义判失败） |
 | 回执 | `~/.local/state/fleet-ops/offsite-verify.jsonl` |
+| SSOT 与测试 | 2027-01-01 已将本地加强热改正式回流 git（消除工作树热改漂移）；支持 `OFFSITE_NAS_HOST`/`OFFSITE_TSDB_DIR`/`OFFSITE_GRAF_DIR`/`OFFSITE_LOG` 环境覆盖供 `tests/test_offsite_verify.py`（8 项 hermetic 用例，mock ssh 在临时沙箱跑真 shell 管道、真 SHA-256 与真 SQLite `mode=ro` 校验，零网络）使用 |
 
 ### 5.5 监控栈自愈（Prometheus + Grafana）
 

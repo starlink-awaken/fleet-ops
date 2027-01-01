@@ -50,7 +50,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | 配置快照 | `com.genesis.config-snapshot` | 05:20 | `tools/fleet-config-snapshot.sh` | `change-snapshots/` |
 | 配置同步 obs-01 | `com.genesis.config-sync` | 05:30 | `tools/fleet-config-sync.sh` | `config-sync.jsonl` |
 | 本地备份验证 | `com.genesis.backup-verify` | 05:40 | `tools/fleet-backup-verify.sh` | `backup-verify.jsonl`（**5/5 必须通过**） |
-| 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh` | `offsite-verify.jsonl`（**3/3 必须通过**） |
+| 异机备份验证 | `com.genesis.offsite-verify` | 06:10 | `tools/fleet-offsite-verify.sh`（同名 stamp 配对 + SHA-256 + CRC/block + `mode=ro` integrity_check，手册 §5.4） | `offsite-verify.jsonl`（**3/3 必须通过**） |
 | 生产观测 LXC 异地 NAS 备份 | cron `# fleetops-lxc-obs-nas-backup` | 每日 04:45 | `~/.local/share/fleet-ops/bin/lxc_obs_backup_to_nas.py`（源 `tools/lxc_obs_backup_to_nas.py`；安装到工作区外防 `git clean` 清理，源 LXC 经 PVE pct exec 只读流式拉取） | `lxc-obs-nas-backup.jsonl`（成功 `status=ok/already-verified` 且 `ok=true`、`nas_verified=true`；`--dry-run` 不写生产回执；源端 PVE 自动回退 tailnet）；NAS 目录 `lxc-obs-monitoring/` 保留 7 份，与 `unit-mac-04` 旧链 `monitoring/` 区分 |
 | LXC NAS 异地备份恢复演练 | cron `# fleetops-lxc-obs-nas-restore-drill` | 每日 05:52 | `~/.local/share/fleet-ops/bin/lxc_obs_nas_restore_drill.py`（源 `tools/lxc_obs_nas_restore_drill.py`；NAS 上隔离目录解包最新 .tgz，验 sha256、内层 3 包文件数、grafana.db `integrity_check`、prometheus 成员数及 `/tmp` 残留为 0） | `lxc-obs-nas-restore-drill.jsonl`（`ok=true` 且 `temp_cleaned=true`；已纳入 guard-watchdog 第 13 项新鲜度守护） |
 | unit-mac-04 本机监控栈备份 | `com.genesis.backup` | 每日 03:30 | `/Users/xiamingxing/monitoring/backup.py`（源 `deploy/monitoring-scripts/backup.py`，sshd 回环兜底读外接卷） | `~/monitoring/backups/backup.log`（`OK` / `PARTIAL`） |

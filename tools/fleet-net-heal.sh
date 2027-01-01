@@ -110,7 +110,8 @@ PYEOF
 }
 
 is_in_ssh_whitelist() {
-  local name="$1" short="${name#unit-}"
+  local name="$1"
+  local short="${name#unit-}"
   for entry in "${SSH_WHITELIST[@]}"; do
     IFS='|' read -r wname wip wuser <<< "$entry"
     if [ "$wname" = "$name" ] || [ "$wname" = "$short" ]; then

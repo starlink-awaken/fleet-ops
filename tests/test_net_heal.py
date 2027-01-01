@@ -82,6 +82,23 @@ class NetHealTests(unittest.TestCase):
         self.assertEqual(bot2[0]["status"], "would_restart", msg=str(bot2))
         self.assertTrue(any(c["user"] == "root" for c in calls), msg=str(calls))
 
+    def test_is_in_ssh_whitelist_short_name_ignores_polluted_global_name(self):
+        import re
+        text = SCRIPT.read_text(encoding="utf-8")
+        m = re.search(r"is_in_ssh_whitelist\(\) \{.*?\n\}", text, re.S)
+        self.assertIsNotNone(m)
+        code = (
+            "set -u\n"
+            'SSH_WHITELIST=("ops-01|100.2.2.2|ops")\n'
+            'name="unit-bot-05"\n'  # 外层全局变量故意污染成另一个主机名
+            + m.group(0) + "\n"
+            'is_in_ssh_whitelist "unit-ops-01"\n'
+        )
+        r = _run_guard.run(["/bin/bash", "-c", code], capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 0, msg=f"stdout={r.stdout} stderr={r.stderr}")
+        self.assertEqual(r.stdout.strip(), "100.2.2.2|ops")
+
     def test_non_whitelist_node_never_restarted(self):
         ev, calls = self.run_heal([])
         unk = [e for e in ev if e.get("node") == "unit-unknown-9"]

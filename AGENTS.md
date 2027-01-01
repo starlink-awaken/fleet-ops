@@ -17,7 +17,7 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 | Tailscale 守护 | `com.local.fleet-tailscale-guard` | 5min | tailscaled 掉线恢复（LAN 优先双通道） | `tools/fleet-tailscale-guard.sh` |
 | 守护的守护 | `com.local.fleet-guard-watchdog` | 10min | 守护自身健康 + 关键回执新鲜度与结果语义 13 项检查（单实例锁防重叠、launchctl 12s 有界封顶、`--dry-run` 默认零生产副作用；告警收敛：`scripts-drift` 仅按 `drifted` 非空报警，`i9-forensics-health` 在 i9 主机本身离线 `i9-unreachable` 时不重复报警而由 `FleetTargetDown` 负责、i9 在线但转发/接收故障照常告警） | `tools/fleet-guard-watchdog.sh` |
 | 监控栈自愈 | `com.genesis.monitor-heal` | 5min | **Prometheus/Grafana 进程不在自动拉起** | `tools/fleet-monitor-heal.sh` |
-| 任务面巡检 | `com.local.fleet-task-audit` | 30min | LaunchAgent/服务巡检 + 注册表一致性 + 采集目标漂移 | `tools/fleet-task-audit.sh` |
+| 任务面巡检 | `com.local.fleet-task-audit` | 30min | LaunchAgent/服务巡检 + 注册表一致性 + 采集目标漂移 + Prom 规则/主配置漂移 + Alertmanager 策略漂移（后三项仅报告文本行不外发） | `tools/fleet-task-audit.sh` |
 | 服务探测 | `com.local.fleet-service-probe` | 60s | 60 注册服务存活（VIP 优先 + 并发） | `tools/fleet_service_probe.py` |
 
 **Agent 使用方式**：手动跑任意脚本验证（如 `tools/fleet-net-heal.sh`），输出 JSONL 回执到 `~/.local/state/fleet-ops/`。**不要**直接改 LaunchAgent plist——用 `launchctl list | grep fleet-` 查状态。
@@ -26,6 +26,20 @@ Agent 在本仓的角色是**运维操作者**：执行巡检、自愈、备份�
 
 **执行位纪律（2026-12-31 实测事故）**：LaunchAgent `ProgramArguments[0]` 直接执行的 `.sh` 脚本，必须在 **git index** 里记录为 `100755`（`chmod +x` 后用 `git update-index --chmod=+x` 入库）。只做本地 `chmod`、或用干净 worktree 里 644 的副本覆盖线上脚本，会让 `git pull`/同步后丢执行位 ⇒ launchd `access(X_OK)` 失败、`exit(78) EX_CONFIG` 卡死在 `spawn scheduled`（`kickstart` 也会挂住），守护静默停摆。恢复：`chmod 755 <脚本>` 后 `launchctl bootout gui/$(id -u)/<label>` + `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/<label>.plist`。防回归测试：`tests/test_launchd_direct_exec_modes.py`。
 
+### 1.1 MBP crontab 托管项（非 LaunchAgent，手工维护自增）
+
+> **安全红线**：MBP 的 crontab 同时承载 omostation / zhixing / b08 / clash 等**其他体系**的任务，**严禁 `crontab -r` 或整表重写**。增改前先 `crontab -l > 备份文件`（存 `~/.local/share/fleet-ops/tool-backups/`），单行精确修改后核对 `diff` 再 `crontab <文件>`；新加行务必带注释标记（下表「标记」列）便于幂等查找。
+
+| 周期 | 作用 | 脚本 / 回执 | 行内标记 |
+|---|---|---|---|
+| `* * * * *` | mac-04 真 node_exporter SSH 回环隧道守护（MBP `19104` → mac-04 `19100`；详见手册 §3.5） | `~/.local/share/fleet-ops/bin/node-exporter-mac04-tunnel.sh`（源 `tools/mac04_nodeexporter_tunnel_keepalive.sh`） | `# fleetops-mac04-nodeexp-tunnel` |
+| `* * * * *` | LXC Grafana 取主 ① 数据的反向 SSH 隧道守护（LXC 回环 `19091` → MBP `9091`，远端 `nc` 端到端探活；详见 §3.6） | `~/.local/share/fleet-ops/bin/obs-lxc-prom-forward.sh`（源 `tools/obs_lxc_prom_forward.sh`） | `# fleetops-obs-lxc-prom-forward` |
+| `23 */4 * * *` | 监控脚本线上 SHA 漂移核对（按主机 4 路并发，输出 `drifted`；供 `guard-watchdog` `drift` 模式消费） | `~/.local/share/fleet-ops/bin/monitoring_scripts_drift.py --git-repo ~/.local/share/fleet-ops/runtime-repo`（源 `tools/monitoring_scripts_drift.py`，改它必须同步 deploy 快照 + manifest + 安装副本） | `# fleetops-monitoring-scripts-drift` |
+| `7,37 * * * *` | 专用干净运行仓 `runtime-repo` 定时保鲜（不在共享脏工作树上做 `git pull`） | `runtime-repo/tools/sync-fleet-repo.sh --repo ~/.local/share/fleet-ops/runtime-repo`（行内带 `http_proxy`） | `# fleetops-runtime-repo-sync` |
+| `*/10 * * * *` | i9 取证链健康检查与自动修复（仅 i9 可达时修 forwarder/receiver，不碰 i9 电源） | `~/.local/share/fleet-ops/bin/i9_forensics_health.py --json --repair` | `# fleetops-i9-forensics-health` |
+| `*/5 * * * *` / `*/5 * * * *` | VIP anycast HTTP 探测与 Tailscale VIP 对账（前者显式指定 `FLEET_OPS_STATE` 独立目录，遵循上文告警目录铁律） | `tools/anycast_http_probe.py` / `tools/tailscale_vip_reconcile.py` | 无尾标，按脚本名识别 |
+
+注：每日 `04:45` NAS 异地备份与 `05:52` 恢复演练两条 cron 已列在下方 §2 表中；`crontab -l` 中被注释的 `ts_socks5_tunnel_check.py` 为 12-31 已退役旧拓扑，**不要取消注释**。
 ## 2. 备份与验证（每日自动）
 
 | 项 | Label | 周期 | 脚本 | 回执 |

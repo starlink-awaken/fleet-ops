@@ -193,6 +193,30 @@
       "sha256": "22ddf9c4bf7598c572c1900061922586a1460619bf4be3a4278e6953b875900e",
       "captured_at_utc": "2027-01-01T00:46:00Z",
       "status_note": "exec-host-01 ts-proxy-watchdog.timer 健康守护；源 tools/ts_proxy_watchdog.sh（含代理 300s 冷却与 --noproxy 防假绿，2027-01-01 线上实测 rc=0）"
+    },
+    {
+      "file": "mac04_nodeexporter_tunnel_keepalive.sh",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/mac04_nodeexporter_tunnel_keepalive.sh",
+      "sha256": "e28967700a3ec8cceda485da285aecb2b2237d08b07d33af08ccd01fb247f623",
+      "captured_at_utc": "2027-01-01T06:23:00Z",
+      "status_note": "MBP->mac-04 真 node_exporter 回环隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-mac04-nodeexp-tunnel"
+    },
+    {
+      "file": "obs_lxc_prom_forward.sh",
+      "live_host": "local:mbp-installed-bin",
+      "live_path": "/Users/xiamingxing/.local/share/fleet-ops/bin/obs_lxc_prom_forward.sh",
+      "sha256": "d0099c37e287e2bd0a233ee9ce65c71e5d3f769e615c8de0359c831f90b0ff6b",
+      "captured_at_utc": "2027-01-01T06:23:00Z",
+      "status_note": "MBP->LXC obs-01 反向 Prom 隧道每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # fleetops-obs-lxc-prom-forward"
+    },
+    {
+      "file": "mac04_node_exporter_loopback.sh",
+      "live_host": "unit-mac-04",
+      "live_path": "/Users/xiamingxing/.local/bin/mac04_node_exporter_loopback.sh",
+      "sha256": "ae73abc59f0066f5940d7bb2f503a2a2f93d3f8b2f09ec69863ed7cd1458b8dc",
+      "captured_at_utc": "2027-01-01T06:23:00Z",
+      "status_note": "mac-04 真 node_exporter 回环 19100 每分钟守护安装副本；与 tools/ 同名源文件 sha256 一致，crontab 标记 # node-exporter-loopback-19100"
     }
   ]
 }

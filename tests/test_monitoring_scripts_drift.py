@@ -115,7 +115,7 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
     def test_local_host_manifest_entries_match_tools_source(self):
         manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
         local_items = [x for x in manifest["scripts"] if x["live_host"] == self.mod.LOCAL_HOST]
-        self.assertEqual(len(local_items), 4)
+        self.assertEqual(len(local_items), 6)
         for item in local_items:
             src = ROOT / "tools" / item["file"]
             self.assertTrue(src.is_file(), item["file"])
@@ -133,6 +133,23 @@ class MonitoringScriptsDriftTests(unittest.TestCase):
         self.assertEqual(len(items), 3)
         for item in items:
             src = ROOT / "tools" / expected_sources[item["file"]]
+            self.assertTrue(src.is_file(), str(src))
+            self.assertEqual(
+                hashlib.sha256(src.read_bytes()).hexdigest(), item["sha256"],
+                f"{item['file']} 的 tools/ 源已变更，请同步 deploy/monitoring-scripts 快照、manifest 与线上",
+            )
+
+    def test_new_tunnel_keepalive_entries_match_tools_source(self):
+        manifest = json.loads((ROOT / "deploy" / "monitoring-scripts" / "manifest.json").read_text())
+        expected = {
+            "mac04_nodeexporter_tunnel_keepalive.sh",
+            "obs_lxc_prom_forward.sh",
+            "mac04_node_exporter_loopback.sh",
+        }
+        items = [x for x in manifest["scripts"] if x["file"] in expected]
+        self.assertEqual(len(items), 3)
+        for item in items:
+            src = ROOT / "tools" / item["file"]
             self.assertTrue(src.is_file(), str(src))
             self.assertEqual(
                 hashlib.sha256(src.read_bytes()).hexdigest(), item["sha256"],

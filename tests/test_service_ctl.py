@@ -7,12 +7,8 @@
 - 本机识别必须能处理 hostname/id/address 不一致（MBP 的 hostname 是 mbp）
 """
 
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest import mock
 
 import sys

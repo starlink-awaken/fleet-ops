@@ -12,12 +12,8 @@
 样本全部取自采集中枢(unit-mac-03)的真实输出, 不是编造的。
 """
 import tempfile
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest.mock import patch
 
 from hawkui import network

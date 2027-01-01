@@ -1,12 +1,8 @@
 """drift_check 重置哨兵 + schedule_check 对账器 的单元测试(2026-11-07 迭代: 护住新逻辑防回归)。"""
 import subprocess
 import sys
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))

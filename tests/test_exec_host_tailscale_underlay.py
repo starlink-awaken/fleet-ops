@@ -20,12 +20,8 @@
       3) 迁移的理由必须留在 unit 里(后人看不出为什么不能退回 WG)。
 """
 import re
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 EXEC_HOST = REPO / "hosts" / "exec-host-01"

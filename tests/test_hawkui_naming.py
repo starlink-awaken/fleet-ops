@@ -6,12 +6,8 @@ import json
 import shutil
 import time
 import tomllib
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest.mock import AsyncMock
 
 from hawkui.observation import is_stale, project_host, state_age, valid_epoch, passive_snapshot_coverage

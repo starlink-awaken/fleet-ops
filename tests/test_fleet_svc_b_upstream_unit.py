@@ -1,10 +1,6 @@
 """fleet-svc-b 的 ts-controlplane-upstream-lan.service 单元契约测试。"""
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 UNIT = ROOT / "hosts/fleet-svc-b/systemd/ts-controlplane-upstream-lan.service"

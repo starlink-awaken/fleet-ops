@@ -6,12 +6,8 @@
   3. 判定只有一个来源 —— hub 判完的 firing 告警; 面板只投影, 不自己再判一遍;
   4. 改写阈值时保留 thresholds.toml 的注释与结构(逐行定点改, 不重排文件)。
 """
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 from hawkui import observation
 from hawkui import thresholds

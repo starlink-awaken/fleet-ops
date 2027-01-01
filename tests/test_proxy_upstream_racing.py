@@ -1,12 +1,8 @@
 """ts_controlplane_proxy 并行竞速 + 自适应熔断 + 败者资源回收契约测试。"""
 import asyncio
 import sys
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent

@@ -20,12 +20,8 @@
 import re
 import subprocess
 import sys
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "hosts" / "unit-mac-03" / "bin" / "station-gateway-closeout.sh"

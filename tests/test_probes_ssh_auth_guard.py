@@ -26,12 +26,8 @@ sshd 会**静默忽略**权限/属主不合规的 authorized_keys(StrictModes),
 import os
 import pathlib
 import subprocess
-import sys
 import tempfile
 import unittest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 PROBE = pathlib.Path(__file__).resolve().parent.parent / "probes.d" / "ssh_auth_guard.sh"
 

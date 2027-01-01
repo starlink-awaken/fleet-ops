@@ -14,12 +14,8 @@
   ⇒ ⇒ 守卫用例直接拿仓库里的 collect.py 当靶子, 逐字段比对两边 ⇒ ⇒ 漂了就 CI 红。
 """
 import sys
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 

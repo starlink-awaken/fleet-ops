@@ -1,12 +1,8 @@
 """tools/sync-standby-uptime-cache.sh 单文件同步契约测试（2026-12-31）。"""
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

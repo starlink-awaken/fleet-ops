@@ -21,12 +21,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 HOST_DIR = REPO / "hosts" / "unit-mac-03"

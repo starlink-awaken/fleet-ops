@@ -1,11 +1,7 @@
 """classify_services.py 对 expose=none / expected=stopped 不误判 dead 的回归测试。"""
 import importlib.util
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent

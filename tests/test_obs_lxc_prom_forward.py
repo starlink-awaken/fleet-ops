@@ -1,11 +1,7 @@
 """obs-01 回环到 MBP 主 Prometheus 反向隧道守护脚本测试（hermetic）。"""
 import subprocess
-import sys
 import unittest
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _run_guard  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "tools" / "obs_lxc_prom_forward.sh"
 

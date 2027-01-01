@@ -408,3 +408,65 @@ test('domain tablist moves selection and focus with arrow, home and end keys', a
   assert.equal(ctx.domainKey.value, 'compute');
   assert.equal(prevented, false, '不相关按键不得被劫持');
 });
+
+test('domains projection staleness follows its snapshot metadata and page freshness', async t => {
+  const now = Date.now();
+  const reading = (overrides = {}) => ({ type: 'observation_domains', generated_at: Math.floor(now / 1000),
+    sample_period_s: 300, stale_after_s: 600,
+    source: { ts: Math.floor(now / 1000), age_s: 5, stale: false, data_state: 'KNOWN', state_error: null },
+    domains: { compute: { key: 'compute', label: '算力', summary: { total: 0 } } },
+    ...overrides });
+
+  const overview = startOverview(url => url === '/api/domains'
+    ? Promise.resolve(response(reading()))
+    : Promise.resolve(response({ groups: [], thresholds: [] })));
+  t.after(overview.stop);
+  overview.setup.domainKey.value = 'compute';
+
+  // 失败读取 -> 未知
+  overview.setup.domains.value = null;
+  assert.equal(overview.setup.domainsStale.value, true, '未读取到投影时必须标为未知');
+
+  // 快照未知 -> 即使投影刚取到也未知
+  overview.setup.domains.value = reading({ source: { ts: null, stale: true, data_state: 'UNKNOWN', state_error: 'invalid_snapshot' } });
+  overview.setup.domainsObservedAt.value = Date.now();
+  assert.equal(overview.setup.domainsStale.value, true);
+
+  // 快照正常 -> 当前
+  overview.setup.domains.value = reading();
+  overview.setup.domainsObservedAt.value = Date.now();
+  assert.equal(overview.setup.domainsStale.value, false);
+
+  // 本地过去 stale_after_s 后自行过期
+  const tick = [...overview.intervals.values()].find(({ callback }) => callback.toString().includes('freshnessClock'));
+  assert.ok(tick, '新鲜度 tick 必须存在');
+  tick.callback();
+  overview.setup.domainsObservedAt.value = now - 601_000;
+  assert.equal(overview.setup.domainsStale.value, true, '投影刚过期后本地即标为未知');
+});
+
+test('entering the domains tab keeps a live domains poll interval', async t => {
+  const overview = startOverview(() => Promise.resolve(response({ groups: [], thresholds: [] })));
+  t.after(overview.stop);
+  const countDomainsPolls = () => [...overview.intervals.values()]
+    .filter(({ callback }) => callback.toString().includes('loadDomains')).length;
+
+  overview.setup.tab.value = 'domains';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(countDomainsPolls(), 1, '观察域 tab 必须有且只有一个 30s 轮询(不得被其他轮询误清)');
+
+  overview.setup.tab.value = 'overview';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(countDomainsPolls(), 0, '离开观察域后轮询应停');
+
+  overview.setup.tab.value = 'domains';
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(countDomainsPolls(), 1, '再次进入观察域后轮询必须恢复');
+});
+
+test('service health polling does not own the domains timer', async t => {
+  const app = read('app.js');
+  const block = app.slice(app.indexOf('function syncServiceHealthPolling()'));
+  const end = block.indexOf('}');
+  assert.ok(!block.slice(0, end).includes('domainsTimer'), '服务健康轮询不得清理观察域定时器');
+});

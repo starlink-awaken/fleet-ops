@@ -485,6 +485,7 @@
       </span>
       <span class="obs-dom-meta" v-else>暂不可用：采集中枢现场层或采集状态未就绪</span>
     </div>
+    <p v-if="domainsStale" class="dom-stale-banner" role="status">观察域数据未知：底层采集快照读取失败、已过期或域投影已过期，下列对象与计数仅供历史参考，不代表当前状态。</p>
 
     <div id="dom-panel" role="tabpanel" :aria-labelledby="'dom-tab-' + domainKey" tabindex="0">
     <!-- 域内分布带: 一条堆叠条讲清"这域里有多少正常/关注/异常" -->
@@ -497,11 +498,11 @@
       <span class="dom-dist-seg ok" :style="{width: domShare('ok') + '%'}"></span>
     </div>
     <div class="dom-summary" v-if="currentDomain">
-      <span class="dom-sum crit">异常 <b>{{ currentDomain.summary.crit }}</b></span>
-      <span class="dom-sum warn">关注 <b>{{ currentDomain.summary.warn }}</b></span>
-      <span class="dom-sum none">未采集 <b>{{ currentDomain.summary.none }}</b></span>
-      <span class="dom-sum stale">数据过期 <b>{{ currentDomain.summary.stale }}</b></span>
-      <span class="dom-sum ok">正常 <b>{{ currentDomain.summary.ok }}</b></span>
+      <span class="dom-sum crit">异常 <b>{{ domainsStale ? '—' : currentDomain.summary.crit }}</b></span>
+      <span class="dom-sum warn">关注 <b>{{ domainsStale ? '—' : currentDomain.summary.warn }}</b></span>
+      <span class="dom-sum none">未采集 <b>{{ domainsStale ? '—' : currentDomain.summary.none }}</b></span>
+      <span class="dom-sum stale">数据过期 <b>{{ domainsStale ? '—' : currentDomain.summary.stale }}</b></span>
+      <span class="dom-sum ok">正常 <b>{{ domainsStale ? '—' : currentDomain.summary.ok }}</b></span>
       <span class="dom-sum total">对象 <b>{{ currentDomain.summary.total }}</b></span>
     </div>
 

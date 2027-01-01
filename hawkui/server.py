@@ -1459,6 +1459,20 @@ async def h_domains(request):
         history=history_index(read_history(hours=48)),
         thresholds_raw=read_thresholds_raw(),
     )
+    # 观察域对象各自按 observed_at 判新鲜度, 但底层主机快照可能整体读取失败或已过期;
+    # 那时三域里的「正常」只是历史投影, 不能当当前结论。把主快照的新鲜度元数据
+    # 随投影一并下发, 前端据此降级。
+    # 观察域对象各自按 observed_at 判新鲜度, 但底层主机快照可能整体读取失败或已过期;
+    # 那时三域里的「正常」只是历史投影, 不能当当前结论。把主快照的新鲜度元数据
+    # 随投影一并下发, 前端据此降级。
+    payload["source"] = {
+        "ts": snapshot.get("ts"),
+        "age_s": snapshot.get("age_s"),
+        "stale": bool(snapshot.get("stale")),
+        "stale_after_s": snapshot.get("stale_after_s"),
+        "data_state": snapshot.get("data_state", "UNKNOWN"),
+        "state_error": snapshot.get("state_error"),
+    }
     return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
 

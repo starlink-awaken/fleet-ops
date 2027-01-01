@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "tools" / "fleet-net-heal.sh"
@@ -63,7 +67,7 @@ class NetHealTests(unittest.TestCase):
             })
             # ensure no cred files path issues by letting defaults point to nonexistent in test HOME
             env["HOME"] = str(t)
-            r = subprocess.run(["/bin/bash", str(SCRIPT)] + (extra_args or []),
+            r = _run_guard.run(["/bin/bash", str(SCRIPT)] + (extra_args or []),
                                env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, msg=f"stdout={r.stdout}\nstderr={r.stderr}")
             ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
@@ -137,8 +141,8 @@ class NetHealScopeAlertTests(unittest.TestCase):
                        NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(targets_json),
                        FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"))
             for _ in range(runs):
-                r = subprocess.run(["/bin/bash", str(SCRIPT)], env=env,
-                                   capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+                r = _run_guard.run(["/bin/bash", str(SCRIPT)], env=env,
+                                   capture_output=True, text=True, timeout=30)
                 self.assertEqual(r.returncode, 0, msg=r.stderr)
             ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
             posts_path = t / "posts.jsonl"

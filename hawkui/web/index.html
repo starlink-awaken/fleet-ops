@@ -65,7 +65,7 @@
     <!-- 机队心跳横梁: 每台机一格, 按站点顺序排成一条, 独占顶栏第二行获得真实长度。
          高度 12px 回答"整体是否健康"; 点任一格直接跳到那台机; 加载时逐格点亮。 -->
     <div class="pulse-beam" v-if="pulseHosts.length">
-      <div class="fleet-pulse" role="img" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台' + (overviewSnapshotUnknown ? ' · 当前状态未知' : '')">
+      <div class="fleet-pulse" role="group" :aria-label="'机队状态带, 共 ' + pulseHosts.length + ' 台' + (overviewSnapshotUnknown ? ' · 当前状态未知' : '')">
         <button v-for="(p, pi) in pulseHosts" :key="p.id" class="pulse-seg" :class="p.tone"
                 :style="{'--i': pi}" :title="p.title" :aria-label="p.title" @click="openHost(p.host)"></button>
       </div>
@@ -154,7 +154,9 @@
       </div>
       <div class="attn-list">
         <article v-for="h in attentionShown" :key="h.id" class="attn-row" :class="h.status"
-                 :data-attn-id="h.id" @click="openHost(h)" tabindex="0" @keydown.enter="openHost(h)">
+                 :data-attn-id="h.id" @click="openHost(h)" tabindex="0" role="button"
+                 :aria-label="'打开 ' + hostLabel(h) + ' 详情'"
+                 @keydown.enter.prevent="openHost(h)" @keydown.space.prevent="openHost(h)">
           <span class="attn-dot" :class="statusPill(h)"></span>
           <span class="attn-name">
             <strong>{{ hostLabel(h) }}</strong>
@@ -249,7 +251,9 @@
         </div>
         <div class="grid">
           <article v-for="h in grp.hosts" :key="h.id" class="hostcard" :class="[h.status, { 'expected-offline': isExpectedOffline(h), 'not-collected': isNotCollected(h), 'transient': isTransient(h) }]" :data-host-id="h.id"
-                   @click="openHost(h)" tabindex="0" @keydown.enter="openHost(h)">
+                   @click="openHost(h)" tabindex="0" role="button"
+                   :aria-label="'打开 ' + hostLabel(h) + ' 详情'"
+                   @keydown.enter.prevent="openHost(h)" @keydown.space.prevent="openHost(h)">
             <div class="hc-top">
               <span class="hc-state-dot" :class="h.status"></span>
               <span class="hc-name">{{ hostLabel(h) }}</span>
@@ -470,7 +474,9 @@
   <main v-show="tab==='domains'" id="panel-domains" class="page" role="tabpanel" aria-labelledby="tab-domains" tabindex="0">
     <div class="obs-dom-head">
       <div class="obs-dom-tabs" role="tablist" aria-label="观察域">
-        <button v-for="d in domainList" :key="d.key" class="obs-dom-tab" :class="{active: domainKey===d.key}" @click="domainKey=d.key" role="tab">
+        <button v-for="d in domainList" :key="d.key" class="obs-dom-tab" :class="{active: domainKey===d.key}"
+                :id="'dom-tab-' + d.key" role="tab" :aria-selected="domainKey===d.key" aria-controls="dom-panel"
+                :tabindex="domainKey===d.key ? 0 : -1" @click="domainKey=d.key" @keydown="onDomTabKeydown($event, d.key)">
           {{ d.label }} <b>{{ d.summary.total }}</b>
         </button>
       </div>
@@ -480,6 +486,7 @@
       <span class="obs-dom-meta" v-else>暂不可用：采集中枢现场层或采集状态未就绪</span>
     </div>
 
+    <div id="dom-panel" role="tabpanel" :aria-labelledby="'dom-tab-' + domainKey" tabindex="0">
     <!-- 域内分布带: 一条堆叠条讲清"这域里有多少正常/关注/异常" -->
     <div class="dom-dist" v-if="currentDomain && currentDomain.summary.total" role="img"
          :aria-label="'正常 ' + currentDomain.summary.ok + ' · 关注 ' + currentDomain.summary.warn + ' · 异常 ' + currentDomain.summary.crit">
@@ -552,6 +559,7 @@
       </div>
     </div>
     <div class="trend-empty" v-if="currentDomain && !currentDomain.objects.length">该域暂无对象。</div>
+    </div>
   </main>
 
   <!-- ══════════ 管理 ══════════ -->
@@ -1277,7 +1285,7 @@
 
   <!-- ══════════ 单机详情模态 ══════════ -->
   <div v-if="detail" class="modal-mask" @click.self="closeHost">
-    <div class="modal" id="hostDetail" role="dialog" aria-modal="true" aria-labelledby="hostDetailTitle">
+    <div class="modal" id="hostDetail" role="dialog" aria-modal="true" aria-labelledby="hostDetailTitle" tabindex="-1" @keydown="onModalKeydown">
       <div class="modal-head">
         <h2 id="hostDetailTitle">
           <span class="hc-state-dot big" :class="detail.status"></span>{{ hostLabel(detail) }}

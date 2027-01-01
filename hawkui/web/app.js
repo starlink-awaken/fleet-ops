@@ -1427,17 +1427,38 @@ createApp({
     }
 
     /* ── 单机详情 + 历史图表 ── */
+    /* 模态焦点管理: 打开时记住触发元素并把焦点移进对话框, 关闭时归还;
+       Tab 在对话框内循环, 键盘用户不会不小心钻到背景页面。 */
+    let detailReturnFocus = null;
     async function openHost(h) {
       detail.value = h;
       historyNote.value = "";
+      detailReturnFocus = document.activeElement;
       await nextTick();
+      const dialog = document.getElementById("hostDetail");
+      (dialog?.querySelector('.modal-nav button[aria-label="关闭"]') || dialog)?.focus();
       drawDetailCharts(h.id);
     }
     function closeHost() {
       detail.value = null;
       Object.values(charts).forEach(c => c && c.dispose());
       Object.keys(charts).forEach(k => delete charts[k]);
+      const target = detailReturnFocus;
+      detailReturnFocus = null;
+      if (target && typeof target.focus === "function" && document.contains(target)) target.focus();
     }
+    const MODAL_FOCUSABLE = 'a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex="-1"])';
+    const onModalKeydown = event => {
+      if (event.key !== "Tab") return;
+      const dialog = document.getElementById("hostDetail");
+      if (!dialog) return;
+      const items = [...dialog.querySelectorAll(MODAL_FOCUSABLE)]
+        .filter(el => el.offsetParent !== null || el === document.activeElement);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
     function detailHostNav(delta) {
       if (!detail.value) return;
       const list = hosts.value;
@@ -2300,6 +2321,22 @@ createApp({
     watch(detailRange, () => { if (detail.value) drawDetailCharts(detail.value.id); });
 
     /* ── 生命周期 ── */
+    /* 观察域 tablist: 与主 tab 同规则 —— 方向键/Home/End 移动并聚焦, 不劫持输入。 */
+    const onDomTabKeydown = (event, currentKey) => {
+      const list = domainList.value || [];
+      const index = list.findIndex(d => d.key === currentKey);
+      const count = list.length;
+      if (index < 0 || count < 2) return;
+      const targetIndex = event.key === "ArrowRight" ? (index + 1) % count
+        : event.key === "ArrowLeft" ? (index - 1 + count) % count
+          : event.key === "Home" ? 0
+            : event.key === "End" ? count - 1
+              : -1;
+      if (targetIndex < 0) return;
+      event.preventDefault();
+      domainKey.value = list[targetIndex].key;
+      document.getElementById("dom-tab-" + list[targetIndex].key)?.focus();
+    };
     const onTabKeydown = (event, currentTab) => {
       const tabs = ["center", "overview", "topology", "domains", "admin"];
       const index = tabs.indexOf(currentTab);
@@ -2322,6 +2359,14 @@ createApp({
         return;
       }
       if (typing) return;                       /* 输入中只放行 Esc, 其余快捷键不劫持打字 */
+      if (detail.value) {
+        /* 详情模态打开时只有 ←/→ 换机; 其余全局快捷键不得抢焦点或切走 tab。 */
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          detailHostNav(e.key === "ArrowLeft" ? -1 : 1);
+        }
+        return;
+      }
       if (e.key === "/") {
         const q = document.querySelector("input.search") || document.querySelector(".topo-search");
         if (q) { e.preventDefault(); q.focus(); q.select?.(); }
@@ -2332,10 +2377,6 @@ createApp({
         tab.value = tabs[Number(e.key) - 1];
         document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();
         return;
-      }
-      if (!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-        e.preventDefault();                     /* 模态内审查工作流: ←/→ 上一台/下一台 */
-        detailHostNav(e.key === "ArrowLeft" ? -1 : 1);
       }
     };
     onMounted(async () => {
@@ -2414,7 +2455,7 @@ createApp({
     });
 
     return {
-      tab, group, wsOk, fmtChangeTs, onTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, productEntriesStale, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: overviewSnapshotUnknown, attentionUnknown: overviewSnapshotUnknown, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
+      tab, group, wsOk, fmtChangeTs, onTabKeydown, onDomTabKeydown, center, centerState, centerBackup, centerLoading, centerHealth, firingDetail, firingDetailUnavailable, centerAge, centerTs, centerSampleAt, guardBadCount, guardUnknownCount, productEntryGroups, productEntriesStale, entryProbeNote, loadCenter, centerCalls: () => centerCalls, centerInFlight, stale, dataState, overviewSnapshotUnknown: overviewSnapshotUnknown, attentionUnknown: overviewSnapshotUnknown, age, collectorName, hosts, customAlerts, fleetAlerts, thresholds, detail,
       detailRange, detailRanges, historyNote, obsOpen, fleetTrend, fleetTrendState, topoSelected,
       filter, exec, execPreview, execEnabled, thGroups, thBusy, thMsg, thMetrics, chartEls,
       tiers, zones, topoZones, topoLinkCount, topoPeerCount, topoZoneStats, topoZoneFilter,
@@ -2451,7 +2492,7 @@ createApp({
       countBy, liveCountBy, liveUpCount, liveMetricBreachCount, liveMetricUnknownCount, liveRelayOnlyCount, liveReachableCount, reachableRatio, liveHostCount, liveSampledHosts, countTier, zoneSummary, zoneLegend, hostBars, domBarPct, filteredHosts, groupedHosts, groupOptions, statusOptions,
       pulseHosts,
       hasFilter, resetFilter, detailKpis, detailBreaches, detailHostNav, hostLabel,
-      openHost, closeHost, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
+      openHost, closeHost, onModalKeydown, previewExec, runExec, saveThresholds, selectTopoNode, openTopoDetail,
       fmt1, fmt0, pct, fmtK, fmtTs, fmtAge, fmtDur, metricName, zoneName, statusName, zoneColor,
       observationSummary, observationSourceText, observationResultText,
       isFleetSnapshotFresh, projectedObservationAge,

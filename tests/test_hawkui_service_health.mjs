@@ -382,3 +382,29 @@ test('section freshness metadata fails closed and does not promote fallback evid
   assert.equal(expireServiceHealth(independent, 1660001).listener_inventory.state, "FRESH");
   assert.equal(expireServiceHealth(independent, 1720001).listener_inventory.state, "STALE");
 });
+
+test('domain tablist moves selection and focus with arrow, home and end keys', async t => {
+  const overview = startOverview(() => Promise.resolve(response({})));
+  t.after(overview.stop);
+  overview.setup.domains.value = { domains: {
+    compute: { key: 'compute', label: '算力', summary: { total: 0 } },
+    storage: { key: 'storage', label: '存储', summary: { total: 0 } },
+    network: { key: 'network', label: '网络', summary: { total: 0 } },
+  } };
+  const ctx = overview.setup;
+  const ev = key => ({ key, preventDefault() {} });
+  ctx.onDomTabKeydown(ev('ArrowRight'), 'compute');
+  assert.equal(ctx.domainKey.value, 'storage');
+  ctx.onDomTabKeydown(ev('ArrowRight'), 'storage');
+  assert.equal(ctx.domainKey.value, 'network');
+  ctx.onDomTabKeydown(ev('ArrowRight'), 'network');
+  assert.equal(ctx.domainKey.value, 'compute', '方向键循环到首项');
+  ctx.onDomTabKeydown(ev('End'), 'compute');
+  assert.equal(ctx.domainKey.value, 'network');
+  ctx.onDomTabKeydown(ev('Home'), 'network');
+  assert.equal(ctx.domainKey.value, 'compute');
+  let prevented = false;
+  ctx.onDomTabKeydown({ key: 'a', preventDefault() { prevented = true; } }, 'compute');
+  assert.equal(ctx.domainKey.value, 'compute');
+  assert.equal(prevented, false, '不相关按键不得被劫持');
+});

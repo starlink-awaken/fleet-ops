@@ -203,6 +203,38 @@ class UiContract(unittest.TestCase):
         self.assertIn(".pulse-seg.unknown", style)
         self.assertIn("(overviewSnapshotUnknown ? ' · 当前状态未知' : '')", text)
 
+    def test_domain_tablist_has_selection_panels_and_keyboard_navigation(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn('aria-label="观察域"', text)
+        self.assertIn(':aria-selected="domainKey===d.key"', text)
+        self.assertIn('aria-controls="dom-panel"', text)
+        self.assertIn(':id="\'dom-tab-\' + d.key"', text)
+        self.assertIn("id=\"dom-panel\" role=\"tabpanel\" :aria-labelledby=\"'dom-tab-' + domainKey\"", text)
+        self.assertIn("const onDomTabKeydown = (event, currentKey) => {", script)
+        self.assertIn('document.getElementById("dom-tab-" + list[targetIndex].key)?.focus();', script)
+        # 心跳横梁每格是可点击按钮, 容器不得是 role="img"(否则内部交互元素不可达)。
+        self.assertIn('class="fleet-pulse" role="group"', text)
+        self.assertNotIn('class="fleet-pulse" role="img"', text)
+
+    def test_clickable_host_cards_are_keyboard_operable_buttons(self):
+        text = html()
+        self.assertIn(":data-attn-id=\"h.id\" @click=\"openHost(h)\" tabindex=\"0\" role=\"button\"", text)
+        self.assertIn(':aria-label="\'打开 \' + hostLabel(h) + \' 详情\'"', text)
+        self.assertIn('@keydown.space.prevent="openHost(h)"', text)
+
+    def test_host_detail_modal_traps_focus_and_restores_it(self):
+        text = html()
+        script = (WEB / "app.js").read_text()
+        self.assertIn('id="hostDetail" role="dialog" aria-modal="true" aria-labelledby="hostDetailTitle" tabindex="-1" @keydown="onModalKeydown"', text)
+        self.assertIn('let detailReturnFocus = null;', script)
+        self.assertIn("(dialog?.querySelector('.modal-nav button[aria-label=\"关闭\"]') || dialog)?.focus();", script)
+        self.assertIn('if (target && typeof target.focus === "function" && document.contains(target)) target.focus();', script)
+        self.assertIn("const onModalKeydown = event => {", script)
+        self.assertIn("if (detail.value) {\n        /* 详情模态打开时只有", script)
+        self.assertNotIn("!obsOpen.value && detail.value && (e.key", script)
+        self.assertIn('if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }', script)
+
     def test_service_health_sample_expires_locally_before_next_poll(self):
         script = (WEB / "app.js").read_text()
         self.assertIn("const expireServiceHealth = (reading, nowMs) => {", script)
@@ -226,7 +258,7 @@ class UiContract(unittest.TestCase):
         narrow = style.index('@media (max-width: 420px)')
         self.assertGreater(narrow, wide, '420px 媒体查询块必须位于 900px 块之后')
         self.assertIn('document.getElementById("tab-" + tabs[Number(e.key) - 1])?.focus();', script)
-        self.assertIn('!obsOpen.value && detail.value && (e.key === "ArrowLeft" || e.key === "ArrowRight")', script)
+        self.assertIn("if (detail.value) {\n        /* 详情模态打开时只有", script)
         self.assertIn('@media (max-width: 420px)', style)
 
     def test_admin_grid_and_form_controls_shrink_at_mobile_width(self):

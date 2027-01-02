@@ -76,14 +76,16 @@ def run(argv, *, timeout, retry_on_timeout=True, **kwargs):
     有输出但仍超时的挂起会直接失败，不重试（可能已产生副作用）。
     """
     last_error = None
-    attempts = 2 if retry_on_timeout else 1
-    for _ in range(attempts):
+    max_attempts = 3 if retry_on_timeout else 1
+    for attempt in range(max_attempts):
         last_error = _run_once(argv, timeout=timeout, **kwargs)
         if isinstance(last_error, subprocess.TimeoutExpired):
-            if _text(last_error.stdout) or _text(last_error.stderr):
-                break
-            continue
-        if RETRYABLE_MARKER in (_text(last_error.stdout) + _text(last_error.stderr)):
+            if not (_text(last_error.stdout) or _text(last_error.stderr)) \
+                    and attempt < max_attempts - 1:
+                continue
+            break
+        if RETRYABLE_MARKER in (_text(last_error.stdout) + _text(last_error.stderr)) \
+                and attempt < max_attempts - 1:
             continue
         return last_error
     if isinstance(last_error, subprocess.TimeoutExpired):

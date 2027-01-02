@@ -31,6 +31,33 @@ class RunGuardTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(result.returncode, 0)
 
+    def test_two_consecutive_stalls_third_attempt_succeeds(self):
+        # 连续两次零输出超时(装载期停滞)后第三次成功仍应救回
+        outcomes = [_timeout(), _timeout(), subprocess.CompletedProcess(["cmd"], 0, "ok", "")]
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            return outcomes[min(len(calls) - 1, len(outcomes) - 1)]
+
+        with patch.object(_run_guard, "_run_once", side_effect=fake):
+            result = _run_guard.run(["cmd"], timeout=1)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result.returncode, 0)
+
+    def test_three_consecutive_stalls_raise_honestly(self):
+        # 连续三次零输出超时 ⇒ 如实抛错(不是无限重试)
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            return _timeout()
+
+        with patch.object(_run_guard, "_run_once", side_effect=fake):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                _run_guard.run(["cmd"], timeout=1)
+        self.assertEqual(len(calls), 3)
+
     def test_timeout_with_output_is_not_retried(self):
         calls = []
 

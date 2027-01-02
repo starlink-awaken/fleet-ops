@@ -217,6 +217,74 @@ class NetHealScopeAlertTests(unittest.TestCase):
         self.assertTrue(any(e.get("status") == "send_failed" for e in alert_rows),
                         f"应有 status=send_failed 回执: {alert_rows}")
 
+    def test_am_send_failure_falls_back_to_bark_bypass(self):
+        """AM POST 失败时走公网 Bark 旁路（2027-01-02 手册候选②落地契约）。"""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            ts = t / "ts"; ts.write_text(FAKE_TS_EXTRA); ts.chmod(0o755)
+            cu = t / "curl"; cu.write_text(POST_CURL); cu.chmod(0o755)
+            log_dir = t / "state"
+            home = t / "home"
+            cred_dir = home / ".config" / "genesis"
+            cred_dir.mkdir(parents=True)
+            (cred_dir / "prometheus-am.username").write_text("u")
+            (cred_dir / "prometheus-am.password").write_text("p")
+            # 模拟 push_dual.sh：记录收到的标题/正文并可控退出
+            pd = t / "push_dual_fake.sh"
+            pd.write_text(
+                "#!/bin/sh\n"
+                'printf \"%s|%s\\n\" \"$1\" \"$2\" >> \"$FAKE_BYPASS_LOG\"\n'
+                "exit 0\n")
+            pd.chmod(0o755)
+            bypass_log = t / "bypass.log"
+            env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
+                       NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
+                       NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(t / "none.json"),
+                       FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"),
+                       FAKE_POST_RC="22", NET_HEAL_PUSH_DUAL=str(pd),
+                       FAKE_BYPASS_LOG=str(bypass_log))
+            for _ in range(2):
+                r = _run_guard.run(["/bin/bash", str(SCRIPT)], env=env,
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+            ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
+            alert_rows = [e for e in ev if e.get("node") == "_alert"]
+            # 旁路成功 ⇒ 回执 bark_bypass_sent，且 push_dual 收到含节点名的正文
+            self.assertTrue(any(e.get("status") == "bark_bypass_sent" for e in alert_rows),
+                            f"应有 bark_bypass_sent 回执: {alert_rows}")
+            calls = bypass_log.read_text().splitlines()
+            self.assertTrue(any("net-heal AM send_failed" in c and "cloud-vps-01" in c
+                                for c in calls), f"旁路应收到标题与节点: {calls}")
+
+    def test_am_send_failure_bypass_failure_records_bark_bypass_failed(self):
+        """旁路也失败时如实回执 bark_bypass_failed，不得静默。"""
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            ts = t / "ts"; ts.write_text(FAKE_TS_EXTRA); ts.chmod(0o755)
+            cu = t / "curl"; cu.write_text(POST_CURL); cu.chmod(0o755)
+            log_dir = t / "state"
+            home = t / "home"
+            cred_dir = home / ".config" / "genesis"
+            cred_dir.mkdir(parents=True)
+            (cred_dir / "prometheus-am.username").write_text("u")
+            (cred_dir / "prometheus-am.password").write_text("p")
+            pd = t / "push_dual_fail.sh"
+            pd.write_text("#!/bin/sh\nexit 1\n")
+            pd.chmod(0o755)
+            env = dict(os.environ, HOME=str(home), PATH="/usr/bin:/bin",
+                       NET_HEAL_TS_BIN=str(ts), NET_HEAL_CURL_BIN=str(cu),
+                       NET_HEAL_LOG_DIR=str(log_dir), NET_HEAL_TARGETS_JSON=str(t / "none.json"),
+                       FLEET_OPS_REPO=str(t), FAKE_POSTS=str(t / "posts.jsonl"),
+                       FAKE_POST_RC="22", NET_HEAL_PUSH_DUAL=str(pd))
+            for _ in range(2):
+                r = _run_guard.run(["/bin/bash", str(SCRIPT)], env=env,
+                                   capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, msg=r.stderr)
+            ev = [json.loads(l) for l in (log_dir / "net-heal.jsonl").read_text().splitlines()]
+            alert_rows = [e for e in ev if e.get("node") == "_alert"]
+            self.assertTrue(any(e.get("status") == "bark_bypass_failed" for e in alert_rows),
+                            f"应有 bark_bypass_failed 回执: {alert_rows}")
+
 
 if __name__ == "__main__":
     unittest.main()

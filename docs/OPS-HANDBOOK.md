@@ -213,7 +213,7 @@ Grafana 侧：VIP `genesis-grafana` → LXC `127.0.0.1:3000`（12.4.2），用 `
 
 **探测器**：`fleet_service_probe.py`（expose=serve 走 VIP 或节点地址任一可达，expose=native 走节点地址，expose=none 不探测；并发 20；serve|native|none 之外或缺必要地址/端口的条目判为不可探测并保持 last-good）。常驻模式先绑监听再后台刷新，首轮刷新失败不会退出进程，/metrics 如实报「尚无成功刷新」。
 
-**CI 运行注意（2027-01-01 实测）**：`tests/test_fleet_service_probe.py::VpsPublicTcpProbeTests.test_new_vps_tcp_entries_parse_and_probe_real_network` 对注册表内全部公网条目做**真实 TCP 探测**（`probe_tcp` 单次连接、3s 超时、无重试，注册前必须可达是契约），因此对 CI runner 的公网路径抖动敏感：2027-01-01 `4c45ca4` 的 run 曾红于此（失败项 `derp-tencent-light-01-pub`，节点在 MBP 本机实测 OPEN），`gh run rerun` 同 commit 后全绿。处置口径：**先 rerun 一次**（`gh run rerun <id>`）；若同一 commit 反复红于该用例，再考虑在测试层加有界重试（不改「注册前必须可达」契约）。
+**CI 运行注意（2027-01-01 实测；同日已落地有界重试）**：`tests/test_fleet_service_probe.py::VpsPublicTcpProbeTests.test_new_vps_tcp_entries_parse_and_probe_real_network` 对注册表内全部公网条目做**真实 TCP 探测**（`probe_tcp` 单次连接、3s 超时、无重试，注册前必须可达是契约），因此对 CI runner 的公网路径抖动敏感：2027-01-01 `4c45ca4` 的 run 曾红于此（失败项 `derp-tencent-light-01-pub`，节点在 MBP 本机实测 OPEN），`gh run rerun` 同 commit 后全绿；同日多轮本地门禁又分别命中 `derp-hk-vm-pub`/`derp-tencent-sv-pub`（均单跑即绿）。处置：**测试层有界重试已落地**——探测失败时隔 2s 最多重探 2 次（连续 3 次失败仍判真不可达），**生产 `probe_tcp` 逻辑不变**（单次、无重试的注册前可达契约保留）；红时仍先 `gh run rerun <id>` 确认。
 
 ## 五、备份
 

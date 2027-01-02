@@ -769,11 +769,13 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **验收（C）**：重启后 e2e（`-x http://127.0.0.1:17890 https://controlplane.tailscale.com/key`）由 **000 → 200**；journal 大量 `[ALLOW] ... via=http://192.168.77.237:7890`；尾网 offline **18 → 11**，抽查 nas/bot-01/02/08/hv-02 **SSH 全部正常**（剩余为 Online 标记滞后，长轮询一轮后转 true）。台账 `CHG-20270102T084228Z-1b5deab8`。
 - **说明**：这与 §15.5.5（net-01 tailscaled 改走本机 land-proxy）同源——以「可用出口」替代坏上游；后续若再遇 `.208` 故障，优先复用本节路径而非等待 `.208` 修复。
 
-### 15.5.2c `doc-backup` ai-history 挂起与 NAS sshd 劣化（2027-01-02，C/P，待现场/授权）
+### 15.5.2c `doc-backup` ai-history 挂起与 NAS sshd 劣化（2027-01-02，C；含后续清理与旁路打通记录）
 
 - **现象（C）**：01-01 内网中断导致当轮 `doc-backup`（LaunchAgent `com.fleetops.doc-backup-run`，每日 04:35）三段全失败：`unit-nas-01:18730 rsync daemon 未就绪`；nas 恢复后 01-02 补跑，`documents` 段成功（snapshot `20270102T061552Z`），但 **`ai-history` 段的一个 rsync 挂起 1.5h+**（MBP PID，CPU 0%，经本地转发 `127.0.0.1:18731` → NAS `18730`），同期 **NAS sshd 反复「Connection timed out during banner exchange」**、负载 ~3.2。`conf` 段仍停留旧 error。
 - **定性（C）**：非脚本缺陷——NAS 会话/负载异常使已建立的 rsync 通道停滞；按红线不 kill 该进程、不重启 nas，待属主现场或授权清理后重跑 `doc-backup run`（CLI 支持 `run/status/archive-verify`）。
 - **同批 failed LaunchAgent 定性（01-02 task-audit 报告，C）**：① `com.work-agent.pve-audit-role`（每 6h）多数轮 PASS，退出 1 出现在被审计节点不可达时 `status=CHECK_REQUIRED` 的设计语义（非故障）；② `com.local.magpie-weekly-review`（每日 09:05）日志正文完整，退出 1 为注意项级（含「风暴掐除 guard_killed 1 次」记录）；③ `com.fleetops.doc-backup-run` 即本节，唯一真实失败项。
+- **LAN 侧处置（2027-01-02 17:3x CST，属主授权「授权清理」，C）**：经 mac-04 LAN 跳板从 `xiamingxing@192.168.77.235` 登录 NAS——LAN 侧 sshd 正常（负载低于 tailscale 视角）；查明所谓「3 个重复 rsync daemon」实为 **1 主守护（PID 1607440，监听 `0.0.0.0:18730`）+ 2 个挂起连接的 worker**（同一 ESTABLISHED 会话 `100.78.228.91:18730 ← 100.68.80.44:61079`，对应挂起的 ai-history 传输）。`kill -TERM` 清理两个 worker（1651818/1651845），保留主守护；随后 NAS 负载回落至 ~3.5。MBP↔NAS 的 tailscale 通道仍劣化时，可优先走该 LAN 路径（或重跑 `doc-backup run`）。
+- **公网告警旁路打通（2027-01-02 17:38 CST，C）**：属主提供 Bark key 并放于 `~/.config/fleet-ops/bark.key`（600），`push_dual.sh` 端到端自检 **`NTFY_ACCEPTED BARK_ACCEPTED`**（ntfy 内网归档 + Bark APNs 到人）双通道可用；net-heal 在 AM POST 失败时自动走该旁路的代码已由其他轨落位生产树（`fleet-net-heal.sh` 与 main 字节一致，手册 §15.5.2 旁路条）。密钥不入仓、不回显。
 
 ### 15.5.3 云 VPS 公网关键端口 TCP 存活监控接入（2027-01-01 上午，C）
 

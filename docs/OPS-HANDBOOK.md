@@ -778,6 +778,13 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **公网告警旁路打通（2027-01-02 17:38 CST，C）**：属主提供 Bark key 并放于 `~/.config/fleet-ops/bark.key`（600），`push_dual.sh` 端到端自检 **`NTFY_ACCEPTED BARK_ACCEPTED`**（ntfy 内网归档 + Bark APNs 到人）双通道可用；net-heal 在 AM POST 失败时自动走该旁路的代码已由其他轨落位生产树（`fleet-net-heal.sh` 与 main 字节一致，手册 §15.5.2 旁路条）。密钥不入仓、不回显。
 - **慢通道量化与暂停策略（2027-01-02 17:4x–19:5x CST，C）**：补跑中实测 `ai-history` 经 tailscale→hv-04 中继的传输速率约 **130 KB/s**（12 分钟仅写入 92MB；快照 `20270102T114742Z`），据此剩余 ~20GB 需数十小时——判定等待不可行，已按属主「A」终止该轮（保留 `.rsync-partial` 供续传）。期间已实施**瘦身配置**：`~/.config/fleet-ops/doc-backup.toml` 的 `ai-history.excludes` 增加可再生项（`antigravity-cli/`、`extensions/`、`worktrees/`、`packages/`、`plugins/`、`cache/`、`transcripts/`，原文件备份于 `tool-backups/doc-backup.toml.before-slim-*`）；但量化后明确大头仍是核心数据（`.codex/sessions` 8.6G + `thread_history_1.sqlite` 5.8G、`.claude/projects` 等），**瘦身后总量仅 31G→~24G，不足以根治慢通道**。**结论**：`ai-history/conf` 两段的现实解是「MBP 接回单位 LAN 后由脚本 LAN 直连执行」（脚本已内建 LAN 探测→NAS `192.168.77.235` 与 hv-04 中继两条路径）；LAN 未通时其余通道均会复现此类慢速挂起。
 
+### 15.5.2d `unit-hv-03` tailscaled 掉线经 LAN 修复；「Online=false」标记与实况分离（2027-01-02 晚，C）
+
+- **发现（C）**：LAN 侧探测矩阵（mac-04 跳板 ping/TCP）显示 hv-03（`.35`）、hv-04（`.34`）其实 **LAN 全通**，NAS `.235`/网关 `.1` 也在线；但 tailscale 的 `Online=false` 标记把它们与 nas/net-01/studio-01 一并标为 offline——**该标记与控制面长轮询滞后有关，不能作为可达性判据**（实测 SSH：nas OK、net-01 曾通后抖动、studio-01 sshd banner 超时）。
+- **hv-03 修复（C）**：经 mac-04 LAN 跳板登录，其 tailscaled 为 `NoState / logged out`（`fetch control key: ... EOF`）；对照 hv-04 的健康配置（`90-direct-clean.conf` 清空代理=直连）——把 hv-03 的 `40-http-controlplane-proxy.conf`（指向 `.10:17890`）改名禁用（保留为 `40-...conf.disabled-20270102T133933Z`），重启 tailscaled → **`BackendState=Running`、`Health=[]`**（恢复在线）。回滚：把该文件改回原名 + reload/restart。
+- **hv-04**：无需处置，`Running Health=[]` 自行健康。
+- **遗留**：`studio-01` 仍 ICMP DOWN + TCP22 closed（需现场）；`hv-03` 直连模式依赖其直连出网质量（若再劣化可参照 §15.5.1/§十五 的标准工具切换代理）。
+
 ### 15.5.3 云 VPS 公网关键端口 TCP 存活监控接入（2027-01-01 上午，C）
 
 - **缺口背景**：盘点发现 `fleet_service_up` 仅覆盖 42 个服务，`tencent-sv`、`hk-vm`、`tencent-light-01`（主力 DERP）、`aly`、`bj-aly` 等承载 DERP/SSH 隧道的 VPS 公网服务面未纳入服务探测；同时各 VPS 主机 `node_exporter` 未纳管，直接抓 tailnet `100.x:8443/9100` 受 ACL/nftables 来源限制。

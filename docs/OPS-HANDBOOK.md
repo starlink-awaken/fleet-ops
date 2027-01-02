@@ -762,6 +762,13 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **结构**：在 `fleet-svc-b`（`192.168.77.208`）安装仓内白名单脚本为 `/usr/local/bin/ts_controlplane_upstream.py`，运行 systemd 服务 `ts-controlplane-upstream-lan.service`（源文件 `hosts/fleet-svc-b/systemd/ts-controlplane-upstream-lan.service`），绑定 LAN `192.168.77.208:17894` + 回环、`--quiet-allow`、默认控制面直连优先（`direct_first`）、严格白名单（非白名单目标 403，不是开放代理）。`.10` 新增 `50-http-upstream-fleet-svc-b.conf`（`ExecStart=` 清空后指 `--http-upstream 192.168.77.208:17894`），删除该 drop-in 并 `daemon-reload` + 重启 `ts-controlplane-proxy` 即回滚到 `40-` 原配置。
 - **已上线实测结果（C）**：① `.10` 经 `.208:17894` 代理与本地 `127.0.0.1:17890` 各 12/12 返回 200（真实代理均值 0.566s），`.10` tailscaled 20/60/125/155s 全 `Online=True Health=[]`（relay 稳定 `tencent-light`），MBP 抓 `.10` tailnet `9100` 恢复 200 且 Prometheus `exec-host-01 up=1`。② 修复 `restore-linux-tailscaled-cp-proxy.sh` 预检 `curl --noproxy '*'` 绕过 `-x` 的 bug（commit `cadeb9a0`）后，`unit-net-01` 用 `--proxy http://192.168.77.208:17894` 切换四点全 PASS（切换前 `Online=False` 带 2 条 Health，切换后全绿）；`mac-03` 视角 `unit-net-01` `active`，`svc:alerts` VIP 从超时恢复为 23ms 返回（404=服务在应答）。③ MBP Prometheus 全舰队 `up` 恢复 **32/32**（`down=[]`）。台账 `CHG-20261231T155903Z-*`。
 
+### 15.5.2b `exec-host-01` 代理上游切回 net-01 land-proxy，整批节点恢复（2027-01-02，C）
+
+- **背景（C）**：2027-01-01 内网中断后 `.10`（`exec-host-01`）的 `ts-controlplane-proxy` 生效 drop-in 为 `50-http-upstream-fleet-svc-b.conf`（`--http-upstream 192.168.77.208:17894`），而 `.208` 自身出外网在 01-01 晚失败（DNS/TCP 全断、本机 SOCKS `17891/17892` 无人监听）；于是经 `.10:17890` 出控制面的一整批单位节点在 `2027-01-02T04:18:27Z` 同一时刻 `Online=false`（18 台，含 obs-01/nas/bot-*/hv-* 等，多数机器本地正常）。
+- **授权变更（属主回「C」批准，一步可回滚）**：备份 `/etc/systemd/system/ts-controlplane-proxy.service.d/50-http-upstream-fleet-svc-b.conf` 到 `/var/backups/ts-cp-proxy-c-fix-20270102T083917Z/` 后将该文件移开（保留原文件于备份目录），使既有的 `40-http-upstream-net01.conf`（`--http-upstream 192.168.77.237:7890 --upstream 127.0.0.1:17893 --no-controlplane-direct-first`）生效；`daemon-reload && restart ts-controlplane-proxy.service`。回滚：把 `50-` 移回 + reload/restart。
+- **验收（C）**：重启后 e2e（`-x http://127.0.0.1:17890 https://controlplane.tailscale.com/key`）由 **000 → 200**；journal 大量 `[ALLOW] ... via=http://192.168.77.237:7890`；尾网 offline **18 → 11**，抽查 nas/bot-01/02/08/hv-02 **SSH 全部正常**（剩余为 Online 标记滞后，长轮询一轮后转 true）。台账 `CHG-20270102T084228Z-1b5deab8`。
+- **说明**：这与 §15.5.5（net-01 tailscaled 改走本机 land-proxy）同源——以「可用出口」替代坏上游；后续若再遇 `.208` 故障，优先复用本节路径而非等待 `.208` 修复。
+
 ### 15.5.3 云 VPS 公网关键端口 TCP 存活监控接入（2027-01-01 上午，C）
 
 - **缺口背景**：盘点发现 `fleet_service_up` 仅覆盖 42 个服务，`tencent-sv`、`hk-vm`、`tencent-light-01`（主力 DERP）、`aly`、`bj-aly` 等承载 DERP/SSH 隧道的 VPS 公网服务面未纳入服务探测；同时各 VPS 主机 `node_exporter` 未纳管，直接抓 tailnet `100.x:8443/9100` 受 ACL/nftables 来源限制。

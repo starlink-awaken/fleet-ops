@@ -290,6 +290,19 @@ PYEOF
       emit "_alert" "\"status\":\"sent\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
     else
       emit "_alert" "\"status\":\"send_failed\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+      # 公网旁路（2027-01-02 手册候选②落地）：AM 不可达(内网断/AM 宕)时走
+      # push_dual.sh 的 Bark 公网 APNs 通道，单位内网整体中断下告警不再全静默。
+      # 仅在 push_dual.sh 存在且可执行时尝试；失败只回执不重试(下轮 net-heal 自带重试)。
+      push_dual_bin="${NET_HEAL_PUSH_DUAL:-$(dirname "$0")/push_dual.sh}"
+      if [ -x "$push_dual_bin" ]; then
+        bypass_title="net-heal AM send_failed"
+        bypass_body="AM 推送失败，node_exporter 不可达节点: ${CONFIRM[*]}"
+        if "$push_dual_bin" "$bypass_title" "$bypass_body" >/dev/null 2>&1; then
+          emit "_alert" "\"status\":\"bark_bypass_sent\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+        else
+          emit "_alert" "\"status\":\"bark_bypass_failed\",\"count\":${#CONFIRM[@]},\"failed\":\"${CONFIRM[*]}\""
+        fi
+      fi
     fi
   fi
 fi

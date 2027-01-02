@@ -87,6 +87,46 @@ bridge_is_up() {
   fi
 }
 
+get_bridge_members() {
+  if [ -n "$MOCK_DIR" ]; then
+    return 0
+  fi
+  ifconfig "$IFACE" 2>/dev/null | awk '/^[[:space:]]*member:/ {print $2}'
+}
+
+bring_bridge_down() {
+  local def_cur m
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[dry-run] ifconfig ${IFACE} down（及非默认路由桥成员口 down）"
+    return 0
+  fi
+  if [ -n "$MOCK_DIR" ]; then
+    return 0
+  fi
+  def_cur=$(get_default_iface)
+  networksetup -setv6off "$SERVICE" >/dev/null 2>&1 || true
+  ifconfig "$IFACE" down 2>/dev/null || true
+  for m in $(get_bridge_members); do
+    if [ -n "$m" ] && [ "$m" != "$def_cur" ] && [ "$m" != "en0" ]; then
+      ifconfig "$m" down 2>/dev/null || true
+    fi
+  done
+}
+
+bring_bridge_up() {
+  local m
+  if [ "$DRY_RUN" -eq 1 ] || [ -n "$MOCK_DIR" ]; then
+    return 0
+  fi
+  networksetup -setv6automatic "$SERVICE" >/dev/null 2>&1 || true
+  ifconfig "$IFACE" up 2>/dev/null || true
+  for m in $(get_bridge_members); do
+    if [ -n "$m" ]; then
+      ifconfig "$m" up 2>/dev/null || true
+    fi
+  done
+}
+
 save_active_conns() {
   local out="$1"
   if [ -n "$MOCK_DIR" ]; then
@@ -102,8 +142,16 @@ restore_from() {
   local prev
   prev=$(cat "$bak/service-enabled.before" 2>/dev/null | tr -d '[:space:]')
   [ "$prev" = "on" ] || prev="off"
-  echo "== 回滚 $SERVICE 至 enabled=${prev}（来源 ${bak}）=="
+  echo "== 回滚 ${SERVICE} 至 enabled=${prev}（来源 ${bak}）=="
   set_enabled "$prev"
+  if [ "$prev" = "on" ]; then
+    bring_bridge_up
+    if [ -z "$MOCK_DIR" ] && [ -f "$bak/bridge-members.txt" ]; then
+      while IFS= read -r m; do
+        [ -n "$m" ] && ifconfig "$m" up 2>/dev/null || true
+      done < "$bak/bridge-members.txt"
+    fi
+  fi
   local i cur=""
   for i in 1 2 3 4 5 6 7 8 9 10; do
     cur=$(get_enabled)
@@ -154,6 +202,7 @@ printf '%s\n' "$cur_enabled" > "$bak/service-enabled.before"
 if [ -z "$MOCK_DIR" ]; then
   networksetup -getinfo "$SERVICE" > "$bak/networksetup-getinfo.txt" 2>&1 || true
   ifconfig "$IFACE" > "$bak/ifconfig-bridge0.txt" 2>&1 || true
+  get_bridge_members > "$bak/bridge-members.txt" 2>/dev/null || true
 else
   cp "$MOCK_DIR/enabled" "$bak/enabled.fixture" 2>/dev/null || true
 fi
@@ -173,13 +222,18 @@ if [ "$cur_enabled" = "off" ]; then
   exit 0
 fi
 
-echo "== 2. 关闭 $SERVICE 服务 =="
+echo "== 2. 关闭 ${SERVICE} 服务 =="
 set_enabled off
 if [ "$DRY_RUN" -eq 0 ]; then
   # 非 dry-run 时同步 mock/真实 bridge_up 状态由系统自行体现；mock 下据此联动
   if [ -n "$MOCK_DIR" ] && [ "${MOCK_LINK_BRIDGE_UP:-1}" = "1" ]; then
     printf '0\n' > "$MOCK_DIR/bridge_up"
+  elif [ -z "$MOCK_DIR" ]; then
+    sleep 1
+    bring_bridge_down
   fi
+else
+  bring_bridge_down
 fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -196,6 +250,9 @@ for _ in $(seq 1 15); do
   if [ "$cur" = "off" ] && ! bridge_is_up; then
     ok=1
     break
+  fi
+  if [ "$cur" = "off" ] && bridge_is_up; then
+    bring_bridge_down
   fi
   sleep 1
 done

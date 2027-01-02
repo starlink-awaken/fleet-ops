@@ -738,6 +738,7 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **性质判定（P/H）**：多节点同时 ping 不通指向单位侧网络/供电/网关问题（非单机故障）；`studio-01` 的「tailscale 在线但 sshd 不应答」是独立疑点（可能是又一次 panic 后启动未完成或 Remote Login 未起），需现场确认。
 - **恢复后验收清单（待执行）**：(1) 网关/交换/供电恢复后逐台 ping+SSH 验证；(2) `genesis-obs-01` 上 Prom ②/AM/Loki/Grafana 进程与 `obs-stack-federation` 回 up；(3) `genesis-alert-sink` `/health` 恢复并补观察看门狗 `send_alert_failed` 是否累计；(4) `studio-01` 确认最新 `.panic` 时间戳与 sshd 状态，并按 §15.3 关闭其 `Thunderbolt Bridge`；(5) `unit-mac-04` 关桥并复测 `ACIO FW IS READY` 归零；(6) 核对 24h SLO 窗口新增残留并更新预测。
 - **演进（21:47 CST 追加，C）**：down 面扩大为 `node-exporter-fleet` **17/23**——新增 `unit-nas-01`（NAS，备份/归档核心）不可达，现有 down=`infra-net-01`/`unit-nas-01`/`exec-host-01`/`infra-ops-01`/`studio-01` + 已知 `compute-i9-01`（硬断电）；`genesis-obs-01` 在 DERP 上反复上下线（`rx=0`、last seen 抖动）。**正向验证**：21:58 CST `net-heal` 产生 `_alert status="send_failed"`（AM POST 失败如实记录），是 `0579a7f` 加固上线后首次在真实故障中生效——旧逻辑此处会谎报 `sent`；这也再次实测确认**告警外发在当前中断下完全不可达**。
+- **恢复验收与韧性候选（2027-01-02 08:2x CST，C/P）**：内网逐步恢复后实测——`genesis-obs-01` 四个进程在跑、AM `http=200`、alert-sink `/health` `200`、`obs-stack-federation` 回 `up=1`；`net-heal` 08:18 CST 轮对 `infra-net-01`/`compute-i9-01` 发出 `_alert status="sent"`（`send_failed` 无新增，证明 AM 恢复后外发自动恢复）；AM active 7 条类别正常无洪水；`node-exporter-fleet` 21/23（仅剩 `infra-net-01`、`compute-i9-01` 待现场）。**遗留风险（P，待属主拍板）**：推送渠道无公网旁路，单位内网整体中断时关键告警会全静默（本次已实测）。候选旁路（成本由低到高）：① ntfy.sh（topic 即密钥、手机装 App，零部署，建议先 PoC）；② Bark（iPhone 设备 key，更快）；③ 现有 5 台 VPS 之一自建中转（可控性最高、需维护）。落地涉及 notify/alerts 配置改动，须属主批准后按最小清单执行；密钥不入仓不打印。
 
 
 

@@ -811,7 +811,12 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **同步升级**：`.10` 原线上 `/usr/local/bin/ts_controlplane_proxy.py` 为旧版（不支持 `--quiet-allow`），本次与 `.208` 的 `/usr/local/bin/ts_controlplane_upstream.py` 一并原子升级至同一新版（先备份 `/var/backups/ts-cp-proxy-sigexit-<UTC>/`）。
 - **线上实测验收（C，commit `706323f5`）**：两台脚本 SHA256 均为 `d02852ae43e4bd9c9bf67219ee0551a432bc95cf117413542126681d07e3411d`；`.208` 重启干净 `Stopped→Started` 无 timeout、e2e `302`（0.53s）。`.10` 连续两次手动 `systemctl restart` 命令耗时 **40ms / 12ms**，均在 2s 内 e2e 恢复 `302`，journal 无任何 `timeout`/`Failed`；tailscaled `BackendState=Running`，`17890` 双地址正常监听；切换后 MBP Prometheus `up` 保持 `31/32`（唯一 `down` 为硬断电待现场开机的 `compute-i9-01`）。备份：`.10` `/var/backups/ts-cp-proxy-sigexit-20270101T003411Z`（含一键 `rollback.sh`）、`.208` `/var/backups/ts-cp-upstream-sigexit-*`。
 
-### 15.6 2.5G 网卡降 1G 物理链路隔离诊断工具（2026-12-31，仅人工显式执行）
+### 15.5.5 `unit-net-01` tailscaled 上游切回本机 land-proxy（2027-01-02，C）
+
+- **背景（C）**：§15.5.1 将 `unit-net-01` 的 tailscaled 控制面代理指向 `fleet-svc-b` 的 `192.168.77.208:17894`；2027-01-01 21:20 单位内网中断期间 `.208` 自身出外网失败（journal 对 `derp*.tailscale.com:443`/`controlplane.tailscale.com` 全部 `TimeoutError`、伴随 DNS `Temporary failure in name resolution`；本机直连 controlplane=000），导致经它代理的 net-01 tailscaled 拉不到控制密钥 → `logged out / NoState`、从 tailnet 消失 4h+（机器本身未关机，sshd/9210/9443 正常，LAN 与 tailnet SSH 均可经 LAN 跳板直达）。
+- **授权变更（属主回「A」批准，可回滚）**：备份 `/etc/systemd/system/tailscaled.service.d/40-http-controlplane-proxy.conf` 到 `/var/backups/tailscale-cp-proxy-20270102T054324Z/`，把 `HTTP_PROXY/HTTPS_PROXY` 由 `http://192.168.77.208:17894` 改为 **`http://127.0.0.1:7890`**（本机常驻 land-proxy mihomo，实测 controlplane=200、DERP probe=200），`NO_PROXY` 原样保留；`daemon-reload && restart tailscaled`。回滚：还原备份文件 + reload/restart。
+- **验收（C）**：`BackendState=Running`、`Health=[]`；MBP 侧 `tailscale ping unit-net-01` 经 DERP(tok) 通（约 300ms，时通时断为该中继现状）；tailnet SSH 可用；`svc:alerts` VIP 恢复应答——注意 **serve 配置的是 `http://` 而非 https**（`tailscale serve status` 显示 `http://alerts.starling-lungfish.ts.net (svc:alerts) |-- / proxy http://127.0.0.1:9210`），正确探针为 `curl http://alerts.starling-lungfish.ts.net/`（返回 404=服务在应答；`/alert` 为写入路径，POST 无 body 得 400 属预期）；`ops-https`(:9443) 服务在跑。台账 `CHG-20270102T05xxxxZ-*`。
+- **遗留**：`.208`（fleet-svc-b）自身出外网仍断（网关 `192.168.77.1` 不响应 ICMP、TCP 出站超时，DNS 已恢复；其本机 `17891/17892` SOCKS 上行无进程监听）——仍指向 `.208:17894` 的其他消费者会同样掉线，需要修 `.208`（候选：给其代理配一条可用上行如 `.237:7890`）。
 
 - **适用判据**：网卡链路 UP 在 2500/10000Mb/s，但 TCP SYN 间歇无应答/需重传，而本机 conntrack、iptables、ARP、错包计数均正常（如 `unit-net-01` `enp171s0` `igc` 案例：连网关 `192.168.77.1` TCP 也偶发需重传，同网段其他机器同时段正常）。
 - **工具**：`tools/test-linux-1g-link.py`（标准库 Python3，只临时执行 `ethtool -s` 不写任何持久化配置）。

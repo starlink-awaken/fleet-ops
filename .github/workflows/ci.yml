@@ -24,7 +24,8 @@ jobs:
         run: uv run --with-requirements requirements-dev.txt --python 3.12 python -c "import pytest, yaml; print('deps ok - pytest', pytest.__version__, '| PyYAML', yaml.__version__)"
       - name: 单元测试
         # --with-requirements：从唯一声明处装依赖后再 discover。
-        run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+        # -t .：包模式导入 tests.test_*，tests/__init__ → conftest 全局子进程守卫生效（与 Makefile 同步）。
+        run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -t . -v
       - name: service-probe reliability contracts
         run: uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest tests/test_fleet_service_probe.py -v
       - name: HawkUI API 单元测试

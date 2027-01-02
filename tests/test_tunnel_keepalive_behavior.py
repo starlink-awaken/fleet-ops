@@ -1,9 +1,13 @@
 """本地 -L 隧道守护对监听进程身份校验的行为级测试（hermetic，mock lsof/ps/nc/ssh/kill）。"""
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _run_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MAC_SH = ROOT / "tools" / "mac04_nodeexporter_tunnel_keepalive.sh"
@@ -76,7 +80,7 @@ class TunnelKeepaliveBehaviorTests(unittest.TestCase):
 
             env = dict(os.environ, HOME=str(home), PATH=f"{fakebin}:/usr/bin:/bin", FAKE_ST=str(st))
             setup_fn(st)
-            r = subprocess.run(["/bin/sh", str(script_copy)], env=env, capture_output=True, text=True, timeout=20)
+            r = _run_guard.run(["/bin/sh", str(script_copy)], env=env, capture_output=True, text=True, timeout=20)
             calls = (st / "ssh_calls.log").read_text() if (st / "ssh_calls.log").exists() else ""
             killed = (st / "kill_called").exists()
             return r.returncode, calls, killed, r.stderr

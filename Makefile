@@ -10,12 +10,14 @@ RUN := $(if $(UV),$(UV) run --script, $(if $(wildcard $(PY313)),$(PY313) -B, pyt
 # `test` 与 .github/workflows/ci.yml 的 unittest 主体、HawkUI API unittest 和 projection pytest 命令一致；改一处必须同步另一处。
 # 依赖只从 requirements-dev.txt（仓内唯一声明处）取，不在此另写版本清单。
 # unittest 主体与 HawkUI API 走独立 unittest discover；UI、freshness 与 pure projections/contracts 用 pytest 入口。
+# discover -t .：以包模式导入 tests.test_*，tests/__init__.py → conftest.py 全局子进程守卫才会生效
+#   （无 -t 时模块以裸 test_* 导入，tests 包不加载，守卫形同虚设——实测堆栈不经 conftest）。
 test: norm
 	@if [ -z "$(UV)" ]; then \
 	  echo '[SKIP] make test 需要 uv（自动装 requirements-dev.txt 依赖）；本机无 uv。' >&2; \
 	  exit 2; \
 	fi
-	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
+	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest discover -s tests -t . -v
 	uv run --with-requirements requirements-dev.txt --python 3.12 python -m unittest tests/test_fleet_service_probe.py -v
 	cd hawkui && PYTHONPATH=.. uv run --project . --with-requirements ../requirements-dev.txt --python 3.12 python -m unittest discover -s tests -v
 	cd hawkui && PYTHONPATH=.. uv run --project . --with-requirements ../requirements-dev.txt --python 3.12 python -m pytest ../tests/test_hawkui_ui_contract.py ../tests/test_observation_timestamps.py ../tests/test_product_entries.py ../tests/test_world_observatory_agy.py ../tests/test_federated_config_projection.py -v

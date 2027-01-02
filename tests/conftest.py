@@ -21,7 +21,10 @@ import _run_guard  # noqa: E402
 def _guarded_run(argv, *args, **kwargs):
     if isinstance(argv, str):
         argv = [argv]
-    return _run_guard.run(argv, timeout=kwargs.pop("timeout", 60), **kwargs)
+    timeout = kwargs.pop("timeout", 60)
+    if timeout is None:  # 显式无超时：归一为默认 60s，守卫超时语义不被绕过
+        timeout = 60
+    return _run_guard.run(argv, timeout=timeout, **kwargs)
 
 
 _subprocess_module.run = _guarded_run

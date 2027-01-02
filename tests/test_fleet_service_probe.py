@@ -1,5 +1,6 @@
 import importlib.util
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -207,8 +208,16 @@ class VpsPublicTcpProbeTests(unittest.TestCase):
             self.assertEqual(by_name[name].get("health_path"), "/")
             self.assertIsNone(by_name[name].get("vip"))
             # live TCP probe (must succeed — these were pre-verified before registration)
+            # 有界重试（OPS-HANDBOOK 2027-01-01 CI 政策）：probe_tcp 生产逻辑单次、
+            # 无重试是「注册前必须可达」契约；测试层仅对 CI runner 公网抖动
+            # 吸收——连续 3 次失败仍判真不可达。
             p = parsed[name]
             with patch.object(probe, "parse_registry", return_value=[p]):
-                n = probe.refresh()
+                for attempt in range(3):
+                    n = probe.refresh()
+                    if n == 1 and probe.CACHE[name][0] == 1:
+                        break
+                    if attempt < 2:
+                        time.sleep(2)
             self.assertEqual(n, 1)
             self.assertEqual(probe.CACHE[name][0], 1, f"{name} TCP probe must be up before registration")

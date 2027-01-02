@@ -769,6 +769,12 @@ curl -s -u user:pass http://genesis-alertmanager.starling-lungfish.ts.net:9093/a
 - **验收（C）**：重启后 e2e（`-x http://127.0.0.1:17890 https://controlplane.tailscale.com/key`）由 **000 → 200**；journal 大量 `[ALLOW] ... via=http://192.168.77.237:7890`；尾网 offline **18 → 11**，抽查 nas/bot-01/02/08/hv-02 **SSH 全部正常**（剩余为 Online 标记滞后，长轮询一轮后转 true）。台账 `CHG-20270102T084228Z-1b5deab8`。
 - **说明**：这与 §15.5.5（net-01 tailscaled 改走本机 land-proxy）同源——以「可用出口」替代坏上游；后续若再遇 `.208` 故障，优先复用本节路径而非等待 `.208` 修复。
 
+### 15.5.2c `doc-backup` ai-history 挂起与 NAS sshd 劣化（2027-01-02，C/P，待现场/授权）
+
+- **现象（C）**：01-01 内网中断导致当轮 `doc-backup`（LaunchAgent `com.fleetops.doc-backup-run`，每日 04:35）三段全失败：`unit-nas-01:18730 rsync daemon 未就绪`；nas 恢复后 01-02 补跑，`documents` 段成功（snapshot `20270102T061552Z`），但 **`ai-history` 段的一个 rsync 挂起 1.5h+**（MBP PID，CPU 0%，经本地转发 `127.0.0.1:18731` → NAS `18730`），同期 **NAS sshd 反复「Connection timed out during banner exchange」**、负载 ~3.2。`conf` 段仍停留旧 error。
+- **定性（C）**：非脚本缺陷——NAS 会话/负载异常使已建立的 rsync 通道停滞；按红线不 kill 该进程、不重启 nas，待属主现场或授权清理后重跑 `doc-backup run`（CLI 支持 `run/status/archive-verify`）。
+- **同批 failed LaunchAgent 定性（01-02 task-audit 报告，C）**：① `com.work-agent.pve-audit-role`（每 6h）多数轮 PASS，退出 1 出现在被审计节点不可达时 `status=CHECK_REQUIRED` 的设计语义（非故障）；② `com.local.magpie-weekly-review`（每日 09:05）日志正文完整，退出 1 为注意项级（含「风暴掐除 guard_killed 1 次」记录）；③ `com.fleetops.doc-backup-run` 即本节，唯一真实失败项。
+
 ### 15.5.3 云 VPS 公网关键端口 TCP 存活监控接入（2027-01-01 上午，C）
 
 - **缺口背景**：盘点发现 `fleet_service_up` 仅覆盖 42 个服务，`tencent-sv`、`hk-vm`、`tencent-light-01`（主力 DERP）、`aly`、`bj-aly` 等承载 DERP/SSH 隧道的 VPS 公网服务面未纳入服务探测；同时各 VPS 主机 `node_exporter` 未纳管，直接抓 tailnet `100.x:8443/9100` 受 ACL/nftables 来源限制。

@@ -133,6 +133,39 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CompatibilityAuditTests(unittest.TestCase):
+    """守卫与仓内全部 subprocess.run 调用形状的静态契约（防未来漂移）。"""
+
+    def test_no_unsupported_kwargs_or_positional_extra_args(self):
+        # 全仓测试的 subprocess.run 只允许守卫白名单 kwargs + 仅 argv 一个位置参数。
+        # 有人新加 shell=/preexec_fn/pass_fds 或第二个位置参数时，本契约红——
+        # 届时须先扩 _run_guard 的 posix_spawn 白名单（或改造调用方）。
+        import ast
+        from pathlib import Path
+        supported = {"capture_output", "check", "cwd", "encoding", "env", "errors",
+                     "start_new_session", "stdin", "text", "timeout", "input",
+                     "stdout", "stderr"}
+        bad = []
+        for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
+            if path.name == Path(__file__).name:
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "run"
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "subprocess"):
+                    if len(node.args) > 1:
+                        bad.append((path.name, f"positional args x{len(node.args)}"))
+                    for kw in node.keywords:
+                        if kw.arg is not None and kw.arg not in supported:
+                            bad.append((path.name, kw.arg))
+        self.assertEqual(bad, [], f"存在守卫不支持的调用形状: {bad}")
+
+
 class PosixSpawnPathTests(unittest.TestCase):
     def test_start_new_session_is_accepted_on_both_paths(self):
         # 调用方显式传 start_new_session=True 不得报 TypeError（守卫本就独立会话）
